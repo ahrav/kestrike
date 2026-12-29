@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-attach-binds-instance-the-bound-standby-on-a-marked-host-s-listed-instance",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record standby-attach-binds-instance in the clause on the fenced end's proof of the standby by its statement. The set's bar (reconcile::set_barred) refused every end of the fence while the listing shows, under a marked host's entry, the instance that the standby states, and asked that only of a standby whose entry binds none. A standby whose entry binds the instance of a wrong row, with that instance listed, passed the bar: the owner's end committed, the owner's mark refused Conflict on every call, and the standby's last statement held the marked host's detach. The bar now asks the stated instance of every standby. The clause ended \"and the set's bar asks that of the instance the standby states\". It ends \"and the set's bar asks that of the instance the standby states, whatever the standby's own entry binds, so the end refuses as well where that entry binds the instance of a wrong row that the listing shows\". Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "Its invariant states the reading in \"whatever the standby's own entry binds\". The listed case failover::reconcile_deposition_tests::a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlisted_one gains a fourth scene, the standby's entry bound to its row's instance and that instance listed beside the stated one: the end refuses Conflict with no write. Ahead of the change that scene read a committed end, one run on an aarch64 host. LIMITS: the case runs the reconciler's step over a store double; no case of the zone loop's world holds the plan's reading of the bar for this scene."
+  }
+}

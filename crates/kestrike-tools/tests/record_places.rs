@@ -577,6 +577,57 @@ fn pinned_has_no_verdict_for_a_bare_repository_at_the_top() {
     assert!(stderr.contains("must be run in a work tree"), "{stderr}");
 }
 
+fn printed_level(fixture: &Fixture, top: &Path) -> String {
+    let mut level = fixture.repo.command("git");
+    level
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(top);
+    let level = level.output().expect("git starts");
+    String::from_utf8(level.stdout).expect("git writes UTF-8")
+}
+
+fn no_own_repository(top: &Path) -> String {
+    format!(
+        "{NAME}: {} holds no repository of its own: git rev-parse --resolve-git-dir .git: exit \
+         status: 128: fatal: not a gitdir '.git'\n",
+        top.display()
+    )
+}
+
+#[test]
+fn pinned_has_no_verdict_for_a_copy_that_the_repository_above_names_as_its_work_tree() {
+    let fixture = fixture("record-places-work-tree");
+    let copy = fixture.repo.repo.join("with:colon").join("copy");
+    fixture.copied(&copy);
+    let copy = fs::canonicalize(&copy).expect("the copy resolves");
+    let named = copy.to_str().expect("the path is UTF-8");
+    fixture.repo.git(&["config", "core.worktree", named]);
+    assert_eq!(printed_level(&fixture, &copy), format!("{named}\n"));
+    let refused = (Some(2), String::new(), no_own_repository(&copy));
+    assert_eq!(fixture.run_at(&copy, "pinned", &[]), refused);
+}
+
+/// A Git directory with `core.bare` false and `core.worktree` set to its own path reports that
+/// path as its top level. `pinned` holds the top level to a `.git` entry inside it.
+#[test]
+fn pinned_has_no_verdict_for_a_git_directory_that_names_itself_as_its_work_tree() {
+    let fixture = fixture("record-places-own-work-tree");
+    let bare = fixture.repo.temp.join("bare");
+    let path = bare.to_str().expect("the path is UTF-8");
+    fixture.repo.git(&["clone", "--quiet", "--bare", ".", path]);
+    let bare = fs::canonicalize(&bare).expect("the directory resolves");
+    let named = bare.to_str().expect("the path is UTF-8");
+    for setting in [["core.bare", "false"], ["core.worktree", named]] {
+        let mut set = fixture.repo.command("git");
+        set.arg("config").args(setting).current_dir(&bare);
+        assert!(set.status().expect("git starts").success());
+    }
+    fixture.copied(&bare);
+    assert_eq!(printed_level(&fixture, &bare), format!("{named}\n"));
+    let refused = (Some(2), String::new(), no_own_repository(&bare));
+    assert_eq!(fixture.run_at(&bare, "pinned", &[]), refused);
+}
+
 #[test]
 fn pinned_reads_a_packed_blob_under_a_caller_s_trace_variables() {
     let fixture = fixture("record-places-trace");
@@ -674,16 +725,16 @@ fn pinned_lists_the_tree_of_a_declared_commit_that_no_row_cites() {
     let root = repo.tree(&[("40000", b"src", source.as_str())]);
     let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
     let rows = "The decision in `docs/DECISIONS.md` opens \"A decision that opens here.\"\n";
-    for name in RECORDS {
-        let text = record(&commit, rows);
-        repo.write(name.as_bytes(), text.as_bytes());
-    }
-    let (code, stdout, stderr) = fixture.run("pinned");
     let refused = format!(
         "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path src/a.rs \
          repeats a path or breaks Git's order\n"
     );
-    assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", refused));
+    for name in [RECORDS[1], RECORDS[0]] {
+        let text = record(&commit, rows);
+        repo.write(name.as_bytes(), text.as_bytes());
+        let run = fixture.run("pinned");
+        assert_eq!(run, (Some(2), String::new(), refused.clone()), "{name}");
+    }
 }
 
 #[test]
@@ -776,10 +827,7 @@ fn pinned_has_no_verdict_for_a_tree_entry_whose_name_holds_a_slash() {
     assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", refused));
 }
 
-#[test]
-fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
-    let fixture = fixture("record-places-slash-behind");
-    let repo = &fixture.repo;
+fn named_below_a_directory(repo: &Repo) -> String {
     let first = repo.blob(AT_COMMIT.as_bytes());
     let second = repo.blob(b"fn two() {}\n");
     let source = repo.tree(&[("100644", b"a.rs", first.as_str())]);
@@ -788,15 +836,73 @@ fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
         ("100644", b"src/b.rs", second.as_str()),
     ];
     let root = repo.tree(&entries);
-    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    repo.git(&["commit-tree", "-m", "a tree", root.as_str()])
+}
+
+#[test]
+fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
+    let fixture = fixture("record-places-slash-behind");
+    let repo = &fixture.repo;
+    let commit = named_below_a_directory(repo);
     for name in RECORDS {
         let text = record(&commit, "`src/b.rs`, `two`: \"fn two() {}\"\n");
         repo.write(name.as_bytes(), text.as_bytes());
     }
     let (code, stdout, stderr) = fixture.run("pinned");
     assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
-    let opening = format!("{NAME}: git rev-parse --verify --end-of-options {commit}:src/b.rs: ");
+    let opening = format!("{NAME}: git rev-parse --verify --default {commit}:src/b.rs: ");
     assert!(stderr.starts_with(&opening), "{stderr}");
+}
+
+#[test]
+fn pinned_reads_a_commit_whose_root_entry_named_as_a_path_below_a_directory_no_row_cites() {
+    let fixture = fixture("record-places-slash-uncited");
+    let repo = &fixture.repo;
+    let commit = named_below_a_directory(repo);
+    let listed = repo.git(&["ls-tree", "-r", "--name-only", commit.as_str()]);
+    assert_eq!(
+        listed, "src/a.rs\nsrc/b.rs",
+        "Git lists the entry below src"
+    );
+    for name in RECORDS {
+        let text = record(&commit, OTHER_ROWS);
+        repo.write(name.as_bytes(), text.as_bytes());
+    }
+    let (code, stdout, stderr) = fixture.run("pinned");
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
+    let stand = format!("1 of 1 quotations stand at commit {commit}");
+    assert_eq!(stdout.matches(&stand).count(), 2, "{stdout}");
+}
+
+#[test]
+fn pinned_reads_a_cited_path_that_holds_two_dots_as_one_object_name() {
+    let fixture = fixture("record-places-dots");
+    let repo = &fixture.repo;
+    let commit = repo.commit(&[
+        ("src/a", "fn plain() {}\n"),
+        ("src/a..HEAD", "fn dotted() {}\n"),
+        ("src/a..", "fn trailing() {}\n"),
+    ]);
+    for path in ["src/a..HEAD", "src/a.."] {
+        let place = format!("{commit}:{path}");
+        let ranged = ["rev-parse", "--verify", "--end-of-options", &place];
+        let ranged = repo.command("git").args(ranged).output();
+        let ranged = ranged.expect("git starts");
+        let said = String::from_utf8_lossy(&ranged.stderr);
+        assert!(said.contains("Needed a single revision"), "{path}: {said}");
+    }
+    let rows = "`src/a..HEAD`, `dotted`: \"fn dotted() {}\"\n`src/a..`: \"fn trailing() {}\"\n";
+    for name in RECORDS {
+        repo.write(name.as_bytes(), record(&commit, rows).as_bytes());
+    }
+    let counts = |name: &str| {
+        format!(
+            "{name}: 2 of 2 quotations stand at commit {commit} and 0 of 0 in the tree, 0 on more \
+             than one line; 0 cells read \"not stated\"\n"
+        )
+    };
+    let passed = counts(RECORDS[0]) + &counts(RECORDS[1]);
+    assert_eq!(fixture.run("pinned"), (Some(0), passed, String::new()));
 }
 
 #[test]
@@ -870,6 +976,7 @@ fn each_line_that_names_a_linux_only_library_module_stands_behind_a_linux_gate()
         .filter(|name| name.ends_with(".rs") && !name.ends_with("_tests.rs"))
         .collect();
     files.sort();
+    files.push("../../kani/top.rs".to_owned());
     assert!(files.contains(&"command.rs".to_owned()), "{files:?}");
     let planted = "use std::path::Path;\n\nuse crate::{\n    kani::top::CEILING,\n    paths,\n};\n\
                    #[cfg(target_os = \"linux\")]\nuse crate::{\n    paths,\n    \
@@ -883,6 +990,10 @@ fn each_line_that_names_a_linux_only_library_module_stands_behind_a_linux_gate()
         "planted.rs:15: let held = crate::process::Held::new();",
     ];
     assert_eq!(bare, found);
+    let commented = "use crate::{\n    // The lane's bound; see the guide.\n    \
+                     kani::top::CEILING,\n    paths,\n};\n";
+    let (_, bare) = gates("commented.rs", commented, &linux_only);
+    assert_eq!(bare.len(), 1, "{bare:?}");
     let (mut gated, mut bare) = (Vec::new(), Vec::new());
     for file in &files {
         let text = fs::read_to_string(tool.join(file)).expect("a source file reads");
@@ -952,9 +1063,11 @@ fn named(item: &str) -> Vec<&str> {
 /// holds `file:line` for each item directly below `#[cfg(target_os = "linux")]`, and the
 /// second holds `file:line: item` for every other.
 fn gates(file: &str, text: &str, linux_only: &BTreeSet<&str>) -> (Vec<String>, Vec<String>) {
-    let lines: Vec<&str> = text.lines().collect();
+    let code = kestrike_tools::rust_text::code_text(text, Path::new(file));
+    let code = code.expect("each block comment of the source closes");
+    let lines: Vec<&str> = code.lines().collect();
     let (mut gated, mut bare) = (Vec::new(), Vec::new());
-    for (number, item) in items(text) {
+    for (number, item) in items(&code) {
         if !named(&item).iter().any(|name| linux_only.contains(name)) {
             continue;
         }

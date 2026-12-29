@@ -14,7 +14,7 @@ use crate::text::{escaped, strip_str};
 use crate::tools::record_places::top::{Launch, level};
 
 use super::cases::{CASES, removed};
-use super::declarations::{conditions, declarations, plain};
+use super::declarations::{Function, TEST, conditions, declarations, functions, plain};
 use super::finding::short;
 use super::hunks::{Hunk, line_changes, named_bounds, path_hunks};
 use super::inventory::{INVENTORY, inventory_changes, inventory_text};
@@ -124,6 +124,7 @@ fn findings(environ: &Environ, base: &str, head: &str) -> Result<Vec<Finding>, F
             unreachable!("each Rust path reads two blobs");
         };
         push(path, ignores(old, new));
+        push(path, lost(old, new));
         let changes = hunks_of(path);
         let removed = assertions(&changes);
         let valued = named_bounds(changes, old, new);
@@ -226,6 +227,37 @@ fn ignores(old: &str, new: &str) -> Vec<Change> {
                 }
                 _ => {}
             }
+        }
+    }
+    found
+}
+
+fn counts(functions: &[Function]) -> HashMap<(&str, Option<&str>, bool), usize> {
+    let mut counts = HashMap::new();
+    for Function { name, guard, test } in functions {
+        for guard in [None, Some(guard.as_str())] {
+            *counts.entry((name.as_str(), guard, *test)).or_default() += 1;
+        }
+    }
+    counts
+}
+
+fn lost(old: &str, new: &str) -> Vec<Change> {
+    let (before, after) = (functions(old), functions(new));
+    let (were, are) = (counts(&before), counts(&after));
+    let fell = |name, guard| {
+        let count = |test| {
+            [&were, &are].map(|counts| counts.get(&(name, guard, test)).copied().unwrap_or(0))
+        };
+        let ([tests, kept], [others, now]) = (count(true), count(false));
+        kept < tests && now > others
+    };
+    let mut found: Vec<Change> = Vec::new();
+    for Function { name, guard, .. } in &before {
+        let reported = found.iter().any(|change| change.name == *name);
+        if !reported && (fell(name, None) || fell(name, Some(guard))) {
+            let [old, new] = [TEST, "no test attribute"].map(|text| Shown::Word(text.to_owned()));
+            found.push(Change::new(Class::AttributeLost, name.clone(), old, new));
         }
     }
     found

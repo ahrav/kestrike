@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-attach-binds-instance-the-capacity-end-names-only-an-end-it-would-plan",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record standby-attach-binds-instance in the clause on the capacity end under a statement. Zone::crowded held the End of an attach that binds none in Plan::mismatched as soon as its host's statement contradicted its row, ahead of every later test of the function, so the plan alarmed RowMismatch for an End that it would not have planned, as where the entry host is under a move and takes no freed place. The function now holds the End only where it would otherwise return that host. The clause read \"and the capacity end of a full volume plans no End of an attach that binds none while its host's statement contradicts its row, the plan holding that End in Plan::mismatched with no End among its steps (Zone::crowded), so the step's refusal costs the shard no later work of the tick\". It reads \"and the capacity end of a full volume plans no End of an attach that binds none while its host's statement contradicts its row: where the capacity end would otherwise plan that End, the binding rule admitting it (Zone::binds) and a host standing to take the freed place, the plan holds it in Plan::mismatched with no End among its steps (Zone::crowded), so the step's refusal costs the shard no later work of the tick, and where it would plan none, as for an entry host under a move, it holds none and names none\". Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "Its invariant states the reading in \"where the capacity end would otherwise plan that End\". The listed case failover::zone_loop::tests::survey::a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot gains two plans over a census entry on a fourth host: with no statement the capacity end ends the third attach for that host, and with the statement and that host under a move the plan holds no End and Plan::mismatched is empty. Ahead of the change the last plan held the End in Plan::mismatched, one run on an aarch64 host. LIMITS: the case reads plans over a built observation; no case of the zone loop's world drives the alarm."
+  }
+}

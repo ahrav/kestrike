@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-one-clock",
+  "kind": "contract-change",
+  "changed": "The invariant counts the tick of a detach from the survey's time in place of the barrier's start.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The survey's time stands ahead of the barrier, so each request still starts less than a tick behind it, and the settle counted from the barrier covers it as before."
+  }
+}

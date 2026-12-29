@@ -14,7 +14,6 @@ use crate::fis_support::absent;
 use crate::pre_push_checks::push::{top, which};
 use crate::process_support::Pinned;
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::led_by;
 use crate::rust_lane::suite::{
     Act, Arranged, PLANTED_ROW, Suite, assert_the_lane_judged_the_runner_s_rows, behind_the_suite,
     behind_the_unheld_step, ends, first, held_domain, held_line, made, rows, text_of,
@@ -28,7 +27,7 @@ const ARRIVAL: Duration = Duration::from_secs(60);
 fn ahead(suite: &Suite, directory: &Path) -> OsString {
     let mut path = OsString::from(directory);
     path.push(":");
-    path.push(led_by(&suite.lane().bin()));
+    path.push(suite.lane().led_by(&suite.lane().bin()));
     path
 }
 
@@ -164,7 +163,7 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     executable(
         &ordered.join("cat"),
         &format!(
-            "#!/usr/bin/env bash\nuntil [ \"$(< \"$EVIDENCE/exit.txt\")\" = 124 ]; do {sleep} 0.05; done\n\
+            "#!/usr/bin/env bash\nuntil [ -e \"$EVIDENCE/exit.txt\" ] && [ \"$(< \"$EVIDENCE/exit.txt\")\" = 124 ]; do {sleep} 0.05; done\n\
              {sleep} 2\nexec {cat} \"$@\"\n"
         ),
     );
@@ -181,9 +180,14 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
         .env("PATH", ahead(&suite, &ordered));
     let ended = suite.run(&arranged);
     assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
-    assert_eq!(
-        ended.stderr.lines().last(),
-        Some("deadline: bash passed 20s; stopping it")
+    // The tool gives the write of its limit line one second and goes on to its stop, so that
+    // line ends the lane's standard error or the stream holds no line of the tool's. `exit.txt`
+    // and the later binary's `signal 15` hold the stop either way.
+    let said = (ended.stderr.lines()).any(|line| line.starts_with("deadline: "));
+    assert!(
+        ended.stderr.lines().last() == Some("deadline: bash passed 20s; stopping it") || !said,
+        "{}",
+        ended.stderr
     );
     let printed = "a line printed ahead of the stop: wrote\n";
     assert_eq!(suite.read("read.txt"), printed);

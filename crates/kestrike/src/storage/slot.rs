@@ -221,7 +221,11 @@ pub(crate) const fn deadline_seconds(deadline: u64) -> u32 {
 /// Whether a nanosecond sample `now` has reached `expires_at_s`: its whole
 /// seconds are at or past it. `expires_at_s` rounds the deadline down, so a
 /// sample below the deadline may already expire, by less than one second,
-/// and a sample at or past the deadline always does.
+/// and a sample at or past the deadline always does. [`deadline_seconds`]
+/// clamps a deadline whose whole seconds exceed `u32::MAX`, the most the
+/// stored field holds, to `u32::MAX`; under the clamped value the bound of
+/// one second does not hold, and every sample at or past `u32::MAX` seconds
+/// expires, however far ahead the deadline lies.
 #[inline(always)]
 pub(crate) const fn expired(now: u64, expires_at_s: u32) -> bool {
     now >= expires_at_s as u64 * NANOS

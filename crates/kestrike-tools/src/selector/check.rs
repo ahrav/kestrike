@@ -686,6 +686,13 @@ fn cell_cases() -> Vec<String> {
     cases.extend(
         ["measure", "owner", "start", "stop"].map(|case| format!("{CELL}binding::kinds::{case}")),
     );
+    cases.extend(
+        [
+            "prepare", "start", "owner", "fill", "kill", "reuse", "check", "loop", "blank",
+            "return",
+        ]
+        .map(|case| format!("{CELL}binding::kinds::gated_{case}")),
+    );
     cases
 }
 
@@ -995,6 +1002,7 @@ fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
         "ls-files".as_ref(),
         "-z".as_ref(),
     ];
+    let environ = crate::tools::record_places::top::bounded(top, &environ).map_err(fault)?;
     let output = crate::git::output(&environ, &args)
         .map_err(|error| fault(format!("git ls-files: {error}")))?;
     if !output.status.success() {
@@ -1106,13 +1114,18 @@ fn measure_setters(
             Some(bytes) => {
                 let mut joined = Vec::with_capacity(bytes.len());
                 let mut at = 0;
-                while let Some(&byte) = bytes.get(at) {
-                    if byte == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
-                        at += 2;
-                    } else {
-                        joined.push(byte);
-                        at += 1;
-                    }
+                // One carriage return directly ahead of a line feed is part of that line's end, as a
+                // checkout that converts line endings writes it. Any other is a byte of its line.
+                while let Some(rest @ [byte, ..]) = bytes.get(at..) {
+                    at += match rest {
+                        [b'\\', b'\n', ..] => 2,
+                        [b'\\', b'\r', b'\n', ..] => 3,
+                        [b'\r', b'\n', ..] => 1,
+                        _ => {
+                            joined.push(*byte);
+                            1
+                        }
+                    };
                 }
                 joined.split(|&byte| byte == b'\n').any(|line| {
                     line.windows(name.len()).any(|part| part == name.as_bytes())
@@ -1227,8 +1240,6 @@ fn same(left: Option<&Value>, right: &Value) -> bool {
     left.is_some_and(|left| python::equal(left, right))
 }
 
-const ORDINARY_ALONE: [&str; 1] = ["cell_unit"];
-
 fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let declared = &loaded.declared;
     let mut problems = Vec::new();
@@ -1250,6 +1261,7 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "net_unit",
             "failover_unit",
             "storage_unit",
+            "cell_unit",
         ]),
         "targets",
     );
@@ -1258,35 +1270,33 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         strings_value(&["bind", "native", "index"]),
         "modules of kestrike",
     );
-    let unit = |module: &str| {
+    let unit = |modules: &[&str]| {
         let mut object = crate::json::Object::new();
-        object.insert("modules", strings_value(&[module]));
+        object.insert("modules", strings_value(modules));
         object.insert("tests", Value::Array(Vec::new()));
         Value::Object(object)
     };
     expect(
         &["asan", "required", "net_unit"],
-        unit("net"),
+        unit(&["net"]),
         "witnesses of net_unit",
     );
     expect(
         &["asan", "required", "failover_unit"],
-        unit("failover"),
+        unit(&[FAILOVER.module, HOST.module]),
         "witnesses of failover_unit",
     );
     expect(
         &["asan", "required", "storage_unit"],
-        unit("storage"),
+        unit(&["storage"]),
         "witnesses of storage_unit",
     );
-    if at(declared, &["asan", "required", "cell_unit"]).is_some() {
-        let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
-        expect(
-            &["asan", "required", "cell_unit", "modules"],
-            strings_value(&trees),
-            "modules of cell_unit",
-        );
-    }
+    let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
+    expect(
+        &["asan", "required", "cell_unit"],
+        unit(&trees),
+        "witnesses of cell_unit",
+    );
     let shim = [
         "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame",
         "shim_tests::the_golden_header_checksums_to_its_published_value",
@@ -1298,18 +1308,14 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     );
     let targets = names(declared, &["asan", "targets"]);
     let unit_tests = names(&loaded.committed, &["ordinary", "kestrike", "unit_tests"]);
-    let sanitized: Vec<&String> = unit_tests
-        .iter()
-        .filter(|target| !ORDINARY_ALONE.contains(&target.as_str()))
-        .collect();
-    if targets.iter().skip(1).collect::<Vec<_>>() != sanitized {
+    if targets.iter().skip(1).collect::<Vec<_>>() != unit_tests.iter().collect::<Vec<_>>() {
         problems.push(Text::from(
-            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit",
+            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets",
         ));
     }
     let mut ignored = crate::json::Object::new();
     ignored.insert("spdk_sys", strings_value(&[]));
-    for target in ["kestrike", "net_unit", "failover_unit", "storage_unit"] {
+    for target in targets.iter().skip(1).map(String::as_str) {
         let mut tests = names(declared, &["ordinary", "kestrike", "ignored", target]);
         tests.extend(
             rows(loaded)
@@ -1932,8 +1938,7 @@ fn listed_calls(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> Vec
 
 const SOURCE: &str = "crates/kestrike/src";
 
-/// `CITED_BYTES` caps the bytes of one file that [`cited_alone`] passes to the tokenizer, which
-/// bounds the token table a call holds at one time.
+/// `CITED_BYTES` limits how many bytes per file [`ended`] passes to the tokenizer.
 const CITED_BYTES: usize = 8 << 20;
 
 /// `definition` returns the indexes of the name and the body of the `macro_rules!` definition
@@ -2187,7 +2192,10 @@ fn readers(processors: usize, files: usize) -> usize {
     processors.min(READERS).min(files)
 }
 
-fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
+/// `exempt` pairs each `ITEM_MACROS` name whose exemption ended with the path that ended it.
+fn exempt(source: &Path) -> Result<Vec<(&'static str, PathBuf)>, Error> {
+    let shown = |path: &Path| Path::new(SOURCE).join(path.strip_prefix(source).unwrap_or(path));
+    let every = |path: &Path| Ok(ITEM_MACROS.map(|(name, _)| (name, shown(path))).to_vec());
     let mut files = Vec::new();
     let mut pending = vec![source.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -2195,10 +2203,10 @@ fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_symlink() {
-                return Ok(Vec::new());
+                return every(&path);
             } else if rust_file(&path) {
                 if !kind.is_file() {
-                    return Ok(Vec::new());
+                    return every(&path);
                 }
                 files.push(path);
             }
@@ -2230,32 +2238,40 @@ fn exempt(source: &Path) -> Result<Vec<&'static str>, Error> {
         found
     });
     found.sort_by(|left, right| left.0.cmp(right.0));
-    let mut names: Vec<&'static str> = ITEM_MACROS.iter().map(|(name, _)| *name).collect();
-    for (_, read) in found {
+    let mut closed: Vec<(&'static str, PathBuf)> = Vec::new();
+    for (path, read) in found {
         let ended = read?;
-        if ended.every {
-            return Ok(Vec::new());
+        for (name, _) in ITEM_MACROS {
+            let ends = ended.every || ended.names.contains(&name);
+            if ends && !closed.iter().any(|(held, _)| *held == name) {
+                closed.push((name, shown(path)));
+            }
         }
-        names.retain(|name| !ended.names.contains(name));
+        if ended.every {
+            break;
+        }
     }
-    Ok(names)
+    Ok(closed)
 }
 
 #[derive(Default)]
 pub(super) struct Exempt {
-    names: OnceCell<Vec<&'static str>>,
+    ended: OnceCell<Vec<(&'static str, PathBuf)>>,
 }
 
 impl Exempt {
-    fn holds(&self, source: &Path, name: &str) -> Result<bool, Error> {
-        let names = match self.names.get() {
-            Some(names) => names,
+    /// `ended` returns the path that [`exempt`] pairs with `name`, and `None` while `name` keeps
+    /// its exemption.
+    fn ended(&self, source: &Path, name: &str) -> Result<Option<&Path>, Error> {
+        let ended = match self.ended.get() {
+            Some(ended) => ended,
             None => {
                 let read = exempt(source)?;
-                self.names.get_or_init(|| read)
+                self.ended.get_or_init(|| read)
             }
         };
-        Ok(names.contains(&name))
+        let found = ended.iter().find(|(held, _)| *held == name);
+        Ok(found.map(|(_, file)| file.as_path()))
     }
 }
 
@@ -2552,8 +2568,12 @@ const OTHER_COMMAND: &str = " hands its tests to another macro than command_unit
 const MODULE_BELOW: &str =
     " stands above a mod item, whose tests the library's target and cell_unit would both build";
 const CALL_BELOW: &str = " stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
+const ENDED_AT: &str = ", and the macro's exemption ended at ";
+const CALL_ENDED: &str = ": the check then takes the call as one whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
+const MOUNT_ENDED: &str =
+    ": the check then takes the call as one whose expansion can declare a module it does not read";
 
-fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
+fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<Text>, Error> {
     let text = rust_source(path)?;
     let tokens = tokens_of(path, &text)?;
     let entries = siblings(&tokens, None);
@@ -2569,15 +2589,16 @@ fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'s
                 .is_some_and(|(_, name)| matches!(name.kind(), Token::Ident { .. }))
     });
     if declared {
-        return Ok(Some(MODULE_BELOW));
+        return Ok(Some(MODULE_BELOW.into()));
     }
     if unlisted_call(&tokens, &text, below).is_some() {
-        return Ok(Some(CALL_BELOW));
+        return Ok(Some(CALL_BELOW.into()));
     }
     let source = loaded.top.join(SOURCE);
     for name in listed_calls(&tokens, &text, below) {
-        if !loaded.exempt.holds(&source, name)? {
-            return Ok(Some(CALL_BELOW));
+        if let Some(file) = loaded.exempt.ended(&source, name)? {
+            let call = " stands above a call of the macro ";
+            return Ok(Some(text!(call, name, ENDED_AT, file, CALL_ENDED)));
         }
     }
     Ok(None)
@@ -2647,10 +2668,14 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 36] = [
+const STORAGE_LIBRARY: [(&str, &str); 40] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
+    (
+        "coverage_replay_tests.rs",
+        "storage::coverage_replay_tests::",
+    ),
     ("credit_model.rs", "storage::credit_model::"),
     ("device/arena_tests.rs", "storage::device::arena_tests::"),
     ("device/nic_tests.rs", "storage::device::nic_tests::"),
@@ -2689,13 +2714,19 @@ const STORAGE_LIBRARY: [(&str, &str); 36] = [
         "portable/segment_v2_tests.rs",
         "storage::portable::segment_v2_tests::",
     ),
+    ("prefix_replay_tests.rs", "storage::prefix_replay_tests::"),
     ("publication_model.rs", "storage::publication_model::"),
     ("publication_tests.rs", "storage::publication_tests::"),
     ("readiness.rs", "storage::readiness::authority_model::"),
     ("record/crc32c_tests.rs", "storage::record::crc32c_tests::"),
+    ("suffix_replay_tests.rs", "storage::suffix_replay_tests::"),
     (
         "volume/helpers_model.rs",
         "storage::volume::helpers_model::",
+    ),
+    (
+        "volume/hit_checks_model.rs",
+        "storage::volume::hit_checks_model::",
     ),
     (
         "volume/lifecycle_tests.rs",
@@ -2743,7 +2774,7 @@ const HOST: Split = Split {
     commands: false,
 };
 
-const STORAGE_LOOM: [&str; 15] = [
+const STORAGE_LOOM: [&str; 16] = [
     "credit_model.rs",
     "device/spdk/statistics/statistics_model.rs",
     "durable_prefix_model.rs",
@@ -2757,6 +2788,7 @@ const STORAGE_LOOM: [&str; 15] = [
     "publication_model.rs",
     "readiness.rs",
     "volume/helpers_model.rs",
+    "volume/hit_checks_model.rs",
     "volume/warm_model.rs",
     "writable_model.rs",
 ];
@@ -2849,9 +2881,8 @@ fn stem(file: &str) -> &str {
     module.strip_suffix("/mod").unwrap_or(module)
 }
 
-/// `listed_path` returns the module path that libtest lists for `file`, a keeper file's path
-/// relative to the directory of `net`, `storage` or `failover`: `planned/request.rs` gives
-/// `planned::request`, and `type.rs` gives `r#type`.
+/// `listed_path` returns the module path that libtest lists for `file` when `mod` items use Rust's
+/// default file lookup.
 fn listed_path(file: &str) -> String {
     let names: Vec<String> = stem(file).split('/').map(listed_name).collect();
     names.join("::")
@@ -3281,12 +3312,20 @@ fn may_keep(path: &Path) -> bool {
 #[derive(Default)]
 struct Loads {
     files: BTreeMap<String, (String, &'static str)>,
+    renamed: BTreeMap<String, String>,
     unread: Option<String>,
     calls: BTreeSet<(String, String, String, bool)>,
 }
 
 impl Loads {
     fn load(&mut self, target: String, file: &str, words: &'static str) {
+        if words == RENAMED {
+            let held = self.renamed.entry(target.clone());
+            let held = held.or_insert_with(|| file.to_owned());
+            if file < held.as_str() {
+                file.clone_into(held);
+            }
+        }
         let first = self
             .files
             .get(&target)
@@ -3440,12 +3479,8 @@ fn path_mounted(
     exempt: &Exempt,
     directory: &Path,
     unreached: Vec<(String, Text)>,
-    parents: &mut Parents,
+    loads: &Loads,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
-    if unreached.is_empty() {
-        return Ok(Vec::new());
-    }
-    let loads = loads(directory, parents)?;
     let source = directory.parent().unwrap_or(directory);
     let mut found = Vec::new();
     for (file, link) in unreached {
@@ -3455,29 +3490,36 @@ fn path_mounted(
         } else if let Some(parent) = &loads.unread {
             unread_path(&format!("{NET}{parent}"), name)
         } else {
-            let mut call: Option<(&String, &String)> = None;
+            let mut call: Option<(&String, &String, Option<&Path>)> = None;
             for (scope, holder, called, listed) in &loads.calls {
                 let reaches = scope.is_empty()
                     || file
                         .strip_prefix(scope.as_str())
                         .is_some_and(|rest| rest.starts_with('/'));
-                if !reaches || call.is_some_and(|held| held <= (holder, called)) {
+                if !reaches || call.is_some_and(|held| (held.0, held.1) <= (holder, called)) {
                     continue;
                 }
-                if *listed && exempt.holds(source, called)? {
+                let ended = match listed {
+                    true => exempt.ended(source, called)?,
+                    false => None,
+                };
+                if *listed && ended.is_none() {
                     continue;
                 }
-                call = Some((holder, called));
+                call = Some((holder, called, ended));
             }
             match call {
-                Some((holder, called)) => text!(
+                Some((holder, called, ended)) => text!(
                     NET,
                     holder,
                     " calls the macro ",
                     called,
                     " beside or above the keeper ",
                     name,
-                    MACRO_MOUNT
+                    ended.map_or_else(
+                        || Text::from(MACRO_MOUNT),
+                        |file| text!(ENDED_AT, file, MOUNT_ENDED)
+                    )
                 ),
                 None => text!(
                     "the keeper ",
@@ -3797,7 +3839,7 @@ impl Split {
             if self.commands
                 && let Some(words) = module_below(loaded, &directory.join(file), item.start)?
             {
-                problems.push(of_file(words));
+                problems.push(text!("the unit_test! of ", shown, words));
             }
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
@@ -3973,6 +4015,13 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
     }
     let (mut parents, mut chains) = (Parents::new(), BTreeMap::new());
     let mut unreached = Vec::new();
+    let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+    let named = |text: &str| -> Vec<String> {
+        let values = text.split("path").skip(1);
+        let values = values.filter_map(|rest| rest.split('"').nth(1));
+        values.map(last).collect()
+    };
+    let mut paths = named(&text);
     let tree = Tree {
         directory: &directory,
         shown: NET,
@@ -3981,6 +4030,9 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
         beside: &net_line,
     };
     let Census { mut own, unread } = own_unit_tests(&directory, |file| {
+        if let Ok(text) = read(&directory.join(file)) {
+            paths.extend(named(&text));
+        }
         if !may_keep(&directory.join(file)) {
             return Ok(false);
         }
@@ -3995,7 +4047,20 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
             }
         })
     })?;
-    let mounted = path_mounted(&loaded.exempt, &directory, unreached, &mut parents)?;
+    let again = own.iter().any(|(file, _)| paths.contains(&last(file)));
+    let loads = if again || !unreached.is_empty() {
+        loads(&directory, &mut parents)?
+    } else {
+        Loads::default()
+    };
+    for (file, _) in &own {
+        if let Some(parent) = loads.renamed.get(file) {
+            let parent = format!("{NET}{parent}");
+            let again = declares_keeper(&parent, &last(stem(file)), RENAMED);
+            chains.entry(file.clone()).or_insert(again);
+        }
+    }
+    let mounted = path_mounted(&loaded.exempt, &directory, unreached, &loads)?;
     for (file, items, problem) in mounted {
         chains.insert(file.clone(), problem);
         own.push((file, items));
@@ -4776,6 +4841,9 @@ struct ScriptName {
     /// reads as selecting each test whose name it opens.
     exact: bool,
     reach: Reach,
+    /// [`CargoTest::ignored`] of the Cargo test command that the name is a word of, and `None`
+    /// for every other name.
+    ignored: Option<bool>,
 }
 
 /// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
@@ -4806,8 +4874,8 @@ const SEARCHED: &str = "a report";
 ///
 /// The table holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
-    ("TSAN_FILTERS", &["storage_unit"], false, true),
-    ("TSAN_POSITIVE", &["storage_unit"], true, false),
+    ("TSAN_FILTERS", &["storage_unit", "cell_unit"], false, true),
+    ("TSAN_POSITIVE", &["storage_unit", "cell_unit"], true, false),
     ("TSAN_CONTROL", &[], true, false),
     ("TSAN_FRAME", &[SEARCHED], false, false),
     ("LITMUS_TESTS", &[], true, true),
@@ -4896,6 +4964,11 @@ struct CargoTest {
     reach: Reach,
     exact: bool,
     names: usize,
+    /// Which tests the command runs of the ones its names select, by the sources' `#[ignore]`
+    /// attributes: `Some(false)` for the tests without one, where the command holds neither
+    /// `--ignored` nor `--include-ignored`, `Some(true)` for the tests with one, behind
+    /// `--ignored`, and `None` for both, behind `--include-ignored`.
+    ignored: Option<bool>,
 }
 
 /// `VALUED` lists the options of the test executable that take the next word as their value where
@@ -4952,7 +5025,8 @@ const VALUED: [&str; 7] = [
 /// name. The test executable reads a skip from one word `--skip=VALUE` as well, and the reader
 /// compares no such value with a name: it takes no command in which a word behind the `--`
 /// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
-/// keeper's run. The command
+/// keeper's run. The test executable refuses `--ignored` beside `--include-ignored` and runs no
+/// test: the reader takes no such command. The command
 /// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
 /// of its own, and the library's target with every test target of the package by `--tests` or
 /// by `--all-targets`. The reader lists no default targets of a package: on a command that names
@@ -5055,6 +5129,12 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     {
         return None;
     }
+    let flagged = |flag: &str| words[names..].iter().any(|word| word.text == flag);
+    let ignored = match (flagged("--ignored"), flagged("--include-ignored")) {
+        (true, true) => return None,
+        (alone, false) => Some(alone),
+        (false, true) => None,
+    };
     let reach = if package == "kestrike" {
         let library = library || every || (tests.is_empty() && !others);
         Reach::Kernel {
@@ -5069,6 +5149,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         reach,
         exact,
         names,
+        ignored,
     })
 }
 
@@ -5078,9 +5159,18 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
 /// behind the word `--doc`, and the path of a counted entry of the lane's list of such cases. The
 /// reader follows no expansion, so a path that a later line cuts out of an entry's text is not
-/// read. It reads the lane script through [`read`] and ends a line at a line feed alone, as Bash
-/// does: a carriage return is a character of its line, so it closes no quote and a `#` behind it
-/// starts no comment.
+/// read. It reads the lane script through [`read`] and ends a line at a line feed. In a script
+/// whose every line feed has a carriage return directly ahead of it, as a checkout that converts
+/// line endings writes it, that carriage return is part of the line's end, and the line's
+/// readers get the line without it. There the reader parts from Bash, which keeps that carriage
+/// return in the line. Glued behind a list's closing `)` or in a command's last word, it leaves
+/// Bash no list and another word, where the reader takes the list and the word without it;
+/// behind a backslash it is the text that the backslash takes for Bash, where the reader takes
+/// the backslash as left open. The reader does not tell a script that a checkout converted from
+/// one that its commit holds with CR LF at every line, and reads both so. Every other carriage
+/// return is a character of its line, where it closes no quote and a `#` behind it starts no
+/// comment: one inside a line, a second one ahead of the line feed, one at the script's end with
+/// no line feed behind it, and each one of a script in which a line feed has none ahead of it.
 ///
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
@@ -5092,7 +5182,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
     let mut names = Vec::new();
     let mut open = None;
-    for line in read(&top.join(LANE_SCRIPT))?.split('\n') {
+    let script = read(&top.join(LANE_SCRIPT))?;
+    let crlf = script
+        .match_indices('\n')
+        .all(|(at, _)| script[..at].ends_with('\r'));
+    for line in script.split(if crlf { "\r\n" } else { "\n" }) {
         let code = shell_code(line);
         let words = shell_words(code);
         let row = declared(code, &words, &mut open);
@@ -5112,17 +5206,18 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                 let at = (command.names..words.len()).find(whole)?;
                 Some((command, words[at - 1].text.as_str()))
             });
-            let (reach, exact) = match (row, name) {
-                (Some((row, end)), _) if path.end() <= end => (Reach::library(row.1), row.2),
+            let (reach, exact, ignored) = match (row, name) {
+                (Some((row, end)), _) if path.end() <= end => (Reach::library(row.1), row.2, None),
                 (_, Some((_, "--skip"))) => continue,
-                (_, Some((command, _))) => (command.reach.clone(), command.exact),
-                _ => (Reach::Unread, false),
+                (_, Some((command, _))) => (command.reach.clone(), command.exact, command.ignored),
+                _ => (Reach::Unread, false, None),
             };
             names.push(ScriptName {
                 file: LANE_SCRIPT,
                 name: Text::from(path.as_str()),
                 exact,
                 reach,
+                ignored,
             });
         }
     }
@@ -5157,6 +5252,7 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                 } else {
                     Reach::Unread
                 },
+                ignored: None,
             });
         }
     }
@@ -5270,7 +5366,21 @@ struct Placed {
 /// A name of the kernel package that ends in `::` where its command takes a test's whole name is
 /// a problem of `shapes` ahead of every other judgment of such a name: no test's name ends so,
 /// and the trees' lists would read it by its module's prefix.
-fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
+///
+/// A name of a Cargo test command of the kernel package whose command runs no test of it by the
+/// tests' `#[ignore]` attributes is a problem of `shapes` behind that one and ahead of every
+/// placement: such a line passes and runs nothing. `ignored` holds the tests that carry the
+/// attribute, the ids of the registry's `ordinary` rows. On a command that runs no ignored test
+/// the name is refused where it is the whole name of one; a filter that opens ignored tests
+/// alone is not read so, since no list names the other tests of its module. On a command of
+/// `--ignored` the name is refused where no ignored test has that name, under `--exact`, or
+/// holds it.
+fn place(
+    script: ScriptName,
+    ignored: &BTreeSet<Text>,
+    outside: &mut BTreeSet<Text>,
+    shapes: &mut Vec<Text>,
+) {
     let searched = matches!(script.reach, Reach::Searched);
     let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
     let (selected, tests, every, read) = match script.reach {
@@ -5290,6 +5400,29 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
             " names the filter ",
             name,
             " where its command takes a test's whole name"
+        ));
+        return;
+    }
+    let held = |id: &Text| *id == name || (!script.exact && id.contains(&name));
+    let unrun = match script.ignored {
+        Some(true) if !ignored.iter().any(held) => {
+            Some(("the ignored tests alone", "no ignored test has that name"))
+        }
+        Some(false) if ignored.contains(&name) => {
+            Some(("no ignored test", "the name is an ignored test's"))
+        }
+        _ => None,
+    };
+    if let Some((runs, stands)) = unrun {
+        shapes.push(text!(
+            script.file,
+            " names ",
+            name,
+            " on a command that runs ",
+            runs,
+            ", and ",
+            stands,
+            ": the command runs no test of it"
         ));
         return;
     }
@@ -5420,8 +5553,13 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
             " holds no list of rows whose lane entries name their tests as text"
         )),
     }
+    let ignored: BTreeSet<Text> = (loaded.registry.rows().iter())
+        .map(|row| row.key())
+        .filter(|key| key.cfg == "ordinary")
+        .map(|key| key.id.clone())
+        .collect();
     for script in script_names(loaded.top)? {
-        place(script, &mut outside, &mut shapes);
+        place(script, &ignored, &mut outside, &mut shapes);
     }
     named.extend(outside.iter().cloned());
     Ok(Placed {
@@ -5484,12 +5622,9 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             let moved = if path.last() == Some(&"modules") {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                let shared = path[0] == "ordinary";
                 routings.iter().any(|routing| {
                     let command = routing.prefixes.commands && routing.prefixes.kept(&name);
-                    routing.builds(&name)
-                        || routing.prefixes.names_tree(&name)
-                        || (shared && command)
+                    routing.builds(&name) || routing.prefixes.names_tree(&name) || command
                 })
             };
             if moved {

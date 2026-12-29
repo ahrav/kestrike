@@ -14,9 +14,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::flip::flipped;
-use super::fresh::tests::{shard_record, store, store_naming, volume_record};
+use super::fresh::tests::{shard_record, store, store_naming};
 use super::reconcile::{Flip, OperatorRelease, ReconcileError, Reconciler, StandbyGate};
-use super::records::{Host, Namespace, ShardRecord, VolumeId, VolumeRecord};
+use super::records::{Host, Namespace, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use super::restart::Check;
+use super::restart::tests as restart_tests;
 use super::retire::{Retirement, Role, Stale, Target, Trigger};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::sim::{MemLog, Shared};
@@ -29,6 +31,13 @@ const ROUNDS: usize = 4;
 /// The volume the seeded shard record names active.
 fn first_volume() -> VolumeId {
     shard_record(0).active
+}
+
+fn volume_record() -> VolumeRecord {
+    VolumeRecord {
+        shard: None,
+        ..super::fresh::tests::volume_record()
+    }
 }
 
 /// The volume the seeded shard record names spare, held by the host `SPARE`.
@@ -353,6 +362,52 @@ fn a_request_the_read_record_admits_flips_the_shard_to_its_spare() {
         wrong.is_empty(),
         "flip_for did not flip a record its request admits: {wrong:#?}"
     );
+}
+
+/// A restart that finds nobody holding the reservation parks with no request and writes nothing, whether its own
+/// pair is still registered or not. A request built from the shard record it left flips the shard to its spare, the
+/// displaced volume retires under the shard, and the parked host's next restart reads itself deposed ahead of every
+/// device command.
+#[test]
+fn a_shard_whose_restart_parked_with_nobody_holding_flips_on_a_request_built_from_its_record() {
+    for registered in [true, false] {
+        let store = store(shard_record(4), restart_tests::volume_record());
+        let mut card = restart_tests::Card::new();
+        match registered {
+            true => card.entries[0].holder = false,
+            false => card.entries.clear(),
+        }
+        let mut restart = || {
+            card.log.clear();
+            let sample = restart_tests::sample();
+            let refused = (restart_tests::restart().run(&mut client(&store), &sample, &mut card))
+                .expect_err("the restart refuses");
+            (refused.check, refused.flip, card.log.len())
+        };
+        let parked = [restart(), restart()];
+        let read = shard_now(&store);
+        let seen = serve_on(store.clone(), |_| {}, &ordinary(Target::of(&read)), None);
+        let retired = Reconciler::new(client(&store)).retire(shard(), first_volume());
+        let displaced = records(&store).first.1.state;
+        let rerun = restart();
+        for (check, flip, _) in &parked {
+            assert_eq!((check, flip), (&Check::Unheld, &None), "{registered}");
+        }
+        assert_eq!(
+            read,
+            shard_record(4),
+            "{registered}: the park bumps nothing"
+        );
+        assert_eq!(
+            seen.ending,
+            Ending::Flipped(read.generation.get() + 1),
+            "{registered}"
+        );
+        assert_eq!(seen.after.shard.1, after_flip(&read), "{registered}");
+        assert!(retired.is_ok(), "{registered}: {retired:?}");
+        assert_eq!(displaced, VolumeState::Retired, "{registered}");
+        assert_eq!(rerun, (Check::Deposed, None, 0), "{registered}");
+    }
 }
 
 /// A request computed before an `E` bump, a takeover or a second bump, or one that names another volume active

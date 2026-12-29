@@ -5,11 +5,13 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::cases::family_cases;
+use super::family::undocumented;
+use super::ready::UNDOCUMENTED;
 use crate::json::Integer;
 use crate::python::hexdigest;
 use crate::quint_check::case_tests::{array, text};
 use crate::quint_check::recorded_tests;
-use crate::quint_check::{DISPATCH, Expected, names_tests};
+use crate::quint_check::{Case, DISPATCH, Expected, names_tests};
 
 const RECORDED: &str = include_str!("tenure_recorded.json");
 const MODEL_BLOB: &str = "156bbca6eff8d7cedf521074eda7944e7e3c55e9";
@@ -122,7 +124,7 @@ const ADDED: [[&str; 6]; 16] = [
         "tenure-reclaim-afterDecidedPreempt",
         "reclaimSafety",
         "prefixed",
-        "a18d8156104f557bcd8c512c1f1a67da7444ae0d639376cfe1900cb62affbfb9",
+        "512240b6dda2d7be1703a639a11470802ff4669ab67bac41d82379a942ea8a48",
         "7faade65fb2c82ef3acf0f5d710b51692615001c219c89127ba2133a5699afdc",
         "a57dd882079a23eac16bec71c64b2a3d945d978ecb2ed1cac417a06f3beba8d1",
     ],
@@ -130,7 +132,7 @@ const ADDED: [[&str; 6]; 16] = [
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "EndedPreemptSparesLiveAttach",
         "prefixed",
-        "a9685478050ad81b098270669c0c3c3df8766efe492d82a748d379572f845268",
+        "db75de13e4a623237be457c67e18dc6181031d3cb2d3c6c9180d6a7cf0deeb1d",
         "7faade65fb2c82ef3acf0f5d710b51692615001c219c89127ba2133a5699afdc",
         "22cce9716df35666d2f82bce7d2c7f6945a9e8a52bab55c29323293bf5c81741",
     ],
@@ -151,7 +153,7 @@ fn each_added_case_takes_the_recorded_argv_form_and_renders_the_input_texts_of_i
         .filter(|case| case.family == "tenure")
         .map(|case| case.name.as_str())
         .collect();
-    assert_eq!(listed, ADDED.map(|row| row[0]));
+    assert_eq!(listed[..ADDED.len()], ADDED.map(|row| row[0]));
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
     let same = recorded_tests::other_blob(&source.join("tenure.qnt"), MODEL_BLOB).is_none();
     let rows = recorded_tests::rows(RECORDED, "argv").unwrap();
@@ -164,7 +166,11 @@ fn each_added_case_takes_the_recorded_argv_form_and_renders_the_input_texts_of_i
         form[form.len() - 5..],
         ["runSafety", "--init", "caseInit", "--step", "recipe"]
     );
+    let recorded: Vec<&str> = rows.iter().map(|row| text(&array(row)[0])).collect();
     let cases = family_cases().unwrap();
+    let names = cases.iter().map(|case| case.fields().name.as_str());
+    let unrecorded: Vec<&str> = names.filter(|name| !recorded.contains(name)).collect();
+    assert_eq!(unrecorded, listed);
     let at = |name: &str| cases.iter().position(|case| case.fields().name == name);
     let last = at("tenure-reach-witnessEndedPreemptMovesHolder").unwrap();
     assert_eq!(at(ADDED[0][0]), Some(last + 1));
@@ -199,4 +205,69 @@ fn each_added_case_takes_the_recorded_argv_form_and_renders_the_input_texts_of_i
         let held = recorded_tests::texts_hold(name, &got, &texts, "tenure.qnt", same);
         assert_eq!(held, Ok(()), "{name}");
     }
+}
+
+fn doc(line: &str) -> bool {
+    line.trim_start().starts_with("///")
+}
+
+/// `gone` matches each line of `part` to the earliest remaining equal line in `whole`. It returns the skipped
+/// and trailing lines on success, or `None` if a match fails.
+fn gone<'t>(whole: &'t str, part: &str) -> Option<Vec<&'t str>> {
+    let mut kept = part.split('\n').peekable();
+    let mut gone = Vec::new();
+    for line in whole.split('\n') {
+        if kept.peek() == Some(&line) {
+            kept.next();
+        } else {
+            gone.push(line);
+        }
+    }
+    kept.next().is_none().then_some(gone)
+}
+
+fn defined(text: &str) -> usize {
+    let opens = |line: &&str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("pure ").unwrap_or(line);
+        let words = ["def ", "val ", "var ", "action ", "temporal "];
+        words.iter().any(|word| line.starts_with(word))
+    };
+    text.split('\n').filter(opens).count()
+}
+
+#[test]
+fn the_search_past_the_decision_and_its_control_read_the_model_less_its_doc_comment_lines() {
+    let text =
+        "module m {\n  /// a doc\n  // a note\n  val a = 1\n    /// deeper\n  def b = \"///\"\n}\n";
+    let less = "module m {\n  // a note\n  val a = 1\n  def b = \"///\"\n}\n";
+    assert_eq!(undocumented(text), less);
+    assert_eq!(
+        UNDOCUMENTED,
+        [
+            "tenure-reclaim-afterDecidedPreempt",
+            "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
+        ]
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let cases = family_cases().unwrap();
+    let named = |name: &str| {
+        let found = cases.iter().find(|case| case.fields().name == name);
+        found.expect(name)
+    };
+    let model = |case: &Case| DISPATCH.inputs(case, &source).unwrap().remove(0).1;
+    for name in UNDOCUMENTED {
+        let mut twin = named(name).fields().clone();
+        twin.name.push_str("-documented");
+        let whole = model(&Case::try_from(twin).unwrap());
+        let taken = model(named(name));
+        assert!(!taken.split('\n').any(doc), "{name}");
+        let gone = gone(&whole, &taken).expect(name);
+        assert!(!gone.is_empty(), "{name}");
+        assert!(gone.iter().all(|line| doc(line)), "{name}: {gone:?}");
+        assert!(defined(&taken) > 0, "{name}");
+        assert_eq!(defined(&taken), defined(&whole), "{name}");
+    }
+    let third = model(named("tenure-reclaim-paused-h4"));
+    assert!(third.split('\n').any(doc));
 }

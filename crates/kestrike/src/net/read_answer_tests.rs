@@ -15,9 +15,10 @@ const FRAGMENT: u64 = 8192;
 const SPAN_US: u64 = 100_000;
 const DEADLINE_US: u64 = 10_000_000;
 
-fn core(replies: u32) -> Core<Chunk> {
+fn core(replies: u32, attempts: u32) -> Core<Chunk> {
     let config = ServeConfig {
         replies,
+        attempts,
         max_wait_us: DEADLINE_US,
         ..CONFIG
     };
@@ -71,6 +72,11 @@ fn deliver(
     deliver_bytes(core, id, of, range, now_us);
 }
 
+fn deliver_open(core: &mut Core<Chunk>, id: RequestId, of: u64, now_us: u64) {
+    let bytes = payload((of * FRAGMENT) as usize).into();
+    assert!(core.chunk_open(id, manifest(of), 0..of * FRAGMENT, bytes, &[], now_us));
+}
+
 fn answer(core: &mut Core<Chunk>, id: RequestId, now_us: u64) -> Option<Answer> {
     core.serve.answer_read(&mut core.requests, id, now_us)
 }
@@ -86,7 +92,6 @@ fn acked(
         .ack(&mut core.requests, session(4), &header, now_us)
 }
 
-const START: (Kind, u32) = (Kind::Start, 0);
 const PARKED: (Kind, u32) = (Kind::Parked, 0);
 
 fn data(index: u32) -> (Kind, u32) {
@@ -108,18 +113,18 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
             Some(Answer::Queued),
         ),
         (
-            "START is unacknowledged and no fragment is whole",
+            "no fragment is whole",
             4,
             |core, request| {
                 let id = admitted(core, request);
                 deliver_bytes(core, id, 4, 0..FRAGMENT / 2, 0);
                 (id, sent(core, 0))
             },
-            vec![START],
-            None,
+            vec![],
+            Some(Answer::Queued),
         ),
         (
-            "a sent fragment is unacknowledged behind START's receipt",
+            "a sent fragment is unacknowledged",
             4,
             |core, request| {
                 let id = admitted(core, request);
@@ -128,7 +133,7 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
                 acked(core, request, (4, 1, 4), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             None,
         ),
         (
@@ -141,7 +146,7 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
                 acked(core, request, (4, 2, 4), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             Some(Answer::Queued),
         ),
         (
@@ -154,7 +159,7 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
                 acked(core, request, (4, 2, 2), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             None,
         ),
         (
@@ -167,34 +172,34 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
                 acked(core, request, (4, 2, 4), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
             None,
         ),
         (
-            "every fragment is acknowledged and the read's end is out",
+            "the last fragment is retained and the read's end is out",
             4,
             |core, request| {
                 let id = admitted(core, request);
-                deliver(core, id, 2, 0..2, 0);
+                deliver_open(core, id, 2, 0);
                 let frames = sent(core, 0);
-                acked(core, request, (2, 2, 4), 0);
+                acked(core, request, (2, 1, 4), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0)],
             Some(Answer::Queued),
         ),
         (
-            "the read completed",
+            "the read completed and its last fragment is unsent",
             4,
             |core, request| {
                 let id = admitted(core, request);
-                deliver(core, id, 2, 0..2, 0);
-                core.read_done(id, ReadEnd::Complete(manifest(2)), 0);
+                deliver_open(core, id, 2, 0);
                 let frames = sent(core, 0);
-                acked(core, request, (2, 2, 4), 0);
+                acked(core, request, (2, 1, 4), 0);
+                core.read_done(id, ReadEnd::Complete(manifest(2)), 0);
                 (id, frames)
             },
-            vec![START, data(0), data(1)],
+            vec![data(0)],
             None,
         ),
         (
@@ -214,7 +219,7 @@ fn a_request_draws_an_answer_only_while_it_waits_on_its_read() {
         ),
     ];
     for (state, grant, build, staged, drawn) in states {
-        let mut core = core(8);
+        let mut core = core(8, CONFIG.attempts);
         let request = asked(grant);
         let (id, frames) = build(&mut core, &request);
         assert_eq!(frames, staged, "premise: the frames staged where {state}");
@@ -236,7 +241,7 @@ fn waiting(core: &mut Core<Chunk>, request: &Header) -> RequestId {
 
 #[test]
 fn a_requests_answers_are_a_span_behind_its_progress_and_its_last_answer() {
-    let mut core = core(8);
+    let mut core = core(8, CONFIG.attempts);
     let request = asked(4);
     let id = waiting(&mut core, &request);
     assert_eq!(acked(&mut core, &request, (4, 2, 4), 50_000), None);
@@ -277,7 +282,7 @@ fn a_requests_answers_are_a_span_behind_its_progress_and_its_last_answer() {
 #[test]
 fn a_request_draws_its_last_answer_one_microsecond_ahead_of_its_deadline() {
     let drawn = [DEADLINE_US - 1, DEADLINE_US].map(|now_us| {
-        let mut core = core(8);
+        let mut core = core(8, CONFIG.attempts);
         let request = asked(4);
         let id = waiting(&mut core, &request);
         assert_eq!(acked(&mut core, &request, (4, 2, 4), 0), None);
@@ -300,7 +305,7 @@ fn a_request_draws_its_last_answer_one_microsecond_ahead_of_its_deadline() {
 
 #[test]
 fn a_dropped_answer_leaves_the_span_open_and_a_queued_one_answers_later_frames() {
-    let mut core = core(1);
+    let mut core = core(1, CONFIG.attempts);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     let outside = Header {
@@ -337,13 +342,13 @@ fn a_dropped_answer_leaves_the_span_open_and_a_queued_one_answers_later_frames()
 fn a_chunk_that_ends_the_wait_and_the_reads_end_empty_the_queued_answer() {
     let mut frames = Vec::new();
     for ends in [false, true] {
-        let mut core = core(8);
+        let mut core = core(8, CONFIG.attempts);
         let request = asked(4);
         let id = admitted(&mut core, &request);
         if ends {
-            deliver(&mut core, id, 2, 0..2, 0);
+            deliver_open(&mut core, id, 2, 0);
             sent(&mut core, 0);
-            acked(&mut core, &request, (2, 2, 4), 0);
+            acked(&mut core, &request, (2, 1, 4), 0);
         }
         let queued = answer(&mut core, id, SPAN_US);
         if ends {
@@ -356,8 +361,8 @@ fn a_chunk_that_ends_the_wait_and_the_reads_end_empty_the_queued_answer() {
     assert_eq!(
         frames,
         [
-            (Some(Answer::Queued), vec![START, data(0)]),
-            (Some(Answer::Queued), vec![(Kind::Complete, 2)]),
+            (Some(Answer::Queued), vec![data(0)]),
+            (Some(Answer::Queued), vec![data(1)]),
         ],
         "the frames a chunk and the read's end bring leave with no PARKED frame ahead of them"
     );
@@ -365,7 +370,7 @@ fn a_chunk_that_ends_the_wait_and_the_reads_end_empty_the_queued_answer() {
 
 #[test]
 fn a_chunk_that_leaves_the_next_fragment_short_keeps_the_queued_answer() {
-    let mut core = core(8);
+    let mut core = core(8, CONFIG.attempts);
     let request = asked(4);
     let id = waiting(&mut core, &request);
     assert_eq!(acked(&mut core, &request, (4, 2, 4), 0), None);
@@ -395,7 +400,7 @@ fn a_chunk_that_leaves_the_next_fragment_short_keeps_the_queued_answer() {
 
 #[test]
 fn an_ack_names_its_request_only_where_it_moves_neither_base_nor_grant() {
-    let mut core = core(8);
+    let mut core = core(8, CONFIG.attempts);
     let request = asked(2);
     let id = admitted(&mut core, &request);
     deliver(&mut core, id, 4, 0..2, 0);
@@ -404,25 +409,31 @@ fn an_ack_names_its_request_only_where_it_moves_neither_base_nor_grant() {
         .map(|(base, grant)| acked(&mut core, &request, (4, base, grant), 0));
     assert_eq!(
         named,
-        [None, Some(id), None, None, Some(id), None],
-        "the ACK of START, its repeat, a raised base, a raised grant, its repeat, and a stale ACK"
+        [Some(id), Some(id), None, None, Some(id), None],
+        "an ACK of base 0, its repeat, a raised base, a raised grant, its repeat, and a stale ACK"
     );
 }
 
-fn unretried() -> Core<Chunk> {
-    let config = ServeConfig {
-        attempts: 0,
-        max_wait_us: DEADLINE_US,
-        ..CONFIG
-    };
-    let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
-    Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20))
-        .expect("the core fits its budget")
+/// The frames a poll at `now_us` offers under a batch of `budget` frames, and how many of them its sender takes: all of them, or none.
+fn offered(
+    core: &mut Core<Chunk>,
+    now_us: u64,
+    budget: usize,
+    takes: bool,
+) -> (Vec<(Kind, u32)>, usize) {
+    let mut offered = Vec::new();
+    let taken = core.poll(now_us, budget, |frames| {
+        let count = frames
+            .map(|out| offered.push((out.header.kind, out.header.index)))
+            .count();
+        if takes { count } else { 0 }
+    });
+    (offered, taken)
 }
 
 #[test]
 fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt() {
-    let mut core = unretried();
+    let mut core = core(CONFIG.replies, 0);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     core.tick(149_000);
@@ -437,7 +448,7 @@ fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt()
     );
     let started = sent(&mut core, 200_000);
     core.tick(200_999);
-    let before_start_receipt = (core.is_ended(id), core.report().retries);
+    let before_first_receipt = (core.is_ended(id), core.report().retries);
     acked(&mut core, &request, (4, 2, 4), 200_999);
     core.tick(300_000);
     let second = (answer(&mut core, id, 301_000), sent(&mut core, 301_000));
@@ -456,22 +467,22 @@ fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt()
     let parked = (Some(Answer::Queued), vec![PARKED]);
     assert_eq!(
         (
-            (first, started, before_start_receipt),
+            (first, started, before_first_receipt),
             (second, resumed, before_data_receipt),
             core.is_ended(id)
         ),
         (
-            (parked.clone(), vec![START, data(0), data(1)], (false, 0)),
+            (parked.clone(), vec![data(0), data(1)], (false, 0)),
             (parked, vec![data(2), data(3)], (false, 0)),
             true
         ),
-        "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the chunk that ends the wait, at START and at the first new fragment, and with no retry allowed the unanswered receipt ends the request one interval later"
+        "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the chunk that ends the wait, at its first fragment and at the first new fragment, and with no retry allowed the unanswered receipt ends the request one interval later"
     );
 }
 
 #[test]
 fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
-    let mut core = unretried();
+    let mut core = core(CONFIG.replies, 0);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     core.tick(149_000);
@@ -479,18 +490,240 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
     deliver(&mut core, id, 4, 0..2, 150_000);
     let started = sent(&mut core, 150_000);
     deliver(&mut core, id, 4, 2..4, 150_500);
+    let later = sent(&mut core, 150_500);
     core.tick(150_999);
     let before = (core.is_ended(id), core.report().retries);
     core.tick(151_000);
     assert_eq!(
-        (answered, started, before, core.is_ended(id)),
+        (answered, started, later, before, core.is_ended(id)),
         (
             Some(Answer::Queued),
-            vec![START, data(0), data(1)],
+            vec![data(0), data(1)],
+            vec![data(2), data(3)],
             (false, 0),
             true
         ),
-        "a chunk that ends the wait in the microsecond of the answer starts START's receipt interval of 1 ms, and the read's next chunk half an interval later leaves it: with no retry allowed the unanswered START ends the request one interval behind the first chunk"
+        "the first fragments' first send starts their receipt interval of 1 ms, here in the poll of the chunk that ends the wait in the microsecond of the answer, and the read's next chunk half an interval later, whose fragments go out in its own poll beside the unacknowledged ones, leaves that interval: with no retry allowed the unanswered fragments end the request one interval behind their send"
+    );
+}
+
+/// A GET that waits on its read, draws an answer at 150 ms and takes the first `first_bytes` bytes of its four fragments at 200 ms, under a grant of all four.
+fn answered(core: &mut Core<Chunk>, first_bytes: u64) -> (Header, RequestId) {
+    let request = asked(4);
+    let id = admitted(core, &request);
+    core.tick(149_000);
+    assert_eq!(
+        (answer(core, id, 150_000), sent(core, 150_000)),
+        (Some(Answer::Queued), vec![PARKED]),
+        "premise: the GET waits on its read and draws an answer at 150 ms"
+    );
+    deliver_bytes(core, id, 4, 0..first_bytes, 200_000);
+    (request, id)
+}
+
+#[test]
+fn an_answered_first_fragment_held_behind_its_chunk_waits_a_full_interval_from_its_send() {
+    let mut core = core(CONFIG.replies, 0);
+    let (_, id) = answered(&mut core, 2 * FRAGMENT);
+    let started = offered(&mut core, 200_400, 1, true);
+    let beside = sent(&mut core, 200_800);
+    core.tick(201_000);
+    let behind_chunk = core.is_ended(id);
+    core.tick(201_399);
+    let behind_send = core.is_ended(id);
+    core.tick(201_400);
+    assert_eq!(
+        (
+            started,
+            beside,
+            behind_chunk,
+            behind_send,
+            core.is_ended(id)
+        ),
+        ((vec![data(0)], 1), vec![data(1)], false, false, true),
+        "a first fragment that goes out alone 400 us behind the chunk that ended the wait starts its receipt's retry interval of 1 ms at its send, and the fragment that first goes out 400 us behind it, beside the unacknowledged one, leaves that interval: with no retry allowed the request is live one interval behind the chunk and ends one interval behind the first send"
+    );
+}
+
+#[test]
+fn an_answered_first_fragment_held_across_an_interval_charges_no_retry_ahead_of_its_send() {
+    let mut core = core(CONFIG.replies, 1);
+    let (_, id) = answered(&mut core, 2 * FRAGMENT);
+    let left_out = offered(&mut core, 200_000, 64, false);
+    core.tick(201_000);
+    core.tick(201_499);
+    let held = (core.is_ended(id), core.report().retries);
+    let started = sent(&mut core, 201_500);
+    core.tick(202_499);
+    let behind_send = (core.is_ended(id), core.report().retries);
+    core.tick(202_500);
+    let retried = (core.is_ended(id), core.report().retries);
+    core.tick(204_499);
+    let allowed = core.is_ended(id);
+    core.tick(204_500);
+    assert_eq!(
+        (
+            left_out,
+            held,
+            started,
+            behind_send,
+            retried,
+            (allowed, core.is_ended(id))
+        ),
+        (
+            (vec![data(0), data(1)], 0),
+            (false, 0),
+            vec![data(0), data(1)],
+            (false, 0),
+            (false, 1),
+            (false, true)
+        ),
+        "fragments that the sender leaves out of the chunk's poll and that are held for 1.5 ms behind the chunk that ended the wait are charged no retry ahead of their send under an interval of 1 ms: the one retry the owner allows is counted one interval behind the send at 201,500, and the request ends two intervals behind that retry"
+    );
+}
+
+#[test]
+fn a_fragment_held_behind_the_chunk_that_ended_the_wait_waits_a_full_interval_from_its_send() {
+    let mut core = core(CONFIG.replies, 0);
+    let (request, id) = answered(&mut core, 2 * FRAGMENT);
+    let started = sent(&mut core, 200_000);
+    acked(&mut core, &request, (4, 2, 4), 200_999);
+    core.tick(300_000);
+    let second = (answer(&mut core, id, 301_000), sent(&mut core, 301_000));
+    deliver(&mut core, id, 4, 2..4, 350_000);
+    let left_out = offered(&mut core, 350_200, 1, false);
+    let resumed = offered(&mut core, 350_400, 1, true);
+    let beside = sent(&mut core, 350_800);
+    core.tick(351_000);
+    let behind_chunk = core.is_ended(id);
+    core.tick(351_399);
+    let behind_send = core.is_ended(id);
+    core.tick(351_400);
+    assert_eq!(
+        (
+            started,
+            second,
+            (left_out, resumed, beside),
+            behind_chunk,
+            behind_send,
+            core.is_ended(id)
+        ),
+        (
+            vec![data(0), data(1)],
+            (Some(Answer::Queued), vec![PARKED]),
+            ((vec![data(2)], 0), (vec![data(2)], 1), vec![data(3)]),
+            false,
+            false,
+            true
+        ),
+        "a first new fragment that the sender leaves out 200 us behind the chunk that ended the wait and takes 200 us later starts its receipt's retry interval of 1 ms at its send, and the fragment that first goes out 400 us behind it, beside the unacknowledged one, leaves that interval"
+    );
+}
+
+#[test]
+fn a_duplicate_that_stages_a_sent_fragment_again_moves_no_retry() {
+    let mut core = core(CONFIG.replies, 0);
+    let (request, id) = answered(&mut core, FRAGMENT);
+    let started = sent(&mut core, 200_400);
+    let duplicate = core.get(session(4), &request, 200_900);
+    let again = sent(&mut core, 200_900);
+    core.tick(201_399);
+    let behind_send = core.is_ended(id);
+    core.tick(201_400);
+    assert_eq!(
+        (started, duplicate, again, behind_send, core.is_ended(id)),
+        (
+            vec![data(0)],
+            GetOutcome::Duplicate,
+            vec![data(0)],
+            false,
+            true
+        ),
+        "a duplicate GET stages again a fragment that went out with no retry counted, and the second send moves no retry: with no retry allowed the unanswered fragment ends the request one interval of 1 ms behind its first send"
+    );
+}
+
+#[test]
+fn a_first_fragment_sent_at_a_time_behind_the_chunk_that_ended_the_wait_counts_from_the_chunk() {
+    let mut core = core(CONFIG.replies, 0);
+    let (_, id) = answered(&mut core, 2 * FRAGMENT);
+    let started = sent(&mut core, 199_500);
+    core.check_indexes();
+    core.tick(200_500);
+    let behind_send = core.is_ended(id);
+    core.tick(200_999);
+    let ahead = core.is_ended(id);
+    core.tick(201_000);
+    assert_eq!(
+        (started, behind_send, ahead, core.is_ended(id)),
+        (vec![data(0), data(1)], false, false, true),
+        "fragments first sent by a poll at 199,500 behind the chunk that ended the wait at 200,000 start their receipt's retry interval of 1 ms no earlier than the chunk: with no retry allowed the request is live at 200,500 and at 200,999 and ends at 201,000"
+    );
+}
+
+#[test]
+fn a_fragment_sent_at_a_time_behind_the_chunk_that_ended_the_wait_counts_from_the_chunk() {
+    let mut core = core(CONFIG.replies, 0);
+    let request = asked(4);
+    let id = admitted(&mut core, &request);
+    deliver(&mut core, id, 4, 0..2, 0);
+    let started = sent(&mut core, 0);
+    acked(&mut core, &request, (4, 2, 4), 500);
+    core.tick(149_000);
+    let second = (answer(&mut core, id, 150_000), sent(&mut core, 150_000));
+    deliver(&mut core, id, 4, 2..4, 200_000);
+    let resumed = sent(&mut core, 199_500);
+    core.check_indexes();
+    core.tick(200_500);
+    let behind_send = core.is_ended(id);
+    core.tick(200_999);
+    let ahead = core.is_ended(id);
+    core.tick(201_000);
+    assert_eq!(
+        (
+            started,
+            second,
+            resumed,
+            behind_send,
+            ahead,
+            core.is_ended(id)
+        ),
+        (
+            vec![data(0), data(1)],
+            (Some(Answer::Queued), vec![PARKED]),
+            vec![data(2), data(3)],
+            false,
+            false,
+            true
+        ),
+        "a first new fragment first sent by a poll at 199,500 behind the chunk that ended the wait at 200,000 starts its receipt's retry interval of 1 ms no earlier than the chunk: with no retry allowed the request is live at 200,500 and at 200,999 and ends at 201,000"
+    );
+}
+
+#[test]
+fn a_hit_of_two_windows_whose_second_read_is_slow_draws_its_answer_inside_the_client_s_ladder() {
+    const LADDER_US: u64 = 3_000 * (1 + 2 + 4 + 28 * 8);
+    let mut core = core(CONFIG.replies, 0);
+    let request = asked(4);
+    let id = admitted(&mut core, &request);
+    deliver(&mut core, id, 4, 0..2, 50_000);
+    let (first_send_us, answer_us) = (149_000_u64, 249_500_u64);
+    let first_window = sent(&mut core, first_send_us);
+    acked(&mut core, &request, (4, 2, 4), 149_500);
+    let early = answer(&mut core, id, answer_us - 1);
+    let due = (answer(&mut core, id, answer_us), sent(&mut core, answer_us));
+    assert_eq!(
+        (first_window, early, due),
+        (
+            vec![data(0), data(1)],
+            None,
+            (Some(Answer::Queued), vec![PARKED])
+        ),
+        "the first window leaves 99 ms behind its chunk, its ACK moves the progress time to 149,500, and the owner answers the wait on the second read one spacing of 100 ms behind that ACK"
+    );
+    assert!(
+        answer_us - first_send_us < LADDER_US,
+        "the answer leaves 100.5 ms behind the first DATA frame's send, inside a client's ladder of 693 ms"
     );
 }
 
@@ -515,7 +748,7 @@ fn paced_among(peers: u16) -> Core<Chunk> {
 
 /// [`paced_with`] two peers and a bucket of `burst` tokens, with a GET of
 /// four fragments of peer 0 admitted and its whole object delivered, so its
-/// START and its fragments stand ready.
+/// fragments stand ready.
 fn paced_under(burst: u64) -> (Core<Chunk>, Header) {
     let mut core = paced_with(2, burst);
     let request = asked(4);
@@ -549,7 +782,7 @@ fn answer_of(core: &mut Core<Chunk>, peer: u16) -> Answer {
 /// One poll at `now_us` whose send takes the first `take` frames of the
 /// batch and leaves the rest: the frames the poll offered, by kind and
 /// index.
-fn offered(core: &mut Core<Chunk>, now_us: u64, take: usize) -> Vec<(Kind, u32)> {
+fn offered_taking(core: &mut Core<Chunk>, now_us: u64, take: usize) -> Vec<(Kind, u32)> {
     let mut offered = Vec::new();
     core.poll(now_us, 64, |frames| {
         offered.extend(frames.map(|out| (out.header.kind, out.header.index)));
@@ -565,9 +798,9 @@ fn parked_answer(core: &mut Core<Chunk>) -> Answer {
 
 /// An answer and a request frame of one peer take its pacing tokens in
 /// turn. The answer of a parked request is offered at each poll, one poll
-/// a token. It takes the first token; the START that found none behind it
+/// a token. It takes the first token; the first fragment that found none behind it
 /// takes the second while the answer stands aside, still queued; the
-/// fragment that found no token behind the START is owed nothing, so the
+/// second fragment that found no token behind the first is owed nothing, so the
 /// answer takes the third. An owner that kept a parked request's answer out
 /// of the turn would send the answer at every poll, and one that owed every
 /// held-back frame the next token would send no answer behind the first.
@@ -585,22 +818,22 @@ fn a_parked_requests_answers_and_its_peers_request_frames_take_the_pacers_tokens
         polls,
         [
             answer(Answer::Queued),
-            frame(START),
-            answer(Answer::Shared),
             frame(data(0)),
             answer(Answer::Shared),
             frame(data(1)),
             answer(Answer::Shared),
             frame(data(2)),
+            answer(Answer::Shared),
+            frame(data(3)),
         ],
-        "under one pacing token a millisecond, with a parked request's answer queued at each poll and a read's START and fragments ready, the answer takes the first token and each later token goes to the one that did not take the token before it"
+        "under one pacing token a millisecond, with a parked request's answer queued at each poll and a read's fragments ready, the answer takes the first token and each later token goes to the one that did not take the token before it"
     );
 }
 
 /// A request frame that left on the turn it was owed and that the
 /// transport left unsent is owed the peer's next token again: the poll
-/// behind the refused one sends the START and not the answer that stands
-/// queued, and the answer takes the token behind it. The START takes its
+/// behind the refused one sends the first fragment and not the answer that stands
+/// queued, and the answer takes the token behind it. The first fragment takes its
 /// owed token behind an answer that stood aside for it in the first row,
 /// and with no answer queued in the second, where the answer is queued
 /// behind the refused poll. A core that dropped the turn at the refund
@@ -627,14 +860,19 @@ fn a_request_frame_that_the_transport_leaves_keeps_the_turn_it_was_owed() {
         let behind = sent(&mut core, 2_000);
         assert_eq!(
             (first, (left, taken), again, behind),
-            (vec![PARKED], (vec![START], 0), vec![START], vec![PARKED]),
-            "the START that was owed the second token and that the transport left goes out at the next poll ahead of the queued answer, which takes the token behind it; an answer queued ahead of the refused poll: {answer_ahead}"
+            (
+                vec![PARKED],
+                (vec![data(0)], 0),
+                vec![data(0)],
+                vec![PARKED]
+            ),
+            "the first fragment that was owed the second token and that the transport left goes out at the next poll ahead of the queued answer, which takes the token behind it; an answer queued ahead of the refused poll: {answer_ahead}"
         );
     }
 }
 
 /// An answer stands aside once, so a turn that no frame takes holds no
-/// answer back. The GET whose START was owed the peer's next token is
+/// answer back. The GET whose first fragment was owed the peer's next token is
 /// cancelled, which ends it with no frame. The answer queued behind the
 /// cancel stands aside at the next poll, where nothing leaves, and takes
 /// the token at the poll behind it. A core whose mark stood until a request
@@ -666,13 +904,14 @@ fn an_answer_stands_aside_once_for_a_frame_that_went_away() {
 /// GET's frames ready, and the pacers free their tokens in the same polls.
 /// The second poll starts at peer 0: the answers of peers 0 and 1 stand
 /// aside, peer 2's answer is staged behind them, the reply rounds end
-/// where they come back to peer 0, and each START takes its peer's token.
+/// where they come back to peer 0, and each GET's first fragment takes its
+/// peer's token.
 /// The tokens of peers 0 and 1 go to their answers and their request
 /// frames in turn, whatever peer 2 sends. A core whose reply round came
 /// back to the answers would send both at the second poll; one that ended
 /// its rounds at the first answer that stood aside would send peer 2
 /// nothing there; and one that ended them at the last such answer would
-/// send peer 0's answer in the place of its START.
+/// send peer 0's answer in the place of its first fragment.
 #[test]
 fn another_peers_reply_takes_no_owed_token_back_for_the_answer_that_stood_aside() {
     let mut core = paced_among(3);
@@ -705,7 +944,7 @@ fn another_peers_reply_takes_no_owed_token_back_for_the_answer_that_stood_aside(
         polls,
         [
             answers.clone(),
-            vec![(2, Kind::Parked), (0, Kind::Start), (1, Kind::Start)],
+            vec![(2, Kind::Parked), (0, Kind::Data), (1, Kind::Data)],
             answers,
             vec![(2, Kind::Parked), (0, Kind::Data), (1, Kind::Data)],
         ],
@@ -728,15 +967,15 @@ fn sent_among(core: &mut Core<Chunk>, now_us: u64, budget: usize) -> Vec<(u16, K
 /// Behind an answer that stood aside, each other peer stages one reply at
 /// most in that poll, also where it has tokens and queued replies for
 /// more. Both buckets hold two tokens. The first poll sends two answers of
-/// each peer, so peer 0's START finds no token and is owed the next, and
+/// each peer, so peer 0's first fragment finds no token and is owed the next, and
 /// the reply cursor comes to stand at peer 0. Two milliseconds on, each
 /// bucket is full again; an answer is queued for peer 0 and two for peer
 /// 1, and the poll's batch holds two frames. Peer 0's answer stands aside,
 /// one answer of peer 1 is staged, the reply rounds end where they come
-/// back to peer 0, and the START takes the batch's second place. Peer 1's
+/// back to peer 0, and the first fragment takes the batch's second place. Peer 1's
 /// second answer waits for the next poll, where it leaves with peer 0's.
 /// A core that went on staging peer 1's replies behind the answer that
-/// stood aside would fill the batch with them and leave the START out.
+/// stood aside would fill the batch with them and leave the first fragment out.
 #[test]
 fn behind_an_answer_that_stood_aside_another_peer_stages_one_reply_in_that_poll() {
     let (mut core, _) = paced_under(2);
@@ -756,10 +995,10 @@ fn behind_an_answer_that_stood_aside_another_peer_stages_one_reply_in_that_poll(
         (
             vec![parked(0), parked(1), parked(0), parked(1)],
             [Answer::Queued, Answer::Queued],
-            vec![parked(1), (0, Kind::Start)],
+            vec![parked(1), (0, Kind::Data)],
             vec![parked(0), parked(1)],
         ),
-        "with two tokens and two queued answers of peer 1 behind peer 0's answer that stands aside, the batch of two is one answer of peer 1 and peer 0's owed START; peer 1's second answer leaves at the next poll"
+        "with two tokens and two queued answers of peer 1 behind peer 0's answer that stands aside, the batch of two is one answer of peer 1 and peer 0's owed first fragment; peer 1's second answer leaves at the next poll"
     );
 }
 
@@ -769,11 +1008,11 @@ fn behind_an_answer_that_stood_aside_another_peer_stages_one_reply_in_that_poll(
 /// has a GET's frames ready, and peer 2's ring is empty. The second poll's
 /// round starts at peer 2 and steps over its empty ring: peer 0's answer
 /// stands aside, peer 1's is staged, and the round that steps over peer 2
-/// again ends at peer 0, so the START takes peer 0's token. The cursor
+/// again ends at peer 0, so the first fragment takes peer 0's token. The cursor
 /// stays where the round left it: at the third poll, with an answer queued
 /// for each peer, peer 2's leaves first. A core that looked for the peer
 /// that stood aside ahead of the step over an empty ring would stage peer
-/// 0's answer in the place of its START, and one that moved the cursor to
+/// 0's answer in the place of its first fragment, and one that moved the cursor to
 /// that peer would send peer 0's answer first at the third poll.
 #[test]
 fn the_reply_rounds_end_at_the_peer_that_stood_aside_over_an_empty_ring() {
@@ -791,7 +1030,7 @@ fn the_reply_rounds_end_at_the_peer_that_stood_aside_over_an_empty_ring() {
         polls,
         [
             vec![parked(0), parked(1)],
-            vec![parked(1), (0, Kind::Start)],
+            vec![parked(1), (0, Kind::Data)],
             vec![parked(2), parked(0), parked(1)],
         ],
         "each poll's frames by peer: the second poll's reply round ends at peer 0 over peer 2's empty ring, and the third starts at peer 2"
@@ -802,9 +1041,9 @@ fn the_reply_rounds_end_at_the_peer_that_stood_aside_over_an_empty_ring() {
 /// and leaves the frame owed. Behind the answer that took the first token,
 /// a GET frame of the live request under another key draws a refusal, and
 /// an answer is queued behind it. The refusal takes the second token, the
-/// START the third while the answer stands aside, and the answer the
+/// first fragment the third while the answer stands aside, and the answer the
 /// fourth. A core whose refusal ended the owed turn would send the answer
-/// third and, with a refusal between every two answers, never the START.
+/// third and, with a refusal between every two answers, never the first fragment.
 #[test]
 fn a_refusal_ahead_of_an_answer_leaves_the_request_frame_owed_its_token() {
     let (mut core, request) = paced();
@@ -826,9 +1065,9 @@ fn a_refusal_ahead_of_an_answer_leaves_the_request_frame_owed_its_token() {
         (first, polls),
         (
             vec![PARKED],
-            [vec![(Kind::Error, 0)], vec![START], vec![PARKED]]
+            [vec![(Kind::Error, 0)], vec![data(0)], vec![PARKED]]
         ),
-        "the refusal takes the token behind the first answer, the owed START the next, and the queued answer the one behind it"
+        "the refusal takes the token behind the first answer, the owed first fragment the next, and the queued answer the one behind it"
     );
 }
 
@@ -838,9 +1077,9 @@ fn a_refusal_ahead_of_an_answer_leaves_the_request_frame_owed_its_token() {
 /// was an answer's. The answer takes the first token while the GET has no
 /// frame ready, and a refusal takes the second. The GET's object then
 /// arrives and an answer is queued, and neither finds a token in that
-/// millisecond. The START takes the third token while the answer stands
+/// millisecond. The first fragment takes the third token while the answer stands
 /// aside, and the answer the fourth. A core whose refusal ended the
-/// answer's turn would owe the START nothing and send the answer third.
+/// answer's turn would owe the first fragment nothing and send the answer third.
 #[test]
 fn a_request_frame_that_finds_no_token_behind_a_refusal_behind_an_answer_is_owed_the_next() {
     let mut core = paced_among(2);
@@ -867,21 +1106,21 @@ fn a_request_frame_that_finds_no_token_behind_a_refusal_behind_an_answer_is_owed
         (
             vec![PARKED],
             vec![(Kind::Error, 0)],
-            [vec![], vec![START], vec![PARKED]]
+            [vec![], vec![data(0)], vec![PARKED]]
         ),
-        "behind the refusal's token neither the START nor the queued answer finds one; the START is owed the next token, since the refusal took no part in the turn the answer had taken, and the answer takes the one behind it"
+        "behind the refusal's token neither the first fragment nor the queued answer finds one; the first fragment is owed the next token, since the refusal took no part in the turn the answer had taken, and the answer takes the one behind it"
     );
 }
 
 /// An answer and a refusal of one peer at every poll leave a ready request
 /// frame its turn. The bucket holds two tokens and gains two between the
 /// polls. At each poll an answer and, behind it, a refusal are queued, and
-/// a GET's START stands ready throughout. At the first poll the answer and
-/// the refusal take both tokens and the START finds none: it is owed the
+/// a GET's first fragment stands ready throughout. At the first poll the answer and
+/// the refusal take both tokens and the first fragment finds none: it is owed the
 /// next token, since the refusal takes no part in the turn. At the second
-/// poll the answer stands aside and the START and a fragment take the
+/// poll the answer stands aside and the first two fragments take the
 /// tokens; at the third the answer and the refusal leave again. A core
-/// whose refusal ended the answer's turn would owe the START nothing at
+/// whose refusal ended the answer's turn would owe the first fragment nothing at
 /// any poll, and the answers and the refusals would take every token.
 #[test]
 fn an_answer_and_a_refusal_at_every_poll_leave_a_ready_request_frame_its_turn() {
@@ -903,8 +1142,8 @@ fn an_answer_and_a_refusal_at_every_poll_leave_a_ready_request_frame_its_turn() 
     let replies = vec![PARKED, (Kind::Error, 0)];
     assert_eq!(
         polls,
-        [replies.clone(), vec![START, data(0)], replies],
-        "with an answer and a refusal queued at each poll of two tokens, the START that stands ready leaves at the second poll"
+        [replies.clone(), vec![data(0), data(1)], replies],
+        "with an answer and a refusal queued at each poll of two tokens, the first fragment that stands ready leaves at the second poll"
     );
 }
 
@@ -913,10 +1152,10 @@ fn an_answer_and_a_refusal_at_every_poll_leave_a_ready_request_frame_its_turn() 
 /// other GET stands as a parked one does, with no frame ready: its answer,
 /// queued behind the cancel, stands aside once, with a refusal queued
 /// behind it, and its wake then empties the answer, so the refusal takes
-/// the token while the turn still reads as yielded. The woken GET's START
+/// the token while the turn still reads as yielded. The woken GET's first fragment
 /// spends the peer's next token on that turn: the send leaves it, an
-/// answer is queued, and the START goes out again ahead of the answer. A
-/// core whose refusal ended the turn would owe the returned START nothing
+/// answer is queued, and the first fragment goes out again ahead of the answer. A
+/// core whose refusal ended the turn would owe the returned first fragment nothing
 /// and send the answer first. The case of a refusal ahead of an answer
 /// holds the same for a turn that is owed and for which no answer has
 /// stood aside.
@@ -950,13 +1189,13 @@ fn a_turn_an_answer_stood_aside_for_stands_behind_a_refusal() {
     core.serve.woke(&mut core.requests, id, 1_000);
     let refusal = sent(&mut core, 1_000);
     deliver(&mut core, id, 4, 0..4, 1_000);
-    let left = offered(&mut core, 2_000, 0);
+    let left = offered_taking(&mut core, 2_000, 0);
     let queued = parked_answer(&mut core);
     let behind = [2_000, 3_000].map(|now| sent(&mut core, now));
     assert!(
         matches!(refused, GetOutcome::Refused(Status::ConflictingRequest))
             && (answered, queued) == (Answer::Queued, Answer::Queued),
-        "premise: the ring queues the other GET's answer and a refusal behind it, and an answer behind the START the send left: {answered:?}, {refused:?}, {queued:?}"
+        "premise: the ring queues the other GET's answer and a refusal behind it, and an answer behind the first fragment the send left: {answered:?}, {refused:?}, {queued:?}"
     );
     assert_eq!(
         (first, aside, refusal, left, behind),
@@ -964,10 +1203,10 @@ fn a_turn_an_answer_stood_aside_for_stands_behind_a_refusal() {
             vec![PARKED],
             vec![],
             vec![(Kind::Error, 0)],
-            vec![START],
-            [vec![START], vec![PARKED]]
+            vec![data(0)],
+            [vec![data(0)], vec![PARKED]]
         ),
-        "the refusal that takes the token behind the emptied answer leaves the yielded turn standing: the START that spends the next token and that the send leaves goes out again ahead of the answer queued behind it"
+        "the refusal that takes the token behind the emptied answer leaves the yielded turn standing: the first fragment that spends the next token and that the send leaves goes out again ahead of the answer queued behind it"
     );
 }
 
@@ -1001,15 +1240,15 @@ fn taken_first(core: &mut Core<Chunk>, now_us: u64) -> Option<(u16, Kind, u16)> 
 /// A send that takes one frame a poll reaches a request frame that left on
 /// the turn it was owed. Each peer has an answer queued at every poll, and
 /// the pacers free their tokens in the same polls. Peer 0's answer takes
-/// its first token and its START, or its ERROR, finds none behind it. From
+/// its first token and its first fragment, or its ERROR, finds none behind it. From
 /// the second poll on the batch is another peer's answer and, behind it,
 /// that frame on its owed turn: the send takes the answer and leaves the
 /// frame, which is owed again, so peer 0's own answer stands aside at the
 /// next poll too. The poll behind a frame the send left on its owed turn
 /// therefore stages requests first, from that frame on, and the send takes
-/// it: the third frame the send takes is peer 0's START or ERROR, with its
+/// it: the third frame the send takes is peer 0's first fragment or ERROR, with its
 /// status, and with two owed peers among three the third and the fourth
-/// are their two STARTs. Behind the ERROR, which ends its request, peer 0's
+/// are their two first fragments. Behind the ERROR, which ends its request, peer 0's
 /// answers leave again in their turn with the other peer's. A core that
 /// kept the next poll's order as it was would give the send another peer's
 /// answer first at every poll, and peer 0 would send neither its frame nor
@@ -1035,9 +1274,9 @@ fn a_send_of_one_frame_a_poll_reaches_the_frame_that_left_on_its_owed_turn() {
             taken.extend(taken_first(&mut core, poll * 1_000));
         }
         let parked = |peer| (peer, Kind::Parked, 0);
-        let start = |peer| (peer, Kind::Start, 0);
+        let first = |peer| (peer, Kind::Data, 0);
         let expected = match (peers, error) {
-            (2, false) => vec![parked(0), parked(1), start(0)],
+            (2, false) => vec![parked(0), parked(1), first(0)],
             (2, true) => vec![
                 parked(0),
                 parked(1),
@@ -1045,8 +1284,8 @@ fn a_send_of_one_frame_a_poll_reaches_the_frame_that_left_on_its_owed_turn() {
                 parked(1),
                 parked(0),
             ],
-            // The second frame is an answer of peer 1 or of peer 2; the owed STARTs follow it.
-            _ => vec![parked(0), taken[1], start(0), start(1)],
+            // The second frame is an answer of peer 1 or of peer 2; the owed first fragments follow it.
+            _ => vec![parked(0), taken[1], first(0), first(1)],
         };
         assert!(
             taken == expected && taken[1].1 == Kind::Parked,
@@ -1056,18 +1295,18 @@ fn a_send_of_one_frame_a_poll_reaches_the_frame_that_left_on_its_owed_turn() {
 }
 
 /// An answer that the send leaves gives no request frame a turn. The
-/// answer takes the peer's one token and the START finds none behind it,
+/// answer takes the peer's one token and the first fragment finds none behind it,
 /// and the send then takes nothing: the token comes back and the turn with
 /// it, so the poll behind the refused one offers the same answer first and
-/// the START is owed the token behind the answer that left. A core that
+/// the first fragment is owed the token behind the answer that left. A core that
 /// kept the debt of an answer that never left would give the refunded
-/// token to the START and send the answer one token late, at every refused
+/// token to the first fragment and send the answer one token late, at every refused
 /// send again.
 #[test]
 fn an_answer_that_the_send_leaves_earns_no_request_frame_a_turn() {
     let (mut core, _) = paced();
     let _ = parked_answer(&mut core);
-    let left = offered(&mut core, 0, 0);
+    let left = offered_taking(&mut core, 0, 0);
     let again = sent(&mut core, 0);
     let queued = parked_answer(&mut core);
     let behind = [1_000, 2_000].map(|now| sent(&mut core, now));
@@ -1077,34 +1316,34 @@ fn an_answer_that_the_send_leaves_earns_no_request_frame_a_turn() {
             vec![PARKED],
             vec![PARKED],
             Answer::Queued,
-            [vec![START], vec![PARKED]]
+            [vec![data(0)], vec![PARKED]]
         ),
-        "the answer that the send left goes out at the next poll ahead of the START, which is owed the token behind it and takes it ahead of the answer queued next"
+        "the answer that the send left goes out at the next poll ahead of the first fragment, which is owed the token behind it and takes it ahead of the answer queued next"
     );
 }
 
 /// The turn goes back over every frame of a peer that the send left, to
 /// where it stood ahead of the oldest of them, and a debt behind an answer
 /// that the send took stands. Two answers of the peer take the two tokens
-/// of its bucket and the START finds none behind them. Where the send takes
-/// the first answer and leaves the second, the START stays owed: the second
-/// answer stands aside at the next poll, and the START takes the refunded
+/// of its bucket and the first fragment finds none behind them. Where the send takes
+/// the first answer and leaves the second, the first fragment stays owed: the second
+/// answer stands aside at the next poll, and the first fragment takes the refunded
 /// token. Where the send takes nothing, the turn stands as it did ahead of
-/// the first answer: the next poll offers both answers again, and the START
+/// the first answer: the next poll offers both answers again, and the first fragment
 /// takes the token behind them. A core that put back the turn of each
-/// reply the send left would send the second answer ahead of the START in
+/// reply the send left would send the second answer ahead of the first fragment in
 /// the first row, and one that read the newest frame alone would send the
-/// START ahead of both answers in the second.
+/// first fragment ahead of both answers in the second.
 #[test]
 fn the_turn_goes_back_over_each_answer_the_send_leaves_and_stands_behind_one_it_took() {
     let rows = [
-        (1, [vec![START], vec![PARKED]]),
-        (0, [vec![PARKED, PARKED], vec![START]]),
+        (1, [vec![data(0)], vec![PARKED]]),
+        (0, [vec![PARKED, PARKED], vec![data(0)]]),
     ];
     for (take, expected) in rows {
         let (mut core, _) = paced_under(2);
         let queued = [6, 7].map(|slot| answer_for(&mut core, 0, slot));
-        let left = offered(&mut core, 0, take);
+        let left = offered_taking(&mut core, 0, take);
         let behind = [0, 1_000].map(|now| sent(&mut core, now));
         assert_eq!(
             (queued, left, behind),
@@ -1113,7 +1352,7 @@ fn the_turn_goes_back_over_each_answer_the_send_leaves_and_stands_behind_one_it_
                 vec![PARKED, PARKED],
                 expected
             ),
-            "two answers of the peer spend its two tokens and the START finds none; the send takes {take} of them, and the next two polls show whose turn it is"
+            "two answers of the peer spend its two tokens and the first fragment finds none; the send takes {take} of them, and the next two polls show whose turn it is"
         );
     }
 }
@@ -1133,30 +1372,30 @@ fn a_request_frame_the_send_leaves_behind_an_answer_it_took_is_owed_the_next_tok
     let mut taken = Vec::new();
     for poll in 0..6 {
         let _ = parked_answer(&mut core);
-        taken.extend(offered(&mut core, poll * 1_000, 1).first().copied());
+        taken.extend(offered_taking(&mut core, poll * 1_000, 1).first().copied());
     }
     assert_eq!(
         taken,
-        [PARKED, START, PARKED, data(0), PARKED, data(1)],
+        [PARKED, data(0), PARKED, data(1), PARKED, data(2)],
         "with two tokens a poll and a send that takes one frame, the answers and the GET's frames are taken in turn"
     );
 }
 
 /// A request frame that the send leaves and that was owed nothing gains no
-/// turn. The START takes the peer's token with no answer sent before it,
+/// turn. The first fragment takes the peer's token with no answer sent before it,
 /// and the send takes nothing. An answer queued behind the refused poll
-/// takes the refunded token, and the START the token behind it. A core
+/// takes the refunded token, and the first fragment the token behind it. A core
 /// that owed every returned request frame the next token would send the
-/// START ahead of the answer.
+/// first fragment ahead of the answer.
 #[test]
 fn a_request_frame_the_send_leaves_that_was_owed_nothing_gains_no_turn() {
     let (mut core, _) = paced();
-    let left = offered(&mut core, 0, 0);
+    let left = offered_taking(&mut core, 0, 0);
     let queued = parked_answer(&mut core);
     let behind = [0, 1_000].map(|now| sent(&mut core, now));
     assert_eq!(
         (left, queued, behind),
-        (vec![START], Answer::Queued, [vec![PARKED], vec![START]]),
-        "the START that the send left on no owed turn waits behind the answer queued behind the refused poll"
+        (vec![data(0)], Answer::Queued, [vec![PARKED], vec![data(0)]]),
+        "the first fragment that the send left on no owed turn waits behind the answer queued behind the refused poll"
     );
 }

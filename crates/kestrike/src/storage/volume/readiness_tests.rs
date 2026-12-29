@@ -63,6 +63,9 @@ fn a_reset_attach_opens_fills_only_at_begin_replay() {
             low_units: 2,
             min_free_slots: 1,
             retired_units: 2,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         });
     });
     let buffers = arena_with(4, 5);
@@ -636,6 +639,9 @@ fn loading_only_after_gate() {
             low_units: 2,
             min_free_slots: 1,
             retired_units: 2,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         });
     });
     let buffers = reserving_arena();

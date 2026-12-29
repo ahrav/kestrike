@@ -7,8 +7,10 @@
 //! the kernel crate's case `gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs` holds
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store. The
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
-//! configuration, and a state directory with mappings. The last two cases hold the pair that ends the lab line
-//! to its form and to the two digests the kernel crate's `native` module states.
+//! configuration, and a state directory with mappings. The two cases behind them hold the pair that ends the
+//! lab line to its form and to the two digests the kernel crate's `native` module states, and the last case
+//! holds the word `format-set` to its dispatch and to the text the kernel crate writes for a digest; it reads
+//! no digest through the word and starts no lab binary.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -42,7 +44,7 @@ use kestrike::host::{HostGate, LabQualification};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::{OpenReason, ReservationLimits};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED, pair};
+use super::lab::{DONE, FAILED, Lab, REFUSED, format_set, pair};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -147,6 +149,9 @@ fn configured(attachment: &str) -> Config {
         volume_bytes: 1 << 30,
         keys_max: 1024,
         object_bytes: 1 << 20,
+        engine_bytes: 1 << 28,
+        volume_iops: None,
+        volume_bytes_per_sec: None,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
     }
 }
@@ -209,7 +214,7 @@ fn state_dir(row: &str) -> PathBuf {
 
 /// The mappings of a controller of `kind` at the PCI device `device` of Amazon's vendor ID. A record of the
 /// EBS controller carries the serial its volume ID names, and one of local storage a stated serial.
-fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
+pub(crate) fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
     let serial = match device {
         0x8061 => "vol0123456789abcdef0",
         _ => "AWS1F2E3D4C5B6A7980",
@@ -230,7 +235,7 @@ fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
 
 /// Writes the mappings record of `state` as a bind leaves it: with `nvme` as its bound controller, or, where
 /// `nvme` is `None`, with a network interface and no controller.
-fn record(state: &Path, nvme: Option<&NvmeBinding>) {
+pub(crate) fn record(state: &Path, nvme: Option<&NvmeBinding>) {
     let interface = || EniBinding {
         eni: Eni {
             id: "eni-0123456789abcdef0".into(),
@@ -264,6 +269,7 @@ fn record(state: &Path, nvme: Option<&NvmeBinding>) {
         },
         nvme: nvme.cloned(),
         eni: nvme.is_none().then(interface),
+        marks: kestrike::bind::Marks::default(),
     };
     let written = mappings.write(&state.join("mappings"));
     written.expect("the mappings record");
@@ -531,11 +537,11 @@ fn fixture_rules() {
     );
 }
 
-/// The bound soak's refusal of a mapping of `kind` whose single reach is `reach`, with its code.
+/// The lab client test uses this string as the expected refusal for a single-reach mapping.
 fn single(kind: &str, reach: Reach) -> String {
     let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
     format!(
-        "the mappings record kind {kind} on single reach, whose store the soak does not open: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, which a lab owner does not open since it fences through reservations: {code}"
     )
 }
 
@@ -562,14 +568,6 @@ const UNREAD: &str = "soak watermark: invalid data; restore the soak store that 
 /// Bytes no watermark log decodes from.
 const DAMAGED: &[u8] = b"damaged";
 
-/// The file store's lab client serves the shared mapping its locked directory records and no other. Of the
-/// nine pairs of a kind and a controller of Amazon's, the EBS volume's yields a client; the three of single
-/// reach are refused with the bound soak's text and code, and the five that state no ownership mechanism with
-/// the driver's. A shared mapping with another volume's serial, with no namespace or with no sector size is
-/// refused by the driver's rule; a mapping that breaks the reach's rule and the driver's by the reach's; and a
-/// shared mapping its directory does not record, or records with another address, as another kind of
-/// controller at the same address, or as a network interface with no controller, by the comparison with the
-/// directory's record. Each refusal's whole text is compared, and each stands ahead of the store directory.
 /// Behind the admitted open, whose view reads the directory's record while a lane thread of a scope the lock
 /// outlives owns the client, the store holds
 /// the watermark and no record; a second open leaves the store's names and the watermark's bytes as they
@@ -801,6 +799,7 @@ fn sent<A: AsRef<std::ffi::OsStr>>(
 /// again, with the request the live guard holds left set, and admitted behind the first one's drop, where it
 /// clears the flag.
 fn guarded_stop() {
+    crate::run::tests::one_case_child();
     let busy = || {
         let second = LabStop::install()
             .err()
@@ -934,6 +933,7 @@ pub(crate) fn lab_host(
         },
         nvme: Some(mapping(DeviceKind::Ebs, 0x8061)),
         eni: None,
+        marks: kestrike::bind::Marks::default(),
     };
     mappings
         .write(&kestrike::bind::mappings_path(&state))
@@ -1257,19 +1257,25 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
 /// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
-/// directory, as a file of the store directory, which a reset empties, by a path that continues past its
+/// directory, the supervisor's record and the open file among them, as a file of the store directory, which a
+/// reset empties, by a path that continues past its
 /// file's name, by one whose directory is a regular file, which the record writer refuses, by one whose
 /// last component is a link, which no start follows, or by a name whose staging name its directory cannot
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
-/// answers `run` through that word's own module and refuses every other.
+/// answers `run`, `supervise` and `status` through their own modules and `format-set` through the lab module's
+/// `format_set`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
     let staged: &dyn Fn(&Path) -> PathBuf = &|state| state.join("host.key.tmp");
     let entry: &dyn Fn(&Path) -> PathBuf = &|state| state.join("assignment");
+    // A key file under the name of one of the supervisor's two record files, which the owner's list of its
+    // state directory's names reserves.
+    let record: &dyn Fn(&Path) -> PathBuf = &|state| state.join("supervisor");
+    let opened: &dyn Fn(&Path) -> PathBuf = &|state| state.join("open");
     let stored: &dyn Fn(&Path) -> PathBuf = &|state| {
         let store = state.join(kestrike::soak::STORE_DIR);
         let mut private = std::fs::DirBuilder::new();
@@ -1304,7 +1310,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // A key path whose last component is a link to a file under a directory another user can write: the
     // admission judged the link's own directory, and the loader follows no final link.
     let ended: &dyn Fn(&Path) -> PathBuf = &|state| {
-        let open = state.join("open");
+        let open = state.join("exposed");
         std::fs::create_dir(&open).expect("a directory");
         let wide = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o777);
         std::fs::set_permissions(&open, wide).expect("the directory's mode");
@@ -1322,6 +1328,16 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         (
             "entry",
             Some(entry),
+            "an entry of the owner's state directory",
+        ),
+        (
+            "record",
+            Some(record),
+            "an entry of the owner's state directory",
+        ),
+        (
+            "opened",
+            Some(opened),
             "an entry of the owner's state directory",
         ),
         ("stored", Some(stored), "at or below the store directory"),
@@ -1401,6 +1417,8 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         "1",
         "--ended",
         "none",
+        "--takeover",
+        "unsettled",
     ];
     let lines: [&[&str]; 3] = [&run, &[], &["status"]];
     for line in lines {
@@ -1719,4 +1737,48 @@ fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_di
         pair((Some(&install), &commit)),
         format!(r#"{{"install":"{install}","commit":"{commit}"}}"#)
     );
+}
+
+/// The word `format-set` answers with what its word returns, called once: [`DONE`] for a word that printed
+/// its set and [`REFUSED`] for one that printed none. The text the kernel crate writes for the SHA-256 of
+/// this process's executable, computed here from the bytes of the file the kernel names, opens with the form
+/// line and that digest's line ahead of 26 rows and reads back, through the kernel crate's reader of one set,
+/// as that digest and the set the build declares. With a word behind `format-set` the word answers nothing
+/// and prints nothing, so the binary refuses that invocation as it refuses every other.
+///
+/// The case checks the dispatch and the serialization: the word it hands over is a callback of its own, which
+/// writes the text for a digest the case computed, so no production read of the executable's digest runs
+/// here and no lab binary is started. The cases of the four programs that print through the kernel crate's
+/// word hold that read, each over its built program.
+#[test]
+fn format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_behind_it() {
+    use kestrike::failover::rollout::FormatSet;
+    use kestrike::version::{Declared, set_text};
+    use sha2::{Digest, Sha256};
+
+    let executable = std::fs::read("/proc/self/exe").expect("this process's executable");
+    let digest: [u8; 32] = Sha256::digest(&executable).into();
+    let mut printed = Vec::new();
+    let word = || {
+        printed.push(set_text(&digest));
+        DONE
+    };
+    assert_eq!(format_set(std::iter::empty(), word), Some(DONE));
+    assert_eq!(format_set(std::iter::empty(), || REFUSED), Some(REFUSED));
+    let [set] = printed.as_slice() else {
+        panic!("the word is called once: {printed:?}");
+    };
+    let hexadecimal: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut lines = set.lines();
+    assert_eq!(lines.next(), Some("format-set=1"));
+    assert_eq!(
+        lines.next(),
+        Some(format!("executable-sha256={hexadecimal}").as_str())
+    );
+    assert_eq!(lines.count(), 26);
+    let set = Declared::read(set).map(|declared| (declared.digest, declared.set));
+    assert_eq!(set, Ok((digest, FormatSet::current())));
+    let behind = [OsString::from("--config")].into_iter();
+    let unanswered = format_set(behind, || panic!("a word behind format-set prints nothing"));
+    assert_eq!(unanswered, None);
 }

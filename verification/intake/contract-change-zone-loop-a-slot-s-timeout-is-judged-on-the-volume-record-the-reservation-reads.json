@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-a-slot-s-timeout-is-judged-on-the-volume-record-the-reservation-reads",
+  "kind": "contract-change",
+  "changed": "One invariant of verification/obligations.json, with Tick::lost in crates/kestrike/src/failover/zone_loop/actuate.rs and the loss closure of Reconciler::reserve and Reconciler::release in crates/kestrike/src/failover/reconcile.rs. The failure of a census slot by its clock was the loss evidence of a reservation against the volume record of the survey, while the reservation reads that record again. A host that enrolled its pair between the survey and the write still read timed out, and the reservation moved its census entry to another host. The loss closure of reserve and release now takes the volume record the call read, and the failure is loss evidence only while that record holds the live attach entry and the pair the survey read for the host. zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry gains, behind \"and through it the host is no incumbent and no candidate of the shard and keeps its attach until an end takes it,\", the clause \"the failure being the loss evidence of a Reserve or a Release step only while the volume record that the step reads holds the live attach entry and the pair that the survey read for the host (Tick::lost in failover/zone_loop/actuate.rs), so a host that enrolled its pair behind the survey keeps its census entry,\". Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry",
+    "reason": "The case failover::zone_loop::tests::no_device::a_slot_timeout_yields_to_a_pair_the_host_enrolls_between_the_survey_and_the_reservation joins its list: the survey that fails a named standby for its slot plans the reservation of another host, the standby's pair is enrolled in the store behind that survey, and the reservation step answers no Advance and leaves the census entry with the standby. Ahead of the change the step answered Advance and the entry moved, one run on an aarch64 host. LIMITS: the case enrolls the pair between the survey and the step of one loop over the zone double; no fleet history holds that interleaving."
+  }
+}

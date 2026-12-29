@@ -50,6 +50,10 @@ impl<'a> Datagrams<'a> for Relabelled<'a> {
         self.end.rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.end.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         self.end.reclaim();
     }
@@ -71,7 +75,7 @@ struct Scene<'m> {
 
 impl<'m> Scene<'m> {
     fn active(pool: &'m PacketPool<'m>, releases: &'m Releases, seed: u64) -> Self {
-        let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, seed, [Faults::default(); 2]);
         let labels = Rc::new(RefCell::new(Vec::new()));
         let end = Relabelled {
             end: client_end,
@@ -219,6 +223,11 @@ fn a_poll_counts_each_datagram_it_did_not_drop_as_accepted_at_each_of_its_four_c
             ("a verified pair and a third alone", (3, 3, 0)),
         ],
     );
+    // The relabelled end gives each datagram the link handed the client's end, and so does a second one over that end's side.
+    let drawn = scene.net.borrow().report(0).delivered;
+    assert_eq!(scene.client.transport().rx_drawn(), drawn);
+    let (end, labels) = (scene.client.transport().end.rejoin(), scene.labels.clone());
+    rx_drawn_stands(&mut Relabelled { end, labels }, &pool, drawn);
 }
 
 /// A poll accepts nothing of an empty receive, and nothing of a datagram of a class the client drops, which it still counts as received: another peer's, a truncated one, one that does not parse, one whose tag fails, a copy the replay window refuses and a frame of an earlier session. The datagram relabelled, truncated and forged is one the client accepts as the owner sent it, and a frame of the standing session is accepted where one of the session before it is not.
@@ -317,9 +326,9 @@ fn a_poll_names_the_last_owner_datagram_of_another_version_at_either_place_of_a_
     };
     let third = versioned(scene.error(), 3);
     let whole = scene.error();
-    let fifth = versioned(scene.error(), 5);
+    let fourth = versioned(scene.error(), 4);
     let second = versioned(scene.error(), 2);
-    for bytes in [&third, &fifth, &second] {
+    for bytes in [&third, &fourth, &second] {
         let found = u16::from_be_bytes([bytes[8], bytes[9]]);
         assert_eq!(
             parse(Crc32c::detect(), bytes, false).err(),
@@ -330,19 +339,19 @@ fn a_poll_names_the_last_owner_datagram_of_another_version_at_either_place_of_a_
     let report = scene.poll_labelled(&[
         (&third, Label::Owner),
         (&whole, Label::Owner),
-        (&fifth, Label::Owner),
+        (&fourth, Label::Owner),
         (&second, Label::Stranger),
     ]);
     assert_eq!(
         (report.received, report.accepted, report.dropped),
         (4, 1, 3),
-        "one poll receives all four and accepts the version 4 frame"
+        "one poll receives all four and accepts the version 5 frame"
     );
     assert_eq!(
         report.other_version,
         Some(super::super::frame::OtherVersion {
-            found: 5,
-            spoken: 4
+            found: 4,
+            spoken: 5
         }),
         "the owner's last such datagram, the partner of the accepted frame, and no stranger's"
     );

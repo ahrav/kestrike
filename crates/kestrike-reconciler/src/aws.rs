@@ -41,13 +41,13 @@ pub fn listings(service: &Service) -> Option<(ZoneInstances, ZoneVolumes)> {
 }
 
 /// The store table `service` names, opened by one `DescribeTable` call.
-///
-/// # Errors
-///
-/// The text of `Table::open`'s error, naming the table.
 pub fn table(service: &Service) -> Result<(StoreTable, Faults), String> {
     let table = Table::open(client(&service.dynamodb), &service.table)
-        .map_err(|error| format!("store table {:?}: {error}", service.table))?;
+        .map_err(|error| error.to_string())?;
     let faults = table.faults();
     Ok((table, faults))
 }
+
+#[cfg(test)]
+#[path = "aws_tests.rs"]
+mod tests;

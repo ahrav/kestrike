@@ -329,14 +329,22 @@ fn a_record_is_within_the_limit_up_to_two_to_the_32_less_one_and_past_it_from_tw
             ("a cut at 2^32", wide_version, NARROW + 1, None, past),
             ("an end at 2^32 - 1", narrow, 100, Some(NARROW), Ok(())),
             ("an end at 2^32", wide_version, 100, Some(NARROW + 1), past),
+            ("a cut at 2^48 - 1", wide_version, (1 << 48) - 1, None, past),
         ];
         for (what, version, cut, end, expected) in cases {
             let chain: Vec<[u64; 4]> = (end.iter()).map(|&end| [SESSION, 150, 150, end]).collect();
             let record = ShardRecord::decode(&planted(&golden, version, cut, &chain));
             assert_eq!(
                 record.map(|record| record.within_limit()),
+                Ok(Ok(())),
+                "{what} at {} bytes: this build's journal issues every LSN a decoded record holds",
+                golden.len()
+            );
+            let _narrow = crate::storage::store_tests::narrow_writer();
+            assert_eq!(
+                record.map(|record| record.within_limit()),
                 Ok(expected),
-                "{what} at {} bytes",
+                "{what} at {} bytes, under a writer that ends at 2^32 - 2",
                 golden.len()
             );
         }
@@ -383,5 +391,60 @@ fn a_wide_version_keeps_the_cross_field_refusals_of_its_length() {
         let unlabelled =
             ShardRecord::decode(&unattempted).expect("no label at attempt zero decodes");
         assert_eq!((unlabelled.attempts, unlabelled.label), (0, None));
+    }
+}
+
+#[test]
+fn the_store_client_writes_each_golden_s_bytes_and_the_wide_version_exactly_past_two_to_the_32_less_one()
+ {
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, planted as stored};
+    const NARROW: u64 = 0xFFFF_FFFF;
+    for (golden, narrow, wide_version) in goldens() {
+        let record = ShardRecord::decode(&golden).expect("the golden decodes");
+        let key = Key::Shard(record.shard);
+        let store = stored(&record);
+        store.0.borrow_mut().namespace = record.namespace;
+        let bytes = || store.0.borrow().current(&key).unwrap().value.clone();
+        let mut writer = client(&store);
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        let mut read = writer
+            .replace(&read, record)
+            .expect("a successor that keeps every field");
+        assert_eq!(
+            bytes(),
+            golden,
+            "version {narrow}: the client stores the golden's bytes"
+        );
+        let held = record.ancestry.as_slice();
+        let words = |end: u64| -> Vec<[u64; 4]> {
+            let mut chain: Vec<[u64; 4]> = (held.iter())
+                .map(|suffix| [suffix.session, suffix.start, suffix.certified, suffix.end])
+                .collect();
+            chain.last_mut().expect("the golden holds a suffix")[3] = end;
+            chain
+        };
+        let ends = [
+            (NARROW - 1, narrow),
+            (NARROW, narrow),
+            (NARROW + 1, wide_version),
+            ((1 << 48) - 1, wide_version),
+        ];
+        for (end, version) in ends {
+            let chain = words(end);
+            let next = ShardRecord {
+                ancestry: Ancestry::new(&suffixes(&chain)).unwrap(),
+                ..record
+            };
+            read = writer
+                .replace(&read, next)
+                .unwrap_or_else(|refused| panic!("an end at {end:#x}: {refused:?}"));
+            assert_eq!(
+                bytes(),
+                planted(&golden, version, record.cut, &chain),
+                "an end at {end:#x} at {} bytes is stored under version {version}",
+                golden.len()
+            );
+        }
     }
 }

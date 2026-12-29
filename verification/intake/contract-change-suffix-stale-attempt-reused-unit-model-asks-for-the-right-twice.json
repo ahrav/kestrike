@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-stale-attempt-reused-unit-model-asks-for-the-right-twice",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-stale-attempt-reused-unit-model says that slot service passes no unit to the return while the allocation that held it counts a write right (ReturnMeetsNoRight). It held one check of the right by the unit. The code asks at the visit and once more in the return, which fails closed, so a visit that asks for no right frees no unit. An early return takes both checks left out, or a right that ends at the first of two terminals.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-stale-attempt-reused-unit-model",
+    "reason": "The record gains ReturnMeetsNoRight with the control visit-asks-no-right, and visit-and-return-ask-no-right, the two faults that break FreeHoldsNoCommand together."
+  }
+}

@@ -15,10 +15,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::mappings::{Mappings, MappingsError};
-use super::mappings_tests::{eni, sample};
+use super::mappings_tests::{eni, marked, sample};
 
 /// How one read of a file ended.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Answer {
     /// The reader returned a record, held here.
     Record(Box<Mappings>),
@@ -66,9 +66,9 @@ fn records() -> [(&'static str, Mappings); 3] {
     client.nvme = None;
     client.eni = Some(eni(1));
     [
-        ("owner", owner),
-        ("owner with ENI", both),
-        ("client", client),
+        ("owner", marked(owner)),
+        ("owner with ENI", marked(both)),
+        ("client", marked(client)),
     ]
 }
 
@@ -83,7 +83,7 @@ fn scratch(name: &str) -> PathBuf {
 /// Whether `format`, the writer's `format` line, is neither of the two lines the edits put in its place, so
 /// each edit names another format than the writer's.
 fn names_neither_edit(format: &str) -> bool {
-    format != "format=3" && format != "format=5"
+    format != "format=3" && format != "format=6"
 }
 
 /// One file a test read: the record's shape, the edit made to the
@@ -113,7 +113,7 @@ fn answers_to(name: &str, edits: impl Fn(&str, &str) -> Vec<(String, String)>) -
         let format = formats[0];
         assert!(
             names_neither_edit(format),
-            "premise: the writer's format line {format:?} is neither format=3 nor format=5"
+            "premise: the writer's format line {format:?} is neither format=3 nor format=6"
         );
         for (edit, edited) in edits(&text, format) {
             fs::write(&path, edited).unwrap();
@@ -167,7 +167,7 @@ fn a_record_the_current_writer_wrote_reads_back_equal_from_both_readers() {
 #[test]
 fn an_older_or_newer_format_line_returns_version_with_the_other_lines_unchanged() {
     let seen = answers_to("unchanged", |text, format| {
-        ["format=3", "format=5"]
+        ["format=3", "format=6"]
             .into_iter()
             .map(|line| (line.to_owned(), with_format_line(text, format, line)))
             .collect()
@@ -184,7 +184,7 @@ fn an_older_or_newer_format_line_returns_version_with_the_other_lines_unchanged(
 fn an_older_or_newer_format_line_returns_version_with_a_key_this_format_lacks() {
     let seen = answers_to("added-key", |text, format| {
         let mut edits = Vec::new();
-        for line in ["format=3", "format=5"] {
+        for line in ["format=3", "format=6"] {
             for key in ["later=1", "nvme.later=1", "eni.later=1"] {
                 let edited = with_format_line(text, format, line) + key + "\n";
                 edits.push((format!("{line} with {key}"), edited));
@@ -245,10 +245,9 @@ fn a_writer_s_line_of_format_3_fails_the_premise() {
     assert!(!names_neither_edit("format=3"));
 }
 
-/// `names_neither_edit` rejects `format=5` because the matching edit would preserve the writer's format.
 #[test]
-fn a_writer_s_line_of_format_5_fails_the_premise() {
-    assert!(!names_neither_edit("format=5"));
+fn a_writer_s_line_of_format_6_fails_the_premise() {
+    assert!(!names_neither_edit("format=6"));
 }
 
 /// Both readers return `Version` for a `format` line whose value differs
@@ -265,4 +264,72 @@ fn a_format_line_whose_value_only_resembles_the_current_format_returns_version()
     });
     assert_eq!(seen.len(), 18);
     assert_eq!(seen, all_version(&seen));
+}
+
+fn held_answer(dir: &std::path::Path) -> Answer {
+    let held = super::held_directory::HeldDirectory::open(dir).unwrap();
+    Mappings::read_in(&held, std::ffi::OsStr::new("mappings")).into()
+}
+
+#[test]
+fn a_held_directory_read_names_the_one_other_format_a_record_holds_and_this_build_s() {
+    let build = super::MAPPINGS_VERSION;
+    let named =
+        |record: u32| -> Answer { Err(MappingsError::OtherVersion { record, build }).into() };
+    let repeated = || Answer::Format("format");
+    let current = format!("format={build}");
+    let mixed = [
+        format!("{current}\nformat=3"),
+        format!("format=3\n{current}"),
+    ];
+    let rows: [(&str, Answer, Answer); 15] = [
+        ("format=3", named(3), Answer::Version),
+        ("format=6", named(6), Answer::Version),
+        ("format=1", named(1), Answer::Version),
+        ("format=4294967295", named(u32::MAX), Answer::Version),
+        ("format=3\nlater=1", named(3), Answer::Version),
+        ("format=3\nformat=6", Answer::Version, Answer::Version),
+        ("format=3\nformat=3", Answer::Version, Answer::Version),
+        ("format=0", Answer::Version, Answer::Version),
+        ("format=03", Answer::Version, Answer::Version),
+        ("format=+3", Answer::Version, Answer::Version),
+        ("format=3 ", Answer::Version, Answer::Version),
+        ("format=4294967296", Answer::Version, Answer::Version),
+        ("format=", Answer::Version, Answer::Version),
+        (&mixed[0], repeated(), repeated()),
+        (&mixed[1], repeated(), repeated()),
+    ];
+    assert_eq!(
+        named(3),
+        Answer::Other(format!("OtherVersion {{ record: 3, build: {build} }}"))
+    );
+    let dir = scratch("held");
+    let path = dir.join("mappings");
+    let mut seen = Vec::new();
+    for (shape, record) in records() {
+        record.write(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches(&current).count(), 1, "premise: {text:?}");
+        assert_eq!(held_answer(&dir), Answer::Record(Box::new(record)));
+        let without = text.replacen(&format!("{current}\n"), "", 1);
+        fs::write(&path, &without).unwrap();
+        let read = (held_answer(&dir), Mappings::read(&path).into());
+        seen.push((
+            shape,
+            "no format line",
+            read,
+            (Answer::Version, Answer::Version),
+        ));
+        for (line, held, by_path) in &rows {
+            fs::write(&path, with_format_line(&text, &current, line)).unwrap();
+            let read = (held_answer(&dir), Mappings::read(&path).into());
+            seen.push((shape, *line, read, (held.clone(), by_path.clone())));
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+    let wrong: Vec<_> = (seen.iter())
+        .filter(|(_, _, read, expected)| read != expected)
+        .collect();
+    assert_eq!(seen.len(), 48);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

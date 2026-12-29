@@ -211,11 +211,13 @@ fn judged(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
 }
 
 /// `args` contains the arguments following `judged`. `judged_through` takes the text of `--list`,
-/// `--ignored` and `--output` from `inputs`, which receives each path as its option spells it and
+/// `--ignored` and `--output`, and of each record under `--outcomes`, from `inputs`, which receives each path as its option spells it and
 /// may lend the text, so callers can supply text from bytes they already hold. It reads the
 /// committed inventory, registry and catalog under `top`, and the
 /// clock for a default `--today`.
 /// For a qualified lane, [`super::judge_rows`] reads the manifest of the lane's crate under `top`.
+/// Under `--outcomes`, [`super::outcomes::recorded`] lists that directory from the file system, and the
+/// judge reads the manifest of each `ordinary` crate of the inventory under `top`.
 ///
 /// `judged_through` writes one document of `report` and `summaries` on `out` and returns 0 for
 /// every delivered report, a refusal's included. Help returns the parser's code with its text on

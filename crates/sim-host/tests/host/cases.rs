@@ -46,6 +46,18 @@ pub const CASES: &[(&str, fn())] = &[
         run_refuses_a_relative_state_as_a_usage_error,
     ),
     (
+        "a_refused_command_line_prints_its_cause_and_the_help_line_alone",
+        a_refused_command_line_prints_its_cause_and_the_help_line_alone,
+    ),
+    (
+        "help_as_the_only_word_prints_the_usage_on_standard_output",
+        help_as_the_only_word_prints_the_usage_on_standard_output,
+    ),
+    (
+        "help_exits_2_where_standard_output_does_not_take_the_usage",
+        streams::help_exits_2_where_standard_output_does_not_take_the_usage,
+    ),
+    (
         "a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal",
         a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal,
     ),
@@ -234,6 +246,14 @@ pub const CASES: &[(&str, fn())] = &[
         status_exits_by_the_record_and_prints_the_hand_computed_share,
     ),
     (
+        "status_names_the_path_of_a_record_that_does_not_read",
+        status_names_the_path_of_a_record_that_does_not_read,
+    ),
+    (
+        "status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot",
+        status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot,
+    ),
+    (
         "check_reads_only_the_assignment",
         check_reads_only_the_assignment,
     ),
@@ -312,6 +332,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again",
         a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again,
+    ),
+    (
+        "a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again",
+        a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again,
     ),
     (
         "a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again",
@@ -748,6 +772,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "retire_starts_no_child_behind_a_stop_request",
         retire_starts_no_child_behind_a_stop_request,
+    ),
+    (
+        "retire_starts_no_dispose_behind_a_stop_that_follows_its_listing",
+        retire_starts_no_dispose_behind_a_stop_that_follows_its_listing,
     ),
 ];
 
@@ -1687,14 +1715,98 @@ fn run_refuses_a_relative_state_as_a_usage_error() {
     let (output, _) = exited(runner);
     assert_eq!(output.status.code(), Some(64), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        error.starts_with("sim-host: --state state must be an absolute path\nusage: sim-host run"),
-        "{error}"
+    assert_eq!(
+        error,
+        "sim-host: --state state must be an absolute path\n\
+         sim-host --help prints the commands and their options\n"
     );
     assert!(
         !case.dir.join("state").exists(),
         "the refusal precedes the state directory"
     );
+}
+
+/// The output of `sim-host` started with `words` alone. The cases give it
+/// words that the command line's reader answers by itself; the metadata
+/// address and the empty `PATH` keep a reader that let one through from
+/// the host's own metadata service and `aws`.
+fn answered(words: &[&str]) -> Output {
+    Command::new(SIM_HOST)
+        .args(words)
+        .env(sim_host::instance::METADATA, "127.0.0.1:1")
+        .env("PATH", "")
+        .stdin(Stdio::null())
+        .output()
+        .expect("sim-host starts")
+}
+
+/// A refused command line prints its cause and the help line and nothing
+/// else: the usage stands behind `--help` alone, so its lines push no
+/// cause off a terminal's screen. An empty value and one of the command's
+/// own flags in a value's place are refused at the same exit: a reader
+/// that took either would leave the line to its command, which answers
+/// at an exit of its own.
+fn a_refused_command_line_prints_its_cause_and_the_help_line_alone() {
+    let refusals: [(&[&str], &str); 9] = [
+        (&[], "no command"),
+        (&["sweep"], "unknown command \"sweep\""),
+        (&["status"], "status needs --state"),
+        (&["status", "--help"], "status takes no \"--help\""),
+        (
+            &["--help", "status"],
+            "--help stands alone, and \"status\" follows it",
+        ),
+        (
+            &["status", "--state", ""],
+            "--state needs a value, and the one given is empty",
+        ),
+        (
+            &["status", "--state", "--state"],
+            "--state needs a value, and --state follows it",
+        ),
+        (
+            &["check", "--bucket", "--system-cores"],
+            "--bucket needs a value, and --system-cores follows it",
+        ),
+        (
+            &["report", "--bucket", "--build"],
+            "--bucket needs a value, and --build follows it",
+        ),
+    ];
+    for (words, cause) in refusals {
+        let output = answered(words);
+        assert_eq!(output.status.code(), Some(64), "{words:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{words:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host: {cause}\nsim-host --help prints the commands and their options\n"),
+            "{words:?}"
+        );
+    }
+}
+
+fn help_as_the_only_word_prints_the_usage_on_standard_output() {
+    for word in ["--help", "-h"] {
+        let output = answered(&[word]);
+        assert_eq!(output.status.code(), Some(0), "{word}: {output:?}");
+        assert!(output.stderr.is_empty(), "{word}: {output:?}");
+        let usage = String::from_utf8(output.stdout).expect("the usage is text");
+        assert!(
+            usage.starts_with("usage: sim-host run --state DIR --bucket NAME "),
+            "{word}: {usage}"
+        );
+        for command in ["check", "status", "retire", "publish", "report", "watch"] {
+            assert!(
+                usage.contains(&format!("\n       sim-host {command} --")),
+                "{word} names {command}: {usage}"
+            );
+        }
+        assert!(
+            usage.contains("\n       sim-host --help\n"),
+            "{word}: {usage}"
+        );
+        assert!(usage.ends_with(".\n"), "{word}: the usage ends whole");
+    }
 }
 
 fn a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal() {
@@ -2478,16 +2590,24 @@ fn a_completed_sweep_resets_the_failure_count() {
     }
 }
 
+fn sweep_log_blocked(case: &Case) -> PathBuf {
+    let log = sim_host::runner::logs(&case.state()).join("sweep.out");
+    case.wait_for("a directory at the sweep's log", |_| {
+        let _ = fs::remove_file(&log);
+        fs::create_dir(&log).is_ok()
+    });
+    log
+}
+
 fn a_sweep_that_cannot_start_waits_before_its_retry() {
     let case = Case::new("no-start");
     let build = case.install("one");
     case.assign(&build, &["a"], 2);
-    let program = sim_host::build::campaign(&case.state(), &build);
     let runner = case.start();
     case.wait_for("the first stint", |case| {
         !case.events("sweep", "start").is_empty()
     });
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
+    let log = sweep_log_blocked(&case);
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
         health["phase"] == "waiting"
@@ -2500,7 +2620,7 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
         .expect("the failed start's stored deadline");
     let after = fake::boot_ms();
     let started = case.events("sweep", "start").len();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
+    fs::remove_dir(&log).expect("the directory leaves");
     case.wait_for("the retry", |case| {
         case.events("sweep", "start").len() > started
     });
@@ -2532,8 +2652,7 @@ fn a_sweep_that_cannot_start_publishes_no_stint_share() {
     case.wait_for("a measured stint", |case| {
         case.health_now()["share_stint"] == 1
     });
-    let program = sim_host::build::campaign(&case.state(), &build);
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
+    sweep_log_blocked(&case);
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
         health["phase"] == "waiting"
@@ -3470,6 +3589,108 @@ fn status_exits_by_the_record_and_prints_the_hand_computed_share() {
     assert_eq!(case.status().0, Some(2));
 }
 
+/// Where no record reads, the report's `error` names the path `status`
+/// looked at. A `--state` at which nothing stands, as at a mistyped path,
+/// reads as a state directory that does not exist, and not as the
+/// directory of a runner that wrote no record.
+fn status_names_the_path_of_a_record_that_does_not_read() {
+    let case = Case::new("status-unread");
+    let state = case.state();
+    let record = state.join("health.json");
+    let (state_text, record_text) = (state.display(), record.display());
+    let unread = || {
+        let (code, report) = case.status();
+        assert_eq!(code, Some(2), "{report:#}");
+        assert_eq!(report["verdict"], "unknown", "{report:#}");
+        assert_eq!(
+            report.as_object().map(serde_json::Map::len),
+            Some(2),
+            "the report holds its error and its verdict alone: {report:#}"
+        );
+        report["error"].as_str().expect("an error text").to_owned()
+    };
+    assert_eq!(
+        unread(),
+        format!("no health record: the state directory {state_text} does not exist")
+    );
+    fs::create_dir_all(&state).expect("the state directory");
+    assert_eq!(
+        unread(),
+        format!("no health record: {record_text} does not exist")
+    );
+    fs::write(&record, "").expect("a record of no bytes");
+    assert_eq!(unread(), format!("{record_text} is not a JSON object"));
+    fs::write(&record, "{").expect("a record cut short");
+    let cut = unread();
+    assert!(
+        cut.starts_with(&format!("{record_text} does not parse: ")),
+        "{cut}"
+    );
+    fs::remove_file(&record).expect("the record leaves");
+    fs::create_dir(&record).expect("a directory at the record's name");
+    assert_eq!(unread(), format!("{record_text} is not a regular file"));
+    fs::remove_dir_all(&state).expect("the state directory leaves");
+    fs::write(&state, "").expect("a file at the state directory's name");
+    let through_a_file = unread();
+    assert!(
+        through_a_file.starts_with(&format!("{record_text}: "))
+            && through_a_file.ends_with("(os error 20)"),
+        "the kernel's refusal of a path through a file carries the path: {through_a_file}"
+    );
+}
+
+/// An empty `--state` names no directory: `status` started in a state
+/// directory refuses the line and prints no record, where a reader that
+/// takes the empty word judges the record of the directory it stands in.
+/// A directory whose name is the command's own flag is refused as a value
+/// by that name and read behind `./`, the form that passes such a path.
+fn status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot() {
+    let case = Case::new("status-empty-state");
+    let here = case.dir.join("here");
+    let named = here.join("--state");
+    fs::create_dir_all(&named).expect("a directory named as the flag");
+    for (dir, stint) in [(&here, 3), (&named, 7)] {
+        let record = json!({
+            "format": 1, "written": sim_host::host::now_s(), "stint_seconds": 3600,
+            "phase": "sweeping", "alarm": false, "confirmation": "idle", "stint": stint,
+            "stint_cpu_usec": 648_000_000_000u64, "stint_capacity_usec": 691_200_000_000u64,
+        });
+        fs::write(dir.join("health.json"), record.to_string()).expect("a health record");
+    }
+    let status = |state: &str| {
+        case.command(&["status", "--state", state])
+            .current_dir(&here)
+            .output()
+            .expect("status runs")
+    };
+    for (state, stint) in [(".", 3), ("./--state", 7)] {
+        let output = status(state);
+        assert_eq!(output.status.code(), Some(0), "--state {state}: {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("a report");
+        assert_eq!(report["stint"], stint, "--state {state}: {report:#}");
+    }
+    for (state, cause) in [
+        ("", "--state needs a value, and the one given is empty"),
+        ("--state", "--state needs a value, and --state follows it"),
+    ] {
+        let output = status(state);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "--state {state:?}: {output:?}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "--state {state:?} prints no record: {output:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host: {cause}\nsim-host --help prints the commands and their options\n"),
+            "--state {state:?}"
+        );
+    }
+}
+
 fn check_reads_only_the_assignment() {
     let case = Case::new("check-assignment");
     let document = json!({
@@ -4367,7 +4588,21 @@ fn linked_archive(case: &Case) -> Vec<u8> {
 
 fn each_refused_download_leaves_no_final_directory() {
     type Damage = fn(&mut Case, &str);
-    let variants: [(&str, Damage, &str); 8] = [
+    let variants: [(&str, Damage, &str); 9] = [
+        (
+            "archive-mode",
+            |case, build| {
+                let source = case.dir.join("sources/open");
+                fs::create_dir_all(source.join("archive")).expect("the archive directory");
+                fs::set_permissions(source.join("archive"), fs::Permissions::from_mode(0o755))
+                    .expect("its mode");
+                fs::write(source.join("archive/build"), "one").expect("the build record");
+                fs::write(source.join("archive/worker"), "worker").expect("the worker");
+                let tar = tar_of(&source, "archive");
+                case.put(&format!("builds/{build}/archive.tar"), &tar);
+            },
+            "and campaign takes an archive directory of mode 700 alone",
+        ),
         (
             "link",
             |case, build| {
@@ -4554,7 +4789,9 @@ fn fetch_calls(case: &Case, build: &str) -> Vec<u64> {
 
 fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree() {
     let case = Case::new("same-id-behind-confirm");
-    let (runner, build, binary) = named_again_beside_a_confirm(&case, 3000);
+    let held = case.dir.join("confirm.hold");
+    fs::write(&held, "").expect("a held confirm");
+    let (runner, build, binary) = named_again_beside_a_confirm(&case, 0);
     case.wait_for("the wait behind the confirm in the health record", |case| {
         case.health_now()["fetch_error"]
             .as_str()
@@ -4563,6 +4800,7 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
                     && error.contains("a confirm")
             })
     });
+    fs::remove_file(&held).expect("the confirm is released");
     let program = sim_host::build::campaign(&case.state(), &build);
     case.wait_for("the named binary on disk", |_| {
         fs::read(&program).is_ok_and(|bytes| bytes == binary)
@@ -4679,6 +4917,22 @@ fn a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_ag
     assert_ne!(inode, installed, "the fetch left the refused file in place");
 }
 
+fn a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again() {
+    let mut installed = 0;
+    let (case, build) = refused_and_fetched_again("unexecutable-binary", |state, build| {
+        let program = sim_host::build::campaign(state, build);
+        installed = mode_and_inode(&program).1;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("its mode");
+        format!(
+            "{} has mode 644, which gives its owner no execute permission",
+            program.display()
+        )
+    });
+    let (mode, inode) = mode_and_inode(&sim_host::build::campaign(&case.state(), &build));
+    assert_eq!(mode, 0o755, "the binary the fetch put in place");
+    assert_ne!(inode, installed, "the fetch left the refused file in place");
+}
+
 fn a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again() {
     let mut installed = 0;
     let (case, build) = refused_and_fetched_again("shared-build-directory", |state, build| {
@@ -4686,8 +4940,8 @@ fn a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_f
         installed = mode_and_inode(&dir).1;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).expect("its mode");
         format!(
-            "{} is writable by its group or other users; chmod go-w cures a directory of this \
-             user; a link or another user's directory gives way to one",
+            "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+             writable by its group or other users",
             dir.display()
         )
     });
@@ -4706,8 +4960,8 @@ fn an_archive_directory_of_another_mode_blocks_the_stint_by_its_path_and_is_fetc
         installed = mode_and_inode(&archive).1;
         fs::set_permissions(&archive, fs::Permissions::from_mode(0o755)).expect("its mode");
         format!(
-            "{} has mode 755, and campaign takes an archive directory of mode 700 alone; chmod \
-             700 cures a directory of this user",
+            "chmod 00700 cures this user's directory, another entry gives way to one: {} has \
+             mode 755, and campaign takes an archive directory of mode 700 alone",
             archive.display()
         )
     });
@@ -10576,6 +10830,32 @@ fn retire_exits_2_where_the_listing_document_cannot_be_written() {
     assert!(
         printed.starts_with("sim-host retire: standard output: "),
         "the refusal names standard output: {printed}"
+    );
+}
+
+fn retire_starts_no_dispose_behind_a_stop_that_follows_its_listing() {
+    let case = Case::new("retire-stopped-behind-listing");
+    let (first, old, confirm) = moved_state(&case);
+    fs::write(case.dir.join("findings.stop"), "").expect("a stop behind the listing's exit");
+    let ended = retire(&case, &first, Some((old.as_str(), "f1")));
+    let printed = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(
+        (ended.status.code(), ended.stdout.as_slice()),
+        (Some(2), &[][..]),
+        "a dispose that starts behind a stop leaves its write unknown: {printed}"
+    );
+    assert_eq!(
+        printed,
+        "sim-host retire: a stop was requested, so no command of the build was started\n"
+    );
+    assert!(
+        case.events("dispose", "start").is_empty(),
+        "a dispose started behind the stop"
+    );
+    assert_eq!(
+        fs::read_dir(&confirm).expect("the confirm state").count(),
+        0,
+        "a disposition was written behind the stop"
     );
 }
 

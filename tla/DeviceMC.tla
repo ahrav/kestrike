@@ -3,8 +3,9 @@
 (* named states and steps: an OtherDevice refusal under no label, under a  *)
 (* pending and under a committed label, a BlankDevice refusal, a           *)
 (* replacement that served, a superseded device refused with its old state *)
-(* on it, a redrawn label, the last generation and the loser of two        *)
-(* deciders on one read version.                                           *)
+(* on it, a redrawn label, the last generation, the loser of two deciders   *)
+(* on one read version and an open that takes the label's root beside a    *)
+(* root that landed late.                                                  *)
 EXTENDS Device
 
 \* A refusal step that starts under no label. A successor write clears the
@@ -27,4 +28,7 @@ DevNoLastGeneration == rec.gen # Last
 \* version and keep the generation.
 DevNoRaceLoss ==
     [][\A k \in Deciders : ~(Lose(k) /\ dec[k].gen + 1 = rec.gen /\ dec[k].ver + 1 = rec.ver)]_vars
+\* An open under a committed label that takes a device with a root of
+\* another ID: the root of an ID drawn earlier, which landed late.
+DevNoLateRootAdmitted == [][~(Admit /\ Valid(own.dev) # {rec.id})]_vars
 =============================================================================

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-turn-with-nothing-to-cover-clears-the-recorded-held-count",
+  "kind": "contract-change",
+  "changed": "One record of verification/obligations.json changes its invariant, and no record is new. a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call gains one sentence: a turn with nothing to cover clears the recorded held count. Duties::cover of crates/kestrike/src/host/duties.rs records the owner's held count when a scan from the lowest page begins no write while a throttled page waits, and returns ahead of the next scan until a hold ends or the count differs. A drain of the mutations drops every held pair, and the duties call cover on no turn in which the owner holds nothing, so the record stood across the drain: where the owner resumed inside the hold and as many pairs as the record counted were then held, the scan was skipped until the hold ended, a thirty-second of the view period, and a pair of a page that did not wait stayed unwritten for that span. Duties::turn now clears the record on each turn that has no saved request, no page to move on from and nothing waiting at the owner. The roll performs a drain and a resume in separate turns and the owner holds no pair between them, so such a turn stands between every drain and the first pair held behind its resume. The case holds one pair of a throttled page until the record reads 1, drains, resumes and holds one pair of another page: that page is written in the pair's own turn, inside the hold. No model changes, and no item that a row of verification/models/links.json cites changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call"
+  }
+}

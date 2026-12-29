@@ -18,10 +18,12 @@ out_of_scope:
 trusted_base:
   - the formal binary at the pinned digest
   - Quint 0.33.0 and Apalache 0.62.1 as verification/quint/expected.json pins them
+  - Kani 0.68.0 as verification/kani/expected.json declares it, with the CBMC 6.11.0 its release bundles, as COMPARED of crates/kestrike-tools/src/kani/mod.rs records it
   - the models under quint/ and tla/, which are written by hand
 tools:
   - quint 0.33.0
   - kani 0.68.0
+  - cbmc 6.11.0
   - formal 0.1.0
 judge_builds:
   - formal 0.1.0 aarch64-unknown-linux-gnu sha256:ea3cdb370018874081a34fb253f5d53b737f13879028ed5cf17bc2415b83fe08

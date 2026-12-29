@@ -1,4 +1,4 @@
-//! Overlap family: the cases of the former-owner window model `overlap.qnt` in its three
+//! Overlap family: the cases of the former-owner window model `overlap.qnt` in its four
 //! configurations, and the scan that admits the model against the family's tables.
 //!
 //! Case construction requires the model text to pass both the scan and the table checks.
@@ -10,7 +10,7 @@ use regex::Regex;
 
 use super::dispatch::{Family, Module, WitnessModel};
 use super::{Case, CaseFields, Depth, Expected, Refusal, Settings, Traces, forms};
-use crate::fixtures::case::turned;
+use crate::fixtures::case::{grouped, turned};
 use crate::json::{Integer, Value};
 use crate::text::Text;
 use crate::{classes, python};
@@ -41,6 +41,78 @@ pub(super) const FAMILY: Family = Family {
     binds_traces: Traces::None,
 };
 
+const REOPEN_NAME: &str = "reopen";
+const REOPEN_BOUND: &str = "30";
+const REOPEN_WITNESSES: &[&str] = &[
+    "witnessClean",
+    "witnessQuiet",
+    "witnessReset",
+    "witnessOldLanding",
+    "witnessLateReply",
+    "witnessUnknownCommitted",
+    "witnessUnknownUncommitted",
+];
+
+fn reopen_cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut cases = forms::checked(REOPEN_NAME, REOPEN_WITNESSES.iter().copied(), &[])?;
+    for case in &mut cases {
+        let mut fields = case.fields().clone();
+        if fields.expected == Expected::Violation {
+            fields.after = Some(Integer::from(1u64));
+        } else if fields.invariant.as_deref() == Some("safety") {
+            fields.depth = Some(Depth::from(Integer::from(22u64)));
+        } else {
+            continue;
+        }
+        *case = Case::try_from(fields)?;
+    }
+    let reset = (
+        "next: \"connected\", oldWork: settled(s.oldWork)",
+        "next: \"connected\"",
+    );
+    for (name, invariant, (anchor, replacement)) in [
+        (
+            "reopen-mutant-reset-leaves-admission",
+            "afterCustody",
+            reset,
+        ),
+        (
+            "reopen-mutant-reset-leaves-medium",
+            "mediumAfterCustody",
+            reset,
+        ),
+        (
+            "reopen-mutant-cross-without-ack",
+            "ownWindow",
+            (
+                "action crossNew = all {s.next == \"acknowledged\",",
+                "action crossNew = all {Set(\"acknowledged\", \"unknown\").contains(s.next),",
+            ),
+        ),
+    ] {
+        let mut fields = forms::declaration(REOPEN_NAME, name.into());
+        fields.invariant = Some(invariant.into());
+        fields.expected = Expected::Violation;
+        fields.after = Some(Integer::from(1u64));
+        fields.mutations = vec![(anchor.into(), replacement.into())];
+        cases.push(Case::try_from(fields)?);
+    }
+    Ok(cases)
+}
+
+pub(super) const REOPEN: Family = Family {
+    constants: &[("BOUND", REOPEN_BOUND)],
+    module: &Module {
+        witness_model: None,
+        cases: reopen_cases,
+    },
+    inputs: |case, source| forms::instance(case, source, REOPEN_NAME, REOPEN_BOUND, grouped),
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, REOPEN_NAME)
+    },
+    binds_traces: Traces::None,
+};
+
 /// Model validation and case construction share these declarations.
 pub(super) struct Tables<'a> {
     /// The configurations, in case order; each one has a row in `targets` and in `owed`.
@@ -61,18 +133,21 @@ const BOTH: &[(&str, Expected)] = &[("H1", PASS), ("H2", PASS), ("H3", HIT), ("H
 
 #[rustfmt::skip]
 pub(super) const TABLES: Tables<'static> = Tables {
-    configs: &["L", "D", "U"],
-    targets: &[("L", &[("H1", PASS)]), ("D", BOTH), ("U", BOTH)],
+    configs: &["L", "D", "U", "W"],
+    targets: &[("L", &[("H1", PASS)]), ("D", BOTH), ("U", BOTH), ("W", &[("H3", PASS), ("H4", PASS)])],
     shortest: &[("D-H3", 8), ("D-H4", 9), ("U-H3", 6), ("U-H4", 7)],
     controls: &["witnessHitInWindow", "witnessClosedByFailedRead", "witnessAnswerAfterCommit", "witnessLandedAfterEnd",
                 "witnessLateDelivery", "witnessPastNaming", "witnessPastCommit"],
     owed: &[("L", &["witnessAckAfterRelease", "witnessLockBarsN"]),
             ("D", &["witnessAckAfterRelease", "witnessLockBarsN", "witnessNamingAfterCommit"]),
-            ("U", &["witnessAck", "witnessLiveStall", "witnessNamingAfterCommit"])],
+            ("U", &["witnessAck", "witnessLiveStall", "witnessNamingAfterCommit"]),
+            ("W", &["witnessAckBesideF", "witnessLiveStall", "witnessNamingAfterCommit"])],
 };
 
 const RENEWAL: &str = r#"val stepped = if (r.result == "naming") refresh(m, r.sentAt)"#;
 const CLOSED: (&str, &str) = ("start: 0, end: DELTA,", "start: 0, end: 0,");
+const HELD: &str = r#"closed: if (CONFIG == "W") s.clock + HOLD else NONE"#;
+const LAST_CLOSE: &str = "closed: if (m.closed == NONE) now else later(m.closed, now),";
 #[rustfmt::skip]
 const MUTANTS: &[(&str, &[(&str, &str)])] = &[
     ("anyRecord", &[(RENEWAL, r#"val stepped = if (r.result == "naming" or r.result == "other") refresh(m, r.sentAt)"#)]),
@@ -80,17 +155,22 @@ const MUTANTS: &[(&str, &[(&str, &str)])] = &[
     ("lateEnd", &[("at + DELTA else later(m.end, at + DELTA)}", "at + DELTA + 1 else later(m.end, at + DELTA + 1)}")]),
     ("lapsed", &[("sent: 1, lastSend: 0,", "sent: F_READS, lastSend: 0,"), CLOSED]),
     ("unrenewed", &[(r#"if (res == "naming") r.pre else true"#, r#"res != "naming""#), CLOSED]),
+    ("noHold", &[(HELD, "closed: NONE")]),
+    ("shortHold", &[("pure val HOLD = DELTA\n", "pure val HOLD = DELTA - 2\n")]),
+    ("failedReadReplaces", &[(LAST_CLOSE, "closed: now,")]),
 ];
 #[rustfmt::skip]
 const MUTANT_CASES: &[(&str, &str, &str, Expected)] = &[
     ("L", "answerTime", "H1", HIT), ("L", "answerTime", "end", HIT), ("D", "answerTime", "H1", HIT),
     ("D", "anyRecord", "H2", HIT), ("D", "anyRecord", "end", HIT), ("U", "answerTime", "H1", HIT),
-    ("U", "anyRecord", "H2", HIT), ("L", "lateEnd", "H1", HIT), ("D", "lateEnd", "H2", HIT),
+    ("U", "answerTime", "end", HIT), ("U", "anyRecord", "H2", HIT), ("L", "lateEnd", "H1", HIT),
+    ("D", "lateEnd", "H2", HIT), ("U", "lateEnd", "end", HIT),
     ("D", "lapsed", "H3", PASS), ("U", "lapsed", "H3", PASS), ("D", "unrenewed", "H3", PASS),
-    ("U", "unrenewed", "H3", PASS),
+    ("U", "unrenewed", "H3", PASS), ("W", "noHold", "H3", HIT), ("W", "noHold", "H4", HIT),
+    ("W", "shortHold", "H3", HIT), ("W", "failedReadReplaces", "H3", HIT), ("W", "anyRecord", "H3", HIT),
 ];
-const LOCK_OUTCOME: &[(&str, Expected)] = &[("L", PASS), ("D", PASS), ("U", HIT)];
-const LONGEST: &[(&str, u64)] = &[("L", 26), ("D", 26), ("U", 23)];
+const LOCK_OUTCOME: &[(&str, Expected)] = &[("L", PASS), ("D", PASS), ("U", HIT), ("W", HIT)];
+const LONGEST: &[(&str, u64)] = &[("L", 26), ("D", 26), ("U", 23), ("W", 23)];
 const END_WATCH: &str = "H1";
 const KEYWORDS: &[&str] = &[
     "val", "def", "action", "temporal", "run", "nondet", "var", "const",

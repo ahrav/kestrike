@@ -216,6 +216,26 @@ pub static FLOORS: LazyLock<Value> = LazyLock::new(|| {
 /// The SHA-256 of no bytes, in lower-case hexadecimal.
 pub const NO_PATCH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+/// The last policy version whose campaigns leave the target out of their id and cite a cell on its
+/// entry's verdict and the equality of the key's campaign with the receipt's. A campaign whose own
+/// policy pin names a later version derives its id from its target's class, field and projected
+/// stratum as well, and its target resolves only on an entry that holds an evidence kind, under a
+/// key that names a campaign as a nonempty text and whose class the judging frame does not exclude
+/// for the key's field, as [`cited`](super::cited) states: the frame's row classes do not name the
+/// field without the class, and the field is no warm-only one under the cold class. Such a
+/// campaign that names a target stands only where its measured commit registers that term at
+/// [`CLAIMED_IMPROVEMENT`], as [`unregistered`](super::campaign::unregistered) states.
+pub(super) const LAST_TARGETLESS: u64 = 6;
+
+/// The repository path at which a commit can register a term: one JSON object of exactly the
+/// members `class`, `field` and `stratum`. A commit registers at most one term, and none where it
+/// holds no such file or one off that form. The term is the one whose improvement a campaign that
+/// measures the commit may claim where the campaign names a target under a policy pin above
+/// [`LAST_TARGETLESS`]; no other campaign reads the file. It is no record of [`KINDS`]: no pin
+/// names it, the revision log holds no entry for it, and [`load`](super::load) and
+/// [`check`](super::check()) do not read it.
+pub(super) const CLAIMED_IMPROVEMENT: &str = "verification/measurement/claimed-improvement.json";
+
 pub const GATE_PROVENANCE: [&str; 8] = [
     "manifest_sha256",
     "judge_sha256",

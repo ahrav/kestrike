@@ -124,6 +124,11 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::connect(trid, opts) }
     }
 
+    fn kept_controllers() -> u64 {
+        passed();
+        N::kept_controllers()
+    }
+
     fn one_controller() -> bool {
         N::one_controller()
     }
@@ -288,6 +293,30 @@ unsafe impl<N: Native> Native for Seam<N> {
         }
         // SAFETY: the caller's contract.
         unsafe { N::write(ns, qpair, payload, lba, count, callback, arg) }
+    }
+
+    unsafe fn writev(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        lba: u64,
+        count: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+        list: (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ),
+    ) -> i32 {
+        if !admitted(|counts| &mut counts.write) {
+            return BARRED;
+        }
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        unsafe { N::writev(ns, qpair, lba, count, callback, arg, list) }
+    }
+
+    unsafe fn list_segments(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u16 {
+        // SAFETY: The caller must satisfy the safety requirements of `N::list_segments` for `ctrlr`.
+        unsafe { N::list_segments(ctrlr) }
     }
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {

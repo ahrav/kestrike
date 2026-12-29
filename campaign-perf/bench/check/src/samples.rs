@@ -1,13 +1,16 @@
-//! [`saturation`] reads a measure run's samples file and counts the get rows of its saturation phase.
+//! [`saturation`] reads a measure run's samples file and counts the get rows of its saturation phase
+//! and the `mismatched` get rows of every phase.
 //!
 //! The file opens with a header line that begins `{"form":1,` and ends `}`. The five phases follow in
 //! the writer's order `load`, `steady`, `saturation`, `restart`, `refill`, each as an opening line
 //! `{"phase":NAME,"begin_us":N}` (with `,"command_us":N` before its brace for a commanded phase), its
 //! rows `[intended_us,start_us,end_us,"op",key,bytes,"outcome"]` and a closing line
 //! `{"phase":NAME,"end_us":N}`. A number matches `0|[1-9][0-9]*`. A row's op is `get`, with an outcome
-//! of `hit`, `miss`, `refused` or `error`, or `fill`, with an outcome of `acked`, `refused` or `error`.
+//! of `hit`, `miss`, `refused`, `error` or `mismatched`, or `fill`, with an outcome of `acked`,
+//! `refused` or `error`.
 //!
-//! The reader returns a fault for a line of another form, invalid UTF-8, a line longer than
+//! The reader returns a fault for a header that states another `run`, `kind`, `seed` or
+//! `workload_sha256` than the launch, a line of another form, invalid UTF-8, a line longer than
 //! [`LINE_LIMIT`] bytes before its line feed, an unterminated last line, a row outside a phase, a get
 //! row under `load` or `refill`, a phase that opens inside another or out of the writer's order, a
 //! closing line of a phase other than the open one, a phase still open at the end, and a file that ends
@@ -15,11 +18,13 @@
 
 use std::io::{BufRead, Read};
 
+use crate::json::{self, whole as number};
+
 /// The reader applies `LINE_LIMIT` to the bytes before each line feed.
 pub(crate) const LINE_LIMIT: usize = 4096;
 
 const SATURATION: &str = "saturation";
-const GETS: [&str; 4] = ["hit", "miss", "refused", "error"];
+const GETS: [&str; 5] = ["hit", "miss", "refused", "error", "mismatched"];
 const FILLS: [&str; 3] = ["acked", "refused", "error"];
 
 /// The get rows of the saturation phase, counted by outcome.
@@ -30,6 +35,10 @@ pub(crate) struct Saturation {
     pub(crate) errors: u64,
     /// The 1-based line of the first get row that reads `error`.
     pub(crate) first_error: Option<u64>,
+    /// The get rows of all phases that read `mismatched`.
+    pub(crate) mismatched: u64,
+    /// The 1-based line of the first get row that reads `mismatched`.
+    pub(crate) first_mismatched: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +74,23 @@ enum Item {
     },
 }
 
-pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> {
+fn heads(line: &str, (run, kind, seed, workload_sha256): (&str, &str, u64, &str)) -> bool {
+    let Ok(header) = json::parse(line) else {
+        return false;
+    };
+    let word = |name: &str| header.member(name).and_then(json::Value::text);
+    let stated = header.member("seed").and_then(json::Value::whole);
+    word("run") == Some(run)
+        && word("kind") == Some(kind)
+        && stated == Some(seed)
+        && word("workload_sha256") == Some(workload_sha256)
+}
+
+/// `launch` supplies the required header values in `(run, kind, seed, workload_sha256)` order.
+pub(crate) fn saturation(
+    mut reader: impl BufRead,
+    launch: (&str, &str, u64, &str),
+) -> Result<Saturation, Fault> {
     let mut counted = Saturation::default();
     let (mut open, mut opened) = (None::<&'static str>, 0usize);
     let mut bytes = Vec::with_capacity(LINE_LIMIT + 1);
@@ -93,6 +118,9 @@ pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> 
             if !(line.starts_with("{\"form\":1,") && line.ends_with('}')) {
                 return Err(Fault::Line(number, "a header of another form"));
             }
+            if !heads(line, launch) {
+                return Err(Fault::Line(number, "a header of another launch"));
+            }
             continue;
         }
         let fault = |what| Fault::Line(number, what);
@@ -114,7 +142,15 @@ pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> 
                 Some("load" | "refill") if op == "get" => {
                     return Err(fault("a get row in a phase that holds fills alone"));
                 }
-                Some(SATURATION) if op == "get" => counted.count(outcome, number),
+                Some(phase) if op == "get" => {
+                    if outcome == "mismatched" {
+                        counted.mismatched = counted.mismatched.saturating_add(1);
+                        counted.first_mismatched.get_or_insert(number);
+                    }
+                    if phase == SATURATION {
+                        counted.count(outcome, number);
+                    }
+                }
                 Some(_) => {}
             },
         }
@@ -193,12 +229,4 @@ fn item(line: &str) -> Option<Item> {
 
 fn quoted(field: &str) -> Option<&str> {
     field.strip_prefix('"')?.strip_suffix('"')
-}
-
-/// Reads a whole number as the measure writes it: decimal digits with no sign and no leading zero.
-fn number(text: &str) -> Option<u64> {
-    let canonical = text == "0" || (!text.starts_with('0') && !text.is_empty());
-    (canonical && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| text.parse().ok())
-        .flatten()
 }
