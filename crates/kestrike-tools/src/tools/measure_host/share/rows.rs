@@ -122,7 +122,9 @@ impl Judged {
                     Metric::Fill | Metric::Mixed => cache.figure("latency.count")?,
                 };
                 let rate = summed(raw, "rungs", "requests_per_s")?;
-                (done * MICROS / span as f64, [rate; 2], None)
+                let raw = rate / summed(raw, "rungs", "pacing.offered_per_s")?;
+                let own = done * MICROS / span as f64;
+                (own / self.series.requests_per_s(), [raw; 2], None)
             }
             Figure::Latency {
                 split,
@@ -170,15 +172,14 @@ impl Judged {
 
     fn owner_bound(&self) -> Result<Option<bool>, String> {
         let fill = self.series.metric == Metric::Fill;
-        let (mut busy, mut span) = (0.0, 0.0);
+        let (mut busy, mut span, mut stated) = (0.0, 0.0, true);
         for at in &self.whole {
             let cache = self.sides(*at).1;
-            if cache.busy.len() != cache.side.record.count("owners")? {
-                return Ok(None);
-            }
+            stated &= cache.busy.len() == cache.side.record.count("owners")?;
             for line in &cache.busy {
                 let Ok(own) = line.number("busy_ns") else {
-                    return Ok(None);
+                    stated = false;
+                    continue;
                 };
                 let own_span = line.figure("span_us")? * NANOS;
                 if own as f64 > own_span {
@@ -187,7 +188,10 @@ impl Judged {
                 let made = match (fill, line.number("made_ns")) {
                     (false, _) => 0,
                     (true, Ok(made)) => made,
-                    (true, Err(_)) => return Ok(None),
+                    (true, Err(_)) => {
+                        stated = false;
+                        continue;
+                    }
                 };
                 let own = own.checked_sub(made);
                 let own = own.ok_or(format!(
@@ -198,7 +202,7 @@ impl Judged {
                 span += own_span;
             }
         }
-        Ok(Some(busy >= BUSY_SHARE * span))
+        Ok(stated.then_some(busy >= BUSY_SHARE * span))
     }
 
     fn counted_s(&self) -> Result<Option<f64>, Refusal> {

@@ -201,6 +201,54 @@ impl Series {
         }
     }
 
+    fn settled_as_counted(&self, record: &Doc, phase: &str, span_us: u64) -> Result<(), String> {
+        let (name, settled) = (&record.name, format!("{phase}.settled"));
+        let number = |of: &str, member: &str| record.number(&format!("{of}.{member}"));
+        let (bytes, stated) = (number(&settled, "bytes")?, number(&settled, "bytes_per_s")?);
+        let owners = 0..record.count(&format!("{settled}.owners"))?;
+        let owners =
+            owners.map(|at| number(&settled, &format!("owners.{at}.bytes")).map(u128::from));
+        let owners = owners.sum::<Result<u128, _>>()?;
+        if u128::from(bytes) != owners {
+            return Err(format!(
+                "{name} states {bytes} settled bytes, and those of its owners sum to {owners}"
+            ));
+        }
+        let rate = u128::from(bytes) * 1_000_000 / u128::from(span_us);
+        if u128::from(stated) != rate {
+            return Err(format!(
+                "{name} states a settled rate of {stated} bytes a second, and its {bytes} bytes over \
+                 {span_us} us give {rate}"
+            ));
+        }
+        let Value::Integer(burst) = record.at(&format!("{settled}.burst_bytes"))? else {
+            let (from, seconds) = (number(phase, "begin_us")?, number(&settled, "burst_s")?);
+            let begin = number(&settled, "begin_us")?;
+            let behind = begin.checked_sub(from).map(u128::from);
+            return match behind == Some(u128::from(seconds) * 1_000_000) {
+                true => Ok(()),
+                false => Err(format!(
+                    "{name} states a settled begin of {begin}, and its {phase} began at {from} and \
+                     leaves out {seconds} seconds"
+                )),
+            };
+        };
+        let drives = self.sweeps.len();
+        let part = burst.div_ceil(drives as u64);
+        for at in 0..drives {
+            let bytes = |of: &str| number(of, &format!("owners.{at}.bytes"));
+            let left_out = bytes(phase)?.saturating_sub(bytes(&settled)?);
+            if left_out < part {
+                let serial = record.text(&format!("{settled}.owners.{at}.serial"))?;
+                return Err(format!(
+                    "{name} leaves {left_out} bytes of {serial} out of its settled count, and that \
+                     drive's own part of the burst is {part}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn served_fault(&self, record: &Doc, raw_ran: bool) -> Result<Option<Fault>, String> {
         let (phase, _) = self.phase();
         let number = |name: &str| record.number(&format!("{phase}.{name}"));
@@ -224,6 +272,7 @@ impl Series {
                     let why = format!("{} counts {span} us behind the burst", record.name);
                     return Ok(Some(fault("short", why, raw_ran)));
                 }
+                self.settled_as_counted(record, phase, span)?;
                 ("settled.owners", number("settled.bytes_per_s")?)
             }
             (_, Metric::Hit) => ("owners", number("latency.hits.count")?),
@@ -436,15 +485,6 @@ impl Series {
                  {PAIRS_LEAST} are the least"
             );
             return Err(refusal("count", why));
-        }
-        let drives = self.sweeps.len();
-        if (self.metric, self.load) == (Metric::Fill, Load::Saturation) && drives > 1 {
-            let why = format!(
-                "a fill at saturation over {drives} drives: the raw side leaves out each drive's \
-                 own part of the burst's bytes and the cache side the first bytes of all owners \
-                 together, so an owner that lags is counted inside its own drive's burst"
-            );
-            return Err(refusal("unlike", why));
         }
         self.ordered()?;
         self.distinct()?;

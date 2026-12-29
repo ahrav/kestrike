@@ -302,17 +302,28 @@ impl Host for StandIn {
         let owners = owners.map(|(at, serial)| {
             format!("{{\"serial\": \"{serial}\", \"namespace\": \"nvme{at}n1\"}}")
         });
-        let share = |serial: &&str| format!("{{\"serial\": \"{serial}\", \"bytes_per_s\": 9}}");
+        let per_s = self.per_s.get();
+        let count_of = serials.len() as u64;
+        let part = number(&given, "--burst-bytes").map_or(20 * per_s, |all| all.div_ceil(count_of));
+        let whole = per_s * 10 + part;
+        let share = |serial: &&str| {
+            format!("{{\"serial\": \"{serial}\", \"bytes\": {whole}, \"bytes_per_s\": 9}}")
+        };
         let shares = serials.iter().map(share).collect::<Vec<_>>().join(", ");
         let ranks = "{\"p90\": {\"value\": 310}, \"p99\": {\"value\": 720}}";
         let begin = self.now_us.get() - 40_000_000;
-        let count = read.requests_per_second() * 30 * serials.len() as u64;
+        let count = read.requests_per_second() * 30 * count_of;
         let split =
             format!("{{\"count\": {count}, \"submit_us\": {ranks}, \"intended_us\": {ranks}}}");
-        let per_s = self.per_s.get();
-        let own = |serial: &&str| format!("{{\"serial\": \"{serial}\", \"bytes_per_s\": {per_s}}}");
+        let own = |serial: &&str| {
+            let bytes = per_s * 10;
+            format!("{{\"serial\": \"{serial}\", \"bytes\": {bytes}, \"bytes_per_s\": {per_s}}}")
+        };
         let own = serials.iter().map(own).collect::<Vec<_>>().join(", ");
-        let own = format!("\"settled\": {{\"owners\": [{own}], ");
+        let own = format!(
+            "\"settled\": {{\"owners\": [{own}], \"bytes\": {}, ",
+            per_s * 10 * count_of
+        );
         let phase = |name: &str| {
             format!(
                 "{{\"phase\": \"{name}\", \"begin_us\": {begin}, \"end_us\": {}, \
@@ -320,7 +331,7 @@ impl Host for StandIn {
                  \"owners\": [{shares}], \"requests\": {{\"all\": 9000, \"refused\": 0, \
                  \"failed\": 0}}, {}}}",
                 begin + 30_000_000,
-                settled(&given, per_s * serials.len() as u64, begin + 20_000_000)
+                settled(&given, per_s * count_of, begin + 20_000_000)
                     .replace("\"settled\": {", &own)
             )
         };
@@ -982,15 +993,17 @@ fn a_file_that_the_series_names_is_made_anew_and_follows_no_link() {
 
 #[test]
 fn a_fill_at_saturation_counts_both_sides_behind_the_same_bytes() {
-    let scratch = Scratch::new("measure-host-run-fill");
-    let host = StandIn::new();
-    host.span.set(256 << 30);
-    let asked = (Metric::Fill, Load::Saturation);
-    ran_of(&host, &scratch.0, asked, 1, (10, 5)).expect("the run ends");
-    assert_eq!(voids(&scratch.0), Vec::<String>::new());
-    let raw = fs::read_to_string(scratch.0.join("raw-1")).expect("a raw record");
-    let burst = format!("\"burst_bytes\": {}", 5 * PER_S);
-    assert!(raw.contains(&burst), "{raw}");
+    for drives in [1, 2] {
+        let scratch = Scratch::new("measure-host-run-fill");
+        let host = StandIn::new();
+        host.span.set(256 << 30);
+        let asked = (Metric::Fill, Load::Saturation);
+        ran_of(&host, &scratch.0, asked, drives, (10, 5)).expect("the run ends");
+        assert_eq!(voids(&scratch.0), Vec::<String>::new());
+        let raw = fs::read_to_string(scratch.0.join("raw-1")).expect("a raw record");
+        let burst = format!("\"burst_bytes\": {}", 5 * drives * PER_S);
+        assert!(raw.contains(&burst), "{drives}: {raw}");
+    }
 }
 
 #[test]

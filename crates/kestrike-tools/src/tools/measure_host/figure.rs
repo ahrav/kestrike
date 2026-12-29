@@ -217,10 +217,11 @@ impl Shared {
         let begin_us = match self.burst {
             Burst::Seconds(seconds) => begin.checked_add(seconds * MICROS)?,
             Burst::Bytes(burst) => {
-                let mut left_out = 0;
-                let last = self.ended.iter().position(|(_, _, bytes)| {
-                    left_out += u128::from(*bytes);
-                    left_out >= u128::from(burst)
+                let part = u128::from(burst).div_ceil(bytes.len() as u128);
+                let mut left_out = vec![0; bytes.len()];
+                let last = self.ended.iter().position(|(_, owner, own)| {
+                    left_out[*owner] += u128::from(*own);
+                    left_out.iter().all(|own| *own >= part)
                 })?;
                 let begin_us = self.ended[last].0;
                 let behind = self.ended[last + 1..].iter();
