@@ -427,7 +427,7 @@ Pull requests and pushes to `main` run, in dependency order:
    that holds 1.8 times the step's build in the record of 2026-12-28
    below; the lane's
    deadlines stand
-   85 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   87 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -612,9 +612,10 @@ Pull requests and pushes to `main` run, in dependency order:
    was taken at two Cargo jobs on that host. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 1 minute; in a hand run at two Cargo jobs in a
-   runner service's cgroup on an aarch64 host of 16 CPUs `fmt` itself
-   took 25 seconds. The table `[profile.dev.package.kestrike-tools]` of
+   ahead of that step's 3 minutes. `fmt` itself is one thread over every
+   source of the workspace: on 2026-12-29 it took 49 seconds over 4.3
+   million lines in a cgroup of four CPUs on an aarch64 host of 64 CPUs
+   (Neoverse V2), and 25 seconds on an earlier tree. The table `[profile.dev.package.kestrike-tools]` of
    the workspace's `Cargo.toml`, which sets that level, also outranks the
    `workspace` lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1`, so the lane's steps
    `build-tools-library` and `build` compile the tools crate's library
@@ -691,7 +692,7 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 388 minutes, 85 minutes above the
+   `same_features` among them, sum to 390 minutes, 87 minutes above the
    workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
    to 60 seconds, stand outside that sum. The job holds
    323. The workflow's file stays as it is while the workflow is switched
@@ -778,7 +779,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 388 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 390 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -955,7 +956,7 @@ Pull requests and pushes to `main` run, in dependency order:
    measured. The `took` lines of the first `workspace` job on each
    class are the figures these five deadlines are judged by: a step
    whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 388 minutes of deadlines.
+   to hold is rebalanced inside the lane's 390 minutes of deadlines.
 
    The steps behind the suite have a record in the lane's present
    frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
