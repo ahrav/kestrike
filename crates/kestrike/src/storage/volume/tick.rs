@@ -29,13 +29,15 @@ use super::super::device::{
     Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
 };
 use super::super::geometry::extent_count;
+use super::super::kept::{Kept, kept_len};
 use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
+use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
-    ChunkFold, ChunkTables, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage,
-    VerifiedReadInfo, Verifying,
+    Carried, ChunkFold, ChunkTables, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
+    ReadStatus, Stage, Tail, VerifiedReadInfo, Verifying,
 };
 use super::write::Ending;
 
@@ -111,6 +113,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if self.lost {
             self.halt_metadata();
         }
+        self.return_ended_lent();
         self.flush_runs();
         if spare(out) >= 2 {
             self.mark_waiting_at_full_share();
@@ -337,6 +340,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         out: &mut Vec<ReadEvent<'a>>,
         fold: &mut dyn ChunkFold,
     ) -> TickReport {
+        self.return_ended_lent();
+        if self.returning {
+            self.return_left();
+        }
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
@@ -441,7 +448,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         } else {
             (0, 0)
         };
-        let followed = self.follow(reads - submitted);
+        // A second read of a failed one leaves at a quota of zero, so `submitted` can stand one above `reads`.
+        let followed = self.follow(reads.saturating_sub(submitted));
         TickReport {
             submitted: submitted + metadata + reports + followed,
             terminals,
@@ -467,6 +475,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     ) -> (u32, usize) {
         let mut budget = self.tick.validate_bytes;
         let mut submitted = 0;
+        let kept = self.storage.live_pool().map(|pool| pool.kept());
         let per_read = self.max_chunks as usize;
         let count = self.reads.len();
         let closed = self.closed;
@@ -521,6 +530,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             let op = ReadOp { slot, generation };
             record.unmapped &= !stopped;
+            if matches!(record.stage, Stage::Ended) {
+                record.settle(self.hits.as_mut());
+            }
             let outstanding = record.outstanding();
             match record.stage {
                 Stage::Ending(_) => {}
@@ -532,20 +544,20 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 }
                 _ if deadline <= now => {
                     let token = record.token;
-                    record.stage = Stage::Ending(ReadStatus::TimedOut);
+                    record.end(ReadStatus::TimedOut);
                     quarantine(&mut self.table, &mut self.report, token);
                     for ahead in record.ahead.tokens() {
                         quarantine(&mut self.table, &mut self.report, Some(ahead));
                     }
                 }
                 _ if self.lost && (!outstanding || matches!(record.stage, Stage::Verifying(_))) => {
-                    record.stage = Stage::Ending(ReadStatus::Lost);
+                    record.end(ReadStatus::Lost);
                 }
                 Stage::Next if closed && !outstanding => {
                     record.stage = Stage::Ending(ReadStatus::Quiesced);
                 }
                 Stage::Verifying(_) if !authorized => {
-                    record.stage = Stage::Ending(ReadStatus::Quiesced);
+                    record.end(ReadStatus::Quiesced);
                 }
                 Stage::Verifying(_) => {
                     let mut tables = ChunkTables {
@@ -553,17 +565,25 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         window_crcs: &mut self.window_crcs,
                         windows: self.read_windows as usize,
                     };
-                    let noted = verify(
+                    let checked = verify(
                         record,
                         &mut tables,
-                        (&self.record, self.crc),
+                        (&self.record, self.crc, kept),
                         &mut budget,
                         op,
                         out,
-                        fold,
+                        (fold, self.hits.as_mut()),
                     );
-                    if let Some(failed) = noted {
-                        self.seconds.note(slot, failed, true);
+                    match checked {
+                        Checked::Passed => {}
+                        Checked::Failed(failed) => self.seconds.note(slot, failed, true),
+                        Checked::Again => {
+                            record.read_again();
+                            if let Some((kept, id)) = kept.zip(record.right) {
+                                kept.refuse(id);
+                            }
+                            self.report.kept_refused += 1;
+                        }
                     }
                 }
                 _ => {}
@@ -642,22 +662,28 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         _ => {}
                     }
                     if !self.seconds.any() {
-                        if outstanding {
+                        if record.outstanding() {
                             record.ahead.keep_outstanding();
                             record.stage = Stage::Ended;
-                            self.place(slot, Place::Outside);
+                            let place = record.place(closed);
+                            self.place(slot, place);
                         } else {
                             self.free_read(slot);
                         }
                         continue;
                     }
                     record.stage = Stage::Ended;
+                    let sent = self.report.reads_submitted;
                     self.second_read(slot, status);
+                    let second = u32::from(self.report.reads_submitted != sent);
+                    submitted += second;
+                    quota = quota.saturating_sub(second);
                     let reading = self.seconds.reading(slot);
                     match self.reads.slot_mut(slot) {
                         Some((_, record)) if reading || record.outstanding() => {
                             record.ahead.keep_outstanding();
-                            self.place(slot, Place::Outside);
+                            let place = record.place(closed);
+                            self.place(slot, place);
                         }
                         _ => self.free_read(slot),
                     }
@@ -842,7 +868,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     fn apply_read(&mut self, slot: u32, terminal: Terminal<'a>, now: u64) {
-        let Some((_, record)) = self.reads.slot_mut(slot) else {
+        let Some((generation, record)) = self.reads.slot_mut(slot) else {
             return;
         };
         let token = terminal.token();
@@ -869,7 +895,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.report.reads_failed += u64::from(!arrived);
             let same = match (&terminal, noted.failed.crc) {
                 (Terminal::Read { done, .. }, Some(crc)) => self.crc.checksum(done.bytes()) == crc,
-                _ => own,
+                (_, None) => own,
+                _ => false,
             };
             let serving = crate::failover::serving::Operation::Read;
             if let Some((_, object, span)) = noted.reading
@@ -909,7 +936,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     ahead.token = None;
                     let command = ahead.command;
                     ahead.arrived = Some(match terminal {
-                        Terminal::Read { done, .. } => Ok(done),
+                        Terminal::Read { done, .. } => Ok(Lent::new(done)),
                         Terminal::Failed {
                             failure: Failure::Short { .. },
                             ..
@@ -920,6 +947,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         Terminal::Failed { .. } => Err(ReadStatus::DeviceError),
                         _ => Err(ReadStatus::Quiesced),
                     });
+                    if let (Some(layout), Some(hits)) = (record.layout, self.hits.as_mut()) {
+                        let position = record.expected.position;
+                        let carried = Carried {
+                            note: hits.kept(slot, generation),
+                            offset: position.offset,
+                            total: record.info().map_or(0, |info| info.payload_len()),
+                        };
+                        record.ahead.hand(&layout, position.index, hits, &carried);
+                    }
                     if own {
                         self.seconds.note(slot, Failed::of(&command, None), false);
                     }
@@ -956,7 +992,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 record.stage = Stage::Ending(ReadStatus::Lost);
                 self.ready.set(slot, true);
             }
-            (Stage::Reading, Terminal::Read { done, .. }) => {
+            (Stage::Reading, Terminal::Read { mut done, .. }) => {
+                if record.command.tail == Tail::Kept && !done.present(record.command.len) {
+                    record.read_again();
+                    self.report.kept_refused += 1;
+                    self.ready.set(slot, true);
+                    return;
+                }
                 // Verification of these bytes follows the burst's remaining terminals; the hints request the device-written first lines ahead of it.
                 let start = done.bytes().as_ptr();
                 for line in 0..ARRIVAL_HINTS {
@@ -967,7 +1009,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     self.storage.pool().prefetch_record(id.slot().0);
                 }
                 record.stage = Stage::Verifying(Verifying {
-                    done,
+                    done: Lent::new(done),
                     cursor: record.command.first,
                     fed: 0,
                     running: self.crc.start(),
@@ -1146,18 +1188,27 @@ enum Verdict {
     Mismatch { index: u32 },
 }
 
+/// What [`verify`] leaves its caller to do.
+enum Checked {
+    Passed,
+    /// The command's check failed, and the volume notes the command for one second read.
+    Failed(Failed),
+    /// The last chunk failed over the kept bytes, and the read takes the unit from the device.
+    Again,
+}
+
 /// Verifies the arrived bytes of one operation, folding at most `budget` bytes into its running header and chunk checksums: the header first, then each chunk in order, handing off the buffer's chunks once all of them verified or the first failing one ended the operation; an extent that hands off its last chunk with an extent following advances the read to it.
 ///
 /// The current extent's header fields name its layout, checked against the extent's index and units, any lengths an earlier extent verified, the extent's end, the read's extent count and `config` before its crc is folded over the span they derive; the layout is fixed only once that crc and the identity verified.
 fn verify<'a>(
     record: &mut ReadRecord<'a>,
     tables: &mut ChunkTables<'_>,
-    (config, crc): (&ValidRecordConfig, Crc32c),
+    (config, crc, kept): (&ValidRecordConfig, Crc32c, Option<Kept<'_>>),
     budget: &mut usize,
     op: ReadOp,
     out: &mut Vec<ReadEvent<'a>>,
-    folds: &mut dyn ChunkFold,
-) -> Option<Failed> {
+    (folds, hits): (&mut dyn ChunkFold, Option<&mut HitChecks>),
+) -> Checked {
     let follows = record.extent_follows();
     let extents = record
         .sequence
@@ -1170,10 +1221,11 @@ fn verify<'a>(
         command,
         stage,
         ahead,
+        right,
         ..
     } = &mut *record;
     let Stage::Verifying(verifying) = stage else {
-        return None;
+        return Checked::Passed;
     };
     let Verifying {
         done,
@@ -1181,9 +1233,10 @@ fn verify<'a>(
         fed,
         running,
     } = verifying;
-    let bytes = done.bytes();
+    let bytes = done.held().bytes();
+    let folded = *fed;
     // `fold` returns the CRC once it consumes all of `range`. For `payload = None`, it treats the header CRC field as zero. For `Some(start)`, `start` is the chunk's starting offset in the object payload; `folds.fold` receives each piece's starting offset in that payload.
-    let mut fold = |range: Range<usize>, payload: Option<u64>| {
+    let mut fold = |folds: &mut dyn ChunkFold, range: Range<usize>, payload: Option<u64>| {
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
         match payload {
@@ -1202,8 +1255,8 @@ fn verify<'a>(
         Some(mem::replace(running, crc.start()).finish())
     };
     let verdict = 'verdict: {
-        let verified = match *layout {
-            Some(verified) => verified,
+        let (verified, begins) = match *layout {
+            Some(verified) => (verified, folded == 0),
             None => {
                 let claimed = match config.claimed_layout(
                     bytes,
@@ -1224,7 +1277,7 @@ fn verify<'a>(
                 }
                 // A header past the arrived bytes folds what arrived and fails `Truncated` below.
                 let span = 0..claimed.header_bytes().min(bytes.len());
-                let Some(computed) = fold(span, None) else {
+                let Some(computed) = fold(&mut *folds, span, None) else {
                     break 'verdict Verdict::Suspended;
                 };
                 let header = match check_header(crc, bytes, &claimed, expected, computed) {
@@ -1251,15 +1304,57 @@ fn verify<'a>(
                 }
                 *next_chunk = end;
                 *layout = Some(claimed);
-                claimed
+                (claimed, true)
             }
         };
+        if let Some(hits) = hits {
+            let begins = begins && *cursor == command.first && *cursor < command.end;
+            let current = begins && command.wants(&verified, *cursor, done);
+            let handed = (current || ahead.wants(&verified, command.extent)) && {
+                let note = folds.note(op);
+                hits.keep(op.slot, op.generation, note);
+                let carried = Carried {
+                    note,
+                    offset: expected.position.offset,
+                    total: expected
+                        .lengths
+                        .map_or(0, |(metadata, body)| u64::from(metadata) + u64::from(body)),
+                };
+                let handed = current && command.hand(&verified, *cursor, done, hits, &carried);
+                ahead.hand(&verified, command.extent, hits, &carried);
+                handed
+            };
+            if handed {
+                break 'verdict Verdict::Suspended;
+            }
+            match done.settle(hits) {
+                Settled::Free | Settled::Ended => {}
+                Settled::Out => break 'verdict Verdict::Suspended,
+                Settled::Back(back) => {
+                    debug_assert_eq!(back.sums.len(), (command.end - *cursor) as usize);
+                    if let Some(note) = back.note {
+                        let span = verified.chunks(*cursor, command.end);
+                        let at = expected.position.offset;
+                        folds.handed(op, at + span.start..at + span.end, note, &back.result());
+                    }
+                    for sum in back.sums {
+                        let index = *cursor;
+                        if sum.load(std::sync::atomic::Ordering::Relaxed)
+                            != tables.crcs[index as usize]
+                        {
+                            break 'verdict Verdict::Mismatch { index };
+                        }
+                        *cursor = index + 1;
+                    }
+                }
+            }
+        }
         while *cursor < command.end {
             let index = *cursor;
             let span = verified.chunks(index, index + 1);
             let range = command.in_buffer(&verified, &span);
             let start = expected.position.offset + span.start;
-            let Some(computed) = fold(range, Some(start)) else {
+            let Some(computed) = fold(&mut *folds, range, Some(start)) else {
                 break 'verdict Verdict::Suspended;
             };
             if computed != tables.crcs[index as usize] {
@@ -1269,13 +1364,20 @@ fn verify<'a>(
         }
         Verdict::Verified
     };
-    let noted = matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
-        .then(|| Failed::of(command, Some(crc.checksum(bytes))));
+    let noted = (matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
+        && !(matches!(verdict, Verdict::Header(_)) && config.other_format(bytes)))
+    .then(|| Failed::of(command, Some(crc.checksum(bytes))));
     let (upto, failed) = match verdict {
-        Verdict::Suspended => return None,
+        Verdict::Suspended => return Checked::Passed,
         Verdict::Header(mismatch) => {
             *stage = Stage::Ending(ReadStatus::HeaderMismatch(mismatch));
-            return noted;
+            return noted.map_or(Checked::Passed, Checked::Failed);
+        }
+        Verdict::Mismatch { index }
+            if command.tail == Tail::Kept
+                && layout.is_some_and(|layout| index + 1 == layout.chunk_count()) =>
+        {
+            return Checked::Again;
         }
         Verdict::Mismatch { index } => (index, Some(ReadStatus::ChunkMismatch { index })),
         Verdict::Verified => (command.end, None),
@@ -1284,6 +1386,16 @@ fn verify<'a>(
         unreachable!("chunks verify only under a verified header")
     };
     let last = upto == verified.chunk_count();
+    if let (None, true, Tail::Open, Some(kept), Some(id)) =
+        (failed, last, command.tail, kept, *right)
+        && command.offset == 0
+        && command.first == 0
+        && let Some(len) = kept_len(verified.record_len(), expected.len_units)
+        && let Some(start) = (verified.record_len() as usize).checked_sub(usize::from(len))
+        && let Some(bytes) = bytes.get(start..start + usize::from(len))
+    {
+        kept.store(id, bytes);
+    }
     let next = match failed {
         Some(status) => Stage::Ending(status),
         None if last && !follows => Stage::Ending(ReadStatus::Complete),
@@ -1303,7 +1415,7 @@ fn verify<'a>(
     if failed.is_none() && last && follows {
         record.advance(&verified);
     }
-    noted
+    noted.map_or(Checked::Passed, Checked::Failed)
 }
 
 /// Cancels `token`'s command in `table`, which quarantines its buffer until its terminal, and counts the quarantine in `report`.

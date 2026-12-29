@@ -496,6 +496,7 @@ fn main() {
     emit_ena_marks(
         metadata::ena_marked(&symbols, metadata::ENA_STATISTICS_MARK),
         metadata::ena_marked(&symbols, metadata::ENA_PROBE_MARK),
+        metadata::ena_marked(&symbols, metadata::ENA_START_MARK),
     );
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
@@ -858,7 +859,7 @@ fn bindings_only(name: &str, target: &str) {
     println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL={}", record.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=");
-    emit_ena_marks(false, false);
+    emit_ena_marks(false, false, false);
     println!("cargo::rustc-env=SPDK_SYS_PINS=bindings of {name}, no install read.");
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
     println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");
@@ -868,10 +869,11 @@ fn bindings_only(name: &str, target: &str) {
 /// archive defines it: the name once more for an archive that does, and no bytes for one that
 /// does not. Where the archive defines the probe's mark the crate compiles with
 /// `cfg(spdk_sys_ena_probe_marked)`, under which its case on the driver's failed probe stands.
-fn emit_ena_marks(statistics: bool, probe: bool) {
+fn emit_ena_marks(statistics: bool, probe: bool, start: bool) {
     for (name, mark, marked) in [
         ("STATISTICS", metadata::ENA_STATISTICS_MARK, statistics),
         ("PROBE", metadata::ENA_PROBE_MARK, probe),
+        ("START", metadata::ENA_START_MARK, start),
     ] {
         println!("cargo::rustc-env=SPDK_SYS_ENA_{name}_MARK={mark}");
         println!(
@@ -879,9 +881,14 @@ fn emit_ena_marks(statistics: bool, probe: bool) {
             if marked { mark } else { "" }
         );
     }
-    println!("cargo::rustc-check-cfg=cfg(spdk_sys_ena_probe_marked)");
-    if probe {
-        println!("cargo::rustc-cfg=spdk_sys_ena_probe_marked");
+    for (configuration, marked) in [
+        ("spdk_sys_ena_probe_marked", probe),
+        ("spdk_sys_ena_start_marked", start),
+    ] {
+        println!("cargo::rustc-check-cfg=cfg({configuration})");
+        if marked {
+            println!("cargo::rustc-cfg={configuration}");
+        }
     }
 }
 

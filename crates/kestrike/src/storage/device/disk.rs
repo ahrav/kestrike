@@ -235,6 +235,9 @@ impl LossWord {
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
 ///     }
+///     fn ring(&mut self) -> u32 {
+///         0
+///     }
 /// }
 /// ```
 ///
@@ -262,6 +265,9 @@ impl LossWord {
 ///     fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
 ///     fn quiesce(&mut self) -> QuiesceStatus {
 ///         QuiesceStatus::Pending
+///     }
+///     fn ring(&mut self) -> u32 {
+///         0
 ///     }
 /// }
 /// ```
@@ -304,6 +310,28 @@ pub unsafe trait Disk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal>;
+
+    /// The driver submits `pieces` in order as one nonblocking write to `device`. The default implementation refuses the command with `RefusalReason::Unsupported`.
+    ///
+    /// # Safety
+    ///
+    /// Each piece meets the requirements [`submit_read`](Self::submit_read) states for its memory, and other paths may read a piece's bytes while the command is outstanding: a write only reads its memory (I3). The bytes stay unchanged until this token's completion is picked or a quiesce returns `Stopped`.
+    /// The pieces' lengths sum to `device`'s length. Every piece but the first starts at a multiple of [`IO_UNIT`](super::IO_UNIT) of the backing and every piece but the last ends at one, so one command's page list holds them.
+    ///
+    /// # Errors
+    ///
+    /// A [`SubmitRefusal`] means the driver rejected the command before device submission (I1).
+    unsafe fn submit_write_list(
+        &mut self,
+        _token: CommandToken,
+        _device: DeviceRange,
+        _pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        Err(SubmitRefusal {
+            reason: RefusalReason::Unsupported,
+            code: None,
+        })
+    }
 
     /// The driver returns the same reservation limits from driver-owned data throughout its lifetime, including after a stop.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
@@ -356,7 +384,7 @@ pub unsafe trait Disk {
         false
     }
 
-    /// Moves finished commands into `sink` as [`pick_completions`](Self::pick_completions) does, and releases no submission (I13): a command the driver accepted and has not yet released to the device, such as a queue entry that waits for its doorbell, stays unreleased through the call and until the driver's next ordinary poll of its device, in `pick_completions` or in a stop that drains the driver's commands, and so does a command the driver's own layer writes again inside the call. The shipped SPDK driver connects with a transport retry count of 0, so its layer writes no command again.
+    /// Moves finished commands into `sink` as [`pick_completions`](Self::pick_completions) does, and releases no submission (I13): a command the driver accepted and has not yet released to the device, such as a queue entry that waits for its doorbell, stays unreleased through the call and until the driver's next ordinary poll of its device, in `pick_completions`, in [`ring`](Self::ring) or in a stop that drains the driver's commands, and so does a command the driver's own layer writes again inside the call. The shipped SPDK driver connects with a transport retry count of 0, so its layer writes no command again.
     /// Returns how many entries the call's polls took from the device's queue: each terminal among them, pushed or kept for a later pick, and each entry that ends no command, such as one the driver's layer answers by writing its command again. The count is 0 where the call made no poll or the queue held no entry, a poll that failed adds nothing to it, and it counts no terminal that an earlier pick took and this call pushes.
     /// A driver that implements the call makes [`drained`](Self::drained) answer for the later of its two picks.
     ///
@@ -385,6 +413,8 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
+    fn ring(&mut self) -> u32;
+
     /// `lost()` returns `true` while the driver runs with a latched device loss.
     /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {
@@ -405,6 +435,9 @@ pub unsafe trait Disk {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         None
     }
+
+    /// The staging-backed implementation stores `lane` and passes it to `accept_write` during write submission.
+    fn write_lane(&mut self, _lane: Option<(u32, u64)>) {}
 }
 
 #[cfg(test)]

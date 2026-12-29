@@ -1004,26 +1004,50 @@ fn a_read_back_read_admitted_late_ends_stalled_at_the_read_back_s_one_deadline()
     let late = Duration::from_secs(2);
     let storage = heap_storage_limited_on(512 << 10, 64 << 10, 8, 2);
     let arena = arena_on(TestPlatform::heap(4096), 16, 8);
-    let (mut soak, control) = read_back_soak(&storage, &arena, 3);
-    soak.clock = None;
-    soak.config.patience = patience;
+    let Device { volume, control } = Device::new(&storage, &arena);
+    let reader = storage.register().unwrap();
+    let config = SoakConfig {
+        keys: NonZeroU8::new(5).unwrap(),
+        patience,
+        ..CONFIG
+    };
+    let mut soak = Soak::new(&storage, volume, reader, config, Vec::new());
+    soak.device = Some(control.clone());
+    for n in 0..5 {
+        soak.fill(n).unwrap();
+        for _ in 0..2_000 {
+            if soak.published[usize::from(n)].is_some() {
+                break;
+            }
+            soak.poll();
+        }
+    }
+    let held = soak.published.iter().flatten().count();
+    assert!(
+        held == 5 && soak.witnesses.served && soak.failure().is_none(),
+        "premise: five records held, the volume served and no failure ahead of the close: {held}"
+    );
     let known = read_tokens(&control);
     let reads = Rc::new(RefCell::new(Vec::<CommandToken>::new()));
-    let (device, seen) = (control.clone(), Rc::clone(&reads));
+    let waited = Rc::new(std::cell::Cell::new(None));
+    let (device, seen, held_for) = (control.clone(), Rc::clone(&reads), Rc::clone(&waited));
     super::AT_READ_BACK.with_borrow_mut(|hook| {
         *hook = Some(Box::new(move || {
             let mut seen = seen.borrow_mut();
-            let first = seen.len() < 2;
+            let first = seen.len() < 4;
             for token in read_tokens(&device) {
                 if !known.contains(&token) && !seen.contains(&token) {
                     device.try_hold(token).unwrap();
                     seen.push(token);
                 }
             }
-            if first && seen.len() == 2 {
+            if first && seen.len() == 4 {
+                let waiting = std::time::Instant::now();
                 std::thread::sleep(late);
-                device.release(seen[0]);
-                device.release(seen[1]);
+                held_for.set(Some(waiting.elapsed()));
+                for token in seen.iter() {
+                    device.release(*token);
+                }
             }
         }));
     });
@@ -1040,14 +1064,21 @@ fn a_read_back_read_admitted_late_ends_stalled_at_the_read_back_s_one_deadline()
     super::AT_FLUSH.take();
     assert_eq!(
         reads.borrow().len(),
-        3,
-        "premise: two reads first, which two lease credits admit, and the third behind their end"
+        5,
+        "premise: four reads first, which the volume's four read operations admit, and the fifth behind \
+         their end"
+    );
+    assert!(
+        waited.get().is_some_and(|waited| waited >= late),
+        "premise: the device holds the first four reads alone for {late:?} or more, and the fifth read's \
+         admission follows their release: {:?}",
+        waited.get()
     );
     let micros = |time: Duration| u64::try_from(time.as_micros()).unwrap();
     let within = entry + micros(patience) + micros(late) / 2;
     assert!(
         matches!(ended.failure, Some(SoakFailure::Stalled { deadline, .. }) if deadline < within),
-        "the third read, admitted {late:?} behind the first submit and held by the device, ends at the \
+        "the fifth read, admitted {late:?} behind the first submit and held by the device, ends at the \
          patience counted from that first submit, and a deadline counted from its own admission lies \
          past {within}: {:?}",
         ended.failure

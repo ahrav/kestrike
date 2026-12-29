@@ -557,6 +557,8 @@ struct Command {
     /// A gray delay the command still serves; its execution ends it.
     delay: Option<Delay>,
     awaits_cover: Option<u64>,
+    /// `gathered` owns the write-list bytes in piece order and keeps `memory` valid while the command is pending.
+    gathered: Option<Box<[u8]>>,
 }
 
 /// A pending command's progress.
@@ -613,6 +615,9 @@ struct Entry {
 fn slot(op: Operation) -> usize {
     usize::from(op == Operation::Write)
 }
+
+/// The device records accepted-write counts for the first [`RUNG`] doorbell rings.
+const RUNG: usize = 16;
 
 /// A completion waiting for a pick, with its provenance and delivery gate.
 #[derive(Debug, Clone, Copy)]
@@ -702,9 +707,13 @@ struct Core {
     calls: usize,
     /// Loss queries the disk half received, an unwinding one included.
     loss_queries: usize,
+    lane: Option<(u32, u64)>,
+    named_writes: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
     accepted: [usize; 2],
     delivered: [usize; 2],
+    /// The count of accepted writes at each of the first [`RUNG`] doorbell rings, in ring order, and the count of rings.
+    rung: ([usize; RUNG], usize),
     /// Injected completions delivered over the device's life.
     delivered_injections: usize,
     /// Submit refusals over the device's life, by origin, model first.
@@ -1109,8 +1118,11 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         evicted: 0,
         calls: 0,
         loss_queries: 0,
+        lane: None,
+        named_writes: 0,
         accepted: [0; 2],
         delivered: [0; 2],
+        rung: ([0; RUNG], 0),
         delivered_injections: 0,
         refused: [0; 2],
         ordinals: 0,
@@ -1569,6 +1581,7 @@ impl Core {
             ordinal: self.ordinals,
             delay: None,
             awaits_cover: None,
+            gathered: None,
         });
         self.capture(Captured::Submitted {
             token,
@@ -2196,9 +2209,42 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
-            .borrow_mut()
-            .submit(Operation::Write, token, device, memory)
+        let mut core = self.0.borrow_mut();
+        core.submit(Operation::Write, token, device, memory)?;
+        core.named_writes += usize::from(core.lane.is_some());
+        Ok(())
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        let mut core = self.0.borrow_mut();
+        let (Mode::Direct, Some(first)) = (core.config.mode, pieces.first()) else {
+            return Err(SubmitRefusal {
+                reason: RefusalReason::Unsupported,
+                code: None,
+            });
+        };
+        let mut gathered = Vec::new();
+        for piece in pieces {
+            // SAFETY: The caller keeps each piece mapped and its bytes unchanged while the command is outstanding, and this copy only reads them.
+            let bytes =
+                unsafe { slice::from_raw_parts(piece.addr().as_ptr(), piece.byte_len() as usize) };
+            gathered.extend_from_slice(bytes);
+        }
+        let gathered = gathered.into_boxed_slice();
+        let len = u32::try_from(gathered.len()).unwrap_or(u32::MAX);
+        let addr = std::ptr::NonNull::from(&gathered[..]).cast();
+        let memory = DmaRange::new(addr, first.offset(), len);
+        core.submit(Operation::Write, token, device, memory)?;
+        core.named_writes += usize::from(core.lane.is_some());
+        if let Some(command) = core.pending.last_mut() {
+            command.gathered = Some(gathered);
+        }
+        Ok(())
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
@@ -2311,6 +2357,10 @@ unsafe impl Disk for SimDisk {
         self.1.as_ref()
     }
 
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.0.borrow_mut().lane = lane;
+    }
+
     fn quiesce(&mut self) -> QuiesceStatus {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
@@ -2347,6 +2397,22 @@ unsafe impl Disk for SimDisk {
                 QuiesceStatus::Stopped
             }
         }
+    }
+
+    fn ring(&mut self) -> u32 {
+        let kept = |command: &&Command| command.unrung;
+        let kept = self.0.borrow().pending.iter().filter(kept).count();
+        let writes = self.0.borrow().accepted[slot(Operation::Write)];
+        {
+            let mut core = self.0.borrow_mut();
+            let rings = core.rung.1;
+            if let Some(at) = core.rung.0.get_mut(rings) {
+                *at = writes;
+            }
+            core.rung.1 += 1;
+        }
+        SimDisk::ring(self, false);
+        u32::try_from(kept).unwrap_or(u32::MAX)
     }
 }
 
@@ -2583,6 +2649,16 @@ impl SimControl {
         self.0.borrow().accepted[slot(op)]
     }
 
+    /// The count of accepted writes at each doorbell ring, in ring order.
+    ///
+    /// # Panics
+    ///
+    /// If the device was rung more than [`RUNG`] times.
+    pub(crate) fn rung(&self) -> Vec<usize> {
+        let rung = self.0.borrow().rung;
+        rung.0[..rung.1].to_vec()
+    }
+
     /// Completions the device produced for `op` commands and the driver delivered to its caller, over its life.
     pub(crate) fn delivered(&self, op: Operation) -> usize {
         self.0.borrow().delivered[slot(op)]
@@ -2745,7 +2821,11 @@ impl SimControl {
         self.0.borrow().calls
     }
 
-    /// [`Disk::lost`] calls the disk half has received.
+    pub(crate) fn named_writes(&self) -> (usize, Option<(u32, u64)>) {
+        let core = self.0.borrow();
+        (core.named_writes, core.lane)
+    }
+
     pub(crate) fn loss_queries(&self) -> usize {
         self.0.borrow().loss_queries
     }

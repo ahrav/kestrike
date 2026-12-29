@@ -234,6 +234,32 @@ pub unsafe trait Native {
         arg: *mut c_void,
     ) -> i32;
 
+    /// `writev` calls `spdk_nvme_ns_cmd_writev` with I/O flags `0`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+    unsafe fn writev(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        lba: u64,
+        count: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+        list: (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ),
+    ) -> i32;
+
+    /// `list_segments` returns `spdk_nvme_ctrlr_get_max_sges` for a controller whose `spdk_nvme_ctrlr_get_flags` hold
+    /// `SPDK_NVME_CTRLR_SGL_SUPPORTED`, and zero for every other controller.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the requirements of both named SPDK functions.
+    unsafe fn list_segments(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u16;
+
     /// `spdk_nvme_qpair_process_completions`.
     ///
     /// # Safety
@@ -241,7 +267,7 @@ pub unsafe trait Native {
     /// The caller meets the named SPDK function's requirements.
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32;
 
-    /// `spdk_nvme_qpair_reap_completions`, which the crate's tenth native patch adds: the completion poll of
+    /// `spdk_nvme_qpair_reap_completions`, which the crate's twelfth native patch adds: the completion poll of
     /// [`process_completions`](Self::process_completions) that releases no submission on an I/O queue pair made
     /// with delayed submission, live through the call and polled by one thread, whose callbacks neither free
     /// the pair nor poll it again. It writes the completion queue's head doorbell as any poll does and no
@@ -568,6 +594,36 @@ unsafe impl Native for Spdk {
     ) -> i32 {
         // SAFETY: the caller meets the SPDK function's requirements.
         unsafe { sys::spdk_nvme_ns_cmd_write(ns, qpair, payload, lba, count, callback, arg, 0) }
+    }
+
+    #[inline(always)]
+    unsafe fn writev(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        lba: u64,
+        count: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+        (reset, next): (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ),
+    ) -> i32 {
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        unsafe {
+            sys::spdk_nvme_ns_cmd_writev(ns, qpair, lba, count, callback, arg, 0, reset, next)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn list_segments(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u16 {
+        // SAFETY: The caller meets the requirements of `spdk_nvme_ctrlr_get_flags` and `spdk_nvme_ctrlr_get_max_sges`.
+        unsafe {
+            match sys::spdk_nvme_ctrlr_get_flags(ctrlr) & sys::SPDK_NVME_CTRLR_SGL_SUPPORTED {
+                0 => 0,
+                _ => sys::spdk_nvme_ctrlr_get_max_sges(ctrlr),
+            }
+        }
     }
 
     #[inline(always)]

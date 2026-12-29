@@ -114,7 +114,7 @@ fn an_interval_and_a_held_entry_refuse_a_begin_with_contended_beside_a_saturated
             let id = request(at % 2, 1 + u64::from(at / 2));
             assert_eq!(
                 refusal(&mut scene, id, name, version),
-                Some(Status::Contended),
+                Some(Status::Covered),
                 "key {name} at version {version}"
             );
         }

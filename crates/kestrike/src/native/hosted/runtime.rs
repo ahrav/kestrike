@@ -1511,10 +1511,15 @@ pub(super) fn route_places(config: &Config) -> NonZeroU32 {
     routes.unwrap_or(NonZeroU32::MIN)
 }
 
-/// The bytes the driver of a start from `config` charges for its own records: [`Driver::charge`] at the type of the transport a start lends its driver, a reference to the loan, for the configuration's clients, entries and slots. The driver's function takes no transport: the type alone sizes its hub and its clients, and a reference has one size whatever transport the loan holds.
+/// The bytes the driver of a start from `config` charges for its own records: [`Driver::charge`] at the type of the transport a start lends its driver, a reference to the loan, for the configuration's clients, entries, slots and request slots. The driver's function takes no transport: the type alone sizes its hub and its clients, and a reference has one size whatever transport the loan holds.
 pub(super) fn driver_charge(config: &Config) -> usize {
     type Lent<'t> = &'t OnLoan<'t, Burst<'t, EnaPort<'t>>>;
-    Driver::<Lent<'_>>::charge(&config.clients, config.entries, config.slots.len())
+    Driver::<Lent<'_>>::charge(
+        &config.clients,
+        config.entries,
+        config.slots.len(),
+        config.request_slots(),
+    )
 }
 
 /// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes that `releases`, the first client's release board, still counts as reserved, read through a fetch core built over that board, which takes none while a driver the body left standing holds it. The call stands behind the body's return and ahead of the release of the pools.
