@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 23] = [
+    let rows: [(&[&str], Value, &str, &str); 24] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -161,6 +161,13 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             above_a_third(),
             "FenceBound",
             "`detach_settle_us` times 3 must fit 64 bits",
+        ),
+        (
+            &["owner", "window"],
+            json!(189_396_412),
+            "WindowSettle { window: 189396412, detach_settle_us: 300000000 }",
+            "`owner.window`, 189396412, times 1226000 must be below `detach_settle_us`, 300000000, times 774000: \
+             raise `detach_settle_us`, or lower each owner's window and `owner.window` with it",
         ),
         (
             &["debt_max_us"],
