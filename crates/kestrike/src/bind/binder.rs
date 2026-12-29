@@ -35,6 +35,11 @@
 //! state directory holds at the locked read, while `release_expecting` and
 //! `kestrike-bind --release --volume` release it only where it names the
 //! volume the call names.
+//!
+//! If opening or syncing the directory fails after a release's unlink, the releasing thread retains the device
+//! locks and the release returns the `mappings` step. A release that finds its record absent syncs the
+//! directory before it answers, and returns the sync's failure as a refusal. The thread drops the retained
+//! locks after a successful sync of that directory, or when the thread ends.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -76,6 +81,13 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
+
+thread_local! {
+    /// `UNSYNCED` groups the device locks this thread keeps by state directory while a record's removal awaits
+    /// a directory sync.
+    static UNSYNCED: RefCell<Vec<(PathBuf, Vec<DeviceLock>)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A link listing of a restore, run ahead of its first command and again
 /// behind the route listings of its route read: every device of the
 /// host, each a JSON object with its interface index, its name and its
@@ -728,6 +740,10 @@ pub(crate) fn owned(entry: &fs::Metadata, trusted: Trusted) -> bool {
 }
 
 impl Trusted {
+    pub(crate) fn of_held(directory: &HeldDirectory) -> io::Result<Self> {
+        Self::read(directory.metadata()?.uid())
+    }
+
     /// `ruled` gives `read` a metadata check that applies [`owned`] with `self`. The callback supplies the
     /// metadata; `ruled` uses `named` as the error path.
     ///
@@ -897,11 +913,23 @@ pub enum StateDirFault {
 pub struct StateDirRefusal {
     path: PathBuf,
     fault: StateDirFault,
+    held: Option<(u32, u32)>,
 }
 
 impl StateDirRefusal {
     pub fn new(path: PathBuf, fault: StateDirFault) -> Self {
-        Self { path, fault }
+        let held = None;
+        Self { path, fault, held }
+    }
+
+    pub fn held_by(mut self, owner: u32, mode: u32) -> Self {
+        self.held = Some((owner, mode & 0o7777));
+        self
+    }
+
+    /// The owner and the permission bits of the refused directory, where the check read both.
+    pub fn held(&self) -> Option<(u32, u32)> {
+        self.held
     }
 
     /// Returns the refusal when `error` directly wraps a `StateDirRefusal`.
@@ -1266,7 +1294,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             private(levels[depth + 1])?;
         }
         match fs::DirBuilder::new().mode(0o700).create(levels[depth]) {
-            Ok(()) => {}
+            Ok(()) => named(levels[depth]).map_err(|error| unmade(levels[depth], error))?,
             Err(_) if levels[depth].is_dir() => {}
             Err(error) => return Err(unmade(levels[depth], error)),
         }
@@ -1307,15 +1335,25 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             error,
         )));
     }
-    match fs::DirBuilder::new().mode(0o700).create(state_dir) {
-        Ok(()) => {}
-        Err(_) if state_dir.is_dir() => {}
-        Err(error) => {
-            let fault = StateDirFault::Create(error);
-            return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
-        }
+    let made = match fs::DirBuilder::new().mode(0o700).create(state_dir) {
+        Ok(()) => named(state_dir),
+        Err(_) if state_dir.is_dir() => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = made {
+        let fault = StateDirFault::Create(error);
+        return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
     }
     private_to(trusted, state_dir)
+}
+
+/// `named` syncs the parent of `made`, a directory its caller created, so that a power cut keeps the name ahead
+/// of the first record in it. Where the sync fails it removes the empty directory, and the next call creates
+/// and syncs it again.
+fn named(made: &Path) -> io::Result<()> {
+    Mappings::sync_directory_of(made).inspect_err(|_| {
+        let _ = fs::remove_dir(made);
+    })
 }
 
 fn private_to(trusted: Trusted, path: &Path) -> io::Result<()> {
@@ -1864,8 +1902,7 @@ impl<K: Kernel> Binder<K> {
         let directory = lock.directory();
         let pin = directory.pinned(OsStr::new(MAPPINGS_NAME));
         let pin = pin.map_err(MappingsError::Io)?;
-        let owner = directory.metadata().map_err(MappingsError::Io)?;
-        let trusted = Trusted::read(owner.uid()).map_err(MappingsError::Io)?;
+        let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
         let named = mappings_path(&self.state_dir);
         trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&pin, rule))
     }
@@ -1975,7 +2012,7 @@ impl<K: Kernel> Binder<K> {
         // Each device's lock, taken once, spans its ownership check, the
         // record's publication and its driver move, so no other owner that
         // takes the device lock records or moves the device meanwhile.
-        let _devices = bdfs
+        let devices = bdfs
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
@@ -2000,7 +2037,7 @@ impl<K: Kernel> Binder<K> {
         // check passed, under the ENI's device lock, while the ENI is still
         // on `ena` and its network device still names its function.
         if let Some((wanted, checked)) = eni.as_mut() {
-            let binding = &mut checked.binding;
+            let (binding, mark) = (&mut checked.binding, checked.mark);
             let bdf = binding.eni.bdf.as_str();
             if self.host.driver(bdf).as_deref() != Some(ENA_DRIVER)
                 || self.host.netdev_function(&binding.eni.netdev).as_deref() != Some(bdf)
@@ -2008,10 +2045,11 @@ impl<K: Kernel> Binder<K> {
                 return Err(BindError::Changed);
             }
             binding.next_hops = checkpoint::step("resolveHops", bdf, || {
+                self.exchanged(bdf, mark)?;
                 self.host
                     .next_hops(&self.kernel, &binding.eni, wanted.peers)
-            })
-            .map_err(BindError::Eni)?;
+                    .map_err(BindError::Eni)
+            })?;
         }
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let nvme = controller
@@ -2091,14 +2129,9 @@ impl<K: Kernel> Binder<K> {
         }
         let mut moved = Vec::new();
         let exchanged = || {
-            let recorded = (mappings.nvme.iter().map(|n| (&n.bdf, mappings.marks.nvme)))
-                .chain((mappings.eni.iter()).map(|e| (&e.eni.bdf, mappings.marks.eni)));
-            for (bdf, mark) in recorded {
-                if self.host.instance_mark(bdf) != mark {
-                    return Err(BindError::Exchanged { bdf: bdf.clone() });
-                }
-            }
-            Ok(())
+            (mappings.nvme.iter().map(|n| (&n.bdf, mappings.marks.nvme)))
+                .chain((mappings.eni.iter()).map(|e| (&e.eni.bdf, mappings.marks.eni)))
+                .try_for_each(|(bdf, mark)| self.exchanged(bdf, mark))
         };
         let eni = eni.map(|(wanted, checked)| (wanted, checked, mappings.marks.eni));
         if let Err(error) = self
@@ -2113,13 +2146,23 @@ impl<K: Kernel> Binder<K> {
                 (Ok(()), None) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
                 }) {
-                    Err(discard) if moved.is_empty() => unkept(discard),
                     Err(discard) => {
-                        let text = format!(
-                            "{discard}, in the removal of the bind's record behind: {}",
-                            error.refusal()
-                        );
-                        unkept(io::Error::new(discard.kind(), text))
+                        // If removal and the record's metadata lookup both fail, the thread retains the device
+                        // locks because an unlink may still await a directory sync.
+                        if lock.directory().link_metadata(record).is_err() {
+                            let kept = (self.state_dir.clone(), devices);
+                            UNSYNCED.with_borrow_mut(|unsynced| unsynced.push(kept));
+                        }
+                        match moved.is_empty() {
+                            true => unkept(discard),
+                            false => {
+                                let text = format!(
+                                    "{discard}, in the removal of the bind's record behind: {}",
+                                    error.refusal()
+                                );
+                                unkept(io::Error::new(discard.kind(), text))
+                            }
+                        }
                     }
                     Ok(()) => error,
                 },
@@ -2137,6 +2180,17 @@ impl<K: Kernel> Binder<K> {
             });
         }
         Ok(mappings)
+    }
+
+    /// Checks the instance mark at `bdf` against `recorded`, the mark from
+    /// the bind's first capture.
+    fn exchanged(&self, bdf: &str, recorded: Marked) -> Result<(), BindError> {
+        match self.host.instance_mark(bdf) == recorded {
+            true => Ok(()),
+            false => Err(BindError::Exchanged {
+                bdf: bdf.to_owned(),
+            }),
+        }
     }
 
     /// Repeats each device's checks and the loaded modules' identity under
@@ -2192,13 +2246,6 @@ impl<K: Kernel> Binder<K> {
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<(), BindError> {
         let session = eni.as_ref().map(|(eni, ..)| eni);
-        let exchanged = |bdf: &str, recorded: Marked| {
-            let bdf = bdf.to_owned();
-            match self.host.instance_mark(&bdf) == recorded {
-                true => Ok(()),
-                false => Err(BindError::Exchanged { bdf }),
-            }
-        };
         if let Some((device, controller, original, first_claim, mark)) = controller {
             drop(first_claim);
             let (again, state, claim, node, function) =
@@ -2212,6 +2259,7 @@ impl<K: Kernel> Binder<K> {
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
             self.cover_session(session)?;
+            self.exchanged(&controller.bdf, mark)?;
             // The walk's readings can miss an open file that no table
             // shows as they read it. The kernel's own count misses none
             // that exists from the count's set of the size to the claim's
@@ -2225,7 +2273,7 @@ impl<K: Kernel> Binder<K> {
             if geometry != (controller.sector_size, controller.capacity) {
                 return Err(BindError::Changed);
             }
-            exchanged(&controller.bdf, mark)?;
+            self.exchanged(&controller.bdf, mark)?;
             moved.push((controller.bdf.clone(), function));
             if let Some((bdf, held)) = moved.last() {
                 self.move_to_vfio(bdf, KERNEL_DRIVER, Some(claim), held)?;
@@ -2247,7 +2295,7 @@ impl<K: Kernel> Binder<K> {
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
-            exchanged(&bdf, mark)?;
+            self.exchanged(&bdf, mark)?;
             moved.push((bdf, function));
             if let Some((bdf, held)) = moved.last() {
                 self.move_to_vfio(bdf, ENA_DRIVER, None, held)?;
@@ -2353,7 +2401,8 @@ impl<K: Kernel> Binder<K> {
                 Ok(trusted) => trusted,
                 Err(fault) => {
                     let fault = StateDirFault::Untrusted(fault);
-                    return Err(io(StateDirRefusal::new(state_dir.clone(), fault).into()));
+                    let refusal = StateDirRefusal::new(state_dir.clone(), fault);
+                    return Err(io(refusal.held_by(user.uid(), user.mode()).into()));
                 }
             };
             let ahead = held.link_metadata(name);
@@ -2372,7 +2421,17 @@ impl<K: Kernel> Binder<K> {
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
                     match held.link_metadata(name) {
-                        lookup if absent(&lookup) => None,
+                        lookup if absent(&lookup) => {
+                            // The sync makes an earlier unlink in that directory durable.
+                            Mappings::sync_in(&held).map_err(|error| {
+                                let text = format!(
+                                    "no record stands in {} and that directory's sync failed: {error}",
+                                    state_dir.display()
+                                );
+                                io(io::Error::other(text))
+                            })?;
+                            None
+                        }
                         Err(lookup) => return Err(io(lookup)),
                         Ok(_) => return Err(changed(state_dir)),
                     }
@@ -3156,7 +3215,7 @@ impl<K: Kernel> Binder<K> {
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
                     {
-                        Ok(Err(absent))
+                        self.absent_synced(&lock).map(|()| Err(absent))
                     }
                     Err(error) => Err(BindError::Mappings(error)),
                 };
@@ -3164,6 +3223,22 @@ impl<K: Kernel> Binder<K> {
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
+    }
+
+    /// When the record is absent, a successful directory sync makes any earlier unlink in that directory
+    /// durable. `absent_synced` then drops the device locks this thread kept for the directory.
+    ///
+    /// # Errors
+    ///
+    /// If the directory open or sync fails, `absent_synced` returns `Mappings(Io(..))` with kind `Other` and the
+    /// underlying error text. The thread retains the locks.
+    fn absent_synced(&self, lock: &OwnerLock) -> Result<(), BindError> {
+        Mappings::sync_in(lock.directory()).map_err(|error| {
+            let text = format!("the record is absent and its directory's sync failed: {error}");
+            BindError::Mappings(MappingsError::Io(io::Error::other(text)))
+        })?;
+        UNSYNCED.with_borrow_mut(|kept| kept.retain(|(state_dir, _)| state_dir != &self.state_dir));
+        Ok(())
     }
 
     fn released(
@@ -3297,15 +3372,18 @@ impl<K: Kernel> Binder<K> {
         };
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
-        let discarded = checkpoint::step("unlink", "", || {
-            Mappings::discard_in(lock.directory(), OsStr::new(MAPPINGS_NAME))
-        })
-        .map_err(|error| BindError::Step {
-            step: "mappings",
-            error: Some(error),
-            state: self.state(mappings.first_bdf()),
-        });
-        drop(locks);
+        let (directory, record) = (lock.directory(), OsStr::new(MAPPINGS_NAME));
+        let discarded = checkpoint::step("unlink", "", || Mappings::discard_in(directory, record))
+            .map_err(|error| BindError::Step {
+                step: "mappings",
+                error: Some(error),
+                state: self.state(mappings.first_bdf()),
+            });
+        // If removal and the record's metadata lookup both fail, the thread retains the device locks because an
+        // unlink may still await a directory sync.
+        if discarded.is_err() && directory.link_metadata(record).is_err() {
+            UNSYNCED.with_borrow_mut(|kept| kept.push((self.state_dir.clone(), locks)));
+        }
         discarded.map(|()| (released, record_sha256))
     }
 

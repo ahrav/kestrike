@@ -53,6 +53,7 @@ mod offers;
 mod owners;
 mod purges;
 mod questions;
+mod refused_sends;
 mod session_limits;
 mod sessions;
 mod waits;
@@ -172,6 +173,8 @@ pub(super) enum Plant {
     QuestionEachPurge,
     HolderInTheRing,
     LentKept,
+    /// A pass offers each waiting INVALIDATE, also behind one that its endpoint's transport refused in that turn.
+    EveryInvalidateOffered,
 }
 
 thread_local! {

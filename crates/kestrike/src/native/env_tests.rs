@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::env::probed;
 use super::{
     ArenaRegistration, DeviceStopped, DmaMode, DmaPolicy, EnvConfig, EnvError, Environment,
     MempoolError, PacketMempool, Supervisor, Watchdog,
@@ -1087,4 +1088,13 @@ fn a_released_capture_cell_is_reported_as_a_use_after_free() {
         !stderr.contains("escaped the sanitizer"),
         "the copy was reported before its bytes were used"
     );
+}
+
+#[test]
+fn a_probe_is_read_from_the_bus_s_line_for_its_function_alone() {
+    let log = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:06.0 (socket 0)\n";
+    assert!(probed(log, "0000:00:06.0"));
+    assert!(!probed(log, "0000:00:06.1"));
+    assert!(!probed("EAL: Detected NUMA nodes: 1\n", "0000:00:06.0"));
+    assert!(probed("", "0000:00:06.0"));
 }

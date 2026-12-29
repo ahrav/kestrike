@@ -78,7 +78,9 @@
 //! [`Storage::commit_bundle`], which prepays the commit (hash, gate tries, the
 //! chain walk's bound, the fill-table scan) and the final mark try, so a
 //! chosen commit has sufficient budget. A window step reads up to [`PASS`]
-//! slot records under the pool gate, outside the allowance. [`SELECT_MIN`] plus that
+//! slot records under the pool gate, outside the allowance. Policy
+//! selections collectively visit at most [`HAND_PASS`] members per
+//! maintenance call. [`SELECT_MIN`] plus that
 //! bundle is the least allowance that makes one decision; less does nothing
 //! beyond the refusal.
 //!
@@ -92,7 +94,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, retire_held};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
+use super::extent::ExtentLocator;
 use super::gate::GateError;
+use super::held::Held;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::policy::{Domain, MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
@@ -103,7 +107,7 @@ use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
 use super::window::{PASS, Stepped};
-use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};
+use super::word::{self, ABANDONED, ANCHORED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};
 use crate::index::HASH_CHARGE;
 
 /// Shard-gate attempts one commit makes.
@@ -122,10 +126,22 @@ const VISIT_UPDATES: usize = 1;
 pub(crate) const SELECT_PER_VISIT: usize = VISIT_VISITS + VISIT_VALIDATIONS + VISIT_UPDATES;
 
 /// The selection part of the least allowance that makes one decision.
+pub(super) const NO_HAND_BACK: u64 = u64::MAX;
+
+fn count_one(total: &AtomicU64) {
+    let count = total.load(Ordering::Relaxed);
+    total.store(count.saturating_add(1), Ordering::Relaxed);
+}
+
 pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
 
 /// The final mark try: one gate attempt and one update.
 const MARK_TRY: usize = 2;
+
+/// Policy selections collectively visit at most `HAND_PASS` members per
+/// maintenance call, matching the maximum number of slot records a window
+/// step reads.
+pub(crate) const HAND_PASS: usize = PASS;
 
 /// Why an eviction step did nothing at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +227,8 @@ pub(crate) struct EvictReport {
     /// Whether a mark is still pending when the call returns.
     pub mark_pending: bool,
     pub blocked_by_readers_or_io: bool,
-    /// Selection stopped because its allowance ended.
+    /// Selection stopped because its allowance ended or it made the `most`
+    /// visits its caller allowed.
     pub budget_exhausted: bool,
     /// Selection chose no victim because of the retired allowance `T`.
     /// Either the round over the domain's members, which can span steps,
@@ -235,6 +252,10 @@ pub(crate) struct EvictReport {
     pub units: usize,
     pub scanned: usize,
     pub window: Option<Stepped>,
+    /// `room` is true when `late_units() > 1`, `self.maintain.fits()` holds,
+    /// and `makes_room` finds a run of at least `late_units()` units through
+    /// the chosen direct extent.
+    pub room: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,14 +325,17 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> bool,
     ) -> Result<EvictReport, EvictError> {
-        self.removal_step(budget, |tables, budget| match admit(tables, budget) {
-            true => Admit::Policy,
-            false => Admit::Rest,
+        self.removal_step(budget, HAND_PASS, |tables, budget| {
+            match admit(tables, budget) {
+                true => Admit::Policy,
+                false => Admit::Rest,
+            }
         })
     }
 
     /// `admit` can return `Admit::Rest` to skip selection, `Admit::Policy` to request policy selection, or
-    /// `Admit::Place(units)` to request one window step with `units`.
+    /// `Admit::Place(units)` to request one window step with `units`. A policy selection visits at most `most`
+    /// members.
     ///
     /// # Errors
     ///
@@ -319,6 +343,7 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn removal_step(
         &self,
         budget: &mut WorkBudget,
+        most: usize,
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> Admit,
     ) -> Result<EvictReport, EvictError> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
@@ -327,6 +352,7 @@ impl<P: Platform> Storage<P> {
         let mut report = EvictReport::default();
         let mut ahead = POLICY_NONE;
         let mut behind_refused = None;
+        let mut plain = None;
         let mut ordered = false;
         let mut counted = false;
         let refuse_replacing = true;
@@ -362,7 +388,20 @@ impl<P: Platform> Storage<P> {
             if ordered && self.maintain.restart_at_tail.swap(false, Ordering::Relaxed) {
                 tables.queue().set_hand(POLICY_NONE);
             }
-            let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
+            let back = self
+                .maintain
+                .hand_back
+                .swap(NO_HAND_BACK, Ordering::Relaxed);
+            if back != NO_HAND_BACK {
+                let slot = (back >> 32) as usize;
+                let victim = AllocationId::new(SlotIndex(slot), back as u32);
+                if tables.owner(slot) == victim && tables.queue().is_member(slot) {
+                    tables.queue().set_hand(slot as u32);
+                    count_one(&self.maintain.hand_backs);
+                }
+            }
+            let (funded, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
+            let (visits, bounded) = (funded.min(most), funded > most);
             let round = &self.maintain.allowance;
             let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
             let kept = tables.domain.bound_since.clamp(1, limit.max(1));
@@ -370,17 +409,36 @@ impl<P: Platform> Storage<P> {
             let chosen = select_within_allowance(
                 tables,
                 live,
-                (visits, spare),
+                (visits, spare, bounded),
                 (round, newest),
                 &mut report,
                 &mut ahead,
             );
             counted = chosen.is_some_and(|victim| newest.counts(tables.domain, victim.id));
+            if let Some(victim) = &chosen
+                && let Held::Direct(extent) = tables.held(victim.id.slot().0)
+            {
+                let late = tables.late_units();
+                if late > 1 && self.maintain.fits() {
+                    let last = std::array::from_fn(|at| {
+                        let bits = self.maintain.victims[at].load(Ordering::Relaxed);
+                        ExtentLocator::from_bits(bits)
+                    });
+                    report.room = makes_room(tables, extent, late, &last);
+                }
+                let at = self.maintain.victim_at.load(Ordering::Relaxed);
+                self.maintain.victims[at % BESIDE].store(extent.bits(), Ordering::Relaxed);
+                self.maintain
+                    .victim_at
+                    .store(at.wrapping_add(1), Ordering::Relaxed);
+            }
             pay_visits(budget, report.visited);
             let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
             if report.passed_over > 0 {
                 behind_refused = chosen.map(|victim| victim.id);
+            } else {
+                plain = chosen.map(|victim| victim.id);
             }
             chosen
         })?;
@@ -404,6 +462,22 @@ impl<P: Platform> Storage<P> {
                 Ok(Some(past)) => ahead = past,
                 Ok(None) => {}
                 Err(error) => report.hand_gate = Some(error),
+            }
+        }
+        if let Some(victim) = plain
+            && matches!(framed.commit, Some(Commit::History | Commit::Contended))
+        {
+            match self.hand_back(live, victim, budget) {
+                Ok(true) => {
+                    ahead = victim.slot().0 as u32;
+                    count_one(&self.maintain.hand_backs);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    report.hand_gate = Some(error);
+                    let word = (victim.slot().0 as u64) << 32 | u64::from(victim.incarnation());
+                    self.maintain.hand_back.store(word, Ordering::Relaxed);
+                }
             }
         }
         self.prefetch_past_hand(live, ahead);
@@ -526,6 +600,30 @@ impl<P: Platform> Storage<P> {
         unsafe { shard.gate(&index.mapping) }.is_poisoned()
     }
 
+    fn hand_back(
+        &self,
+        live: &Pool,
+        victim: AllocationId,
+        budget: &mut WorkBudget,
+    ) -> Result<bool, GateError> {
+        budget
+            .debit(WorkKind::CoordinationAttempt)
+            .expect("the commit bundle covered the mark try");
+        let access = try_pool(live)?;
+        budget
+            .debit(WorkKind::Update)
+            .expect("the commit bundle covered the mark try");
+        let mut access = access.poison_on_unwind();
+        let mut tables = access.tables();
+        let slot = victim.slot().0;
+        let back = tables.owner(slot) == victim && tables.queue().is_member(slot);
+        if back {
+            tables.queue().set_hand(slot as u32);
+        }
+        access.release();
+        Ok(back)
+    }
+
     fn hand_past(
         &self,
         live: &Pool,
@@ -619,7 +717,10 @@ impl<P: Platform> Storage<P> {
             Err(RemoveError::Contended) => Commit::Contended,
             Err(RemoveError::Poisoned) => Commit::Poisoned,
             Err(RemoveError::Corrupt) => Commit::Corrupt,
-            Err(RemoveError::History) => Commit::History,
+            Err(RemoveError::History) => {
+                count_one(&self.maintain.refused);
+                Commit::History
+            }
             Err(RemoveError::BudgetExhausted) => {
                 unreachable!("the commit bundle covers every step a commit takes")
             }
@@ -715,11 +816,12 @@ impl Victim {
 /// If the hand's candidate tests fail, [`walk`] starts with the queue hand
 /// present on entry to `select`, and its counts add to the report values
 /// present then. A choice sets `ahead` to the member the hand then names.
+/// `bounded` is true when the allowance funds more visits than `visits`.
 #[inline(always)]
 fn select(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, newest): (usize, Newest<'_>),
+    (visits, bounded, newest): (usize, bool, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
@@ -727,6 +829,7 @@ fn select(
         newest.restart(&mut tables.queue());
     }
     let at = tables.queue().start();
+    let carried = newest.sweep.resume(at);
     let ordered = tables.places() != 0;
     if at != POLICY_NONE && visits != 0 {
         let records = live.records();
@@ -766,7 +869,12 @@ fn select(
             }
         }
     }
-    let walked = walk(tables.queue(), live.records(), (visits, ordered), newest);
+    let walked = walk(
+        tables.queue(),
+        live.records(),
+        (visits, ordered, bounded),
+        (newest, carried),
+    );
     let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
     report.cleared += walked.visited - kept - usize::from(walked.found.is_some());
@@ -803,7 +911,7 @@ fn select(
 fn select_within_allowance(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, spare): (usize, usize),
+    (visits, spare, bounded): (usize, usize, bool),
     (round, newest): (&AllowanceRound, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
@@ -825,7 +933,7 @@ fn select_within_allowance(
         let members = tables.queue().members_len();
         (None, left.min(members), funded, rooms)
     } else {
-        let chosen = select(tables, live, (visits, newest), report, ahead)?;
+        let chosen = select(tables, live, (visits, bounded, newest), report, ahead)?;
         let units = tables.held_units(chosen.id.slot().0);
         if fits(units) {
             report.units = units as usize;
@@ -1065,6 +1173,68 @@ const VICTIMS_A_MEMBER: u64 = 4;
 
 const PREVIEW_LINKS: usize = 64;
 
+/// The room test treats up to `BESIDE` additional extents as free.
+pub(super) const BESIDE: usize = 16;
+
+pub(super) struct Preview {
+    pub(super) fit: u8,
+    /// The first candidate examined when the scan began at the member
+    /// `from` names, else [`POLICY_NONE`].
+    pub(super) first: u32,
+    /// The member the scan stopped at in the high half and its incarnation
+    /// in the low half, or [`NO_ROUND`].
+    pub(super) next: u64,
+}
+
+/// Returns the member in the high half of `cursor` while it is linked at
+/// the incarnation in the low half.
+fn standing(records: &[Record], cursor: u64) -> Option<u32> {
+    let record = records.get((cursor >> 32) as usize)?;
+    let current = word::checked(record.ident.load(Ordering::Relaxed));
+    let stands = current & word::LINKED != 0 && word::incarnation(current) == cursor as u32;
+    stands.then_some((cursor >> 32) as u32)
+}
+
+/// Returns true when `extent`, the free units and the units of `beside`
+/// form a run of `units` units around `extent` inside its part. When
+/// `extent` is shorter than `units`, `makes_room` returns false if the
+/// part-clipped search window exceeds 128 units.
+fn makes_room(
+    tables: &mut Tables<'_>,
+    extent: ExtentLocator,
+    units: u64,
+    beside: &[ExtentLocator; BESIDE],
+) -> bool {
+    let (start, len) = (extent.start_unit(), u64::from(extent.len_units()));
+    if len >= units {
+        return true;
+    }
+    let extents = tables.extents();
+    let (part_low, part_high) = extents.part_of(start);
+    let reach = units - len;
+    let low = start.saturating_sub(reach).max(part_low);
+    let high = (start + len + reach).min(part_high);
+    if high - low < units || high - low > 128 {
+        return false;
+    }
+    let mut free = extents.free_in(low, (high - low) as u32);
+    for held in beside.iter().chain([&extent]) {
+        let from = held.start_unit().max(low);
+        let to = (held.start_unit() + u64::from(held.len_units())).min(high);
+        for unit in from..to {
+            free |= 1 << (unit - low);
+        }
+    }
+    let (mut left, mut right) = (start - low, start - low);
+    while left > 0 && free >> (left - 1) & 1 == 1 {
+        left -= 1;
+    }
+    while right < high - low && free >> right & 1 == 1 {
+        right += 1;
+    }
+    right - left >= units
+}
+
 #[derive(Clone, Copy)]
 struct Newest<'a> {
     steps: &'a [AtomicU64],
@@ -1144,6 +1314,11 @@ pub(super) struct SweepWords {
     start: AtomicU64,
     victims: std::sync::atomic::AtomicU32,
     loaded: AtomicU64,
+    /// The state of a walk that stopped at its caller's bound on members:
+    /// the member it stopped at in bits 8 through 39, its count of whole
+    /// passes in bits 2 and 3, `moved` in bit 1 and `whole` in bit 0; or
+    /// [`NO_ROUND`].
+    carried: AtomicU64,
 }
 
 impl SweepWords {
@@ -1152,7 +1327,29 @@ impl SweepWords {
             start: AtomicU64::new(0),
             victims: std::sync::atomic::AtomicU32::new(0),
             loaded: AtomicU64::new(0),
+            carried: AtomicU64::new(NO_ROUND),
         }
+    }
+
+    fn carry(&self, at: u32, (whole, wholes, moved): (bool, usize, bool)) {
+        let state = (wholes as u64) << 2 | u64::from(moved) << 1 | u64::from(whole);
+        self.carried
+            .store(u64::from(at) << 8 | state, Ordering::Relaxed);
+    }
+
+    /// `at` identifies the member the hand names when the walk resumes.
+    fn resume(&self, at: u32) -> Option<(bool, usize, bool)> {
+        let carried = self.carried.load(Ordering::Relaxed);
+        if carried == NO_ROUND {
+            return None;
+        }
+        self.carried.store(NO_ROUND, Ordering::Relaxed);
+        let state = (
+            carried & 1 != 0,
+            (carried >> 2 & 3) as usize,
+            carried & 2 != 0,
+        );
+        (carried >> 8 == u64::from(at)).then_some(state)
     }
 
     fn read(&self) -> Sweep {
@@ -1258,20 +1455,27 @@ struct Walked {
 /// The SIEVE walk over the domain for at most `visits` visits, the
 /// number the allowance funds; the caller debits the visits made as one
 /// total when the walk ends.
+///
+/// A bounded walk saves its state when `visited == visits` and
+/// `at != POLICY_NONE`; `carried` holds the state saved at the hand's member.
 #[inline(never)]
 fn walk(
     mut queue: Queue<'_>,
     records: &[Record],
-    (visits, ordered): (usize, bool),
-    newest: Newest<'_>,
+    (visits, ordered, bounded): (usize, bool, bool),
+    (newest, carried): (Newest<'_>, Option<(bool, usize, bool)>),
 ) -> Walked {
     let mut at = queue.start();
     let mut walked = Walked::default();
-    let (mut whole, mut wholes, mut moved) = (at == queue.tail(), 0, false);
+    let fresh = (at == queue.tail(), 0, false);
+    let (mut whole, mut wholes, mut moved) = carried.unwrap_or(fresh);
     let mut visited = 0;
     while at != POLICY_NONE {
         if visited == visits {
             walked.budget_exhausted = true;
+            if bounded {
+                newest.sweep.carry(at, (whole, wholes, moved));
+            }
             break;
         }
         visited += 1;
@@ -1374,23 +1578,37 @@ fn prefetch_after_selection(tables: &Tables<'_>, live: &Pool, victim: usize, nex
 }
 
 impl<P: Platform> Storage<P> {
-    /// `candidates_fit` takes at most `PREVIEW_LINKS` steps and counts candidates for which `held_units` is at least `units`. It stops after examining `most` candidates for which `Newest::turns` is false. On `POLICY_NONE` or a candidate for which `Newest::turns` is true, the scan restarts at the tail the first time and stops the second time.
-    pub(super) fn candidates_fit(&self, tables: &mut Tables<'_>, units: u64, most: u8) -> u8 {
+    /// `candidates_fit` follows at most `PREVIEW_LINKS` links and examines up to `most` candidates for which `Newest::turns` is false. At `POLICY_NONE` or a candidate for which `Newest::turns` is true, the scan restarts at the tail on the first encounter and stops on the second.
+    pub(super) fn candidates_fit(
+        &self,
+        tables: &mut Tables<'_>,
+        units: u64,
+        most: u8,
+        from: u64,
+    ) -> Preview {
+        let mut preview = Preview {
+            fit: 0,
+            first: POLICY_NONE,
+            next: NO_ROUND,
+        };
         let Some(live) = self.live_pool() else {
-            return 0;
+            return preview;
         };
         let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
         let kept = tables.domain.bound_since.clamp(1, limit.max(1));
         let newest = Newest::of(live, tables.domain, kept, &self.maintain.sweep);
         let records = live.records();
         let domain = *tables.domain;
-        let mut at = match domain.hand {
-            POLICY_NONE => domain.tail,
-            hand => hand,
+        let resumed = standing(records, from);
+        let mut at = match (resumed, domain.hand) {
+            (Some(member), _) => member,
+            (None, POLICY_NONE) => domain.tail,
+            (None, hand) => hand,
         };
-        let (mut fit, mut seen, mut turned) = (0, 0, false);
+        let mut examined = [ExtentLocator::from_bits(0); BESIDE];
+        let (mut seen, mut turned) = (0, false);
         for _ in 0..PREVIEW_LINKS {
-            if seen == most || (at == POLICY_NONE && turned) {
+            if seen == usize::from(most).min(BESIDE) || (at == POLICY_NONE && turned) {
                 break;
             }
             if at == POLICY_NONE {
@@ -1409,12 +1627,29 @@ impl<P: Platform> Storage<P> {
                     (turned, at) = (true, domain.tail);
                     continue;
                 }
+                if resumed.is_some() && preview.first == POLICY_NONE {
+                    preview.first = at;
+                }
+                match tables.held(at as usize) {
+                    Held::Direct(extent) => examined[seen] = extent,
+                    Held::Sequence { .. } => {
+                        let held = u64::from(tables.held_units(at as usize));
+                        preview.fit += u8::from(held >= units);
+                    }
+                }
                 seen += 1;
-                fit += u8::from(u64::from(tables.held_units(at as usize)) >= units);
             }
             at = record.prev();
         }
-        fit
+        for extent in examined {
+            let room = extent.len_units() > 0 && makes_room(tables, extent, units, &examined);
+            preview.fit += u8::from(room);
+        }
+        if let Some(record) = records.get(at as usize) {
+            let incarnation = word::incarnation(record.ident.load(Ordering::Relaxed));
+            preview.next = u64::from(at) << 32 | u64::from(incarnation);
+        }
+        preview
     }
 
     /// Asks the cache for the record of the member after `ahead`, the member
@@ -1598,7 +1833,7 @@ fn apply_mark(tables: &mut Tables<'_>, live: &Pool) -> bool {
         );
     let units = tables.held_units(slot);
     let mut queue = tables.queue();
-    let detached = if in_flight {
+    let detached = if in_flight && slot_word & EVICTED == 0 {
         queue.mark_evicted(slot, units)
     } else {
         queue.detach(slot)

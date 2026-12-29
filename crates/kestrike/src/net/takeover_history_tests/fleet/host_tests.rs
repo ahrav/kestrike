@@ -15168,6 +15168,14 @@ pub(super) fn three_declaring_hosts_nominate_none_on_declared_evidence_on(root: 
     assert_eq!(windows.len(), 3, "{windows:?}");
     for (taken, &(shard, from, until)) in windows.iter().enumerate() {
         let mut moved = report.clone();
+        for tenure in hosts::publishers(report, shard) {
+            hosts::carried(&mut moved, shard, tenure, None);
+        }
+        assert_eq!(
+            hosts::expected(&moved),
+            Verdict::Pass,
+            "the Publishes of shard {shard} taken out alone change no verdict"
+        );
         let versions = &mut moved.evidence.histories[shard as usize - 1].1;
         let at = from.max(1);
         let before = versions[at - 1];
@@ -18672,13 +18680,13 @@ fn a_duty_store_fault_excuses_the_view_floor_on(config: &Config) {
     let at = 3;
     let shard = fleet.cells[at].placement.shard;
     fleet.round = fleet.host_start + 50;
+    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
     let episode = super::Episode {
         dropped: false,
-        before: vec![fleet.sample(at)],
+        before: vec![fleet.sample(&live, at)],
         due: Vec::new(),
     };
     fleet.round = fleet.host_start + 350;
-    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
     let served = [(shard, true)];
     let judged = |fleet: &mut Fleet, windows: Vec<Window>| {
         fleet.faults.windows = windows;

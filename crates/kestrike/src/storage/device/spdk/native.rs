@@ -11,6 +11,39 @@ use spdk_sys as sys;
 
 use super::limits::NamespaceFacts;
 
+/// How the library points a controller's commands at memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pointers {
+    /// The controller takes scatter-gather lists.
+    pub sgl: bool,
+    /// The most segments of one scatter-gather list.
+    pub sges: u16,
+    /// The bytes of a page that an entry of a page list names.
+    pub page: u32,
+}
+
+impl Pointers {
+    /// The least count of pieces at which the driver refuses a write list, so that the library sends each accepted
+    /// list as one command.
+    ///
+    /// A controller without scatter-gather lists takes a page list. `_nvme_ns_cmd_split_request_prp` of
+    /// `lib/nvme/nvme_ns_cmd.c` keeps a list whole, whatever its count of pieces, where every piece behind the first
+    /// starts on a page and every piece ahead of the last ends on one. The driver holds a list's inner edges to pages of
+    /// `IO_UNIT` bytes, so a controller of another page size takes no list.
+    pub(super) fn segments(self) -> u16 {
+        match self.sgl {
+            true => self.sges,
+            false if self.page as usize == super::super::config::IO_UNIT => u16::MAX,
+            false => 0,
+        }
+    }
+}
+
+/// The page size in the CC value `cc`: 4,096 bytes shifted by its field MPS, bits 7 to 10.
+fn page_of(cc: u32) -> u32 {
+    4096 << (cc >> 7 & 0xF)
+}
+
 /// # Safety
 ///
 /// An implementation keeps the contract of the SPDK function each method
@@ -62,8 +95,12 @@ pub unsafe trait Native {
     ///
     /// # Safety
     ///
-    /// `ns` and `qpair` belong to the live controller on this thread. `payload` has 16 readable bytes holding the current and new keys; `action` is Register (0), and `cptpl` preserves PTPL (0).
-    /// The buffer and callback argument stay exclusive and alive until a certified terminal or proven stop. A nonzero submit result ends SPDK's access to the command and callback argument; a zero result produces one callback on this thread inside a Native call, and the driver delivers the terminal only when a healthy poll observed it.
+    /// `ns` and `qpair` belong to the live controller on this thread, and `cptpl` preserves PTPL (0). `payload` has 16 readable bytes, the current key and then the new key, and `action` is one of two:
+    ///
+    /// - Register (0): the host registers the new key.
+    /// - Unregister (1): the host ends its registration using its registered key as the current key. The new key is zero.
+    ///
+    /// A nonzero submit result ends SPDK's access to the command and callback argument. On a zero result, the buffer stays exclusive and alive until a certified terminal or proven stop. SPDK invokes the callback once on this thread inside a `Native` call. The callback argument stays exclusive and alive until the callback returns. The driver delivers the terminal only after a healthy poll observes it.
     unsafe fn reservation_register(
         ns: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,
@@ -252,13 +289,13 @@ pub unsafe trait Native {
         ),
     ) -> i32;
 
-    /// `list_segments` returns `spdk_nvme_ctrlr_get_max_sges` for a controller whose `spdk_nvme_ctrlr_get_flags` hold
-    /// `SPDK_NVME_CTRLR_SGL_SUPPORTED`, and zero for every other controller.
+    /// How the library points a command of `ctrlr` at memory: `spdk_nvme_ctrlr_get_flags`,
+    /// `spdk_nvme_ctrlr_get_max_sges` and the page size in CC.MPS.
     ///
     /// # Safety
     ///
-    /// The caller meets the requirements of both named SPDK functions.
-    unsafe fn list_segments(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u16;
+    /// The caller meets the requirements of the named SPDK functions and of [`registers`](Self::registers).
+    unsafe fn pointers(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Pointers;
 
     /// `spdk_nvme_qpair_process_completions`.
     ///
@@ -600,12 +637,14 @@ unsafe impl Native for Spdk {
     }
 
     #[inline(always)]
-    unsafe fn list_segments(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u16 {
-        // SAFETY: The caller meets the requirements of `spdk_nvme_ctrlr_get_flags` and `spdk_nvme_ctrlr_get_max_sges`.
+    unsafe fn pointers(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Pointers {
+        // SAFETY: The caller meets the requirements of `spdk_nvme_ctrlr_get_flags`, `spdk_nvme_ctrlr_get_max_sges` and the register reads.
         unsafe {
-            match sys::spdk_nvme_ctrlr_get_flags(ctrlr) & sys::SPDK_NVME_CTRLR_SGL_SUPPORTED {
-                0 => 0,
-                _ => sys::spdk_nvme_ctrlr_get_max_sges(ctrlr),
+            Pointers {
+                sgl: sys::spdk_nvme_ctrlr_get_flags(ctrlr) & sys::SPDK_NVME_CTRLR_SGL_SUPPORTED
+                    != 0,
+                sges: sys::spdk_nvme_ctrlr_get_max_sges(ctrlr),
+                page: page_of(Self::registers(ctrlr).0),
             }
         }
     }
