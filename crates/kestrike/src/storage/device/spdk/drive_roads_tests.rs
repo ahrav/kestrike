@@ -264,20 +264,38 @@ fn a_first_start_that_maps_no_arena_is_named_while_it_holds_its_neighbour_s_star
     );
 }
 
+/// The base of the second of two ranges on the scripted drive of 4 GiB.
+const LATER: u64 = 2 << 30;
+
+/// Writes a root of `format` into both root slots of the later range on the scripted medium.
+fn later_rooted(format: FormatId) {
+    for slot in [Slot::A, Slot::B] {
+        let block = root_of_unit(PAGE as u32, format, 1, slot);
+        SCRIPT.with_borrow_mut(|script| {
+            let first = LATER / 512 + slot.block() * (PAGE / 512) as u64;
+            for (at, sector) in block.chunks(512).enumerate() {
+                script.media.insert(first + at as u64, sector.to_vec());
+            }
+        });
+    }
+}
+
 #[test]
-fn a_later_range_is_lent_beside_a_first_range_with_one_unread_root_slot() {
+fn a_later_range_with_whole_roots_of_its_own_is_lent_beside_an_unread_root_slot_of_the_first() {
+    const OWN: FormatId = FormatId([0x55; 16]);
     for unread in [0, 1] {
         let mut drive = read_drive(&format!("roads-unread-{unread}"), || {
             rooted(FORMAT, Slot::A);
             rooted(FORMAT, Slot::B);
+            later_rooted(OWN);
             let statuses = [[WRITE_FAULT, 0], [0, WRITE_FAULT]][unread];
             SCRIPT.with_borrow_mut(|script| script.status.extend(statuses));
         });
         let lent = drive.lend(1).map(|seat| seat.slice().base);
         assert_eq!(
             lent,
-            Ok(2 << 30),
-            "slot {unread}: the other slot holds the first range's root, and range 1 opens by its own roots"
+            Ok(LATER),
+            "slot {unread} of the first range is unread, and the later range opens by its own two roots"
         );
     }
 }
@@ -286,8 +304,8 @@ fn a_later_range_is_lent_beside_a_first_range_with_one_unread_root_slot() {
 fn a_drive_over_a_holder_s_driver_that_serves_a_part_of_the_drive_is_refused() {
     let (mut disk, entry) = held("roads-sliced", 4);
     let part = Slice {
-        base: 2 << 30,
-        length: 2 << 30,
+        base: LATER,
+        length: LATER,
     };
     disk.serve(part).unwrap();
     let refused = over(disk, CONFIG, &entry, 2);
