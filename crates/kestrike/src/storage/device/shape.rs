@@ -1058,6 +1058,16 @@ impl AttachShape {
         }
     }
 
+    pub(crate) fn passes() -> [(&'static str, u64, (u64, u64)); 3] {
+        DeviceKind::ALL.map(|kind| {
+            (
+                kind.name(),
+                Self::delta_region(kind),
+                Self::pass_share(kind),
+            )
+        })
+    }
+
     /// [`pass_share`](Self::pass_share) of a volume that states `bytes` bytes a second: on `ebs` a pressed pass takes
     /// an eighth of them where that is more than the kind's own figure.
     pub(crate) const fn pass_share_stated(kind: DeviceKind, bytes: Option<u64>) -> (u64, u64) {

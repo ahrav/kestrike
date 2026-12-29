@@ -632,11 +632,20 @@ fn the_plan_states_the_journal_blocks_a_second_that_a_pressed_pass_of_its_whole_
             "{kind:?}: a slot of 5,052 units"
         );
     }
-    for kind in [crate::bind::DeviceKind::Nvme, crate::bind::DeviceKind::Hdd] {
-        let (_, _, rate) = pressed(200_000, Some(kind));
+    let half = 65_539 / 2 * 1_000_000_000_u64;
+    assert_eq!(
+        (half / (5_052 * 20_480), half / (5_052 * 122_071)),
+        (316_715, 53_135)
+    );
+    for (kind, rate) in [
+        (crate::bind::DeviceKind::Nvme, 316_715),
+        (crate::bind::DeviceKind::Hdd, 53_135),
+    ] {
         assert_eq!(
-            rate, None,
-            "{kind}: a policy with no interval between its paced and its fast one"
+            pressed(200_000, Some(kind)),
+            (65_539, 5_052, Some(rate)),
+            "{kind}: half of the region over 5,052 units at the kind's pressed interval, 8,192 bytes at 400 MB and \
+             at 64 MiB a second"
         );
     }
 }
