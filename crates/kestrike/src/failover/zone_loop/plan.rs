@@ -265,8 +265,9 @@
 //!   host of that record's attach event or else the planned host, and where its attach request is answered
 //!   `Accepted`, `AlreadyListed` or `Unknown`. A refused listing
 //!   counts for neither of the two. By a listing the text means one that a survey read: no reply that a survey
-//!   read between the two may show the volume on the instance, and a view that `ZoneLoop::observe` returns to
-//!   another caller reaches no debt. A debt ends
+//!   read between the two may show the volume on the instance, and the listing and the sightings of a view that
+//!   `ZoneLoop::observe` returns to another caller reach no debt. A report that such a call accepted stays in the
+//!   loop's memory of reports, and a later survey's view hands it to `Debt::counted`. A debt ends
 //!   when a survey reads
 //!   the shard's records and the pending receipt no longer names the volume as created.
 //!   End, by bound: every debt ends at the latest `debt_max_us` after it started. A debt past its bound charges
