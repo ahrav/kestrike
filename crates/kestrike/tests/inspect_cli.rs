@@ -3396,7 +3396,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1713218123 headroom_bytes=1073741824 sum_bytes=3323830859"
+            "budgets start_bytes=1713218239 headroom_bytes=1073741824 sum_bytes=3323830975"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
@@ -4597,7 +4597,7 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     };
     let absent = (
         Some(0),
-        "owners count=0 sum_bytes=0\n".to_owned(),
+        "owners count=0 sum_bytes=0 ended=0 ended_bytes=0\n".to_owned(),
         String::new(),
     );
     assert_eq!(owners(&[]), absent);
@@ -4617,15 +4617,31 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         "9 \"3\" /etc/kestrike-owner/d.conf\n",
     )
     .unwrap();
-    let listed = "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
-                  owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
-                  owners count=2 sum_bytes=5007\n";
+    let stands = dir.join("held");
+    fs::create_dir(&stands).unwrap();
+    fs::write(stands.join("arena"), "").unwrap();
+    let ended = "11 \"5\" /etc/kestrike-owner/e.conf\n";
+    fs::write(locks.join("budgets.3"), ended).unwrap();
+    fs::write(
+        locks.join("budgets.3.held"),
+        format!("{}\n", stands.display()),
+    )
+    .unwrap();
+    let listed = format!(
+        "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
+         owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
+         ended bytes=11 processor=5 name=/etc/kestrike-owner/e.conf (ended, its files stand under {})\n\
+         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11\n",
+        stands.display()
+    );
     assert_eq!(
         owners(&[]),
-        (Some(0), listed.to_owned(), String::new()),
-        "a reading that lists an entry with no lock counts an owner that ended"
+        (Some(0), listed, String::new()),
+        "a reading that lists an ended owner with no file standing counts it, and one that passes over an \
+         ended owner whose files stand leaves out bytes a start counts"
     );
     assert!(!locks.join("budgets.2").exists());
+    assert!(locks.join("budgets.3.held").exists());
     fs::write(locks.join("budgets.1"), "7\n").unwrap();
     let (code, out, err) = owners(&[]);
     let unread = format!(
