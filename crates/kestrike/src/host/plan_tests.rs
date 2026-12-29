@@ -157,7 +157,7 @@ pub(in crate::host) fn cpus() -> CpuSet {
 }
 
 fn planned(config: &Config) -> Result<Plan, Refused> {
-    Plan::of(config, cpus(), None)
+    Plan::of(config, cpus(), None).map(AskedTwice::paced)
 }
 
 /// The lab configuration's plan: a layout of four checkpoint slots whose prefix is a whole number of root
@@ -550,7 +550,7 @@ fn queue_bytes(plan: &Plan) -> usize {
 }
 
 fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
-    Plan::of(config, cpus(), Some(&mapped(kind)))
+    Plan::of(config, cpus(), Some(&mapped(kind))).map(AskedTwice::paced)
 }
 
 #[test]
@@ -2794,6 +2794,35 @@ impl Drop for BlockAChange {
     }
 }
 
+thread_local! {
+    /// While `ASKED_TWICE` is set, the owner of each plan this thread makes takes no fragment ahead of its READY.
+    static ASKED_TWICE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The scene of a case that rests on the pace of an upload of one fragment and speaks of something else: BEGIN for
+/// AUTHORITY, PREPARE for READY, then the fragment, 8 rounds of the lab's link.
+struct AskedTwice;
+
+impl AskedTwice {
+    fn held() -> Self {
+        ASKED_TWICE.set(true);
+        Self
+    }
+
+    fn paced(mut plan: Plan) -> Plan {
+        if ASKED_TWICE.get() {
+            plan.owner.put.ahead = 0;
+        }
+        plan
+    }
+}
+
+impl Drop for AskedTwice {
+    fn drop(&mut self) {
+        ASKED_TWICE.set(false);
+    }
+}
+
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
 struct Slow {
     store: Arc<Mutex<SimStore>>,
@@ -3950,6 +3979,7 @@ fn short_fill_behind_sixteen_fragments() -> (Vec<(u16, u64)>, u32, u64) {
 #[test]
 fn on_an_nvme_plan_a_fill_of_4_096_bytes_behind_a_batch_of_sixteen_fragments_is_offered_behind_four_claims()
  {
+    let _pace = AskedTwice::held();
     assert_eq!(
         short_fill_behind_sixteen_fragments(),
         (vec![(1, 4), (0, 17)], 8_192, 3),
@@ -4668,6 +4698,7 @@ fn a_tenure_publishes_ahead_of_its_journals_bound_and_its_restart_takes_a_put_at
 }
 
 fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
+    let _pace = AskedTwice::held();
     const KEYS: u64 = 8;
     let config = Config {
         keys_max,
@@ -5114,6 +5145,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
 #[test]
 fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures()
 {
+    let _pace = AskedTwice::held();
     let _turn = one_of_two_at_400_mib();
     for (popular, every) in [(1024, 10), (256, 80)] {
         let cell = Popular {
@@ -5134,9 +5166,10 @@ fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each
 
 #[test]
 fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set() {
+    let _pace = AskedTwice::held();
     let _turn = one_of_two_at_400_mib();
-    const ROUNDS_A_PUT: u64 = 6;
-    for (popular, every) in [(256, 80), (1024, 15)] {
+    const ROUNDS_A_PUT: u64 = 8;
+    for (popular, every) in [(256, 80), (1024, 20)] {
         let (fills, others) = (popular * every / ROUNDS_A_PUT, 4096 - popular);
         assert!(
             fills < others,
@@ -5322,6 +5355,7 @@ fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing
 #[test]
 fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missing_than_a_writer_that_sets_no_mark()
  {
+    let _pace = AskedTwice::held();
     let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
@@ -5778,6 +5812,7 @@ fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
 
 #[test]
 fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
+    let _pace = AskedTwice::held();
     for pause in [5, 6] {
         assert_eq!(
             fills_a_tenure(pause, 2),
@@ -6879,6 +6914,7 @@ fn behind_an_open_journal_each_of_224_small_puts_held_at_once_on_hdd_finds_the_j
 #[test]
 fn a_power_cut_on_hdd_behind_more_than_256_blocks_above_the_certified_end_loses_no_fill_published_217_ms_ahead_of_it()
  {
+    let _pace = AskedTwice::held();
     const WAIT_ROUNDS: u64 = 215_000 / ROUND_US;
     const COMMANDS_ROUNDS: u64 = 20;
     let classed = classed_hdd();
@@ -7423,6 +7459,7 @@ fn blocks_and_commits(stepping: Stepping) -> (u64, u64) {
 
 #[test]
 fn one_client_s_puts_commit_the_shard_record_at_most_once_in_fifteen_blocks() {
+    let _pace = AskedTwice::held();
     let (blocks, commits) = blocks_and_commits(LAB);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
@@ -9649,6 +9686,7 @@ fn back_to_back(
 #[test]
 fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions_wait_for_the_journal()
  {
+    let _pace = AskedTwice::held();
     let config = Config {
         keys_max: 256,
         endpoint: OWNER.endpoint,
@@ -10292,6 +10330,7 @@ fn a_chain_of_chosen_keys_takes_puts_past_28_pairs_and_refuses_them_at_42() {
 
 #[test]
 fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suffix() {
+    let _pace = AskedTwice::held();
     use crate::storage::READER_CAPTURE;
     struct Cleared;
     impl Drop for Cleared {
@@ -13171,6 +13210,7 @@ fn placed_writes(supply: u32) -> Placed {
 
 #[test]
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
+    let _pace = AskedTwice::held();
     let _turn = one_of_two_at_400_mib();
     for supply in [1, 4] {
         let placed = placed_writes(supply);
