@@ -44,7 +44,7 @@ fn recorded(
     let (start, len) = held_units(storage, reservation.id());
     let extent = ExtentLocator::new(start, len).expect("a held extent");
     let pool = storage.live_pool().expect("live");
-    pool.failed_writes.take(extent)
+    pool.failed_writes().take(extent)
 }
 
 fn quiesce<'a>(
@@ -223,7 +223,7 @@ fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extent
             for entry in 0..FAILED_WRITE_LIMIT as u64 {
                 let far = ExtentLocator::new((1 << 20) + entry, 1).expect("a locator");
                 assert!(
-                    pool.failed_writes.record(far),
+                    pool.failed_writes().record(far),
                     "premise: a range far from the members takes entry {entry}"
                 );
             }

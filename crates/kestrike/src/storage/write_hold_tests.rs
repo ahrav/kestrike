@@ -626,7 +626,7 @@ fn failed_fills_of_one_extent_record_no_range_and_each_is_held_on_its_mark() {
     for &(start, len) in &extents {
         let extent = super::extent::ExtentLocator::new(start, len as u32).expect("a locator");
         assert!(
-            !pool.failed_writes.take(extent),
+            !pool.failed_writes().take(extent),
             "a failed command of a fill of one extent records no range: {extent:?}"
         );
     }

@@ -692,7 +692,8 @@ pub(crate) fn initialize<P: Platform>(
         sweep_owed: AtomicUsize::new(0),
         holds: std::sync::atomic::AtomicU16::new(0),
         warm_hold: std::sync::atomic::AtomicBool::new(false),
-        failed_writes: super::failed_writes::FailedWrites::new(),
+        failed_ranges: super::failed_writes::Ranges::new(),
+        failed_held: std::sync::atomic::AtomicU8::new(0),
         holds_refused: std::sync::atomic::AtomicU64::new(0),
         place: super::place::PlaceLists::new(
             config.volume().slot_count,

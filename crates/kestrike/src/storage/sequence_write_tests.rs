@@ -679,7 +679,7 @@ fn planted_range(units: usize, at: u64) -> super::extent::ExtentLocator {
 }
 
 fn plant_ranges(storage: &Storage<TestPlatform>, units: usize) {
-    let ranges = &storage.live_pool().expect("a live storage").failed_writes;
+    let ranges = &storage.live_pool().expect("a live storage").failed_writes();
     for at in 1..=super::failed_writes::FAILED_WRITE_LIMIT as u64 {
         assert!(
             ranges.record(planted_range(units, at)),
@@ -689,7 +689,7 @@ fn plant_ranges(storage: &Storage<TestPlatform>, units: usize) {
 }
 
 fn reopen_entry(storage: &Storage<TestPlatform>, units: usize) {
-    let ranges = &storage.live_pool().expect("a live storage").failed_writes;
+    let ranges = &storage.live_pool().expect("a live storage").failed_writes();
     assert!(
         ranges.take(planted_range(units, 1)),
         "premise: the take clears one planted range"
@@ -836,7 +836,7 @@ fn a_marked_sequence_with_each_range_recorded_behind_another_s_dropped_range_hol
         let dropped = ended_sequence(&storage, &mut dev, 1, Some(1));
         reopen_entry(&storage, units);
         let recorded = ended_sequence(&storage, &mut dev, 2, Some(failed));
-        let ranges = &storage.live_pool().expect("a live storage").failed_writes;
+        let ranges = &storage.live_pool().expect("a live storage").failed_writes();
         assert!(
             !ranges.record(planted_range(units, 1)),
             "premise: extent {failed}: the second fill's range took the reopened entry"
@@ -894,7 +894,7 @@ fn a_sequence_with_a_recorded_and_a_dropped_range_holds_each_extent_and_its_retu
         fill.abort();
         settle(&mut dev.volume, &dev.control);
         let case = format!("recorded first {recorded_first}");
-        let ranges = &storage.live_pool().expect("a live storage").failed_writes;
+        let ranges = &storage.live_pool().expect("a live storage").failed_writes();
         let (probe, next) = (planted_range(units, 65), planted_range(units, 66));
         assert!(
             !ranges.record(probe),

@@ -166,12 +166,18 @@ pub(super) struct Pool {
     /// commit, so an attempt that ends before its commit leaves it set for
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
-    pub(super) failed_writes: super::failed_writes::FailedWrites,
+    pub(super) failed_ranges: super::failed_writes::Ranges,
+    pub(super) failed_held: std::sync::atomic::AtomicU8,
     pub(super) holds_refused: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
 
 impl Pool {
+    #[inline(always)]
+    pub(super) fn failed_writes(&self) -> super::failed_writes::FailedWrites<'_> {
+        super::failed_writes::FailedWrites::over(&self.failed_ranges, &self.failed_held)
+    }
+
     /// Publishes the gate-held deadline bound for the expiry step's check
     /// outside the gate. Called by the holder that changed it.
     #[inline(always)]

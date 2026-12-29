@@ -938,7 +938,7 @@ impl<P: Platform> Storage<P> {
         let seen = &self.maintain.seen;
         if self.closed().load(Ordering::Relaxed)
             || !seen.settled.load(Ordering::Relaxed)
-            || pool.failed_writes.asks()
+            || pool.failed_writes().asks()
         {
             return MaintainDue::Now;
         }
@@ -963,7 +963,7 @@ impl<P: Platform> Storage<P> {
             // An eviction that an upload refused is tried again behind a timed rest, which follows `more_work: false`.
             false => MaintainDue::Settled {
                 more_work: seen.more_work.load(Ordering::Relaxed)
-                    && pool.failed_writes.leaving(0).is_none(),
+                    && pool.failed_writes().leaving(0).is_none(),
             },
         }
     }
@@ -1231,9 +1231,9 @@ impl<P: Platform> Storage<P> {
         let stages_first = &self.maintain.stages_first;
         let tries = !stages_first.swap(false, Ordering::Relaxed);
         let mut from = 0;
-        while let Some((at, bits, slot, low)) = live.failed_writes.leaving(from) {
+        while let Some((at, bits, slot, low)) = live.failed_writes().leaving(from) {
             if !tries {
-                report.more_work |= live.failed_writes.asks();
+                report.more_work |= live.failed_writes().asks();
                 return;
             }
             stages_first.store(true, Ordering::Relaxed);
@@ -1248,19 +1248,19 @@ impl<P: Platform> Storage<P> {
                 // The owner's rest ends ahead of the next try, which finds an upload that ended.
                 Ok(commit @ Some(Commit::Replacing)) => {
                     report.tally(kept, commit, true, removed);
-                    live.failed_writes.tried(at, bits, true);
+                    live.failed_writes().tried(at, bits, true);
                 }
                 Ok(commit @ Some(Commit::Contended | Commit::History)) => {
                     report.tally(kept, commit, true, removed);
-                    live.failed_writes.tried(at, bits, false);
+                    live.failed_writes().tried(at, bits, false);
                     report.more_work = true;
                 }
                 Ok(commit) => {
                     report.tally(kept, commit, true, removed);
-                    live.failed_writes.left(at, bits);
+                    live.failed_writes().left(at, bits);
                 }
                 Err(_) => {
-                    live.failed_writes.tried(at, bits, false);
+                    live.failed_writes().tried(at, bits, false);
                     report.more_work = true;
                     return;
                 }

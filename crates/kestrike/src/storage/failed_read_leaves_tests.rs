@@ -317,14 +317,17 @@ fn an_older_versions_second_failed_read_leaves_the_newer_fill_of_its_key_in_plac
     dev.volume.read(older.duplicate(), u64::MAX).unwrap();
     let ends = run(&mut dev, from, |_| Some(Fault::Status(UNRECOVERED)));
     assert_eq!(ends, [ReadStatus::DeviceError]);
-    let pending = storage.live_pool().unwrap().failed_writes.leaving(0);
+    let pending = storage.live_pool().unwrap().failed_writes().leaving(0);
     let named = (older.id().slot_index(), older.id().incarnation());
     assert_eq!(pending.map(|(_, _, slot, low)| (slot, low)), Some(named));
     let newer = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 9));
     assert_ne!(newer.id(), older.id());
     drop(older);
     assert_eq!(maintain(&storage).evicted, 0);
-    assert_eq!(storage.live_pool().unwrap().failed_writes.leaving(0), None);
+    assert_eq!(
+        storage.live_pool().unwrap().failed_writes().leaving(0),
+        None
+    );
     let mut reader = storage.register().unwrap();
     let found = lookup(&mut reader, &key(1), 3).unwrap();
     assert_eq!(found.id(), newer.id());
@@ -704,12 +707,15 @@ fn a_fill_published_between_the_two_reads_stays_and_reads_whole() {
     assert_ne!(newer.id(), older.id());
     dev.control.release(commands[from + 1]);
     settle(&mut dev.volume, &dev.control);
-    let pending = storage.live_pool().unwrap().failed_writes.leaving(0);
+    let pending = storage.live_pool().unwrap().failed_writes().leaving(0);
     let named = (older.id().slot_index(), older.id().incarnation());
     assert_eq!(pending.map(|(_, _, slot, low)| (slot, low)), Some(named));
     drop(older);
     assert_eq!(maintain(&storage).evicted, 0);
-    assert_eq!(storage.live_pool().unwrap().failed_writes.leaving(0), None);
+    assert_eq!(
+        storage.live_pool().unwrap().failed_writes().leaving(0),
+        None
+    );
     let mut reader = storage.register().unwrap();
     let found = lookup(&mut reader, &key(1), 3).unwrap();
     assert_eq!(found.id(), newer.id());
@@ -744,7 +750,10 @@ fn an_invalidate_between_the_two_reads_removes_the_key_and_the_removal_step_find
     settle(&mut dev.volume, &dev.control);
     let report = maintain(&storage);
     assert_eq!((report.evicted, report.contended), (0, 0), "{report:?}");
-    assert_eq!(storage.live_pool().unwrap().failed_writes.leaving(0), None);
+    assert_eq!(
+        storage.live_pool().unwrap().failed_writes().leaving(0),
+        None
+    );
     assert!(missing(&storage, 1));
     assert_eq!(dev.read(&other), bytes(PAYLOAD, 2));
     settle(&mut dev.volume, &dev.control);
@@ -1009,7 +1018,7 @@ fn fails_twice<'s>(
         storage
             .live_pool()
             .unwrap()
-            .failed_writes
+            .failed_writes()
             .leaving(0)
             .is_some()
     );
@@ -1092,7 +1101,7 @@ fn a_maintenance_call_is_due_while_an_eviction_behind_a_failed_read_waits() {
     drop(lease);
     let waits = || {
         let pool = storage.live_pool().unwrap();
-        pool.failed_writes.leaving(0).is_some()
+        pool.failed_writes().leaving(0).is_some()
     };
     assert!(waits(), "premise: the second failed read left an eviction");
     let mut due = vec![storage.maintain_due()];

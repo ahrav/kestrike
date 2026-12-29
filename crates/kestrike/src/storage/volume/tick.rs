@@ -834,7 +834,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 && !self.closed
                 && self.admit_authority(serving, authority).is_ok()
             {
-                self.storage.pool().failed_writes.record_read(span, object);
+                self.storage
+                    .pool()
+                    .failed_writes()
+                    .record_read(span, object);
             }
             if ended {
                 self.free_read(slot);

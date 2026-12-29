@@ -491,7 +491,7 @@ fn a_marked_sequence_returned_whole_holds_the_failed_extent_and_frees_the_rest()
     let failed = object.extents[2];
     let live = storage.live_pool().unwrap();
     assert!(
-        live.failed_writes.record(failed),
+        live.failed_writes().record(failed),
         "premise: the failed write's range is recorded on the sequence's last extent"
     );
     live.records()[small.id().slot_index()]

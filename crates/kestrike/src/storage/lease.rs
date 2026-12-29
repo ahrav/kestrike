@@ -1565,7 +1565,7 @@ pub(super) fn release_right<P: Platform>(storage: &Storage<P>, id: AllocationId)
 
 #[inline]
 pub(super) fn record_failed_write<P: Platform>(storage: &Storage<P>, span: ExtentLocator) -> u64 {
-    if storage.pool().failed_writes.record(span) {
+    if storage.pool().failed_writes().record(span) {
         word::WRITE_FAILED
     } else {
         word::WRITE_MARKS
