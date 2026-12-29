@@ -5504,6 +5504,8 @@ enum Shown {
     Behind,
     /// The debtor's instance alone, on a step for which the plan names no host.
     Unplanned,
+    /// An entry with no instance and, behind it, the attacher's instance.
+    Foreign,
 }
 
 /// The replacement step's read of a volume's attachments starts a debt's pair of omitting listings again where
@@ -5515,16 +5517,21 @@ enum Shown {
 /// the one that follows the first listing, which reads the listing whole: the pair that the first listing
 /// started is due there. Behind a read that showed the debtor's instance alone that listing is a first absence
 /// and the owner is still charged; behind a read that showed the attacher's instance alone it ends the debt and
-/// shard 3's replacement takes the owner's slot. The first two rows fail under a step that matches its read to
-/// the attacher of the record it read, and the second under a step that starts the pair again for any instance
-/// its read holds.
+/// shard 3's replacement takes the owner's slot. `Debtor` and `Attacher` fail under a step that matches its read
+/// to the attacher of the record it read, and `Attacher` under a step that starts the pair again for any
+/// instance its read holds.
 ///
-/// The last two rows read the owner still charged as the first does. In `Behind` the read holds an entry with
-/// no instance ahead of the debtor's: the row fails under a step that compares the read's first entry alone,
-/// and under one that drops a read that holds such an entry. In `Unplanned` the attachment gauge is full at
-/// the survey that takes the first absence, so the plan names no host for the step while the debt stands on
+/// `Behind` and `Unplanned` read the owner still charged as `Debtor` does. In `Behind` the read holds an entry
+/// with no instance ahead of the debtor's: the row fails under a step that compares the read's first entry
+/// alone, and under one that drops a read that holds such an entry. In `Unplanned` the attachment gauge is full
+/// at the survey that takes the first absence, so the plan names no host for the step while the debt stands on
 /// the owner: the row fails under a step that matches its read to the plan's host, and under one that makes no
 /// match without a planned host.
+///
+/// In `Foreign` the read holds an entry with no instance ahead of the attacher's instance. The step rejects the
+/// volume for that entry, as it does in each row whose read holds the debtor's instance, and the read holds no
+/// instance of the debtor: the debt ends where the first pair is due, as in `Attacher`. The row fails under a
+/// step that starts the pair again wherever it rejects the volume for its read.
 #[test]
 fn a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no_other_host_s() {
     use crate::failover::records::ERA;
@@ -5533,8 +5540,9 @@ fn a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no
         Shown::Attacher,
         Shown::Behind,
         Shown::Unplanned,
+        Shown::Foreign,
     ] {
-        let shows_debtor = row != Shown::Attacher;
+        let shows_debtor = !matches!(row, Shown::Attacher | Shown::Foreign);
         let OneSlot {
             mut cell,
             owner,
@@ -5577,7 +5585,7 @@ fn a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no
         assert_eq!(attachers(&cell, first), [attacher]);
         let shown = if shows_debtor { owner } else { attacher };
         let instance = super::directory::instance(shown.get());
-        let listed = row != Shown::Behind;
+        let listed = !matches!(row, Shown::Behind | Shown::Foreign);
         if listed {
             cell.fixture.world.attach(first, instance);
         } else {
@@ -5588,7 +5596,7 @@ fn a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no
         let plan = &mut omitted.edit().plan;
         plan.steps.retain(|step| step.shard() == shard(1));
         let step = replace_step(&cell.actuate(&omitted), 1);
-        let read = match shows_debtor {
+        let read = match row != Shown::Attacher {
             true => (
                 planned,
                 Verdict::Alarm(Reason::Foreign),
