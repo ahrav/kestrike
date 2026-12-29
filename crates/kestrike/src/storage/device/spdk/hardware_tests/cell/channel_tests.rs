@@ -2350,6 +2350,34 @@ fn a_remote_s_look_at_its_peer_s_end_reads_no_byte_of_a_reply_and_reads_ended_on
     peer.join().unwrap();
 }
 
+/// A peer that wrote its reply and then closed its socket reads as ended while that reply waits unread, and the
+/// look reads no byte of it: the remote's own read then takes the reply whole. A look that took queued bytes for
+/// a peer that stands would read this peer as not ended, and one that read them would cost the remote its reply.
+#[test]
+fn a_remote_s_look_reads_ended_for_a_peer_that_closed_behind_a_reply_still_queued_and_leaves_the_reply_whole()
+ {
+    let scratch = state_scratch();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, mut reader) = probed(&listener);
+        reader.read_line(&mut String::new()).unwrap();
+        let acked = format!("{}\n", told(0, 9, "acked"));
+        (&stream).write_all(acked.as_bytes()).unwrap();
+    });
+    let mut remote = remote(scratch.path());
+    let look = remote.ending().expect("a connected remote's look");
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    peer.join().unwrap();
+    assert_eq!(look(), Ok(true), "the peer closed behind its reply");
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(
+        ended,
+        [(0, Outcome::Acked)],
+        "the look read no byte of the reply"
+    );
+}
+
 /// Runs `body` under a soft limit of `soft` open files and returns its value behind the restored limit, also
 /// where `body` unwinds. The limit is the process's, so a caller runs in a one-case child. The cell's files
 /// build over the start commit as well, which holds nothing of the soak cases, so the helper stands here and
