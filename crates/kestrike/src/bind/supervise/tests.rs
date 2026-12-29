@@ -406,7 +406,7 @@ fn ran(
             assert_eq!(encode_status(&laid, &mut frame), Ok(STATUS_LEN));
             fs::write(file(name), frame).unwrap();
             fs::write(file("short"), &frame[..STATUS_LEN - 1]).unwrap();
-            frame[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+            frame[..2].copy_from_slice(&(crate::host::link::READS.1 + 1).to_be_bytes());
             fs::write(file("later"), frame).unwrap();
         }
         let (incarnation, status) = (incarnation.get().to_string(), status.to_string());

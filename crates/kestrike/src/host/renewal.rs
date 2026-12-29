@@ -212,6 +212,11 @@ impl<'c> Renewal<'c> {
         self.enrolled_own(session)
     }
 
+    /// # Errors
+    ///
+    /// `StoreError::Absent` when the handle holds no enrolled read; otherwise the client's error. An error whose
+    /// write may have committed ([`StoreError::may_commit`]) clears the enrolled read, because the stored label can
+    /// differ from the label that read states.
     pub(crate) fn write_label(
         &mut self,
         session: &Session,
@@ -221,10 +226,19 @@ impl<'c> Renewal<'c> {
         let Some(enrolled) = self.enrolled.as_ref() else {
             return Err(StoreError::Absent);
         };
-        let written = self.client.get().label(enrolled, (session, id), state)?;
-        self.enrolled = Some(written);
-        self.own = true;
-        Ok(())
+        match self.client.get().label(enrolled, (session, id), state) {
+            Ok(written) => {
+                self.enrolled = Some(written);
+                self.own = true;
+                Ok(())
+            }
+            Err(error) => {
+                if error.may_commit() {
+                    self.enroll(None);
+                }
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn sent_at(&self) -> Option<u64> {
