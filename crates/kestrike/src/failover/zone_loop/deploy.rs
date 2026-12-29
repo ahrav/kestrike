@@ -343,6 +343,57 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// takes the log and the moves.
     /// [`Gate::rebuild`] uses the earlier gate supplied by `Handover` only when `self.seeded` is `None`.
     ///
+    /// A deploy controller in another crate can name each call of a zone's first phase and of a tick, and its
+    /// caller hands it the [`StandbyGate`]. The tick's admissions and the record are one reading, which the
+    /// controller stores ahead of the loop's next [`ZoneLoop::actuate`] (LOGGED-FIRST), and
+    /// [`ZoneLoop::unreleased`] gives the actions that the gate still holds unverified:
+    ///
+    /// ```
+    /// # use std::num::NonZeroU32;
+    /// # use kestrike::failover::attachments::ControlPlane;
+    /// # use kestrike::failover::loss::Provider;
+    /// # use kestrike::failover::reconcile::StandbyGate;
+    /// # use kestrike::failover::rollout::{Action, Authorization, Bounds, Command, Handover, Order, Release};
+    /// # use kestrike::failover::zone_loop::ZoneLoop;
+    /// # use kestrike::failover::zone_loop::deploy::{OpenRefusal, Predecessor};
+    /// # use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
+    /// # use kestrike::failover::zone_loop::sources::{
+    /// #     Attacher, Elapsed, InstanceSource, ReportSource, RequestSink, Unreachable, VolumeSource,
+    /// # };
+    /// # use kestrike::storage::store::{Store, WatermarkLog};
+    /// fn open<S: Store, L: WatermarkLog>(
+    ///     zone: &mut ZoneLoop<S, L>,
+    ///     gate: &StandbyGate,
+    ///     (bounds, deadline_us, started_s): (Bounds, NonZeroU32, u32),
+    ///     (release, authorization): (Release, Authorization),
+    ///     now_us: u64,
+    /// ) -> Result<(), OpenRefusal> {
+    ///     zone.open_deploy(gate, bounds, deadline_us, started_s, Predecessor::Read)?;
+    ///     // A zone's first gate takes no log, no standing move and no record.
+    ///     let _rebuilt = zone.rebuild_deploy(Vec::new(), Vec::new(), Handover::default(), now_us);
+    ///     let order = Order::of(started_s, 1);
+    ///     let _queued = zone.command(Command::Start { release, authorization, order });
+    ///     Ok(())
+    /// }
+    ///
+    /// fn tick<S: Store, L: WatermarkLog>(
+    ///     zone: &mut ZoneLoop<S, L>,
+    ///     gate: &StandbyGate,
+    ///     directory: Result<Directory<ReconcilerProjection>, Unreachable>,
+    ///     sources: &mut (impl ReportSource + InstanceSource + VolumeSource),
+    ///     effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
+    ///     clock: impl Elapsed,
+    ///     now_us: u64,
+    /// ) -> (Vec<Action>, Vec<Action>, Option<Handover>) {
+    ///     let tick = zone.tick(directory, sources, now_us);
+    ///     let _outcomes = zone.actuate(gate, &tick.survey, clock, effects);
+    ///     let admitted = zone.deployed().map_or(Vec::new(), |outcome| outcome.admitted.clone());
+    ///     (admitted, zone.unreleased().unwrap_or_default(), zone.handover())
+    /// }
+    /// ```
+    ///
+    /// No default build makes that gate (STANDBY-GATE in `failover::reconcile`):
+    ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;
     /// let gate = StandbyGate::qualified();
@@ -442,6 +493,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log, its standing moves outside
     /// the gate, and the whole record of its last [`ZoneLoop::handover`] read.
+    /// A controller that holds no such record passes `Handover::default()`; an `Option` of a record, as
+    /// [`ZoneLoop::handover`] returns one, converts into a record in the crate's test builds alone.
     /// `None`
     /// while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's latest survey
     /// (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
