@@ -4312,6 +4312,44 @@ fn one_large_object_the_allowance_refuses_among_read_small_ones_keeps_the_object
 }
 
 #[test]
+fn an_oldest_member_that_exceeds_the_retired_allowance_leaves_the_hand_on_its_member() {
+    let cap = resident(8).len();
+    let storage = storage_arena(32, Some(spread_marks(11, 9)), cap, 1, 0, SLOTS);
+    let mut reader = storage.register().unwrap();
+    let mut slots = [usize::MAX; 7];
+    for n in 1..=6_u8 {
+        let units = if n == 1 { 8 } else { 1 };
+        let id = super::lookup_tests::publish(&storage, key(n), u64::MAX, &resident(units));
+        slots[usize::from(n)] = id.slot_index();
+        if n != 3 {
+            drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+        }
+    }
+    let lease = lookup(&mut reader, &key(6), RETRIES).unwrap();
+    super::attempt_tests::invalidate(&storage, &key(6)).unwrap();
+    let step = || {
+        let report = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+        let victim = match report.commit {
+            Some(Commit::Evicted { victim, .. }) => victim.slot_index(),
+            other => panic!("premise: a victim: {other:?}"),
+        };
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        (victim, access.tables().domain.hand as usize)
+    };
+    assert_eq!(step(), (slots[3], slots[4]), "premise: the hand");
+    storage.maintain.horizon.stand(5, 6);
+    assert_eq!(
+        step(),
+        (slots[2], slots[4]),
+        "key 1, of eight units, is older than the hits, and one retired unit under a lease leaves less than that of \
+         an allowance of nine. Of the members that fit, the one unread is key 2. The hand stays on key 4: the form \
+         that returns it to the refused member puts it on key 1, which it never left for"
+    );
+    drop(lease);
+}
+
+#[test]
 fn a_met_reading_ends_the_keeping_of_the_members_bound_ahead_of_it() {
     let storage = storage_with(Some(watermarks(12, 4)));
     assert_eq!(
@@ -5052,6 +5090,9 @@ fn a_pass_over_600_unpublished_residents_reads_blocked_at_the_call_that_ends_it(
 }
 
 const SCENE_RESIDENTS: u32 = 2_000;
+
+/// A pool whose round holds more hits than the horizon needs to follow a list, 2^18: 19 for each of its residents.
+const HORIZON_RESIDENTS: u32 = 20_000;
 const SCENE_GETS: u32 = 19;
 
 #[derive(Clone, Copy)]
@@ -5061,6 +5102,8 @@ enum SceneReads {
     Set { hot: u32, marked: bool },
     /// The last `newest` keys written, drawn evenly.
     Newest { newest: u32 },
+    /// The last `newest` keys written but one, and the first key of the fill as often as each of them.
+    NewestAndFirst { newest: u32 },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -5077,9 +5120,13 @@ struct SceneTally {
 /// until a call's report clears `more_work`, then `SCENE_GETS` reads follow,
 /// and a read that finds its key gone publishes the key again.
 fn read_scene(reads: SceneReads) -> SceneTally {
-    let burst = Burst::at_rest(SCENE_RESIDENTS, 4, true);
+    read_scene_of(SCENE_RESIDENTS, reads)
+}
+
+fn read_scene_of(residents: u32, reads: SceneReads) -> SceneTally {
+    let burst = Burst::at_rest(residents, 4, true);
     let mut tally = SceneTally::default();
-    let mut written: Vec<u32> = (0..SCENE_RESIDENTS).collect();
+    let mut written: Vec<u32> = (0..residents).collect();
     let put = |n: u32, tally: &mut SceneTally| {
         let mut claim = burst
             .storage
@@ -5102,9 +5149,9 @@ fn read_scene(reads: SceneReads) -> SceneTally {
         read_each(&burst, 0..hot);
     }
     let mut draw = 14_u64;
-    for fill in 0..4 * SCENE_RESIDENTS {
-        put(SCENE_RESIDENTS + fill, &mut tally);
-        written.push(SCENE_RESIDENTS + fill);
+    for fill in 0..4 * residents {
+        put(residents + fill, &mut tally);
+        written.push(residents + fill);
         let mut reader = burst.storage.register().unwrap();
         for _ in 0..SCENE_GETS {
             draw = draw
@@ -5116,19 +5163,24 @@ fn read_scene(reads: SceneReads) -> SceneTally {
                 SceneReads::Newest { newest } => {
                     written[written.len() - 1 - drawn % newest as usize]
                 }
+                SceneReads::NewestAndFirst { newest } => match drawn % newest as usize {
+                    0 => 0,
+                    back => written[written.len() - back],
+                },
             };
             tally.gets += 1;
             if lookup(&mut reader, &burst_key(n), RETRIES).is_err() {
                 tally.missed += 1;
-                tally.missed_first_round += u64::from(fill < SCENE_RESIDENTS);
+                tally.missed_first_round += u64::from(fill < residents);
                 put(n, &mut tally);
                 written.push(n);
             }
         }
     }
     assert_eq!(
-        tally.gets, 152_000,
-        "premise: 19 reads behind each of 8,000 fills"
+        tally.gets,
+        u64::from(4 * residents * SCENE_GETS),
+        "premise: 19 reads behind each fill, four for each resident"
     );
     assert!(
         tally.most_visits <= super::evict::HAND_PASS,
@@ -5195,6 +5247,73 @@ fn readers_of_the_newest_quarter_half_and_eight_tenths_keep_their_keys_and_no_ca
             tally.missed
         );
     }
+}
+
+#[test]
+fn a_reader_of_the_newest_97_in_100_of_a_full_pool_loses_none_of_its_keys() {
+    for newest in [18_000, 19_400] {
+        let tally = read_scene_of(HORIZON_RESIDENTS, SceneReads::Newest { newest });
+        assert_eq!(
+            tally.missed, 0,
+            "every read asks a key drawn from the last {newest} keys written, 19 reads a fill, over a pool of 20,000. \
+             The keys that left the list are older than the hits, so each victim is one of them, though a read left \
+             its mark. The hand alone clears those marks and, behind them, the marks of keys that the reader still \
+             asks, and takes some of these: {tally:?}"
+        );
+    }
+}
+
+#[test]
+fn one_old_key_beside_a_list_of_the_newest_goes_once_a_round_and_no_key_of_the_list_goes() {
+    let reads = SceneReads::NewestAndFirst { newest: 18_000 };
+    let tally = read_scene_of(HORIZON_RESIDENTS, reads);
+    assert!(
+        tally.missed <= 5,
+        "the readers ask the last 17,999 keys written and the first key of the fill, each as often as any other. A \
+         round of the pool is 20,000 fills, and the oldest key goes once in each, so 80,000 fills lose it four times \
+         and at the most once more. A horizon at the oldest hit stands at the old key, so the hand clears marks as if \
+         no member were older than the hits: {tally:?}"
+    );
+}
+
+#[test]
+fn a_volume_that_owes_takes_the_members_older_than_the_hits_ahead_of_each_64th_read_resident() {
+    let burst = at_a_mark_of_eighty(false);
+    read_each(&burst, 0..1_000);
+    burst.storage.maintain.horizon.stand(27, 1_000);
+    burst.publish(25);
+    let (removed, _) = removed_until_met(&burst, 1 << 16);
+    let expected: Vec<u32> = (0..11)
+        .chain((1..=4).map(|row| 10 + 64 * row))
+        .chain(11..21)
+        .collect();
+    assert_eq!(
+        removed, expected,
+        "each of 1,000 residents was read, and the hits are rare below key 26. Key 26 has the step 27 and, \
+         behind 25 fills, an age of 998, of which one part in 64 is 15, so keys 0 to 10, of the steps 1 to 11, are \
+         older than the hits. They go first. The volume then owes 14 slots, four over one part in eight of its mark, \
+         and the hand takes the 64th read resident of four rows from key 11 on. It owes 10 behind them, passes the \
+         marks that are left and takes the ten oldest"
+    );
+}
+
+#[test]
+fn objects_just_published_and_read_stay_though_they_are_older_than_the_hits() {
+    let burst = Burst::at_rest(2, 4, true);
+    let mut reader = burst.storage.register().unwrap();
+    let leases = [0, 1].map(|n| lookup(&mut reader, &burst_key(n), RETRIES).unwrap());
+    burst.publish(4);
+    read_each(&burst, 2..6);
+    burst.storage.maintain.horizon.stand(6, 6);
+    let (report, removed) = burst.call(&mut generous());
+    assert_eq!(
+        (removed, report.blocked_by_readers_or_io),
+        (vec![], true),
+        "both older members are leased, and the hits are rare below the newest object. The four objects published \
+         since the volume last met its marks stay, each read once. A hand that takes every read member older than the \
+         hits takes three of them: {report:?}"
+    );
+    drop(leases);
 }
 
 #[test]

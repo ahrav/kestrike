@@ -6,12 +6,14 @@
 //! read for ever do not hold it down. The first [`LEAST_OF`] hits behind a start lower it to the least step they
 //! meet. A checkpoint does not hold it.
 //!
-//! A member that stays keeps its step, so publications alone put no member beyond the horizon.
+//! FEW-HITS-SPARE: a member that stays keeps its step, so publications alone put no member beyond the horizon. To
+//! follow a list of the newest members the horizon rises by one a publication, and a round of the members takes
+//! [`FOLLOWED`] hits for that. Where fewer came over the last sixteenth of a round, the horizon names no member.
 //!
 //! The words are relaxed, and hits of several threads may lose each other's steps: the horizon decides which member
 //! leaves first, and no safety rule reads it.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const MOVE: u32 = 8;
 const RARE: u32 = 10;
@@ -19,12 +21,17 @@ const RARE: u32 = 10;
 /// The first hits behind a start, which lower the horizon to the least step they meet.
 const LEAST_OF: u64 = 1_000;
 
+/// The hits in as many publications as there are members that let the horizon rise as fast as the publications.
+pub(crate) const FOLLOWED: u64 = 1 << (MOVE + RARE);
+
+/// The parts of a round at whose ends [`Horizon::names`] reads whether the hits suffice.
+const PARTS: u64 = 16;
+
 /// The bits of [`Horizon::held`] below one step.
 const FRACTION: u32 = 16;
 const ONE: u64 = 1 << FRACTION;
 
 /// The part of the horizon's age by which a member is older before it lies beyond the horizon.
-#[cfg(test)]
 const MARGIN: u64 = 64;
 
 #[derive(Debug)]
@@ -33,6 +40,10 @@ pub(super) struct Horizon {
     held: AtomicU64,
     /// The hits since the start.
     hits: AtomicU64,
+    /// The publications and the hits as the selection last read whether the hits suffice, and what it read. The
+    /// selection alone writes the three.
+    read: [AtomicU64; 2],
+    follows: AtomicBool,
 }
 
 impl Horizon {
@@ -40,6 +51,8 @@ impl Horizon {
         Self {
             held: AtomicU64::new(u64::MAX),
             hits: AtomicU64::new(0),
+            read: [const { AtomicU64::new(0) }; 2],
+            follows: AtomicBool::new(false),
         }
     }
 
@@ -60,11 +73,52 @@ impl Horizon {
         self.held.store(next, Ordering::Relaxed);
     }
 
-    /// The step below which a member lies beyond the horizon at `clock`.
-    #[cfg(test)]
+    /// The step below which each of `members` lies beyond the horizon at `clock`, or zero while the hits do not
+    /// suffice. The caller is the one selection that runs.
+    pub(super) fn names(&self, clock: u64, members: u32) -> u64 {
+        let [from, met] = self
+            .read
+            .each_ref()
+            .map(|word| word.load(Ordering::Relaxed));
+        let since = clock.saturating_sub(from);
+        let round = u64::from(members);
+        if since > round / PARTS {
+            let hits = self.hits.load(Ordering::Relaxed);
+            let follows = u128::from(hits - met) * u128::from(round)
+                >= u128::from(FOLLOWED) * u128::from(since);
+            self.follows.store(follows, Ordering::Relaxed);
+            self.read[0].store(clock, Ordering::Relaxed);
+            self.read[1].store(hits, Ordering::Relaxed);
+        }
+        match self.follows.load(Ordering::Relaxed) {
+            true => self.aged(clock),
+            false => 0,
+        }
+    }
+
     fn aged(&self, clock: u64) -> u64 {
         let step = self.held.load(Ordering::Relaxed) >> FRACTION;
         step.saturating_sub(clock.saturating_sub(step) / MARGIN)
+    }
+
+    /// Stands at `step` at `clock`, as enough hits leave it, for a case of the selection.
+    #[cfg(test)]
+    pub(super) fn stand(&self, step: u64, clock: u64) {
+        self.held.store(step * ONE, Ordering::Relaxed);
+        self.follows.store(true, Ordering::Relaxed);
+        self.read[0].store(clock, Ordering::Relaxed);
+        self.read[1].store(self.hits.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    /// Forgets the hits, as a start does, for a case of the hand's own order.
+    #[cfg(test)]
+    pub(super) fn forget(&self) {
+        self.held.store(u64::MAX, Ordering::Relaxed);
+        self.hits.store(0, Ordering::Relaxed);
+        for word in &self.read {
+            word.store(0, Ordering::Relaxed);
+        }
+        self.follows.store(false, Ordering::Relaxed);
     }
 
     /// The hits since the start.
@@ -77,7 +131,7 @@ impl Horizon {
 #[cfg(test)]
 mod tests {
     use super::super::seeded::SplitMix64;
-    use super::Horizon;
+    use super::{FOLLOWED, Horizon};
 
     /// The puts behind a start.
     const BEGUN: u64 = 1_000_000;
@@ -134,6 +188,30 @@ mod tests {
                 0,
                 "hit {hit}, one in 20 puts, on 1,024 keys that stay: a horizon kept as an age falls behind the ages of \
                  the keys, which grow with each put, and the oldest of them lie beyond it"
+            );
+        }
+    }
+
+    /// 16,000 members stand, so a sixteenth of a round is 1,000 publications and takes 16,384 hits. Each hit meets the
+    /// newest member, so every other one lies beyond the horizon once it names any.
+    #[test]
+    fn it_names_a_member_only_where_the_last_sixteenth_of_a_round_had_the_hits_to_follow_it() {
+        const MEMBERS: u32 = 16_000;
+        let horizon = Horizon::unknown();
+        let mut clock = u64::from(MEMBERS);
+        assert_eq!(horizon.names(clock, MEMBERS), 0, "a start");
+        for (hits, follows) in [(17, true), (16, false), (17, true)] {
+            for _ in 0..1_001 {
+                clock += 1;
+                for _ in 0..hits {
+                    horizon.hit(clock, clock);
+                }
+            }
+            assert_eq!(
+                horizon.names(clock, MEMBERS) > 0,
+                follows,
+                "{hits} hits a put, {} in a round, where the horizon needs {FOLLOWED} to rise by one a put",
+                hits * u64::from(MEMBERS)
             );
         }
     }

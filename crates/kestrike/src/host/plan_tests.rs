@@ -13175,7 +13175,8 @@ const READ_TURN_US: u64 = 46;
 /// The turns of `READ_TURN_US` that a put waits for its room.
 const PUT_WAIT_TURNS: u64 = 60_000 / READ_TURN_US;
 
-/// Runs `owner` through `TURNS` turns. `fund` states a call's steps from the storage's least and from whether the
+/// Runs `owner` through `TURNS` turns with the hand alone, as an owner without enough gets for a horizon runs: what
+/// these scenes hold is the room that the hand makes in a run of read residents. `fund` states a call's steps from the storage's least and from whether the
 /// volume stands in need as the owner reads it: the last call that read the domain left it in need
 /// (`OwnerConfig::need`), which holds until the first such call, or a fill that waits for room.
 fn full_owner_turns(
@@ -13223,6 +13224,7 @@ fn full_owner_turns(
         "premise: every slot above the free-slot mark of the plan holds a resident, and with `read` each was \
          read once since the hand last passed it"
     );
+    storage.forget_hits();
     let mut met = Turned {
         waited: 0,
         evicted: 0,

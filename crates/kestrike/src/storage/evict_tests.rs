@@ -2343,6 +2343,128 @@ fn a_preview_follows_the_links_of_forty_read_members_to_the_eight_candidates_beh
     assert_eq!(preview.fit, 8);
 }
 
+/// Key 1, read behind key 3, key 3 with the hand on it, and keys 4 to 6 on the head side. Each of keys 3 to 6
+/// was read as it was published, and an eviction took key 2, which nobody read. The hits do not suffice for a horizon.
+fn six_with_the_hand_on_the_third<'s>(
+    storage: &'s Storage<TestPlatform>,
+    read: impl FnOnce(&'s Storage<TestPlatform>),
+) -> [usize; 7] {
+    let mut slots = [usize::MAX; 7];
+    for n in 1..=3 {
+        slots[usize::from(n)] = publish(storage, n);
+        if n != 2 {
+            hit(storage, n);
+        }
+    }
+    assert_eq!(victim(&evict(storage)), Some(slots[2]), "premise");
+    read(storage);
+    for n in 4..=6 {
+        slots[usize::from(n)] = publish(storage, n);
+        hit(storage, n);
+    }
+    assert_eq!(domain(storage).1, slots[3] as u32, "premise: the hand");
+    slots
+}
+
+/// Leaves the horizon at the member in `slot`, so each older one lies beyond it.
+fn hits_from(storage: &Storage<TestPlatform>, slot: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let pool = storage.live_pool().unwrap();
+    let (step, clock) = (
+        pool.steps()[slot].load(Relaxed),
+        pool.insert_step.load(Relaxed),
+    );
+    storage.maintain.horizon.stand(step, clock);
+}
+
+#[test]
+fn the_oldest_member_past_the_age_of_the_hits_goes_first_and_the_hand_keeps_its_place() {
+    let storage = ready(8);
+    let slots = six_with_the_hand_on_the_third(&storage, |storage| hit(storage, 1));
+    hits_from(&storage, slots[4]);
+    let seen: Vec<_> = (0..3)
+        .map(|_| {
+            let report = evict(&storage);
+            let hand = domain(&storage).1 as usize;
+            (victim(&report), report.visited, report.cleared, hand)
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Some(slots[1]), 1, 0, slots[3]),
+            (Some(slots[3]), 1, 0, slots[4]),
+            (Some(slots[4]), 4, 3, slots[5]),
+        ],
+        "the hits are rare below key 4. Keys 1 and 3 are older, each read since the hand last passed it: each \
+         goes at one visit, and the hand moves with its own member alone. Key 4 is no older than the hits, so the \
+         hand clears the marks of keys 4, 5 and 6 and takes key 4 on its second pass. The hand alone visits six \
+         members for the first victim, which is key 3"
+    );
+}
+
+#[test]
+fn a_leased_oldest_member_stays_and_the_hand_takes_a_read_member_past_the_age_of_the_hits() {
+    let storage = ready(8);
+    let mut reader = storage.register().unwrap();
+    let mut lease = None;
+    let slots = six_with_the_hand_on_the_third(&storage, |_| {
+        lease = Some(lookup(&mut reader, &key(1), RETRIES).unwrap());
+    });
+    hits_from(&storage, slots[4]);
+    let report = evict(&storage);
+    assert_eq!(
+        (victim(&report), report.visited),
+        (Some(slots[3]), 1),
+        "key 1 lies past the age of the hits under a lease, so it stays, and the hand takes key 3, which lies \
+         past it too. A hand that clears each mark it meets visits six members"
+    );
+    drop(lease);
+    let report = evict(&storage);
+    assert_eq!((victim(&report), report.visited), (Some(slots[1]), 1));
+}
+
+#[test]
+fn an_oldest_member_whose_key_a_fill_replaces_is_tried_once_and_the_hand_takes_the_next_victim() {
+    let storage = ready(8);
+    let slots = six_with_the_hand_on_the_third(&storage, |storage| hit(storage, 1));
+    hits_from(&storage, slots[4]);
+    let attempt = super::attempt_tests::begin(&storage, &key(1)).unwrap();
+    assert_eq!(evict(&storage).commit, Some(Commit::Replacing));
+    assert_eq!(
+        domain(&storage).1,
+        slots[3] as u32,
+        "the hand keeps its place"
+    );
+    assert_eq!(
+        victim(&evict(&storage)),
+        Some(slots[3]),
+        "the fill of key 1 is still out. A form that tries the oldest member again in each step evicts nothing \
+         until the fill ends"
+    );
+    attempt.abort();
+    super::attempt_tests::service(&storage);
+    assert_eq!(victim(&evict(&storage)), Some(slots[1]));
+}
+
+#[test]
+fn an_oldest_member_that_the_log_refuses_is_tried_again_and_the_hand_keeps_its_place() {
+    let storage = ready(8);
+    let slots = six_with_the_hand_on_the_third(&storage, |storage| hit(storage, 1));
+    hits_from(&storage, slots[4]);
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(evict(&storage).commit, Some(Commit::History));
+        assert_eq!(
+            domain(&storage).1,
+            slots[3] as u32,
+            "the form that puts the hand back on a refused victim puts it on key 1, which it never left for"
+        );
+    }
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    assert_eq!(victim(&evict(&storage)), Some(slots[1]));
+}
+
 #[test]
 fn a_follower_s_read_of_its_fill_counts_among_the_hits_as_a_lookup_does() {
     let storage = ready(8);
