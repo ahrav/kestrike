@@ -1976,12 +1976,12 @@ fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
 #[test]
 fn a_start_is_read_at_the_spawn_and_one_behind_the_limit_reaches_no_drive() {
     let cell = Cell::new("measure-raw-start");
-    cell.write("behavior", "date +%s%N > \"$dir/began\"\n");
     let line = format!(
         "{} {COMMON} --size 8192 --load random-read --depth 2 --queues 1",
         cell.drive(0)
     );
     let mut slow = Cell::new("measure-raw-start-slow");
+    slow.write("behavior", "sleep 0.6\n");
     slow.host.moved = |root| {
         std::thread::sleep(Duration::from_millis(400));
         moved(root)
@@ -1990,18 +1990,54 @@ fn a_start_is_read_at_the_spawn_and_one_behind_the_limit_reaches_no_drive() {
     let waits = line.replace(&cell.drive(0), &slow.drive(0));
     slow.run(Word::Point, &format!("{waits} --start-at-us {at}"))
         .expect("the point runs");
+    let ended = now_us().expect("the clock");
     let started = of(&slow.record(), "fio_start_us").clone();
     let behind = matches!(started, Value::Integer(started) if started >= at + 400_000);
     assert!(
         behind,
         "the work ahead of the spawn counts: {started:?} for {at}"
     );
+    // The 600 ms sleep distinguishes a fio_start_us timestamp at spawn from one at exit.
+    let ahead = matches!(started, Value::Integer(started) if started + 600_000 <= ended);
+    assert!(ahead, "fio's exit stands behind: {started:?} for {ended}");
     assert_eq!(*of(&slow.record(), "conditioned_us"), Value::Null);
     let late = now_us().expect("the clock") + 601_000_000;
     let late = format!("{line} --condition preconditioned --start-at-us {late}");
     let refusal = cell.run(Word::Point, &late).expect_err("past the limit");
     assert!(refusal.contains("behind the end of --limit-s"), "{refusal}");
     assert_eq!(cell.starts(), 0);
+    let short = line.replace("--limit-s 600", "--limit-s 20");
+    let soon = now_us().expect("the clock") + 1_000_000;
+    for start in [format!(" --start-at-us {soon}"), String::new()] {
+        let long = format!("{short} --condition preconditioned --seconds 30{start}");
+        let refusal = cell
+            .run(Word::Point, &long)
+            .expect_err("30 s of a limit of 20");
+        let reason = "--seconds 30 cannot end inside --limit-s";
+        assert!(refusal.contains(reason), "{start}: {refusal}");
+        assert_eq!(cell.starts(), 0, "{start}");
+    }
+}
+
+#[test]
+fn a_point_whose_fio_does_not_start_states_no_start_of_it() {
+    let cell = Cell::new("measure-raw-unstarted");
+    cell.write("behavior", "[ \"$count\" = 2 ] && chmod a-x \"$dir/fio\"\n");
+    let line = format!(
+        "{} {COMMON} --condition preconditioned {POINT}",
+        cell.drive(0)
+    );
+    let refusal = cell
+        .run(Word::Point, &line)
+        .expect_err("no fio for the point");
+    assert!(
+        refusal.contains("fio ended with exit status: 126"),
+        "{refusal}"
+    );
+    assert_eq!(cell.starts(), 2);
+    let record = cell.record();
+    assert_eq!(*of(&record, "fio_start_us"), Value::Null);
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
 }
 
 #[test]
@@ -2018,15 +2054,16 @@ fn a_condition_again_makes_its_last_step_alone_and_states_its_end() {
             .expect("the condition is made");
         let record = cell.record();
         let end = of(&record, "conditioned_us").clone();
-        assert!(
-            matches!(end, Value::Integer(end) if end >= before + 200_000),
-            "{end:?}"
-        );
         assert_eq!(*of(&record, "condition.name"), text(condition));
         let steps = items(of(&record, "condition.steps")).iter();
+        let steps: Vec<_> = steps.map(|step| of(step, "step").clone()).collect();
+        let least = before + 200_000 * steps.len() as u64;
+        assert!(
+            matches!(end, Value::Integer(end) if end >= least),
+            "{end:?} behind {} steps from {before}",
+            steps.len()
+        );
         steps
-            .map(|step| of(step, "step").clone())
-            .collect::<Vec<_>>()
     };
     assert_eq!(steps("fresh"), ["discard", "fill"].map(text));
     assert_eq!(steps("preconditioned"), [text("fill")]);

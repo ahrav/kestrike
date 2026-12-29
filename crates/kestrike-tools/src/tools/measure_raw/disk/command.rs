@@ -48,6 +48,9 @@ const PASS: (u64, u64) = (131_072, 32);
 const FIO_MAX_CPUS: usize = 1024;
 const OVERWRITE_QUEUES: u64 = 4;
 const OVERWRITE_DEPTH: u64 = 32;
+/// `measure_judge::launch` starts fio through `env`, which exits with 126 or 127 where it cannot
+/// run the program.
+const UNSTARTED: [i32; 2] = [126, 127];
 
 struct Part {
     block: Block,
@@ -304,10 +307,20 @@ impl Command<'_> {
         if self.asked.condition != Condition::AsFound {
             self.buffers(PASS, 1)?;
         }
-        let end_us = (self.host.now_us)()?.saturating_add(self.left().as_micros() as u64);
+        let now_us = (self.host.now_us)()?;
+        let end_us = now_us.saturating_add(self.left().as_micros() as u64);
         let start_us = self.asked.point.and_then(|point| point.start_at_us);
         if start_us.is_some_and(|start| start >= end_us) {
             return Err("--start-at-us stands at or behind the end of --limit-s".to_owned());
+        }
+        if let Some(Length::Seconds { all, .. }) = self.asked.point.and_then(|point| point.length) {
+            let left_us = end_us.saturating_sub(start_us.unwrap_or(0).max(now_us));
+            if all.saturating_mul(1_000_000) > left_us {
+                return Err(format!(
+                    "--seconds {all} cannot end inside --limit-s, which leaves the point {} s",
+                    left_us / 1_000_000
+                ));
+            }
         }
         self.counts().map(drop)
     }
@@ -372,14 +385,24 @@ impl Command<'_> {
         self.going()?;
         let mut child = measure_judge::launch(&self.fio, arguments)?;
         child.stdout(Stdio::piped()).stderr(Stdio::piped());
-        self.spawned_us.set((self.host.now_us)().ok());
+        let ahead_us = (self.host.now_us)().ok();
         let mut child = child
             .spawn()
             .map_err(|error| format!("fio does not start: {error}"))?;
+        self.spawned_us.set(ahead_us);
         let left = self.left();
         let limit = own.map_or(left, |own| own.min(left));
         match process::captured_from(&mut child, limit, &INTERRUPT) {
-            Ok(Ok(Some(output))) => Ok(output),
+            Ok(Ok(Some(output))) => {
+                if output
+                    .status
+                    .code()
+                    .is_some_and(|code| UNSTARTED.contains(&code))
+                {
+                    self.spawned_us.set(None);
+                }
+                Ok(output)
+            }
             Ok(Ok(None)) if limit == left => Err(format!("{} and killed fio", self.reached())),
             Ok(Ok(None)) => Err(format!("fio ran past {} s and was killed", limit.as_secs())),
             Ok(Err(error)) => {
