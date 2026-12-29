@@ -6,10 +6,10 @@
 //! The stages run in order: the read of the named slot and its ancestry's suffix blocks through the metadata cells,
 //! decoded on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
 //! tick the collision check, which also groups each destination's publication pairs, and the held bitmap's marks, the
-//! allocator's hold, the slot installs, the index publication, and the commit. The collision check and the marks run
+//! allocator's hold, the slot installs, on a single-place volume the order by place, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
 //! over one scoped worker for each lane that has an entry to install, and a publication tick runs one worker for each
-//! destination it takes, at most one per lane; the hold and the commit run on the owner. A lane owns a slot range for the installs and a unit band
+//! destination it takes, at most one per lane; the hold, the order by place and the commit run on the owner. A lane owns a slot range for the installs and a unit band
 //! for the marks, and a publication worker owns one destination's pairs.
 //!
 //! Invariants owned by this module:
@@ -105,7 +105,8 @@
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
 //!   [`SPARES`](super::super::recovery::checkpoint::SPARES) emptied read buffers for the owner's copies, counted in
 //!   its estimate.
-//!   On a single-place volume, a warm load links members in extent order.
+//!   On a single-place volume, each tick of the order by place pauses before a region visit once it moved
+//!   [`ORDER_RUN`] members; the tick reads the lists by place directly.
 
 use std::sync::Arc;
 
@@ -140,7 +141,7 @@ use super::super::recovery::checkpoint::{
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
-use super::super::tables::{Folded, Lane, PoolAccess, lane_len, release_extent};
+use super::super::tables::{Folded, Lane, Ordered, PoolAccess, Walk, lane_len, release_extent};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
 use super::helpers::{Charge, Job, Output, Panicked};
@@ -440,6 +441,12 @@ pub(super) const INSTALL_RUN: usize = match option_env!("KESTRIKE_MEASURE_INSTAL
         b"shipped" => 1 << 20,
         _ => panic!("KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped"),
     },
+};
+
+/// A tick of the order by place pauses before a region visit once it moved this many members.
+pub(super) const ORDER_RUN: usize = match INSTALL_RUN {
+    16 => 32,
+    _ => 1 << 18,
 };
 
 /// Whether a warm stage may write the pool's tables after reading `state` under the pool gate: only while the load
@@ -1409,6 +1416,7 @@ enum Stage {
     Mark,
     Hold,
     Install,
+    Order,
     Publish,
     Commit,
     Done,
@@ -1454,6 +1462,7 @@ pub(super) struct Warm {
     /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
     replacing: bool,
+    walk: Walk,
 }
 
 impl Warm {
@@ -1466,7 +1475,12 @@ impl Warm {
     pub(super) fn pending(&self) -> bool {
         match self.stage {
             Stage::Convert => !self.queued.is_empty(),
-            Stage::Mark | Stage::Hold | Stage::Install | Stage::Publish | Stage::Commit => true,
+            Stage::Mark
+            | Stage::Hold
+            | Stage::Install
+            | Stage::Order
+            | Stage::Publish
+            | Stage::Commit => true,
             Stage::Done => false,
         }
     }
@@ -1701,6 +1715,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             installed: 0,
             certified,
             replacing,
+            walk: Walk::default(),
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -2012,6 +2027,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Stage::Mark => self.mark(),
             Stage::Hold => self.hold(),
             Stage::Install => self.install(),
+            Stage::Order => self.order(),
             Stage::Publish => self.publish(),
             Stage::Commit => self.commit(),
             Stage::Done => {}
@@ -2398,6 +2414,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let walk = PoisonOnUnwind(&mut capture);
         let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
         walk.returned();
+        let by_place = tables.places() != 0;
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
@@ -2417,7 +2434,28 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
         }
         if spent {
-            warm.stage = Stage::Publish;
+            warm.stage = match by_place {
+                true => Stage::Order,
+                false => Stage::Publish,
+            };
+        }
+    }
+
+    fn order(&mut self) {
+        let Some((pool, mut access)) = self.admitted() else {
+            return;
+        };
+        let Some(warm) = self.metadata.warm.as_mut() else {
+            return access.release();
+        };
+        let ordered = access
+            .tables()
+            .order_by_place(pool, &mut warm.walk, ORDER_RUN);
+        access.release();
+        match ordered {
+            Ordered::Paused => {}
+            Ordered::Whole => warm.stage = Stage::Publish,
+            Ordered::Refused => self.refuse(LoadRefusal::Memory, None, None),
         }
     }
 
