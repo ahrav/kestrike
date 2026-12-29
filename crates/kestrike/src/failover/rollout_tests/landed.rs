@@ -165,6 +165,11 @@ ahead of the first Start of a release whose target keeps wave grade 3, the zone'
 target's build or a later one, by step 1 of RB-wave: the gate of a reconciler that keeps wave grade 2 \
 refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release";
 
+const LABEL_STEP_WORK: &str = "\
+format-step-migrations; the build of this step writes report schema 14, which no build before it reads, so the \
+gate joins the two builds in no wave, and how such a build rolls out is the open question of step 10 of \
+RB-activation";
+
 const MAPPINGS_WRITER: Versions = Versions {
     reads: (4, 5),
     writes: (5, 5),
@@ -583,7 +588,7 @@ const BREAKS: [Break; 41] = [
                 reads: (10, 15),
                 writes: (15, 15),
             },
-            work: "format-step-migrations",
+            work: LABEL_STEP_WORK,
         },
     },
     Break {
@@ -598,7 +603,7 @@ const BREAKS: [Break; 41] = [
                 reads: (9, 14),
                 writes: (14, 14),
             },
-            work: "format-step-migrations",
+            work: LABEL_STEP_WORK,
         },
     },
 ];
