@@ -7976,7 +7976,7 @@ fn a_try_paces_the_next_one_from_the_sample_that_woke_it() {
 #[test]
 fn a_block_sealed_in_each_tick_is_written_in_its_tick_beside_the_unit_cell_s_commands() {
     let storage = storage(1);
-    let buffers = two_maintenance_buffers();
+    let buffers = maintenance_buffers(2);
     let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     storage.start_capture(1024, true, 1024).unwrap();
@@ -8021,16 +8021,16 @@ fn a_block_sealed_in_each_tick_is_written_in_its_tick_beside_the_unit_cell_s_com
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
 
-/// The arena of [`arena_with`]`(4, 9)` with two maintenance buffers, one for the journal cell's command and one for
-/// the unit cell's.
-fn two_maintenance_buffers() -> crate::storage::BufferArena<TestPlatform> {
+/// The arena of [`arena_with`]`(4, 9)` with `count` maintenance buffers: one for the journal cell and one for each unit
+/// command.
+fn maintenance_buffers(count: u32) -> crate::storage::BufferArena<TestPlatform> {
     use super::super::super::volume_fixture::{BUFFER, maintenance_len, pools_maintained};
     let platform = TestPlatform::heap(4096);
     pools_maintained(
         platform,
         (4, BUFFER),
         (9, BUFFER),
-        (2, maintenance_len()),
+        (count, maintenance_len()),
         0,
     )
 }
@@ -8078,7 +8078,7 @@ fn unit_write_charge(price: Option<(u64, u64)>) -> u64 {
     let (mut dev, possible, mut stage, _) = three_sealed_blocks(&storage, &buffers);
     settle(&storage, &mut dev.volume, &dev.control);
     let before = dev.volume.recovery_io_peak().0;
-    dev.volume.price_units(price);
+    dev.volume.price_units(price, false);
     assert!(dev.volume.unit_share_holds(1));
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
@@ -8113,7 +8113,7 @@ fn a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes(
 #[test]
 fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_answer() {
     let storage = storage(1);
-    let buffers = two_maintenance_buffers();
+    let buffers = maintenance_buffers(2);
     let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
     settle(&storage, &mut dev.volume, &dev.control);
     assert_eq!(log_ends(&storage), (first + 3, first + 3), "premise");
@@ -8154,6 +8154,85 @@ fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_
         matches!(read, Some(UnitDone::Read { count: 1, .. })) && stage.unit_verified(0),
         "{read:?}"
     );
+}
+
+/// UNIT-BESIDE-JOURNAL under a pass that pairs its commands: the device holds a read-back and the write of the next
+/// unit, each of which takes one place of the fills' writes, and three blocks sealed beside them persist. A pass that
+/// does not pair its commands is refused the second, and a second read-back is refused while the first one's bytes
+/// wait to be compared.
+#[test]
+fn a_journal_block_persists_beside_the_read_back_and_the_write_that_a_paired_pass_has_out() {
+    let storage = storage(1);
+    let buffers = maintenance_buffers(3);
+    let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
+    settle(&storage, &mut dev.volume, &dev.control);
+    let slot = stage.slot();
+    let done = |dev: &mut Device<'_, '_>, stage: &mut StagedCheckpoint, unit: u32| {
+        (0..64).find_map(|_| {
+            tick(&mut dev.volume, &dev.control);
+            dev.volume.take_unit_at(stage, unit)
+        })
+    };
+    (dev.volume.stage_unit_write(&possible, &mut stage, 0)).unwrap();
+    assert!(matches!(
+        done(&mut dev, &mut stage, 0),
+        Some(UnitDone::Written { unit: 0, .. })
+    ));
+    let idle = dev.volume.write_room();
+    dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+    let alone = dev.volume.write_room();
+    assert_eq!(
+        dev.volume.stage_unit_write(&possible, &mut stage, 1),
+        Err(UnitRefused::Busy),
+        "one command at a time"
+    );
+    dev.volume.price_units(None, true);
+    (dev.volume.stage_unit_write(&possible, &mut stage, 1)).unwrap();
+    let paired = dev.volume.write_room();
+    assert!(
+        idle >= alone && alone == paired + 1,
+        "the write takes a place of the fills' writes: {idle}, {alone}, {paired}"
+    );
+    tick(&mut dev.volume, &dev.control);
+    let (read_back, _) = *submitted(&dev.control, Operation::Read).last().unwrap();
+    let (write, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    dev.control.hold(read_back);
+    dev.control.hold(write);
+    for now in 1..=3 {
+        assert!(matches!(storage.probe_append(now), Some(Ok(_))), "{now}");
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    }
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        (log_ends(&storage), dev.volume.take_unit()),
+        ((first + 6, first + 6), None),
+        "(the log's head and durable end, a unit's result) while the device holds both commands"
+    );
+    dev.control.release(write);
+    assert!(matches!(
+        done(&mut dev, &mut stage, 1),
+        Some(UnitDone::Written { unit: 1, .. })
+    ));
+    let second = (slot, 1);
+    assert_eq!(
+        dev.volume.stage_unit_read(&possible, second),
+        Err(UnitRefused::Busy),
+        "the first read-back is out"
+    );
+    dev.control.release(read_back);
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.stage_unit_read(&possible, second),
+        Err(UnitRefused::Busy),
+        "the first read-back's bytes wait"
+    );
+    assert!(done(&mut dev, &mut stage, 0).is_some() && stage.unit_verified(0));
+    dev.volume.stage_unit_read(&possible, second).unwrap();
+    assert!(done(&mut dev, &mut stage, 1).is_some() && stage.unit_verified(1));
 }
 
 #[path = "admitted_layout_tests.rs"]

@@ -225,6 +225,10 @@ impl CapturePolicy {
     pub fn pressed(&self) -> bool {
         self.in_flight && self.boosted
     }
+    /// A pass keeps two unit commands outstanding while a graded policy stands pressed or half pressed.
+    pub fn pairs(&self) -> bool {
+        self.graded() && self.unit_price().is_some()
+    }
     /// During a graded pass, the first `press_half` before `press` sets the unit interval to `2 * fast_unit_ns`
     /// and makes a unit due immediately.
     pub fn press_half(&mut self, now: u64) {
