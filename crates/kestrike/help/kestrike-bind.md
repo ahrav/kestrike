@@ -295,7 +295,6 @@ kernel's own message for a request the kernel refuses, as an `ip` built
 with libmnl does. With an `ip` that prints none, no next hop is shown
 free of a proxy entry and each bind that resolves a next hop is refused,
 as stated under `Unverifiable` below, beside a command that tells. A
-bind with no next hop to resolve feeds no lookup and is not refused. A
 release, and
 a bind that names no ENI, look no proxy entry up. The tool starts the
 first `ip`
@@ -393,8 +392,9 @@ ahead of the first of them and behind the second, and the bind is
 refused with `neighbors` where the count moved or cannot be read. The
 kernel counts the events of every device there: a device that is added,
 removed or renamed anywhere on the host inside those few milliseconds
-refuses the bind as well: the tool refuses once and ends, and the
-operator runs the bind again. A release
+refuses the bind as well: the tool refuses once and ends, and one more
+run of the same command reads the neighbors afresh, while under
+RB-bind-volume its step 3 escalates the line. A release
 reads the host's links as the
 JSON `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
