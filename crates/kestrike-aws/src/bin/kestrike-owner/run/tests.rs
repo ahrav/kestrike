@@ -1408,7 +1408,7 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         retained: false,
     };
     let unpooled = StartError::Config(BufferConfigError::NoPools);
-    let rows: [(&str, Start, bool); 20] = [
+    let rows: [(&str, Start, bool); 22] = [
         (
             "the claim",
             refused(StartError::CallerClaim(words()), whole(&[])),
@@ -1429,6 +1429,22 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
             "the environment's configuration",
             refused(
                 StartError::Environment(EnvError::Config),
+                whole(&[ArenaRelease]),
+            ),
+            false,
+        ),
+        (
+            "the environment's native log",
+            refused(
+                StartError::Environment(EnvError::Capture),
+                whole(&[ArenaRelease]),
+            ),
+            false,
+        ),
+        (
+            "the environment's pre-init hook",
+            refused(
+                StartError::Environment(EnvError::PreInit(12)),
                 whole(&[ArenaRelease]),
             ),
             false,
