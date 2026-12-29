@@ -28,8 +28,8 @@ use super::super::successor::{Report, Row};
 use super::commands::{overwrite, pending, readback, successor};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, passed, picked, roomy,
-    turn,
+    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, digest, passed, picked,
+    roomy, turn,
 };
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
@@ -87,6 +87,7 @@ fn fence(commands: Vec<Command>) -> Fence {
             run: RUN.to_owned(),
             cycle: CYCLE,
             ordinal: 2,
+            started: String::new(),
             session: SESSION,
             ask: 1,
         },
@@ -420,7 +421,8 @@ fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_
     passed(&mut opening.disk);
     let key = Some(key.encode());
     let mut expected = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": 1,
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": digest(&opening.setup.state),
+        "session": SESSION, "ask": 1,
         "commands": [
             noted("register", [None, key], Some(0), Value::Null),
             noted("report", [None; 2], Some(0x83 << 1), Value::Null),
@@ -737,9 +739,16 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         };
         let sessions = [session("pending", 1), session("fence", 2)];
         assert_ne!(sessions[0], sessions[1]);
+        let started = |kind: &str, ordinal| {
+            let record = standing(dir, kind, ordinal).expect("the record");
+            format!("\"started\":{}", record["started"])
+        };
+        let digests = [started("pending", 1), started("fence", 2)];
+        assert_ne!(digests[0], digests[1]);
         let as_start = |text: String, from: usize, to: usize| {
             let ordinals = [from, to].map(|ordinal| format!("\"ordinal\":{ordinal}"));
             let text = text.replacen(&ordinals[0], &ordinals[1], 1);
+            let text = text.replacen(&digests[from - 1], &digests[to - 1], 1);
             text.replacen(&sessions[from - 1], &sessions[to - 1], 1)
         };
         let another = |text: &str| {
@@ -1090,8 +1099,9 @@ fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
         let without_its_own = check();
         let left = state::read(dir, &record_name("pending", 1)).unwrap();
         let mut own: Pending = serde_json::from_str(&left.unwrap()).unwrap();
-        let session = standing(dir, "fence", 2).unwrap()["session"].as_u64();
-        (own.of.ordinal, own.of.session) = (2, session.unwrap());
+        let fence: Fence = serde_json::from_value(standing(dir, "fence", 2).unwrap()).unwrap();
+        (own.of.ordinal, own.of.session) = (2, fence.of.session);
+        own.of.started = fence.of.started;
         state::publish(dir, &record_name("pending", 2), line(&own).as_bytes()).unwrap();
         (fenced, without_its_own, check())
     };

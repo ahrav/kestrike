@@ -6,11 +6,11 @@
 //! line at once behind a refused open
 //! and where the state it waits for does not come inside its limit, which bounds each of its waits by itself. A standing
 //! record of the stream or of a check that a command asks for ends it with 1 and no line as well, ahead of its ask, where
-//! that record is of another session or does not state the four named extents. The two checks end so behind either of
-//! their records, and behind one of this tenure that a named extent failed; a readback where it has no overwrite to stand
-//! behind or came ahead of its wait; and `successor` where the restart took no interrupted start over or its fence shows
-//! no takeover. A command exits 1 with its line where a named extent is not equal to its verified block, by a failed
-//! command or by another byte.
+//! that record is of another session or start record, or does not state the four named extents. The two checks end so
+//! behind either of their records, and behind one of this tenure that a named extent failed; a readback where it has no
+//! overwrite to stand behind or came ahead of its wait; and `successor` where the restart took no interrupted start over
+//! or its fence shows no takeover. A command exits 1 with its line where a named extent is not equal to its verified
+//! block, by a failed command or by another byte.
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -31,10 +31,11 @@ use super::super::authority::holder_synced;
 use super::super::commands::{demanded, usage};
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
 use super::super::instants::{Journal, line, recorded};
+use super::super::reading::launched;
 use super::block::{Ranges, ranges};
 use super::fence::Fence;
 use super::form::{Form, TAKEOVER, matched};
-use super::records::{ASK, Answer, Ask, Of, Overwrite, Pending, Readback};
+use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
 /// The short name of the variable that states how long `readback` waits behind the overwrite, in milliseconds.
@@ -52,13 +53,14 @@ fn unmet(why: String) -> Cut {
     (1, why)
 }
 
-/// The start a command asks: the cycle's exercise over the held state directory, and the last start with the session
-/// it opened under. `_alone` is the lock of [`alone`], which the command holds to its end.
+/// The start a command asks: the cycle's exercise over the held state directory, and the last start with the digest of its
+/// record and the session it opened under. `_alone` is the lock of [`alone`], which the command holds to its end.
 struct Asked {
     exercise: Exercise,
     _held: File,
     _alone: File,
     ordinal: u64,
+    started: String,
     session: u64,
 }
 
@@ -113,6 +115,8 @@ impl Asked {
         let workload = commands::admitted_workload(&exercise).map_err(refused)?;
         let (ordinal, open) = last_open(&exercise, &workload).map_err(refused)?;
         matched(&exercise.base, ordinal, Some(form)).map_err(refused)?;
+        let unread = || refused(format!("{} does not read", record_name("start", ordinal)));
+        let started = launched(&exercise.base.state, ordinal).ok_or_else(unread)?;
         let alone = alone(&exercise.base.state, ordinal).map_err(refused)?;
         reserved(&exercise.base.state, "the takeover's command", RESERVE).map_err(refused)?;
         let accepted = open.session.filter(|_| open.open != Opened::Refused);
@@ -123,6 +127,7 @@ impl Asked {
             _held: held,
             _alone: alone,
             ordinal,
+            started,
             session,
         })
     }
@@ -153,18 +158,17 @@ impl Asked {
         }
     }
 
-    /// `ask` publishes an ask for the act that `T` answers and waits for the record that answers it. The ask's number is
+    /// `ask` publishes an ask for `act`, which `T` answers, and waits for the record that answers it. The ask's number is
     /// one above the standing ask's and each answer's that stands, so no record that stands answers it, also where the
     /// ask is lost. One command at a time asks a start ([`alone`]).
     ///
     /// A record of this ask answers it only while [`Answer::answers`] holds for it. The command syncs the state directory
     /// ahead of its return, since a record is visible behind its rename also where the owner's own sync of the directory
     /// failed.
-    fn ask<T: Answer>(&self, (clock, pause): Timing<'_>) -> Result<T, Cut> {
+    fn ask<T: Answer>(&self, act: Act, (clock, pause): Timing<'_>) -> Result<T, Cut> {
         let base = &self.exercise.base;
         let (dir, ordinal) = (base.state.as_path(), self.ordinal);
         let limit_us = window(clock, base.limit_s).map_err(unmet)?;
-        let act = T::ACT;
         let standing = recorded::<Ask>(dir, ASK, ordinal, base).map_err(unmet)?;
         let asked = standing.map_or(0, |ask| ask.of.ask);
         let streamed = self.numbered::<Pending>()?;
@@ -180,6 +184,7 @@ impl Asked {
             run: base.run.clone(),
             cycle: base.cycle,
             ordinal,
+            started: self.started.clone(),
             session: self.session,
             ask: number,
         };
@@ -199,14 +204,14 @@ impl Asked {
             if !inside(clock(), limit_us) {
                 return Err(unmet(format!(
                     "the disk of start {ordinal} stated no {} record for ask {number} inside the limit",
-                    act.kind()
+                    T::KIND
                 )));
             }
             let Some(record) = record.filter(|record| record.of().ask == number) else {
                 pause(WATCH);
                 continue;
             };
-            if *record.of() == of && record.answers() {
+            if *record.of() == of && record.answers(act) {
                 let synced = state::sync_directory(dir);
                 let unsynced = |error: std::io::Error| {
                     unmet(format!("the state directory's sync: {:?}", error.kind()))
@@ -215,35 +220,37 @@ impl Asked {
             }
             return Err(unmet(format!(
                 "{} is no answer to ask {number}",
-                record_name(act.kind(), ordinal)
+                record_name(T::KIND, ordinal)
             )));
         }
     }
 
     fn read<T: Answer>(&self) -> Result<Option<T>, Cut> {
         let base = &self.exercise.base;
-        recorded::<T>(&base.state, T::ACT.kind(), self.ordinal, base).map_err(unmet)
+        recorded::<T>(&base.state, T::KIND, self.ordinal, base).map_err(unmet)
     }
 
-    /// `numbered` is the ask that the standing record of `T`'s act answers, or 0 where none stands.
+    /// `numbered` is the ask that the standing record of `T`'s kind answers, or 0 where none stands.
     fn numbered<T: Answer>(&self) -> Result<u64, Cut> {
         Ok(self.read::<T>()?.map_or(0, |record| record.of().ask))
     }
 
-    /// The record of the last start that answers `T`'s act, or `None` where none stands.
+    /// The record of `T`'s kind of the last start, or `None` where none stands.
     ///
     /// # Errors
     ///
     /// The record's name where it is of another session than this tenure's, which contradicts the start's accepted open,
-    /// and [`whole`]'s error. The record stays: an answer to a further ask would take its name.
+    /// or of another start record, which an earlier launch of the ordinal left, and [`whole`]'s error. The record stays:
+    /// an answer to a further ask would take its name.
     fn stands<T: Answer>(&self, ranges: &Ranges) -> Result<Option<T>, Cut> {
         let Some(record) = self.read::<T>()? else {
             return Ok(None);
         };
-        if record.of().session != self.session {
-            let name = record_name(T::ACT.kind(), self.ordinal);
+        let of = record.of();
+        if (of.session, &of.started) != (self.session, &self.started) {
+            let name = record_name(T::KIND, self.ordinal);
             return Err(unmet(format!(
-                "{name} is of another session than the start's accepted open"
+                "{name} is of another session than the start's accepted open, or of another start record"
             )));
         }
         whole(record, ranges).map(Some)
@@ -285,7 +292,7 @@ fn whole<T: Answer>(record: T, ranges: &Ranges) -> Result<T, Cut> {
     if record.states(ranges) {
         return Ok(record);
     }
-    let name = record_name(T::ACT.kind(), record.of().ordinal);
+    let name = record_name(T::KIND, record.of().ordinal);
     Err(unmet(format!(
         "{name} does not state the four named extents below the owner's bytes"
     )))
@@ -316,7 +323,7 @@ pub(super) fn pending(
         let ranges = named(bound)?;
         asked.stands::<Pending>(&ranges)?;
         asked.quiet((&mut *clock, &mut *pause))?;
-        whole(asked.ask::<Pending>((clock, pause))?, &ranges)
+        whole(asked.ask::<Pending>(Act::Pending, (clock, pause))?, &ranges)
     });
     answered(asked, out)
 }
@@ -356,7 +363,7 @@ pub(super) fn successor(
     }
     let asked = Asked::of(exercise, by).and_then(|asked| {
         former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
-        let fence = asked.ask::<Fence>(timing)?;
+        let fence = asked.ask::<Fence>(Act::Fence, timing)?;
         fence.preempted(own).map_err(unmet)?;
         Ok(fence)
     });
@@ -375,7 +382,7 @@ pub(super) fn overwrite(
     let asked = Asked::of(exercise, by).and_then(|asked| {
         let ranges = named(bound)?;
         asked.unfailed(&ranges)?;
-        whole(asked.ask::<Overwrite>(timing)?, &ranges)
+        whole(asked.ask::<Overwrite>(Act::Overwrite, timing)?, &ranges)
     });
     answered(asked, out)
 }
@@ -415,15 +422,15 @@ pub(super) fn readback(
                 left => pause(Duration::from_micros(left)),
             }
         }
-        let record = whole(asked.ask::<Readback>((clock, pause))?, &ranges)?;
+        let act = Act::Readback {
+            asked_wait_us: wait_us,
+        };
+        let record = whole(asked.ask::<Readback>(act, (clock, pause))?, &ranges)?;
         if !record.exact() {
             return Ok(record);
         }
-        if record.waited_us < wait_us {
-            return Err(unmet(format!(
-                "the readback of start {ordinal} waited {} us of {wait_us}",
-                record.waited_us
-            )));
+        if let Some(why) = record.early() {
+            return Err(unmet(why));
         }
         let standing = asked.stands::<Overwrite>(&ranges)?;
         match standing.is_some_and(|standing| standing.of.ask == overwrite.of.ask) {

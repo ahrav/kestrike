@@ -27,7 +27,7 @@ use super::block::ranges;
 use super::commands::former;
 use super::fence::Fence;
 use super::form::Form;
-use super::records::{Act, Answer, Overwrite, Pending, Readback};
+use super::records::{Answer, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
 /// The records of one kind that the starts of the cycle left, up to the judged one and in their order, each with its
@@ -57,7 +57,7 @@ pub(crate) struct Taken {
     readback: Listed<Readback>,
 }
 
-/// `taken` reads the record of `T`'s act that stands for the start `ordinal`, as evidence of that start's tenure. Two
+/// `taken` reads the record of `T`'s kind that stands for the start `ordinal`, as evidence of that start's tenure. Two
 /// launches that drew one session under one ordinal are not told apart.
 ///
 /// # Errors
@@ -65,7 +65,7 @@ pub(crate) struct Taken {
 /// [`recorded`]'s refusal, that of the start's open record, and the record's name where it is of another session than
 /// that start's accepted open or does not state the four named extents ([`Answer::states`]).
 fn taken<T: Answer>(base: &Base, ordinal: u64, bound: u64) -> Result<Option<T>, String> {
-    let kind = T::ACT.kind();
+    let kind = T::KIND;
     let Some(record) = recorded::<T>(&base.state, kind, ordinal, base)? else {
         return Ok(None);
     };
@@ -86,7 +86,7 @@ fn taken<T: Answer>(base: &Base, ordinal: u64, bound: u64) -> Result<Option<T>, 
 }
 
 fn listed<T: Answer>(base: &Base, judged: u64, bound: u64) -> Listed<T> {
-    let kind = T::ACT.kind();
+    let kind = T::KIND;
     let all = ordinals(&base.state, kind);
     let mut all = all.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
     all.retain(|&ordinal| ordinal <= judged);
@@ -192,7 +192,7 @@ impl Taken {
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;
         let absent = || {
-            let name = record_name(Act::Fence.kind(), ordinal);
+            let name = record_name(Fence::KIND, ordinal);
             format!("{name} does not stand: the step successor asks for it")
         };
         fence

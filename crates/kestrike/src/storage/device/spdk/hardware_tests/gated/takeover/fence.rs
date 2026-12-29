@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::super::super::cell::tools::hex;
 use super::super::owner::limits;
 use super::super::successor::{Report, Row};
-use super::records::{Act, Answer, Of, Raw};
+use super::records::{Answer, Of, Raw};
 use crate::failover::evidence::Pair;
 use crate::storage::ReservationCommand;
 
@@ -153,7 +153,7 @@ impl Noted {
 }
 
 impl Answer for Fence {
-    const ACT: Act = Act::Fence;
+    const KIND: &'static str = "fence";
     const TAG: &'static str = "SUCCESSOR";
 
     fn of(&self) -> &Of {
