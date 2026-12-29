@@ -54,6 +54,12 @@ use super::pool::{Buffer, BufferPoolReport, PoolAnchor, PoolExhausted, Pools, Rx
 
 /// Owner of one verified hugepage mapping and the platform that made it.
 ///
+/// The mapping is excluded from a fork ahead of its bind, so a child forked
+/// behind a successful initialization holds no mapping of the backing. That
+/// guards a registered page against a copy-on-write share and supports no
+/// fork: an arena or a buffer handle that a child inherits names memory the
+/// child does not hold, and no use of one there is supported.
+///
 /// Dropping an arena leaves its mapping mapped and charged until the process
 /// exits; [`release`](Self::release) is the one path that unmaps it. The
 /// arena is `!Send` and `!Sync`, which keeps every use on the thread that
@@ -312,7 +318,7 @@ pub(crate) fn charged(
 }
 
 impl<P: Platform> BufferArena<P> {
-    /// Maps, binds, populates and verifies the backing of `config`, charging it to `budget`.
+    /// Maps the backing of `config`, excludes it from a fork, binds, populates and verifies it, charging it to `budget`.
     ///
     /// # Errors
     ///
