@@ -3460,8 +3460,8 @@ fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data
 /// that fell back to the child ahead of a start it cannot read would end it under the sixth, where the
 /// record's newest child is another process, and a kill that took the newest child with no end, in the
 /// place of the newest child, would end it under the seventh; under the last, a reader that took a
-/// command of no bytes for a child's would answer that the process is not the recorded child, and not
-/// that the record shows none. The first child has started a process that
+/// command of no bytes for a child's would answer that the process could not be held to the record, and
+/// not that the record shows none. The first child has started a process that
 /// sleeps, a child of its shell and no child of the case's process: behind the open of a descriptor of
 /// it the case reads by hand that its parent is the first child, then its start tick, then that the
 /// descriptor shows it as not ended. A kill over a record that names that

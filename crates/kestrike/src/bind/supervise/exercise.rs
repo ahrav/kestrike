@@ -139,10 +139,10 @@ pub enum Unkilled {
     Unnamed,
     /// No descriptor of the recorded process ID, or no reading of it.
     Descriptor(io::Error),
-    /// No descriptor is held to the record: the process under the recorded ID is not the recorded child,
-    /// or has ended (HELD-TO-THE-RECORD). It also stands for a process whose start tick or command line
-    /// could not be read, and for a recorded child that runs and whose command line no longer reads as
-    /// its `start` line holds it.
+    /// No descriptor is held to the record (HELD-TO-THE-RECORD): the process under the recorded ID is not
+    /// the recorded child, or has ended, or its start tick or its command line could not be read, or it
+    /// is the recorded child, which runs, with a command line that no longer reads as its `start` line
+    /// holds it.
     Unheld,
     /// The signal was refused.
     Signal(io::Error),
@@ -158,8 +158,7 @@ impl fmt::Display for Unkilled {
             ),
             Self::Descriptor(error) => write!(f, "the recorded child's descriptor: {error}"),
             Self::Unheld => f.write_str(
-                "the process under the recorded ID is not the recorded child or has ended, so no signal \
-                 is sent",
+                "the process under the recorded ID could not be held to the record, so no signal is sent",
             ),
             Self::Signal(error) => write!(f, "the signal: {error}"),
         }
