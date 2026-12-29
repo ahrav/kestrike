@@ -286,6 +286,18 @@ impl Owner {
         taken.map_err(|refusal| refusal.reason)
     }
 
+    fn submit_long(&mut self, token: u64) -> Result<(), RefusalReason> {
+        let len = self.disk.limits.transfer + PAGE as u32;
+        let memory = DmaRange::new(NonNull::from(&mut *self.pages).cast(), 0, len);
+        let device = DeviceRange::new(0, len).unwrap();
+        // SAFETY: the scripted layer reads no byte of a command, and the driver refuses this one.
+        let taken = unsafe {
+            self.disk
+                .submit_write(CommandToken::from_raw(token), device, memory)
+        };
+        taken.map_err(|refusal| refusal.reason)
+    }
+
     fn pick(&mut self, room: usize) -> Vec<(u64, u16)> {
         let mut out: Vec<Completion> = Vec::with_capacity(room);
         self.disk
@@ -1768,11 +1780,8 @@ fn a_callback_of_a_sibling_s_command_inside_a_stop_s_poll_certifies_nothing_for_
 
 #[test]
 fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
-    for list in [false, true] {
-        let mut drive = lender(match list {
-            false => "loss-ahead-of-a-submit",
-            true => "loss-ahead-of-a-list-write",
-        });
+    for first in ["submit", "list-write", "long-write"] {
+        let mut drive = lender(&format!("loss-ahead-of-a-{first}"));
         let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
         SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
         assert_eq!(seeing.submit(true, 0, 0), Err(RefusalReason::DeviceGone));
@@ -1781,13 +1790,16 @@ fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
             "premise: the sibling reads the flag with no pick"
         );
         let from = calls().len();
-        if list {
-            assert_eq!(
-                sibling.submit_list(2, 2),
-                Err(RefusalReason::DeviceGone),
-                "a driver that reads lost takes no list write as its first command"
-            );
-        }
+        let ahead = match first {
+            "list-write" => sibling.submit_list(2, 2),
+            "long-write" => sibling.submit_long(2),
+            _ => sibling.submit(true, 2, 2),
+        };
+        assert_eq!(
+            ahead,
+            Err(RefusalReason::DeviceGone),
+            "a driver that reads lost takes no {first} as its first command"
+        );
         for (write, token) in [(true, 0), (false, 1)] {
             assert_eq!(
                 sibling.submit(write, token, token),
