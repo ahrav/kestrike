@@ -1702,6 +1702,7 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
     };
     let (mut purges, mut hits, mut refused_fills, mut refused_removals) =
         (0_usize, 0_u64, 0_u64, 0_u64);
+    let mut refused_holds = 0_usize;
     let mut classes = BTreeSet::new();
     let rows = [false, true]
         .into_iter()
@@ -1779,6 +1780,22 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
                 let stands = (Some(Metadata::Open), Some(Readiness::Live));
                 assert_eq!((last.metadata, last.readiness), stands, "{row}");
             }
+            let set_aside = ran.entries.iter().filter_map(|entry| entry.holds_refused);
+            let set_aside = set_aside
+                .max()
+                .expect("an entry that states its refused holds");
+            let sent = ran.writes.get(&Class::Payload).copied().unwrap_or(0);
+            assert!(
+                u64::from(set_aside) <= sent,
+                "{row}: {set_aside} refused holds behind {sent} failed payload writes"
+            );
+            if firing(&ran.entries)
+                .iter()
+                .any(|(id, _)| *id == "holds-refused")
+            {
+                assert!(set_aside >= 1, "{row}");
+                refused_holds += 1;
+            }
             let refused = |label: &str| ran.refusals.get(label).copied().unwrap_or(0);
             refused_fills += refused("live fill write failed");
             refused_fills += refused("live fill begin or reservation");
@@ -1805,10 +1822,14 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
         "{purges} acknowledged purges, {hits} hits, {refused_fills} refused fills, \
          {refused_removals} removals refused at the bound"
     );
+    assert!(
+        refused_holds >= 1,
+        "no tenure whose payload writes failed fired holds-refused"
+    );
 }
 
 type Named = Option<(ShardGeneration, ActivatedEpoch)>;
-type Carried = Option<(Named, Option<u8>)>;
+type Carried = Option<(Named, Option<u32>)>;
 
 /// `Heard` pairs tenure-end observations with sealed reports to check which failed-command counts reach their
 /// alarm row.
@@ -1821,14 +1842,14 @@ struct Heard {
 /// A turn gives the agent the newest status due, since a status cell holds one status. The loop runs one tenure
 /// more than it returns ends for, so a start follows each returned end.
 fn heard(tenures: usize, life_us: u64, period_us: u64) -> Heard {
-    heard_of(tenures, life_us, period_us, false)
+    heard_of(tenures, life_us, period_us, false, 0)
 }
 
-fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard {
+fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool, past: u32) -> Heard {
     use crate::failover::detect::tests::clock;
-    use crate::failover::report::Reader;
     use crate::failover::report::alarm_tests::controls::Step;
     use crate::failover::report::alarm_tests::{catalog, firing_times, row};
+    use crate::failover::report::{Reader, command_errors};
     use crate::host::agent::Inputs;
     use crate::host::agent::tests::{OWN, agent_reporting_each, reader_key};
 
@@ -1891,9 +1912,16 @@ fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard 
         now = at_us;
     }
     let (stop, _) = ends.pop().expect("the tenure behind the last end");
-    for (_, status) in feed.iter_mut().filter(|_| reads) {
-        if let Some(entry) = &mut status.entry {
+    for (_, status) in &mut feed {
+        let Some(entry) = &mut status.entry else {
+            continue;
+        };
+        let wide = entry.write_failed.map(|count| count + past);
+        entry.write_failed = wide;
+        entry.write_errors = wide.map(|count| command_errors(count.into()));
+        if reads {
             std::mem::swap(&mut entry.read_errors, &mut entry.write_errors);
+            std::mem::swap(&mut entry.read_failed, &mut entry.write_failed);
         }
     }
     let volume = feed[0].1.volume;
@@ -1921,8 +1949,8 @@ fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard 
         let report = reader.accept(&sealed, reader_key).expect("a sealed report");
         let entry = report.entries.iter().find(|entry| entry.volume == volume);
         let count = |entry: &VolumeEntry| match reads {
-            true => entry.read_errors,
-            false => entry.write_errors,
+            true => entry.read_failed,
+            false => entry.write_failed,
         };
         reports.push((now, entry.map(|entry| (entry.tenure, count(entry)))));
         steps.push(Step::Report {
@@ -1983,13 +2011,34 @@ fn each_tenure_of_165_s_that_ends_on_failed_writes_fires_write_failed_once_at_a_
 #[test]
 fn each_tenure_of_165_s_whose_last_status_counts_failed_reads_fires_read_failed_once() {
     const S: u64 = 1_000_000;
-    let heard = heard_of(12, 165 * S, 30 * S, true);
+    let heard = heard_of(12, 165 * S, 30 * S, true, 0);
     assert_eq!(once_a_tenure(&heard), Ok(12));
 }
 
+#[test]
+fn each_tenure_whose_failed_writes_rise_behind_a_report_that_read_300_stands_once_with_303() {
+    const S: u64 = 1_000_000;
+    let heard = heard_of(12, 165 * S, 30 * S, false, 300);
+    let running = |(_, entry): &&(u64, Carried)| matches!(entry, Some((_, Some(300))));
+    assert!(
+        heard.reports.iter().filter(running).count() >= heard.ends.len(),
+        "each tenure's reports ahead of its end read 300: {:?}",
+        heard.reports
+    );
+    assert_eq!(carried_once(&heard, 303), Ok(()));
+}
+
 fn once_a_tenure(heard: &Heard) -> Result<usize, String> {
+    carried_once(heard, 3)?;
+    match heard.fired == heard.ends.len() {
+        true => Ok(heard.fired),
+        false => Err(format!("the row fired {} times", heard.fired)),
+    }
+}
+
+fn carried_once(heard: &Heard, count: u32) -> Result<(), String> {
     for (end, tenure) in &heard.ends {
-        let counted = |(_, entry): &&(u64, Carried)| *entry == Some((*tenure, Some(3)));
+        let counted = |(_, entry): &&(u64, Carried)| *entry == Some((*tenure, Some(count)));
         let carrying: Vec<u64> = (heard.reports.iter())
             .filter(counted)
             .map(|(at, _)| *at)
@@ -2003,10 +2052,7 @@ fn once_a_tenure(heard: &Heard) -> Result<usize, String> {
             ));
         }
     }
-    match heard.fired == heard.ends.len() {
-        true => Ok(heard.fired),
-        false => Err(format!("the row fired {} times", heard.fired)),
-    }
+    Ok(())
 }
 
 /// The `refused-alone` plant retains a tenure's last status only for refused capture starts.
@@ -2026,7 +2072,7 @@ fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_seals_f
     let long = planted("refused-alone", || heard(12, 165 * S, 30 * S));
     let carrying = long.reports.iter().filter(counted).count();
     assert_eq!((carrying, long.fired), (0, 0), "{:?}", long.reports);
-    let reads = planted("refused-alone", || heard_of(12, 165 * S, 30 * S, true));
+    let reads = planted("refused-alone", || heard_of(12, 165 * S, 30 * S, true, 0));
     let carrying = reads.reports.iter().filter(counted).count();
     assert_eq!((carrying, reads.fired), (0, 0), "{:?}", reads.reports);
 }

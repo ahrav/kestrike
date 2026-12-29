@@ -8055,7 +8055,11 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     use crate::storage::store::OWNER_ERRNO;
 
     let displaced = "the displaced name \"watermark.displaced\" of its watermark";
-    let out = "move that entry out of the store directory, to a place this reset does not empty,";
+    let out = "with no owner started over the store, and only where the watermark is the file the store's \
+               owner last wrote and holds every mark that owner raised, rename that entry to an unused name \
+               on the store's file system, outside the store directory and in a place this reset does not \
+               empty, sync the store directory and the directory of the new name, and run the reset again; \
+               where that is not shown, keep both files";
     let converted = include_bytes!("../storage/store/fixtures/watermark-v3.marks").to_vec();
     let own = converted.clone();
     let interrupted = move |state: &Path, store: &Path| {
@@ -8068,6 +8072,13 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     };
     let aside = state("reset-plan-displaced-aside");
     let saved = aside.join("watermark.displaced");
+    // The line's step: a rename on the store's file system, and a sync of both directories.
+    let renamed = |planted: &Path| {
+        fs::rename(planted, &saved).unwrap();
+        for directory in [planted.parent().unwrap(), &aside] {
+            fs::File::open(directory).unwrap().sync_all().unwrap();
+        }
+    };
     plan_refused_then(
         "reset-plan-displaced",
         &interrupted,
@@ -8076,12 +8087,12 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
             "the displaced name \"watermark.displaced\" holds an entry",
             true,
         ),
-        |planted| fs::rename(planted, &saved).unwrap(),
+        renamed,
     );
     assert_eq!(
         fs::read(&saved).ok().as_ref(),
         Some(&converted),
-        "the entry moved out of the store directory, behind the reset"
+        "the entry renamed out of the store directory, behind the reset"
     );
     remove(&aside);
     let (state, mut lock) = shardless("reset-plan-displaced-step");
@@ -8089,12 +8100,15 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     let (ended, _) = reset_stopped_behind_its_first_removal(&mut lock);
     drop(lock);
     remove(&state);
-    assert!(
+    let ended = ended.unwrap_err();
+    assert!(ended.contains(displaced), "{ended}");
+    assert_eq!(
         ended
-            .as_ref()
-            .is_err_and(|line| line.contains(displaced) && line.contains(out)),
-        "beside a watermark the open converts, the line tells the entry's move out of the store directory: \
-         {ended:?}"
+            .split_once("so nothing is removed: ")
+            .map(|(_, step)| step),
+        Some(out),
+        "the step behind the refusal: the condition, the entry's rename on the store's file system and \
+         the sync of both directories"
     );
     let (state, mut lock) = shardless("reset-plan-displaced-unconverted");
     let store = state.join(STORE_DIR);
@@ -8180,7 +8194,9 @@ fn a_reset_over_a_store_with_no_watermark_keeps_a_marked_log_at_the_displaced_na
     assert!(
         line.contains("the displaced name \"watermark.displaced\" of its watermark")
             && line.contains(
-                "move that entry out of the store directory, to a place this reset does not empty,"
+                "rename that entry to an unused name on the store's file system, outside the store \
+                 directory and in a place this reset does not empty, sync the store directory and the \
+                 directory of the new name,"
             ),
         "{line}"
     );
@@ -9508,15 +9524,37 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     );
 }
 
+/// The store's open beside a file at each of two displaced names. At the watermark's stands a log whose marks
+/// the watermark lacks, which the open's reload reads and refuses over. At a store record's stands a whole
+/// record of the store, another zone's census at its first version in one slot, under `standbys-2.displaced`:
+/// the store's sweep reads names by their key, a displaced name is no key, and the same bytes under
+/// `standbys-2.tmp` would be a staged create that the sweep removes. The sweep of the store's records keeps
+/// no entry, and a watch on the store directory, read ahead of the case's own reads, shows that the open,
+/// the watermark's own open and the sweep do not touch the store record's file: a sweep that read the entry
+/// and dropped its bytes would leave it standing. Each file holds its bytes, and its name links the file
+/// laid there, by a descriptor the case holds across the opens, with its one name.
 #[test]
 fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_watermark_lacks() {
     const THIRD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
     let state = state("displaced-watermark");
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();
-    let displaced = state.join("soak-store/watermark.displaced");
-    staged(&displaced, THIRD);
-    let stood = fs::metadata(&displaced).unwrap().ino();
+    let store = state.join(STORE_DIR);
+    let displaced = store.join("watermark.displaced");
+    let census = crate::failover::standbys::Census::empty(crate::failover::standbys::Zone(2));
+    let census = Item {
+        version: Version::FIRST,
+        value: census.encode(),
+    };
+    let entries = [
+        ("watermark.displaced", THIRD.to_vec()),
+        ("standbys-2.displaced", slot(0, &census)),
+    ];
+    let laid = entries.each_ref().map(|(name, bytes)| {
+        staged(&store.join(name), bytes);
+        fs::File::open(store.join(name)).unwrap()
+    });
+    let mut watch = Watch::of(&store);
     let opened = volume_session(&mut lock, "vol-0a").map(drop);
     let (dir, owner) = store_dir(&lock).unwrap();
     let loaded = HeldLog::in_dir(&dir)
@@ -9524,12 +9562,14 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
         .map_err(|error| error.to_string());
     let kept = LocalStore::over(dir, owner).unwrap().swept();
     let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
-    let left = (
-        fs::read(&displaced).ok().map(|held| held == THIRD),
-        fs::metadata(&displaced)
-            .ok()
-            .map(|meta| meta.ino() == stood),
-    );
+    let touched = watch.touched().contains("standbys-2.displaced");
+    let left = std::array::from_fn::<_, 2, _>(|at| {
+        let (name, bytes) = &entries[at];
+        let path = store.join(name);
+        let held = fs::read(&path).ok().map(|held| &held == bytes);
+        (held, crate::bind::fixture::laid(&path, &laid[at]))
+    });
+    let read = watch.touched().contains("standbys-2.displaced");
     let bytes = fs::read(state.join("soak-store/watermark")).unwrap();
     fs::write(&displaced, bytes).unwrap();
     let covered = volume_session(&mut lock, "vol-0a").map(drop);
@@ -9554,8 +9594,93 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
     );
     assert_eq!(
         left,
-        (Some(true), Some(true)),
-        "the displaced name's file: its bytes and its inode"
+        [(Some(true), Some((true, 1))); 2],
+        "each displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    assert_eq!(
+        (touched, read),
+        (false, true),
+        "(whether the opens and the sweep touched the store record's displaced file, control: whether the \
+         watch reports the case's own read of it)"
+    );
+}
+
+/// The store's open over an entry at the watermark's displaced name that its reload keeps, a log of marks
+/// the watermark lacks: the reload refuses over the entry, and the open's line holds the record writer's
+/// refusal, which tells the move of the entry only once the record is shown to hold what its owner last
+/// wrote and names no place for it, with the store's step behind it: under that condition the entry goes to
+/// a place outside the store directory, since a reset removes the store directory's entries. The reload
+/// meets the entry on two roads, and the line ends in the step on both: beside a watermark of format 2 the
+/// move of the conversion's file finds the name taken, and beside a watermark of format 3 the link of the
+/// reload's copy does. The step follows that refusal alone. A link of a conversion's staging file that
+/// fails over an entry is an error of the same kind, and its line ends at the writer's text.
+#[test]
+fn the_store_s_open_over_a_taken_displaced_name_sends_the_moved_entry_out_of_the_store_directory() {
+    const AHEAD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let renewed = unmarked_format_3();
+    let converted = format_2_of(&renewed);
+    let opened_over = |name: &str, watermark: &[u8], entry: Option<&[u8]>, link: Option<i32>| {
+        let (state, mut lock) = shardless(name);
+        let store = state.join(STORE_DIR);
+        fs::remove_file(store.join("watermark")).unwrap();
+        staged(&store.join("watermark"), watermark);
+        if let Some(entry) = entry {
+            staged(&store.join("watermark.displaced"), entry);
+        }
+        let linked: Vec<_> = link
+            .map(|errno| (RecordStep::Link, Scripted::Errno(errno)))
+            .into_iter()
+            .collect();
+        let (opened, _) = scripted_run(
+            &linked,
+            |_| {},
+            || volume_session(&mut lock, "vol-0a").map(drop),
+        );
+        drop(lock);
+        remove(&state);
+        opened
+    };
+    let named = "soak watermark: the displaced name \"watermark.displaced\" holds an entry, and this write \
+                 changed nothing";
+    let condition = "only once the record is shown to hold what its owner last wrote";
+    let told = [
+        ("displaced-open-line-converted", &converted),
+        ("displaced-open-line-renewed", &renewed),
+    ]
+    .map(|(name, watermark)| {
+        let refused = opened_over(name, watermark, Some(AHEAD), None).unwrap_err();
+        let (text, step) = refused.rsplit_once("; ").expect("a step behind the text");
+        (
+            text.starts_with(named),
+            text.contains(condition),
+            step.to_owned(),
+        )
+    });
+    let step = "move that entry, under the condition above and no other, to a place outside the store \
+                directory: a lab build's reset removes every entry of the store directory, one moved aside \
+                inside it among them";
+    assert_eq!(
+        told,
+        [(true, true, step.to_owned()), (true, true, step.to_owned())],
+        "(beside a watermark of format 2, which the reload converts; beside one of format 3, which it \
+         renews): whether the line opens with the writer's refusal, whether the refusal states the move's \
+         condition, and the step behind it"
+    );
+    let staging = opened_over(
+        "displaced-open-line-staging",
+        &converted,
+        None,
+        Some(libc::EEXIST),
+    );
+    assert_eq!(
+        staging,
+        Err(
+            "soak watermark: the staging name \"watermark.tmp\" holds an entry this write did not make; \
+             the write leaves that entry and the record as they stand"
+                .to_owned()
+        ),
+        "control: the line of a conversion's staging link that fails over an entry"
     );
 }
 
