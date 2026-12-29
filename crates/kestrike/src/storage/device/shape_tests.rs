@@ -137,7 +137,7 @@ const REPORT: Option<ReportShare> = Some(ReportShare {
 });
 
 /// 64 MiB of read buffers and 24 MiB of write buffers for an owner of two clients, over a volume of the stated
-/// operations and bytes a second.
+/// operations and bytes a second that keeps 64 object slots free.
 fn host(operations: Option<u64>, bytes: Option<u64>) -> HostGrant {
     HostGrant {
         read_bytes: 64 * MIB,
@@ -147,6 +147,7 @@ fn host(operations: Option<u64>, bytes: Option<u64>) -> HostGrant {
         clients: 2,
         extents: 1,
         open_writes: None,
+        free_slots: 64,
     }
 }
 
@@ -297,6 +298,142 @@ fn driver_queues_of_64_192_and_896_commands_give_three_tables() {
     );
 }
 
+/// The result of an `ebs` volume of 256,000 operations a second at each queue a driver keeps and at no stated
+/// rate, member for member and worked by hand, over a volume that keeps 96 slots free and one that keeps 64.
+///
+/// A queue of 192 leaves 189 slots beside the metadata command and the two reservation commands. The writes
+/// keep 189 / 4 = 47 of them, the 256 read buffers back 128 GETs of one command each, and 61 slots are left.
+/// With 96 slots free the 96 write buffers back 48 PUTs and leave 48 buffers, so the writes take 48 of the 61
+/// and the table is 128 + 3 + 48 = 179. With 95 free the PUTs are 47, the writes take the 49 buffers left and
+/// the table is 180. With 64 free the PUTs are 32, the writes take all 61 and the table is 192. Queues of 64,
+/// 48 and 25 leave 15, 11 and 5 slots for the writes, a PUT for each, whatever slots are free. Each of these
+/// results funds four times the storage's least maintenance work. With no rate stated the result is the
+/// `ebs` shape with its counts and the least work at every count of free slots.
+///
+/// A ceiling that stayed at 32 gives the first row a table of 192. A rule that read no free slots gives the
+/// third row 48 PUTs. A row whose maintenance factor held with no rate stated gives the last row 4.
+#[test]
+fn an_ebs_volume_s_result_at_each_queue_and_at_no_rate_holds_48_puts_over_96_free_slots_and_32_over_64()
+ {
+    let over = |free_slots, operations| HostGrant {
+        free_slots,
+        ..host(operations, None)
+    };
+    let of = |[table, reads, writes, puts]: [u32; 4]| Shaped {
+        shape: AttachShape {
+            read_ops: reads,
+            read_commands: reads,
+            read_ahead: 0,
+            buffer_bytes: 262_144,
+            table_depth: table as u16,
+            metadata_commands: 1,
+            write_join: 0,
+        },
+        write_commands: writes,
+        read_buffers: 256,
+        write_buffers: 96,
+        gets: reads,
+        puts,
+        open_writes: puts,
+        maintain: 4,
+    };
+    let rows = [
+        (192, 96, [179, 128, 48, 48]),
+        (192, 97, [179, 128, 48, 48]),
+        (192, 2_048, [179, 128, 48, 48]),
+        (192, 95, [180, 128, 49, 47]),
+        (192, 64, [192, 128, 61, 32]),
+        (64, 96, [64, 46, 15, 15]),
+        (64, 64, [64, 46, 15, 15]),
+        (48, 96, [48, 34, 11, 11]),
+        (48, 64, [48, 34, 11, 11]),
+        (25, 96, [25, 17, 5, 5]),
+        (25, 64, [25, 17, 5, 5]),
+    ];
+    for (queue, free_slots, row) in rows {
+        let derived = ebs(queue, &over(free_slots, Some(256_000)));
+        assert_eq!(derived, Ok(of(row)), "{queue} with {free_slots} free");
+    }
+    let unstated = Shaped {
+        shape: EBS,
+        write_commands: 5,
+        read_buffers: 64,
+        write_buffers: 8,
+        gets: 8,
+        puts: 4,
+        open_writes: 13,
+        maintain: 1,
+    };
+    for (queue, free_slots) in [(192, 96), (192, 64), (64, 96), (25, 64)] {
+        let derived = ebs(queue, &over(free_slots, None));
+        assert_eq!(derived, Ok(unstated), "{queue} with {free_slots} free");
+    }
+}
+
+/// The rows of `nvme` and of `hdd` stand member for member at every count of free slots from the 64 of a
+/// layout up. A local drive asks 96 commands: 95 slots beside the metadata command, 95 / 4 = 23 for the
+/// writes and 72 for the reads; its 32 MiB back 256 read buffers of 131,072 bytes and three of them a GET, so
+/// 72 GETs; its 8 MiB back 64 write buffers, 32 PUTs, of which the 23 write slots hold 23; the open writes are
+/// the 23 write slots and the metadata slot; and it funds four times the storage's least maintenance work. A
+/// rotating disk asks 48 commands: 47 slots beside the metadata command, 8 for the reads its row holds at the
+/// device, a GET for each, and 39 left; its 16 MiB back 64 read buffers and its 24 MiB 96 write buffers, of
+/// which the 32 PUTs of its row take 32, so the writes take all 39; the open writes are the 32 PUTs' commands;
+/// and it funds the storage's least.
+///
+/// A rule that held every kind to `PUTS_MAX` gives the rotating disk 39 PUTs from 78 free slots on: half the
+/// free slots and half the write buffers pass the 39 slots its reads leave.
+#[test]
+fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots() {
+    let nvme = Shaped {
+        shape: AttachShape {
+            read_ops: 72,
+            read_commands: 72,
+            read_ahead: 1,
+            buffer_bytes: 131_072,
+            table_depth: 96,
+            metadata_commands: 1,
+            write_join: 0,
+        },
+        write_commands: 23,
+        read_buffers: 256,
+        write_buffers: 64,
+        gets: 72,
+        puts: 23,
+        open_writes: 24,
+        maintain: 4,
+    };
+    let hdd = Shaped {
+        shape: AttachShape {
+            table_depth: 48,
+            write_join: 262_144,
+            ..EBS
+        },
+        write_commands: 39,
+        read_buffers: 64,
+        write_buffers: 96,
+        gets: 8,
+        puts: 32,
+        open_writes: 32,
+        maintain: 1,
+    };
+    assert_eq!(HostGrant::UNSTATED.free_slots, 64);
+    for free_slots in [64, 95, 96, 1_024] {
+        for (kind, row) in [(DeviceKind::Nvme, nvme), (DeviceKind::Hdd, hdd)] {
+            let host = HostGrant {
+                free_slots,
+                ..HostGrant::planned(kind)
+            };
+            let queue = AttachShape::facts(kind).queue;
+            let derived =
+                AttachShape::derive(Some(kind), &driver(queue, 262_144, None), CHUNK, &host);
+            assert_eq!(derived, Ok(row), "{kind} with {free_slots} free");
+        }
+    }
+}
+
+/// A volume of 100 operations a second ends 5 commands in half of 100 ms, under the 16 of the `ebs` shape: the
+/// rule refuses with both numbers and raises nothing to 16. The other grants are refused by the first member
+/// they hold under that shape's.
 /// REPORT-SERVICE: the bound leaves a Report 5 ms of half its deadline, so the table holds the commands the
 /// volume ends in the rest, each figure worked by hand under a deadline of 100 ms. A volume of 1,000
 /// operations a second ends 45 commands in 45 ms: 42 slots beside the metadata command and the two reservation
@@ -333,7 +470,7 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_operations_a_second_hold_45
         gets: 128,
         puts: 32,
         open_writes: 32,
-        maintain: 1,
+        maintain: 4,
     };
     for operations in [16_000, 256_000] {
         assert_eq!(
@@ -627,6 +764,7 @@ fn a_smaller_queue_lowers_the_counts_and_keeps_the_buffers_and_the_read_ahead() 
             clients: stream.below(8) as u16,
             extents: 1 + stream.below(3) as u32,
             open_writes: None,
+            free_slots: stream.below(300) as u32,
         };
         let (large, small) = (stream.below(1_100) as u32, stream.below(1_100) as u32);
         let (large, small) = (large.max(small), large.min(small));
@@ -673,7 +811,8 @@ fn a_smaller_queue_lowers_the_counts_and_keeps_the_buffers_and_the_read_ahead() 
 /// fits the queue and the Report bound; the writes hold a command for each client, as far as the write buffers
 /// back one; the read buffers back each GET
 /// with two buffers and one for each command ahead; each PUT has a write command and a write buffer beside the
-/// commands' own; the PUTs stop at 32; the open writes stand between one and the commands the PUTs write, under
+/// commands' own; the PUTs stop at 48 and at one for each two free slots of the volume; the open writes stand
+/// between one and the commands the PUTs write, under
 /// what the kind's lending gives and the caller's own bound; and no member stands under the shape the kind is
 /// granted today. A refusal names a bound or a member that is under that shape's.
 #[test]
@@ -697,6 +836,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             clients: stream.below(40) as u16,
             extents: stream.below(5) as u32,
             open_writes: (stream.below(4) == 0).then(|| stream.below(300) as u32),
+            free_slots: stream.below(300) as u32,
         };
         let today =
             AttachShape::derive(Some(kind), &driver, CHUNK, &HostGrant::UNSTATED).expect("today");
@@ -782,6 +922,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             shaped.puts <= PUTS_MAX.min(shaped.write_commands),
             "{context}"
         );
+        assert!(shaped.puts * 2 <= host.free_slots, "{context}");
         assert!(
             shaped.write_commands + shaped.puts <= shaped.write_buffers,
             "{context}"

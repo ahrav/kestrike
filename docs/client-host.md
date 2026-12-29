@@ -117,7 +117,9 @@ buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
 `--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and
 not an 81st slot: 30,801,920 bytes of receive buffers where the pools above
 hold 16,777,216. A client that keeps `--slots 2` under such an owner holds
-2 requests in flight, whatever the owner's table.
+2 requests in flight, whatever the owner's table. Over a
+volume of 98,304 slots or more the session holds 88, 24 of them a client's
+puts.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.

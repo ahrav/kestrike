@@ -26,6 +26,7 @@
 //! depth is at most the driver's queue, the read buffers hold [`BUFFERS_PER_READ`] and one for each command read
 //! ahead for every GET, each PUT has a write command and a write buffer beside the commands' own, and the PUTs
 //! are at most [`PUTS_MAX`].
+//! A grant allows at most one PUT per [`SLOTS_A_PUT`] free slots in [`HostGrant::free_slots`].
 
 use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
@@ -131,9 +132,12 @@ pub(crate) struct ShapeHeld {
     pub(crate) chunk: u32,
 }
 
-/// The most PUTs a result holds. The retired allowance a plan sizes for its PUT cap is twice the cap's largest
-/// charges, and a layout keeps 64 spare object slots for the objects those charges retire, two for each PUT.
-pub const PUTS_MAX: u32 = 32;
+/// The most PUTs a result holds: an `ebs` plan's 96 write buffers back 48 PUTs at two buffers per PUT. Each
+/// kind's row states its own count ([`KindFacts::puts`]).
+pub const PUTS_MAX: u32 = 48;
+
+/// The free object slots a plan budgets for each PUT.
+pub const SLOTS_A_PUT: u32 = 2;
 
 /// The counts beside the shape of [`AttachShape::granted`]: the read-response and the receive-write buffers of
 /// an owner's arena and its PUTs.
@@ -150,9 +154,14 @@ pub(crate) struct KindFacts {
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
     /// `DeviceAcceptance::read_share` for the kind.
     pub(crate) read_share: ReadShare,
-    /// The work of one turn's maintenance call on the kind, in multiples of the storage's least
-    /// ([`Shaped::maintain`]).
+    /// The work of one turn's maintenance call on the kind's shape of [`AttachShape::granted`], in multiples of
+    /// the storage's least ([`Shaped::maintain`]).
     pub(crate) maintain: u32,
+    /// The work of one turn's maintenance call on a shape the rule derives from the kind's grants, in the same
+    /// multiples.
+    pub(crate) maintain_derived: u32,
+    /// The most PUTs a result of the kind's row holds, at most [`PUTS_MAX`].
+    pub(crate) puts: u32,
     /// When set, `reads` limits concurrent read commands at the device.
     pub(crate) reads: Option<u32>,
     pub(crate) write_join: u32,
@@ -242,6 +251,8 @@ pub struct HostGrant {
     /// The most writes the host lets stand open at once, lent read slots counted. `None` leaves the count to the
     /// rule. A caller sets it below the table's write share where a full table of writes delays a Report.
     pub open_writes: Option<u32>,
+    /// The volume's free object slots limit the grant to one PUT per [`SLOTS_A_PUT`] slots.
+    pub free_slots: u32,
 }
 
 impl HostGrant {
@@ -255,6 +266,7 @@ impl HostGrant {
         clients: 0,
         extents: 1,
         open_writes: None,
+        free_slots: 64,
     };
 
     pub(crate) const fn planned(kind: DeviceKind) -> Self {
@@ -307,7 +319,7 @@ pub struct Shaped {
 impl Shaped {
     /// `shape` with the counts that stand beside the shape of [`AttachShape::granted`]: the write share its table
     /// leaves beside `report`, a GET for each read operation, [`TODAY`], the open writes the lending of
-    /// `read_share` gives that shape, and the row's maintenance work.
+    /// `read_share` gives that shape, and the row's maintenance work for that shape.
     fn today(
         shape: AttachShape,
         report: Option<ReportShare>,
@@ -552,6 +564,8 @@ impl AttachShape {
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
                 maintain: 1,
+                maintain_derived: 4,
+                puts: PUTS_MAX,
                 reads: None,
                 write_join: 0,
                 whole_unit: false,
@@ -562,6 +576,8 @@ impl AttachShape {
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 4,
+                maintain_derived: 4,
+                puts: 32,
                 reads: None,
                 write_join: 0,
                 whole_unit: true,
@@ -572,6 +588,8 @@ impl AttachShape {
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 1,
+                maintain_derived: 1,
+                puts: 32,
                 reads: Some(8),
                 write_join: 262_144,
                 whole_unit: false,
@@ -699,6 +717,12 @@ impl AttachShape {
         }
     }
 
+    /// Returns the PUT count that `write_buffers` write buffers and `free_slots` free object slots allow a row
+    /// whose PUTs stop at `most` ([`KindFacts::puts`]).
+    pub fn puts_backed(most: u32, write_buffers: u32, free_slots: u32) -> u32 {
+        most.min(write_buffers / 2).min(free_slots / SLOTS_A_PUT)
+    }
+
     /// The maintenance buffers an arena holds for this shape, each of `buffer_bytes`: one for each read a warm
     /// load keeps outstanding at the most, [`READ_DEPTH`] of them or the table's slots where those are fewer,
     /// and no fewer than the metadata commands, each of which holds a buffer. The count is the shape's alone,
@@ -775,12 +799,17 @@ impl AttachShape {
     /// - The metadata commands and the reservation commands keep their slots. Of the rest the table keeps a
     ///   quarter from the reads, rounded down, and no fewer than a slot for each client and than `today`'s write
     ///   share. The reads take what is left, at most the commands the backed GETs hold at once.
-    /// - A PUT takes a write command and a write buffer of its own, at most half the write buffers and
-    ///   [`PUTS_MAX`]. The writes take the slots the reads leave, at most the write buffers the PUTs leave: a
-    ///   write command holds a buffer to its end, so a slot past them would stand empty.
+    /// - A PUT takes a write command and a write buffer of its own, at most half the write buffers and the
+    ///   row's count ([`KindFacts::puts`]). The writes take the slots the reads leave, at most the write
+    ///   buffers the PUTs leave: a write command holds a buffer to its end, so a slot past them would stand
+    ///   empty.
+    /// - [`puts_backed`](Self::puts_backed) also caps the PUT count at one PUT per [`SLOTS_A_PUT`] free slots of
+    ///   the volume.
     /// - A GET holds one read command at the least, so the GETs are the backed ones, at most the read commands.
     /// - The open writes are the commands the PUTs write at once, one object's for each PUT, and at most what
     ///   the kind's lending gives the derived shares.
+    /// - The row's multiple for a derived shape scales the storage's least maintenance work
+    ///   ([`KindFacts::maintain_derived`]).
     ///
     /// # Errors
     ///
@@ -848,7 +877,7 @@ impl AttachShape {
             .min(left.saturating_sub(kept))
             .min(facts.reads.unwrap_or(u32::MAX));
         let rest = left - reads;
-        let puts = PUTS_MAX.min(write_buffers / 2).min(rest);
+        let puts = Self::puts_backed(facts.puts, write_buffers, host.free_slots).min(rest);
         let writes = rest.min(write_buffers - puts);
         let gets = backed.min(reads);
         below(ShapeMember::ReadOps, gets, today.gets)?;
@@ -863,10 +892,6 @@ impl AttachShape {
             table_depth: depth as u16,
             ..shape
         };
-        // A PUT keeps its record until its writes end and writes the commands of one object, so the PUTs hold
-        // at most that many writes open, whatever slots the lending gives them. A Report waits behind stalled
-        // writes where many of them stand open: on one io2 volume at its host's limit each Report passed the
-        // volume's stalls with 46 writes open and waited through them with 93. This count stands under both.
         let open_writes =
             lent_to(&shape, writes, facts.read_share).min(puts.saturating_mul(commands));
         Ok(Shaped {
@@ -877,7 +902,7 @@ impl AttachShape {
             gets,
             puts,
             open_writes,
-            maintain: today.maintain,
+            maintain: facts.maintain_derived,
         })
     }
 

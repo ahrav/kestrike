@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-a-put-for-each-two-free-slots-up-to-48",
+  "kind": "contract-change",
+  "changed": "The invariant of attach-shape-follows-the-kind-held-to-the-grant changes in two clauses and keeps the others. Before, the rule held the PUTs of a result that follows its grants to 32, half the write buffers and the slots the reads leave, and every result funded the storage's least maintenance work. Now the ceiling is a count of the kind's row, 48 for ebs and 32 for nvme and for hdd, and the rule also holds the PUTs to one for each two object slots the host states its volume keeps free (HostGrant::free_slots): a plan states its layout's free-slot mark, on ebs the larger of the 64 spare slots and one slot in 1,024, at most 1,024, so an ebs volume of 98,304 slots or more takes 48 PUTs in a table of 179 commands with 48 writes, a volume under 67,584 slots keeps 32 PUTs in a table of 192, and a grant that states nothing of its volume states the 64 spare slots. No layout and no keys_max moves. An ebs result that follows its grants funds four times the storage's least maintenance work and an ebs result of its kind's shape funds the least; the rows of nvme and hdd keep their own work, four times the least and the least, so nvme, hdd and an ebs start with no stated rate stand member for member. The receive pool follows the PUTs the write buffers and the free slots back. The record gains eight cases; a ceiling that stayed at 32, a rule that reads no free slots, a maintenance factor that holds with no rate stated and a free-slot mark that stays at the spare slots under 48 PUTs were each put into a scratch tree for one run.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

@@ -118,8 +118,9 @@ the run, it reads the slots that start in one stretch of the volume, at most
 writes of the evicted objects come on top.
 
 Maintenance runs once in each turn of the owner, and a turn's call takes at
-most 4 times the storage's least work on `nvme` and the least on `ebs` and
-`hdd`. A call with nothing to do spends nothing. The figure matters where
+most 4 times the storage's least work on `nvme` and the least on `hdd` and
+for an `ebs` owner that states no rate. A call with nothing to do spends
+nothing. The figure matters where
 readers come back to most of what is stored. A get marks the object it
 reads. The eviction hand clears a mark and passes on, so an object that was
 read since the hand's last round stays for one more round, and the hand
@@ -557,6 +558,33 @@ arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
 maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
 2 MiB.
 
+The puts follow the volume's free slots as well. The plan holds one put for
+each two object slots that the volume keeps free, 48 at the most, and a
+volume keeps free the larger of its 64 spare slots and one slot in 1,024.
+The figures above are those of a volume of 1,024 keys, which keeps 64 slots
+free and so holds 32 puts. A volume of 98,304 slots, 98,240 keys, keeps 96
+free and takes 48 puts. Its table is 179 commands: 128 for reads, 48 for
+writes, 1 for the metadata command and 2 for the reservation commands,
+since its 48 puts take 48 of the 96 write buffers and leave the write
+commands the other 48. It holds 176 request slots, gives each of two
+clients a share of 88, 24 of them for the client's puts, and a session 88
+slots, and at most 48 writes stand open at the device at once. Its arena
+holds 1,368 receive buffers where the smaller volume's holds 1,112:
+121,634,816 bytes, 58 pages of 2 MiB. From 67,584 slots on a volume keeps
+more than its 64 spare slots free, and the count rises with them, a put for
+each 2,048 slots, to the 48 of 98,304 slots. A volume's layout is the same
+under each count: every layout holds its 64 spare slots. Where the table
+leaves the writes fewer commands than that, the commands bind. A volume of
+3,000 operations and 786,432,000 bytes a second holds a table of 135 commands
+by the bound below, with 33 commands for its writes, and it holds 33 puts
+where its volume keeps 66 slots free or more and 32 where it keeps 64.
+
+An owner that states its rates funds the one maintenance call of each turn
+with 4 times the storage's least work, 1,856 work steps for the plan of
+98,240 keys, where an `ebs` owner with no stated rate funds the least, 464. A call
+that finds no more work ends there, and the owner rests 1 ms before its
+next call, as it does with no rate stated.
+
 Where the driver keeps 48 of them, the same owner attaches once and serves
 over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
 11 puts. A host whose volume gives a shorter queue therefore starts with
@@ -585,7 +613,10 @@ no stated rate keeps for its 4: its low-unit mark is 6,050 units, 24,780,800
 bytes. A volume too small to hold an object of the largest size beside that
 mark therefore plans with no rate and is refused with one, by the sizing
 keys. With 1,024 keys and objects of 253,888 bytes that is a volume under
-42,323,968 bytes.
+42,323,968 bytes. A plan of 48 puts keeps more free again: with 98,240 keys
+and objects of 253,888 bytes on a volume of 1 GiB it may hold 6,049 units
+retired, where the plan of 32 puts may hold 4,033, and its low-unit mark is
+9,074 units, 37,167,104 bytes.
 
 With neither key the plan is the one this page states above: a table of 16
 commands, 8 gets and 4 puts. A volume's layout is the same under every rate

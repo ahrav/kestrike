@@ -10,7 +10,8 @@
 //!
 //! - ONE-SHAPE: [`Plan::of`] calls the attach shape's rule ([`AttachShape::derive`]) once, with the queue and the
 //!   transfer of its kind's row, the reservation commands and the Report deadline of a shard of shared reach,
-//!   the plan's two byte grants, the two rates the configuration states and its clients. Every count of the
+//!   the plan's two byte grants, the two rates the configuration states, its clients and the free-slot mark
+//!   of its layout, which holds the PUTs to one for each two slots the volume keeps free. Every count of the
 //!   start is that one result's or follows from its GETs and PUTs: the storage's read shares, the command table
 //!   and the queue asked of the driver, the arena's read, write and maintenance buffers, the receive pool, the
 //!   endpoint's request slots, the clients' and a session's shares, the followers, the bursts of a storage
@@ -204,11 +205,11 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
-    PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig, RecoveryLimits,
-    ReportShare, ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage,
-    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
-    VolumeConfig, VolumeWatermarks,
+    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PhysicalClock, PlacementConfig,
+    Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig, RecoveryLimits, ReportShare,
+    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
+    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
+    VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -252,6 +253,8 @@ const CHANGES_A_KEY: u64 = 4;
 const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
+// A grant that states nothing of its volume states the spare slots, which every layout keeps free.
+const _: () = assert!(HostGrant::UNSTATED.free_slots == SPARE);
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
 /// low-unit mark on small volumes.
 const ALLOWANCE_SHARE: u64 = 128;
@@ -774,6 +777,23 @@ pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> O
     Requests::of(shaped, clients).counted(config)
 }
 
+/// The free-slot mark of a volume of `slots` object slots over `keys` keys on a device whose kind keeps one
+/// slot free per `share` slots ([`AttachShape::free_slot_share`]): the greater of `slots - keys` and that share
+/// of the slots, of which it counts at most `SLOT_SHARE * FREE_SLOTS_MOST`. `None` where `keys` exceed `slots`.
+fn free_slots(slots: usize, keys: usize, share: usize) -> Option<usize> {
+    let spare = slots.checked_sub(keys)?;
+    Some(spare.max(slots.min(SLOT_SHARE * FREE_SLOTS_MOST) / share.max(1)))
+}
+
+/// The free-slot mark of the layout that `keys` keys of at most `largest` bytes plan on a device whose kind
+/// keeps one slot free per `share` slots ([`free_slots`]), which the attach shape's rule takes its PUTs from.
+/// `None` for a sizing whose layout or key count [`Plan::of`] refuses.
+fn planned_free_slots(keys: u64, largest: usize, share: usize) -> Option<u32> {
+    let layout = layout(keys, largest as u64, SPARE).ok()?;
+    let free = free_slots(layout.entries as usize, usize::try_from(keys).ok()?, share)?;
+    u32::try_from(free).ok()
+}
+
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
@@ -795,9 +815,7 @@ fn watermarked(
         .zip(charges(removes_a_block()))
         .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)));
     let apart = (u64::from(requests) + 1).checked_mul(largest);
-    let slots = config.volume.slot_count;
-    let shared = slots.min(SLOT_SHARE * FREE_SLOTS_MOST) / share.max(1);
-    let free = (slots.checked_sub(keys)).map(|spare| spare.max(shared));
+    let free = free_slots(config.volume.slot_count, keys, share);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());
@@ -996,6 +1014,14 @@ impl Plan {
             Reach::Shared => Some(ReportShare::of(config.limits)),
             Reach::Instance | Reach::Attached => None,
         };
+        let body = (usize::try_from(config.object_bytes).ok())
+            .filter(|_| config.object_bytes <= OBJECT_LIMIT);
+        let largest = body.and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
+        // The layout follows the sizing keys alone, so its free-slot mark stands ahead of the shape. A sizing
+        // that is refused below states the spare slots, and its refusal keeps its place behind the shape's.
+        let share = AttachShape::free_slot_share(kind);
+        let marked =
+            largest.and_then(|(_, largest)| planned_free_slots(config.keys_max, largest, share));
         let grant = HostGrant {
             operations: config.volume_iops,
             bytes: config.volume_bytes_per_sec,
@@ -1003,6 +1029,7 @@ impl Plan {
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             open_writes: OPEN_WRITES,
+            free_slots: marked.unwrap_or(SPARE),
             ..HostGrant::planned(kind)
         };
         let driver = DriverGrant::expected(kind, report);
@@ -1015,9 +1042,6 @@ impl Plan {
         let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
-        let body = (usize::try_from(config.object_bytes).ok())
-            .filter(|_| config.object_bytes <= OBJECT_LIMIT);
-        let largest = body.and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
         let (body, largest) = largest.ok_or_else(|| {
             refused(&OBJECT)(format!(
                 "the largest object of {} bytes passes its limit of {OBJECT_LIMIT} bytes: an owner caches \
@@ -1088,7 +1112,6 @@ impl Plan {
             volume,
         };
         let marked = (requests.slots(), requests.puts);
-        let share = AttachShape::free_slot_share(kind);
         let (configured, storage) = watermarked(storage, keys, marked, share).map_err(&sizing)?;
         let index = index(&storage, requests.puts as usize).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
@@ -1125,7 +1148,8 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let pools = pools(commands, report, &shaped);
+        let receive = receive(&shaped, &grant, AttachShape::facts(kind).puts);
+        let pools = pools(commands, report, &shaped, receive);
         let backing = arena_of(&storage, &pools).validate();
         let backing = backing
             .map(|arena| arena.charge())
@@ -1230,6 +1254,13 @@ impl Plan {
     /// The arena's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed on.
     fn arena(&self) -> BufferConfig<'_> {
         arena_of(&self.storage, &self.pools)
+    }
+
+    /// The buffers of the plan's packet receive pool ([`receive`]).
+    fn receive(&self) -> u32 {
+        (self.pools.iter())
+            .find(|pool| pool.kind == PoolKind::PacketReceive)
+            .map_or(0, |pool| pool.count)
     }
 
     /// Builds the wire's addressing for the plan's port and its clients' addresses, as the bring-up's wire stage
@@ -1341,7 +1372,8 @@ impl Plan {
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
     /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
-    /// zero, times the multiple the plan's shape states for its kind; the minimum reads
+    /// zero, times the multiple the plan's shape states for its kind: four on `nvme` and for an `ebs` owner
+    /// that states its rates, and one for every other; the minimum reads
     /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
     /// # Errors
@@ -1408,7 +1440,7 @@ impl Plan {
     pub fn dataplane(&self) -> DataplaneConfig<'_> {
         DataplaneConfig {
             arena: self.arena(),
-            receive: receive(&self.shaped),
+            receive: self.receive(),
             reserve: RECEIVE.1,
             descriptors: 256,
             batch: self.owner.batch as usize,
@@ -1698,21 +1730,21 @@ impl Composes for Next {
     }
 }
 
-/// The buffers of the packet receive pool for `shaped`: the control reserve and data buffers for a window of
-/// each PUT its write buffers can back, half of them and at most [`PUTS_MAX`], and no fewer than [`RECEIVE`]
-/// holds. The count follows the write buffers and not the PUTs, so two plans of one grant over two queues hold
-/// one pool.
-fn receive(shaped: &Shaped) -> u32 {
-    let windows = PUTS_MAX
-        .min(shaped.write_buffers / 2)
+/// The buffers of the packet receive pool for `shaped` under `grant`, on a kind whose row holds at most `most`
+/// PUTs: the control reserve and data buffers for a window of each PUT that the row, its write buffers and the
+/// volume's free slots back ([`AttachShape::puts_backed`]), and no fewer than [`RECEIVE`] holds. The count
+/// follows the row, the write buffers and the free slots and not the PUTs, so two plans of one grant over two
+/// queues hold one pool.
+fn receive(shaped: &Shaped, grant: &HostGrant, most: u32) -> u32 {
+    let windows = AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots)
         .saturating_mul(WINDOW);
     RECEIVE.0.max(RECEIVE.1.saturating_add(windows))
 }
 
 /// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the
 /// attach shape's length, `commands` buffers for the reservation commands, each long enough for a report of
-/// `report` bytes, and the two packet kinds.
-fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
+/// `report` bytes, and the two packet kinds, with `receive` buffers in the packet receive pool.
+fn pools(commands: u32, report: u32, shaped: &Shaped, receive: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -1728,7 +1760,7 @@ fn pools(commands: u32, report: u32, shaped: &Shaped) -> Vec<PoolSpec> {
             shaped.maintenance_buffers(),
             buffer_bytes,
         ),
-        pool(PoolKind::PacketReceive, receive(shaped), BUFFER_BYTES),
+        pool(PoolKind::PacketReceive, receive, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),
     ]
