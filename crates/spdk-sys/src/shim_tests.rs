@@ -101,3 +101,22 @@ fn a_one_byte_header_read_is_reported_at_the_shim_frame() {
         "the read was reported before its result was used:\n{stdout}"
     );
 }
+
+/// Over an install built with this commit's patch set, the EAL defines the
+/// setter of its page hold, so the shim's call answers 0. Over another
+/// install the call answers 0 or `-ENOSYS`, 38 on Linux, by what that
+/// install's EAL defines. Two nulls set no function.
+///
+/// The case rejects a shim whose reference names another symbol than the
+/// patch defines: over an install of this commit's patch set that call
+/// answers `-ENOSYS`.
+#[test]
+fn an_install_of_this_commit_s_patch_set_takes_the_page_hold() {
+    // SAFETY: two nulls leave the EAL with no page hold, as it starts.
+    let answer = unsafe { crate::spdk_sys_page_hold_set(None, None) };
+    if crate::INSTALL_PATCHES == Some(crate::COMMIT_PATCHES) {
+        assert_eq!(answer, 0, "the install is of this commit's patch set");
+    } else {
+        assert!(answer == 0 || answer == -38, "{answer}");
+    }
+}

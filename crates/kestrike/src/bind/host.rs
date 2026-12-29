@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -1634,16 +1635,15 @@ impl Host {
         let text = self.mount_table()?;
         let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
-        let held = self.held(&class)?;
-        for entry in fs::read_dir(format!("/proc/thread-self/fd/{}", held.as_raw_fd()))? {
-            let name = entry?.file_name();
+        let held = HeldDirectory::duplicate(self.held(&class)?.as_fd())?;
+        let mut entry = |name: OsString| {
             let address = class.join(&name).join("address");
             let address = match self.shown(&mounts, &address).and_then(fs::read_to_string) {
                 Ok(address) => address,
-                Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => return Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     listed.push((name, None));
-                    continue;
+                    return Ok(());
                 }
                 Err(error) => return Err(error),
             };
@@ -1655,7 +1655,16 @@ impl Host {
                 found.push(name);
             }
             listed.push((name, Some(address)));
-        }
+            Ok(())
+        };
+        let mut read = Ok(());
+        held.names_where(|name| {
+            if read.is_ok() {
+                read = entry(OsString::from_vec(name.to_vec()));
+            }
+            false
+        })?;
+        read?;
         listed.sort_unstable();
         Ok((found, listed))
     }

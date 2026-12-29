@@ -724,6 +724,10 @@ pub(crate) struct Shaped {
     metadata_commands: u32,
     #[serde(default, deserialize_with = "joined")]
     write_join: Option<u32>,
+    #[serde(default)]
+    best_fit: bool,
+    #[serde(default)]
+    hold_full: bool,
     sha256: String,
 }
 
@@ -1426,9 +1430,12 @@ impl Shaped {
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join.unwrap_or(0),
+            best_fit: self.best_fit,
+            hold_full: self.hold_full,
             read_buffers: None,
             write_buffers: None,
             fills: None,
+            kept_tails: false,
         }
     }
 

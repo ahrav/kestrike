@@ -12,7 +12,8 @@ use super::data_hash::{Absorbed, DataHash};
 use super::datagram::PeerId;
 use super::frame::DATA_DIGEST_LEN;
 use super::geometry::FRAGMENT_LEN;
-use crate::storage::{ChunkFold, Crc32c, ReadOp, RunningCrc, ZeroRuns};
+use super::hit_walk::{Made, Named};
+use crate::storage::{ChunkFold, Crc32c, HitNote, HitResult, ReadOp, RunningCrc, ZeroRuns};
 
 const FRAGMENT: u64 = FRAGMENT_LEN as u64;
 
@@ -202,6 +203,43 @@ impl Walks {
         }
     }
 
+    pub(super) fn install(
+        &mut self,
+        op: ReadOp,
+        range: &Range<u64>,
+        session: Option<Session>,
+        made: Made<'_>,
+        whole: u64,
+    ) {
+        let slot = op.slot as usize;
+        let Some(walk) = self.walks.get_mut(slot) else {
+            return;
+        };
+        let count = made.count();
+        *walk = Walk {
+            generation: op.generation,
+            live: count > 0 && count <= self.fragments,
+            start: range.start,
+            next: range.end,
+            chunk: range.end,
+            cut: range.end,
+            at_cut: 0,
+            last: self.crc.start(),
+            session,
+            fresh: false,
+            whole,
+        };
+        self.streams[slot] = Absorbed::default();
+        if !walk.live {
+            return;
+        }
+        let row = &mut self.parts[slot * self.fragments..][..count];
+        let hashed = &mut self.digests[slot * self.fragments..][..count];
+        for (at, (crc, digest)) in row.iter_mut().zip(hashed).enumerate() {
+            (*crc, *digest) = (made.crc(at), made.digest(at));
+        }
+    }
+
     pub(super) fn take(
         &mut self,
         op: ReadOp,
@@ -321,5 +359,21 @@ impl<S: Fn(ReadOp) -> Option<Session>> ChunkFold for Lent<'_, S> {
         if folded.is_none() {
             walks.fold(op, at, bytes, running, None);
         }
+    }
+
+    fn note(&mut self, op: ReadOp) -> Option<HitNote> {
+        let named = Named {
+            session: (self.session)(op),
+            endpoint: self.endpoint,
+            epoch: self.ring.epoch(),
+        };
+        Some(named.note())
+    }
+
+    fn handed(&mut self, op: ReadOp, range: Range<u64>, note: &HitNote, result: &HitResult) {
+        let (named, made) = (Named::of(note), Made(result));
+        let current = named.epoch == self.ring.epoch() && made.epoch() == named.epoch;
+        let whole = if current { made.whole() } else { 0 };
+        self.walks.install(op, &range, named.session, made, whole);
     }
 }
