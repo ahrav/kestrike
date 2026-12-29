@@ -107,6 +107,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     ///
     /// The first successful enable charges the `Touches` table to `budget`. Disabling rewriting after that drops the table and keeps rewriting off for the rest of the attach.
     ///
+    /// Disabling rewriting discards the `Touches` table's per-slot record of failed and abandoned rewrites.
+    ///
     /// # Errors
     ///
     /// [`EngineBudgetExceeded`] if the table exceeds what `budget` has left; the rewrite stays off.
