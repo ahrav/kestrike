@@ -149,7 +149,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
-use super::runs::{Reading, RunWords};
+use super::runs::{Reading, RunWords, takes};
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
@@ -171,6 +171,9 @@ const SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE: u64 = 2;
 const KEPT_MOST: u32 = 64;
 
 const UNPRESSED_VICTIMS: usize = 2;
+
+/// Evictions owe a mark where the volume lacks more than one part in `OWED_PART` of it.
+pub(crate) const OWED_PART: u64 = 8;
 
 const FIT_MOST: u8 = 16;
 
@@ -301,7 +304,7 @@ impl MaintainCursor {
     }
 
     pub(super) fn take_runs(&self, kept: u64, units: u64, extents: u64) {
-        if kept != 0 && 2 * units > kept {
+        if takes(kept, units) {
             self.runs.taken.fetch_add(extents, Ordering::Relaxed);
         }
     }
@@ -460,6 +463,9 @@ pub struct DomainReport {
     pub runs_free: u64,
     pub runs_out: u64,
     pub runs_wanted: u64,
+    /// `credit_units` measures the positive increase in `Reading::loose` over `base`. `base` starts at zero and
+    /// records `Reading::loose` from the latest reading with `wanted == 1` or `missing == 0`.
+    pub credit_units: u64,
 }
 
 impl DomainReport {
@@ -470,9 +476,13 @@ impl DomainReport {
     }
 
     fn counted_units(&self) -> u64 {
-        let free = match self.policy_keeps_runs() || self.runs_wanted > 1 {
-            true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
-            false => self.free_units.saturating_sub(self.unfit_units),
+        let whole = self.placeable_units + self.charge_units - 1;
+        let free = if self.policy_keeps_runs() {
+            whole.min(self.free_units)
+        } else if self.runs_wanted > 1 && self.runs_short() {
+            (whole + self.credit_units).min(self.free_units)
+        } else {
+            self.free_units.saturating_sub(self.unfit_units)
         };
         free.saturating_sub(self.escrow_units) + self.in_flight_units
     }
@@ -515,6 +525,14 @@ impl DomainReport {
         self.longest_run < self.kept_run
             || 2 * self.free_slots < self.min_free_slots
             || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units
+    }
+
+    /// True where the volume lacks more than one part in [`OWED_PART`] of its slots' or its units' mark, with the
+    /// slots being filled and those of the evictions in flight counted as [`lacks`](Self::lacks) counts them.
+    fn owes(&self) -> bool {
+        let slots = self.free_slots + self.filling_slots + self.in_flight;
+        let over = |mark: u64, counted| mark.saturating_sub(counted) > mark.div_ceil(OWED_PART);
+        over(self.min_free_slots as u64, slots as u64) || over(self.low_units, self.counted_units())
     }
 
     /// True when `members * charge_units > 8 * used_units`: the mean member holds under an eighth of
@@ -830,6 +848,8 @@ impl<P: Platform> Storage<P> {
             self.leave_stage(budget, report, removed);
         }
         let mut pressed = false;
+        // Headroom removal steps reuse the expiry stage's last clock sample when available.
+        let mut sampled = None;
         let mut whole = true;
         for position in 0..MaintainStage::ALL.len() {
             #[cfg(test)]
@@ -872,7 +892,8 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => whole &= self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => {
-                    pressed = self.expiry_stage(minima[stage as usize], budget, report, removed);
+                    (pressed, sampled) =
+                        self.expiry_stage(minima[stage as usize], budget, report, removed);
                 }
                 // Headroom evicts to preserve capacity for new fills only while the pool accepts them.
                 MaintainStage::Headroom if self.pool.fills_stopped() => {}
@@ -880,7 +901,8 @@ impl<P: Platform> Storage<P> {
                     report.more_work = true;
                 }
                 MaintainStage::Headroom => {
-                    self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
+                    let minimum = minima[stage as usize];
+                    self.headroom_stage(marks, (minimum, sampled), budget, report, removed);
                 }
             }
             stage = stage.next();
@@ -972,6 +994,12 @@ impl<P: Platform> Storage<P> {
             .awaited_us
             .store(now_us, Ordering::Relaxed);
         self.maintain.runs.waiters.store(waiting, Ordering::Relaxed);
+    }
+
+    /// A waiter waits for a run when the kept run has at least one unit and the body needs more than half its
+    /// units; otherwise the waiter waits for units.
+    pub fn takes_run(&self, units: u64) -> bool {
+        takes(self.pool.telemetry().kept_run(), units)
     }
 
     pub fn maintain_due(&self) -> MaintainDue {
@@ -1320,19 +1348,21 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
-    ) -> bool {
+    ) -> (bool, Option<u64>) {
         report.expiry.ran = true;
         let mut pressed = false;
+        let mut sampled = None;
         loop {
             let swept = match self.expire_step(budget) {
                 Ok(swept) => swept,
                 Err(error) => {
                     report.contended += 1;
                     report.more_work |= error == EvictError::Gate(GateError::Contended);
-                    return pressed;
+                    return (pressed, sampled);
                 }
             };
             pressed |= swept.pressed;
+            sampled = swept.sampled;
             report.expiry.visited += swept.visited;
             report.expiry.done = !swept.budget_exhausted
                 && !swept.clock_unavailable
@@ -1375,7 +1405,7 @@ impl<P: Platform> Storage<P> {
                 && self.queue_admits_repeat() == Ok(true)
                 && budget.remaining() >= minimum;
             if !again {
-                return pressed;
+                return (pressed, sampled);
             }
         }
     }
@@ -1385,7 +1415,7 @@ impl<P: Platform> Storage<P> {
     fn headroom_stage(
         &self,
         marks: VolumeWatermarks,
-        minimum: usize,
+        (minimum, sampled): (usize, Option<u64>),
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
@@ -1450,10 +1480,14 @@ impl<P: Platform> Storage<P> {
                     }
                     admit => admit,
                 };
+                let admit = match admit {
+                    Admit::Policy if read.owes() => Admit::Owed,
+                    admit => admit,
+                };
                 report.domain = Some(read);
                 admit
             };
-            let evicted = match self.removal_step(budget, hand_left, admit) {
+            let evicted = match self.removal_step(budget, (hand_left, sampled), admit) {
                 Ok(evicted) => evicted,
                 Err(EvictError::Gate(error)) => {
                     // A poisoned pool gate stays poisoned; only a busy one may
@@ -1757,6 +1791,7 @@ impl<P: Platform> Storage<P> {
             kept: kept_run,
             taken: self.maintain.runs.taken.load(Ordering::Relaxed),
             free,
+            loose: tables.free_units().saturating_sub(placeable_units),
             waiting: u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed)),
             most: match tables.places() {
                 0 => marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1)),
@@ -1787,12 +1822,13 @@ impl<P: Platform> Storage<P> {
         let at = self.read_runs(tables, marks);
         let (kept_run, runs_free) = (at.kept, at.free);
         let longest_run = tables.longest_part_run();
-        let (runs_out, runs_wanted) = {
+        let (runs_out, runs_wanted, credit_units) = {
             let window = self.maintain.window();
             let (out, wanted) = window.ahead.stand(&at);
+            let credit = window.ahead.credit(&at);
             match window.begun() {
-                true => (out, wanted.max(runs_free + out + 1)),
-                false => (out, wanted),
+                true => (out, wanted.max(runs_free + out + 1), credit),
+                false => (out, wanted, credit),
             }
         };
         let unfit_units = match !ordered && self.maintain.fits() {
@@ -1831,6 +1867,7 @@ impl<P: Platform> Storage<P> {
             runs_free,
             runs_out,
             runs_wanted,
+            credit_units,
         }
     }
 }

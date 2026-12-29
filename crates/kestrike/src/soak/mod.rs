@@ -35,6 +35,7 @@ mod acceptance_tests;
 mod bound;
 mod failure;
 mod inputs;
+mod marked;
 mod monitor;
 mod open;
 mod output;

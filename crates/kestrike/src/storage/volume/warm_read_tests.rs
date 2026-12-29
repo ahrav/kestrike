@@ -2796,7 +2796,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         let mut volume = attached.expect("the exact budget attaches");
         assert_eq!(
             volume.metadata.commands.len(),
-            super::super::metadata::READS + 1 + cells,
+            (super::super::metadata::READS + 1 + cells).max(super::super::metadata::UNITS[1] + 1),
             "command cells over a pool of {pool} buffers"
         );
         assert_eq!(budget.used(), expected);

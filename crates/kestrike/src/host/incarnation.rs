@@ -185,8 +185,9 @@ use crate::net::{Blockers, Datagrams, Owner, Shutdown};
 use crate::storage::checkpoint::{Cut, SuffixBounds};
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
-    Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource, contain,
+    BufferArena, CaptureConfig, CaptureError, CapturePolicy, CommandTable, Disk, EngineBudget,
+    OpenReason, Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource,
+    contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -1170,6 +1171,28 @@ where
     }
 }
 
+/// What the capture policy of a tenure takes beside its configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassShape {
+    /// The most units of one pass command ([`CapturePolicy::in_runs`]).
+    pub run_units: u32,
+    /// The slots that one walk turn visits ([`CapturePolicy::walking`]).
+    pub walk_slots: u32,
+    /// [`CapturePolicy::deferring`].
+    pub defer_blocks: u64,
+    /// The most journal blocks a second that the volume's stated rates carry, 0 for a volume that states none
+    /// ([`CapturePolicy::carrying`]).
+    pub stated_blocks: u64,
+}
+
+impl PassShape {
+    pub(super) fn shapes(self, policy: CapturePolicy) -> Result<CapturePolicy, CaptureError> {
+        let policy = policy.in_runs(self.run_units)?.walking(self.walk_slots)?;
+        let policy = policy.deferring(self.defer_blocks);
+        Ok(policy.carrying(self.stated_blocks))
+    }
+}
+
 /// What a serving tenure's duties are built from. Each builder's inputs are an option: the duties take a builder
 /// exactly where the caller gave its inputs.
 pub struct Serving {
@@ -1177,12 +1200,10 @@ pub struct Serving {
     pub plane: Option<Plane>,
     pub bounds: SuffixBounds,
     pub periods: Periods,
-    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`), and a tuple:
-    /// `run_units` limits the units per pass command, `walk_slots` counts the slots visited per walk turn, and the
-    /// final tuple element is `defer_blocks`. The policy's side
-    /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
-    /// clock's reading behind the lane's start.
-    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32, u64))>,
+    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`) and the shape of the
+    /// tenure's passes. The policy's side list is charged to the engine budget ([`Composition::budget`]), and its
+    /// time ceiling starts at the turn clock's reading behind the lane's start.
+    pub capture: Option<(CaptureConfig, EngineBudget, PassShape)>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
@@ -1230,14 +1251,12 @@ fn unserved(
     if serving.next_start.is_none() && serving.requests.is_some() {
         return Err(Exit::Fault(UNCOMPOSED.to_owned()));
     }
-    let Some((config, headroom, (run_units, walk_slots, defer_blocks))) = serving.capture else {
+    let Some((config, headroom, shape)) = serving.capture else {
         return CaptureRefusal::of_arena(arena).map_or(Ok(0), |refused| Err(uncaptured(refused)));
     };
     let ahead = engine.used();
     let policy = CapturePolicy::new(config, 0, &mut engine)
-        .and_then(|policy| policy.in_runs(run_units))
-        .and_then(|policy| policy.walking(walk_slots))
-        .map(|policy| policy.deferring(defer_blocks))
+        .and_then(|policy| shape.shapes(policy))
         .map_err(uncaptured)?;
     let refused = CaptureRefusal::of(&policy, headroom, (arena, indexed));
     refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
@@ -1285,13 +1304,11 @@ where
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));
-    if let Some((config, headroom, (run_units, walk_slots, defer_blocks))) = capture {
+    if let Some((config, headroom, shape)) = capture {
         // The engine budget retains its original value if policy creation or installation fails.
         let mut charged = *budget;
         let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
-            .and_then(|policy| policy.in_runs(run_units))
-            .and_then(|policy| policy.walking(walk_slots))
-            .map(|policy| policy.deferring(defer_blocks))
+            .and_then(|policy| shape.shapes(policy))
             .map_err(uncaptured)?;
         duties
             .set_capturing(policy, headroom, spare)
@@ -2138,8 +2155,11 @@ where
                 owner.withhold(),
             )
         };
+        // The serving loop's sample and the duties' readings behind it are readings of the one turn clock. Each
+        // borrows the clock for its one call, and neither reads inside the other.
+        let clock = std::cell::RefCell::new(&mut now_us);
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
-            let duty = duties.turn(owner, now);
+            let duty = duties.turn_reading(owner, now, &mut || (*clock.borrow_mut())());
             #[cfg(test)]
             if duty.is_some() {
                 at(Point::DutyEnds);
@@ -2178,8 +2198,8 @@ where
         // The serving loop ends in the owner's teardown, whose last shutdown makes the one driver call it leaves
         // unguarded: an unwind there drops the owner in its frame, and the tenure ends through its one exit with
         // nothing of the disk side left to hand over.
-        let served =
-            contain(|| serve(gate, owner, &stops, &mut now_us, turns, record, patience_us));
+        let sample = || (*clock.borrow_mut())();
+        let served = contain(|| serve(gate, owner, &stops, sample, turns, record, patience_us));
         let (exit, held) = match served {
             Ok(Served::Ended { exit, shutdown }) => (exit, Held::shut(*shutdown)),
             Ok(Served::Kept { ending, kept }) => (ending, Held::Owner(kept)),
