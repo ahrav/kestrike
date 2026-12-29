@@ -6064,7 +6064,7 @@
       "id": "binder-rollback-only-moved-devices",
       "property": "binder-rollback-only-moved-devices",
       "transition": "a combined bind failing at a driver write, a no-effect write, the ENI's second check, its rollback or its record removal",
-      "invariant": "every driver write of a failed bind belongs to the devices it moved, which rollback restores while an unrelated ENI stays untouched; a failed rollback returns both causes as Unrestored and keeps the record of the pre-bind values; a returned step state equals the observed device state; a removal failure after a nonempty rollback keeps the original error and after an empty one outranks the refusal",
+      "invariant": "every driver write of a failed bind belongs to the devices it moved, which rollback restores while an unrelated ENI stays untouched; a failed rollback returns both causes as Unrestored and keeps the record of the pre-bind values; a returned step state equals the observed device state; a removal failure after a rollback answers the mappings step in the place of the refusal, with the error of the removal alone after an empty rollback and with an error that states the failure of the removal and the refusal behind it after a nonempty one",
       "job": "workspace",
       "tests": [
         "bind::fault_tests::a_refused_controller_write_rolls_back_the_controller_alone",

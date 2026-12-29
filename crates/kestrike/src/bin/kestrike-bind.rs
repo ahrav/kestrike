@@ -1320,10 +1320,10 @@ fn bind_slip(
             format!(
                 "/sys/bus/pci/devices/{bdf} showed another inode number than the mark the bind \
                  recorded for that address, or none, behind the bind's second check of that device, \
-                 with no driver file of it written, or behind the bind's move: the PCI function that \
-                 the bind resolved left the address while the bind ran; the bind restored each \
-                 device it moved, and no record of this boot stands at {record}; for a bind with \
-                 --earlier-boot a record of the earlier boot stands there"
+                 with no driver file of it written, or behind the bind's move: the bind could not \
+                 confirm that the function it checked still stands at this address; the bind \
+                 restored each device it moved, and no record of this boot stands at {record}; for \
+                 a bind with --earlier-boot a record of the earlier boot stands there"
             ),
             format!(
                 "run the bind again once the volume's or the ENI's attachment stands; where the bind \
@@ -6985,12 +6985,14 @@ mod tests {
              recorded for that address, or none",
             "behind the bind's second check of that device, with no driver file of it written, or \
              behind the bind's move",
+            "the bind could not confirm that the function it checked still stands at this address",
             "the bind restored each device it moved",
         ];
         let remedy = ["run the bind again once the volume's or the ENI's attachment stands"];
         for request in [bind_request(&[]), bind_request(&["--earlier-boot"])] {
             let lines = bind_lines(&exchanged, &request, None);
             assert_slip(&lines, &first, &cause, &remedy);
+            assert!(!lines[1].contains("left the address"), "{lines:#?}");
         }
     }
 

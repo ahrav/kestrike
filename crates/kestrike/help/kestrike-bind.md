@@ -726,9 +726,12 @@ driver write for the ENI. It returns a controller that it had moved to
 `nvme`, and a bind without `--earlier-boot` then removes the record.
 Where the controller's return fails,
 the bind answers `Unrestored` and keeps the record. Where the record's
-removal fails, a bind of an ENI alone prints that failure at its
-`mappings` step in the lock's place, and a bind that had moved a
-controller still prints the lock's line. The record stays where its
+removal fails, the bind prints that failure at its `mappings` step in
+the lock's place, and a bind that had moved a controller prints the
+lock's refusal behind it on that line. The same holds behind every
+other refusal of a bind that had moved a device and returned it: a
+removal that fails is printed as `mappings failed`, with the bind's
+refusal behind it. The record stays where its
 unlink failed, and the next bind in the directory without
 `--earlier-boot` then refuses with `AlreadyBound`; it is gone where the
 removal failed behind the unlink.
@@ -1610,6 +1613,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   size of the namespace than that check resolved; a device's
   address named another function behind the bind's driver writes, or
   ahead of the bind's return, than the one its second check resolved;
+  the ENI's network device did not stand on the function that the
+  bind's first check of the ENI opened, by its name, its MAC or its
+  `device` link: the bind wrote no record and no driver file, and one
+  more run of the same command resolves the ENI afresh, while under
+  RB-bind-volume its step 3 escalates the line;
   or the ENI,
   its driver, its driver override or its network configuration differs
   from its first check. The network configuration is the ENI's MTU, its
@@ -1700,10 +1708,14 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   no driver file.
 - `Exchanged { bdf: .. }`: at a bind, the address showed another mark
   than the bind recorded, or none, behind the bind's second check or
-  behind its move: the function that the bind resolved left the address
-  while the bind ran. The bind restored each device it moved, and no
+  behind its move: the bind could not confirm that the function it
+  checked still stands at the address. A mark that differs shows
+  another function there, and a mark that could not be read shows
+  neither. The bind restored each device it moved, and no
   record of this boot stands; for a bind with `--earlier-boot` a record
-  of the earlier boot stands in its place.
+  of the earlier boot stands in its place. Where the removal of the
+  record fails, the bind prints `mappings failed` with this refusal
+  behind it, as stated above.
 - `Marked: <refusal>`: at a bind, with `--earlier-boot` or without, and
   at a release, with `--detached` or without, the state directory holds
   the mark of the boot, the entry `cell-unstopped`, or an entry that a
