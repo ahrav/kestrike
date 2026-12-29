@@ -767,6 +767,39 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     );
 }
 
+/// `record` accepts a null only as the end of the final `each` pair when `at_the_end` is `a pass at work`: the pass is still open at phase close.
+#[test]
+fn the_record_takes_the_null_end_of_a_pass_at_work_at_a_phase_s_end_and_no_other_null() {
+    let phases = || {
+        vec![
+            Stated::new("lay", Pace::Closed, 2, 1_000),
+            Stated::new("hits", Pace::Half(1_000), 2, 1_000),
+        ]
+    };
+    let made = |at_the_end: &str, each: Value| {
+        let mut report = report();
+        report["passes"][1] = json!({"begun": 2, "at_the_end": at_the_end, "each": each});
+        record(Map::new(), &said(), &report, &mut phases(), None)
+    };
+    let at_work = json!([[5, 9], [12, null]]);
+    let record = made("a pass at work", at_work.clone()).expect("a pass at work has no end");
+    assert_eq!(record["phases"][1]["passes"]["each"], at_work);
+    let unread = |path: &str| Err(format!("the owner's report could not read {path}"));
+    assert_eq!(
+        made("a pass at work", json!([[5, null], [12, 20]])),
+        unread("passes[1].each[0][1]")
+    );
+    assert_eq!(
+        made("a pass at work", json!([[5, null], [12, null]])),
+        unread("passes[1].each[0][1]")
+    );
+    assert_eq!(made("no pass", at_work), unread("passes[1].each[1][1]"));
+    assert_eq!(
+        made("a pass at work", json!([[5, 9], [null, null]])),
+        unread("passes[1].each[1][0]")
+    );
+}
+
 #[test]
 fn an_owner_whose_life_ends_ahead_of_the_stop_cuts_the_run() {
     let mut peer = Scripted::new(|_, _, send: &Planned| answered(send, 0, 40_000));
