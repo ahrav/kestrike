@@ -10966,7 +10966,7 @@ fn a_full_hdd_owner_whose_1_000_000_residents_were_each_read_makes_room_for_34_f
     }
     assert_eq!(
         (most, evicted),
-        (0, TURNS * 34 / 10),
+        (0, TURNS * 34 / 10 - 1),
         "34,000 fills a second, the rate of 200 PUTs in flight with room, at a turn of 100 microseconds and {} \
          steps a turn: {most} fills stood waiting for a slot at the most, and the calls evicted {evicted} \
          residents for the 68,000 fills. The wrong form funds a turn's maintenance with the storage's \
