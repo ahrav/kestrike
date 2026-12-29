@@ -112,6 +112,71 @@ fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_81
     }
 }
 
+/// The delta region of the kind's row. A layout holds four delta blocks a key and three more, by which the root's
+/// unit rounds the prefix up, as far as the kind's most: 65,536 on `nvme`, which 16,384 keys ask, and 16,384 on a
+/// volume and a rotating disk, which 4,096 keys ask. Under 16,384 keys an `nvme` plan asks four a key, as every
+/// kind does under 4,096. `sized` holds each plan's bounds admitted over its region.
+#[test]
+fn an_nvme_plan_lays_out_four_delta_blocks_a_key_up_to_65536_and_the_other_kinds_up_to_16384() {
+    assert_eq!(
+        (4 * 4_096 + 3, 4 * 16_383 + 3, 4 * 16_384 + 3),
+        (16_387, 65_535, 65_539)
+    );
+    let nvme = Some(DeviceKind::Nvme);
+    let row = (2_048, 128, 2_048, 1_024);
+    assert_eq!(sized(16_383, nvme), (65_535, row, 250_000));
+    assert_eq!(sized(16_384, nvme), (65_539, row, 250_000));
+    assert_eq!(sized(65_536, nvme), (65_539, row, 250_000));
+    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+        assert_eq!(sized(16_384, kind), (16_387, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(65_536, kind), (16_387, WIDE, 1), "{kind:?}");
+    }
+}
+
+/// A volume record keeps the layout its volume was formatted with, and the vetting step compares it with the
+/// plan's. At 16,384 keys both layouts hold 9 units and four slots of 403 ahead of the delta region, rounded up to
+/// the root's four units: 67,160 units over a region of 65,536 blocks and 18,008 over one of 16,384. A volume's
+/// plan lays out the region of 16,384, as every plan did. Each plan refuses the other's record with both layouts,
+/// the recorded one first, and names no `keys_max` for it, since no key count of its kind lays that region out
+/// beside the record's entries.
+#[test]
+fn the_vetting_step_refuses_an_nvme_plan_a_record_of_16384_delta_blocks_and_a_volume_s_plan_one_of_65536()
+ {
+    let config = Config {
+        keys_max: 16_384,
+        ..configured()
+    };
+    let wide = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    let narrow = planned(&config).expect("the sizing plans");
+    let units = |blocks: u64| (9 + 4 * 403 + blocks).next_multiple_of(4);
+    assert_eq!((units(65_536), units(16_384)), (67_160, 18_008));
+    let (wide_layout, narrow_layout) = (wide.layout(), narrow.layout());
+    assert_eq!((wide_layout.units, narrow_layout.units), (67_160, 18_008));
+    let recorded = |layout| VolumeRecord {
+        layout,
+        ..volume_record()
+    };
+    // The plan of a shared volume vets a shard of shared reach, and the mapped drive's plan one of instance reach.
+    let shared = fresh_tests::shard_record(0);
+    let instance = single(fresh_tests::shard_record(0), Reach::Instance);
+    assert_eq!(wide.vet(&recorded(wide_layout), &instance), Ok(()));
+    assert_eq!(narrow.vet(&recorded(narrow_layout), &shared), Ok(()));
+    let words = |recorded, planned, blocks: u64| {
+        format!(
+            "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; no \
+             `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {blocks} blocks"
+        )
+    };
+    assert_eq!(
+        wide.vet(&recorded(narrow_layout), &instance),
+        Err(words(narrow_layout, wide_layout, 16_387))
+    );
+    assert_eq!(
+        narrow.vet(&recorded(wide_layout), &shared),
+        Err(words(wide_layout, narrow_layout, 65_539))
+    );
+}
+
 const CHANGES: u64 = 700;
 const APART_NS: u64 = 20_000;
 

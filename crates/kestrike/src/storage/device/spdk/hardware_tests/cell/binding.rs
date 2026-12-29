@@ -2384,6 +2384,13 @@ pub(crate) fn paced(kind: &str) -> u64 {
     DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)
 }
 
+/// The most delta blocks the host's plan lays out for the journal of a volume of `kind`.
+pub(crate) fn region(kind: &str) -> u64 {
+    use crate::storage::AttachShape;
+    let kind = DeviceKind::parse(kind).unwrap_or(AttachShape::UNMAPPED);
+    AttachShape::delta_region(kind)
+}
+
 /// Whether one host alone reaches the devices of `kind`, as each row of the identity table for the kind states.
 fn alone(kind: DeviceKind) -> bool {
     use crate::failover::records::Reach;

@@ -184,7 +184,7 @@ states none, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 opens other than the three of load, restart and refill, each cold or warm; beside an open journal: the scripted
 clock, which the measure command refuses beside it; a journal_opening whose region_blocks stand outside the
-plan's 256 to 16387 or whose share reads 0; a phase whose drain reads other than whole, whose staged fill bytes
+plan's 256 to 65539 or whose share reads 0; a phase whose drain reads other than whole, whose staged fill bytes
 stand below its acknowledged ones, whose records are not the acknowledged fills of its samples or whose
 acknowledged bytes stand below those fills' body bytes; and, in a class other than characterization, a restart
 that opened other than warm;

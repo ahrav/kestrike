@@ -528,7 +528,8 @@ KESTRIKE_CELL_CLOCK=scripted, since under the scripted clock no block ages and t
 Under closed the measured owner acknowledges a fill with no suffix log open. A shipped owner writes a block of
 its journal for its fills, so no fill figure and no mixed figure of a closed run is a shipped owner's.
 Under plan the volume's layout holds the plan's four checkpoint slots and its journal region, four blocks a key
-between 256 and 16384 and rounded up to the root's unit, which gives 259 to 16387 blocks, and the volume's
+between 256 and the most of the workload's kind, 65536 on nvme and 16384 on ebs and hdd, and rounded up to the
+root's unit, which gives 259 to 65539 blocks, and the volume's
 recovery I/O share is the plan's. A record holds at most 253952 bytes,
 one extent, since a warm load installs no object of more. A
 workload's durations.restart_span_s is at least twice the time that the plan's share takes to read a checkpoint

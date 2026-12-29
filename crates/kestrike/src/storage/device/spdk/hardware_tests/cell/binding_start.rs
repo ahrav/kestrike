@@ -2367,6 +2367,10 @@ pub(crate) fn paced(_kind: &str) -> u64 {
     0
 }
 
+pub(crate) fn region(_kind: &str) -> u64 {
+    0
+}
+
 pub(crate) fn share(_kind: &str) -> Option<crate::storage::HostShare> {
     None
 }
@@ -2591,7 +2595,7 @@ impl Journal {
         match *self {}
     }
 
-    pub(crate) fn laid(_keys: u64) -> Option<(u64, u64)> {
+    pub(crate) fn laid(_keys: u64, _most: u64) -> Option<(u64, u64)> {
         None
     }
 

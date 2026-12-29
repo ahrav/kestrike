@@ -308,14 +308,14 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize) -> Ke
 
 #[test]
 fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_published_last() {
-    let kept = kept_through_the_ring(32_768, 65_536, 65_536, 4);
-    assert_eq!(kept.region, 16_387);
+    let kept = kept_through_the_ring(32_768, 65_536, 262_144, 4);
+    assert_eq!(kept.region, 65_539);
     assert_eq!(
         (kept.published, kept.rolls, &kept.exit),
-        (65_536, 0, &Exit::Stopped),
+        (262_144, 0, &Exit::Stopped),
         "{kept:?}"
     );
-    assert!(kept.cut > 2 * 16_387 && kept.capture >= 4, "{kept:?}");
+    assert!(kept.cut > 2 * 65_539 && kept.capture >= 4, "{kept:?}");
     assert!(kept.members >= 32_000, "premise: {kept:?}");
     let refused: u64 = kept.refused.values().sum();
     assert!(

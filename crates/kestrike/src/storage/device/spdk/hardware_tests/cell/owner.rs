@@ -266,7 +266,8 @@ impl Shape {
         let extents = (self.largest()? as u64).div_ceil(EXTENT_PAYLOAD) + 1;
         let cap = (self.keys.checked_mul(extents)).ok_or("keys: the entry cap")?;
         let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
-        let planned = (self.journaled().then(|| Journal::laid(self.keys))).flatten();
+        let most = self.record.as_ref().and_then(Record::region);
+        let planned = most.and_then(|most| Journal::laid(self.keys, most));
         let (slots, delta) = planned.unwrap_or((MIN_SLOTS, DELTA_UNITS));
         let floor = prefix_floor(slots, cap).ok_or("keys: the prefix floor")?;
         let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;

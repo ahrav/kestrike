@@ -189,6 +189,8 @@ pub(crate) struct Record {
     values: Values,
     tick: TickConfig,
     journal: Option<u64>,
+    /// The most delta blocks of the journal's region on the volume's kind, where the volume holds a journal.
+    region: Option<u64>,
     share: Option<crate::storage::HostShare>,
 }
 
@@ -256,6 +258,7 @@ impl Record {
             values,
             tick: TICK,
             journal: None,
+            region: None,
             share: None,
         })
     }
@@ -266,10 +269,12 @@ impl Record {
             values: Values::absent(concurrency),
             tick: TICK,
             journal: None,
+            region: None,
             share: None,
         };
         Self {
             journal: Some(super::binding::paced(kind)),
+            region: Some(super::binding::region(kind)),
             ..record.unwrap_or_else(absent)
         }
     }
@@ -277,6 +282,10 @@ impl Record {
     /// The bytes a second of a capture pass where the volume holds a journal.
     pub(crate) fn journal(&self) -> Option<u64> {
         self.journal
+    }
+
+    pub(crate) fn region(&self) -> Option<u64> {
+        self.region
     }
 
     /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`, at the rates and under the limits of `rated` where the run states its volume's rates.
@@ -322,6 +331,7 @@ impl Record {
             values: Values::absent(concurrency),
             tick: TICK,
             journal: None,
+            region: None,
             share: None,
         };
         let record = record.unwrap_or_else(absent);

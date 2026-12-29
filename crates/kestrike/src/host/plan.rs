@@ -251,7 +251,6 @@ const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.unc
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
 pub(crate) const CHANGES_A_KEY: u64 = 4;
-pub(crate) const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
@@ -488,10 +487,11 @@ pub(crate) fn recovery_cpus_below(limit: u32) -> Result<(CpuSet, u32), String> {
 
 /// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
 /// slots for the entry cap and, beyond them, a delta block for each of [`CHANGES_A_KEY`] changes a key, held
-/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
+/// between [`JOURNAL_MIN`] and `most`, the device kind's `AttachShape::delta_region`, rounded up to the root's
+/// unit. The rounding adds three blocks for
 /// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
 /// of four.
-fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
+fn layout(keys: u64, largest: u64, spare: u32, most: u64) -> Result<Layout, String> {
     let extents = largest.div_ceil(EXTENT_PAYLOAD);
     let cap = (keys.checked_add(u64::from(spare)))
         .and_then(|objects| objects.checked_mul(extents))
@@ -499,7 +499,9 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
     let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
-    let journal = (keys.saturating_mul(CHANGES_A_KEY)).clamp(JOURNAL_MIN, JOURNAL_MAX);
+    let journal = (keys.saturating_mul(CHANGES_A_KEY))
+        .min(most)
+        .max(JOURNAL_MIN);
     let units = (floor.checked_add(journal))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("the metadata prefix passes its type")?;
@@ -928,6 +930,8 @@ pub struct Plan {
     headroom: usize,
     budgets: u64,
     suffix: SuffixBounds,
+    /// The most delta blocks the layout asks on the plan's device kind.
+    region_most: u64,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
     checks: Checks,
@@ -1029,7 +1033,9 @@ impl Plan {
             ))
         })?;
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
-        let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
+        let region_most = AttachShape::delta_region(kind);
+        let layout = layout(config.keys_max, largest as u64, SPARE, region_most)
+            .map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
         let suffix = suffix_bounds(flush_ns, kept, region);
         let keys = usize::try_from(config.keys_max)
@@ -1177,6 +1183,7 @@ impl Plan {
             headroom,
             budgets,
             suffix,
+            region_most,
             walk_slots,
             checks,
         };
@@ -1495,7 +1502,7 @@ impl Plan {
         let keys = objects
             .checked_sub(u64::from(SPARE))
             .filter(|keys| *keys > 0)?;
-        (layout(keys, largest, SPARE).ok()? == *recorded).then_some(keys)
+        (layout(keys, largest, SPARE, self.region_most).ok()? == *recorded).then_some(keys)
     }
 }
 

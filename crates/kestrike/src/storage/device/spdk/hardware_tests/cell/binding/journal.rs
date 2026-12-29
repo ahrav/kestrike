@@ -378,17 +378,21 @@ impl Journal {
 }
 
 impl Journal {
-    pub(crate) fn laid(keys: u64) -> Option<(u64, u64)> {
-        use crate::host::plan::{CHANGES_A_KEY, JOURNAL_MAX, JOURNAL_MIN};
+    /// The slots and the delta blocks of a journal over `keys` keys: four blocks a key, at most `most`, the kind's region, and at least the plan's least.
+    pub(crate) fn laid(keys: u64, most: u64) -> Option<(u64, u64)> {
+        use crate::host::plan::{CHANGES_A_KEY, JOURNAL_MIN};
         let blocks = keys.saturating_mul(CHANGES_A_KEY);
-        Some((SLOTS, blocks.clamp(JOURNAL_MIN, JOURNAL_MAX)))
+        Some((SLOTS, blocks.min(most).max(JOURNAL_MIN)))
     }
 
     pub(crate) fn regions() -> std::ops::RangeInclusive<u64> {
+        use crate::bind::DeviceKind;
         use crate::failover::records::MAX_ROOT_UNIT;
-        use crate::host::plan::{JOURNAL_MAX, JOURNAL_MIN};
+        use crate::host::plan::JOURNAL_MIN;
         let rounded = MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64 - 1;
-        JOURNAL_MIN..=JOURNAL_MAX + rounded
+        let listed = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+        let most = listed.map(AttachShape::delta_region).into_iter().max();
+        JOURNAL_MIN..=most.unwrap_or(JOURNAL_MIN) + rounded
     }
 
     pub(crate) fn share(

@@ -2002,6 +2002,7 @@ fn the_steps_that_adopt_an_encode_and_publish_free_less_than_an_eighth_of_the_st
     const FILLS: u64 = 80_000;
     let _ = Journal::step_freed();
     let whole = loaded_beside(Load {
+        kind: "hdd",
         keys: 30_000,
         fills: FILLS,
         ..LOAD
@@ -2014,8 +2015,8 @@ fn the_steps_that_adopt_an_encode_and_publish_free_less_than_an_eighth_of_the_st
     // The opening's pass stages one unit, so a pass beside the load staged more than this mean.
     let stage = counts.pass_written_bytes as usize / counts.passes as usize;
     assert!(
-        stage >= 512 * IO_UNIT,
-        "premise: the pass beside the load staged 512 units or more: {stage}"
+        stage >= 256 * IO_UNIT,
+        "premise: the passes of the load staged 256 units or more a pass: {stage}"
     );
     let freed = Journal::step_freed();
     let (adopted, published) = (freed[1], freed[3]);

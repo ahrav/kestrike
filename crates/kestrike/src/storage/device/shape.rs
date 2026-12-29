@@ -640,6 +640,15 @@ impl AttachShape {
         }
     }
 
+    /// The most delta blocks the plan's layout asks for a tenure's journal on a device of `kind`, ahead of the
+    /// root unit's rounding.
+    pub(crate) const fn delta_region(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 65_536,
+            DeviceKind::Ebs | DeviceKind::Hdd => 16_384,
+        }
+    }
+
     /// Maintenance keeps one object slot free for each `free_slot_share` slots on a device of `kind`.
     pub(crate) const fn free_slot_share(kind: DeviceKind) -> usize {
         match kind {

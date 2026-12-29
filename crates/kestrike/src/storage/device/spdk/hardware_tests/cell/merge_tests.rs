@@ -7406,7 +7406,7 @@ super::binding::head_form! {
             "the tape's load: three fills of 4096 body bytes and five of 200000"
         );
 
-        for region in [256u64, 16_387] {
+        for region in [256u64, 65_539] {
             let pair = changed(&ran, &|record| {
                 record["journal_opening"]["region_blocks"] = region.into()
             });
@@ -7426,7 +7426,7 @@ super::binding::head_form! {
                 record["journal_opening"]["region_blocks"] = json!(255);
             }),
             ("a region above the plan's", |record| {
-                record["journal_opening"]["region_blocks"] = json!(16_388);
+                record["journal_opening"]["region_blocks"] = json!(65_540);
             }),
             ("a share of no bytes", |record| {
                 record["journal_opening"]["share_bytes"] = json!(0)
