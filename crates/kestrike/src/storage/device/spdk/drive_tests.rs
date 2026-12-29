@@ -899,6 +899,20 @@ fn a_held_read_refused_for_want_of_a_request_ends_its_own_range_which_drains_and
 }
 
 #[test]
+fn a_lent_range_asks_no_page_of_the_controller_its_holder_keeps() {
+    let (disk, entry) = held("scripted:lent-pages", 4);
+    assert!(disk.statistics_handle().is_some());
+    let drive = Drive::over(disk, CONFIG, &entry, 2);
+    let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    let mut lent = owner(&mut drive, 0);
+    assert!(lent.disk.statistics_handle().is_none());
+    lent.disk.service();
+    assert!(!lent.disk.service_waits());
+    let pages = [Call::LogPage, Call::ChangedList, Call::Admin];
+    assert!(!calls().iter().any(|call| pages.contains(call)));
+}
+
+#[test]
 fn a_drive_whose_configuration_names_no_report_threshold_registers_no_timeout_callback() {
     let (disk, entry) = held("unreported", 4);
     let config = SpdkConfig {

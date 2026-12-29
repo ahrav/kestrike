@@ -1226,11 +1226,11 @@ pub use device::{
 pub use device::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, SeatPhase, Turn};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
-    LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError,
-    ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, Slice,
-    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
-    StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
+    DeviceNotes, EbsCounters, EbsStatistics, EndedPreempt, EndedRefusal, Grown, HolderRefusal,
+    HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, LineagePreempt,
+    Reading, ReportError, ReservationCommand, ReservationLimits, ReservationLimitsError,
+    SelfPreempt, Slice, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure,
+    StatisticsHandle, StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{KindFacts, WALK_SLOTS_MOST};
