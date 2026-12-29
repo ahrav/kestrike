@@ -98,3 +98,29 @@ Option 1. The gain is on the owner's own thread, and one make of about two hours
 every row. The diff is the sitting's to approve, and the fifteen pairs are the owner's to
 name for retirement, or the named delegate's. Filing this note retires no pair, starts no
 run and puts no edit of a hashed frozen path on a pushed tip.
+
+## Answer, added on 2026-12-29
+
+Entry Q687 of 2026-12-29, the answer of the sitting on the exact diff, ruled at 17:51Z of
+that day, given in the owner's place under the authority that
+`chaos/loop/stops/closed-owner-admits-no-fill.md` states under "The authority". Its words
+on the diff and on the pairs:
+
+> Option 1, three of three judges of two families, on the exact diff with SHA-256
+> `f99c7e5990a432cb492b5c7f0f8254cee4544de70dbe76ad4365f18b4e58285c`. It is approved by name
+> for the freeze, and the answer covers the policy's own stop on a change of the non-test
+> build of `kestrike`, `kestrike-aws` and `spdk-sys`. The fifteen run pairs that end
+> `-1228`, with their 34 receipts, may leave in the commit that adds their replacements.
+
+The pairs are the fifteen of the table under "What the change makes stale". The answer
+names no other pair.
+
+Its conditions, in short. The three files hold the diff's base ahead of it. The commit that
+holds the lanes' test builds to today's form lands with it. The fifteen runs are made on one
+archive of one commit, with a `campaign` built with the key, behind the session's fence
+check and the five fences probed again. Each of the 34 replacements gives the verdict of the
+one it replaces, and one that differs stops the whole retirement. The suites of the storage,
+network, cell, AWS and C parts and of the library pass under the release profile with the
+key; a red case is excused only where it is red in the same way without the key. The scan of
+the memory barriers passes on release builds with the key on aarch64 and on x86-64, each
+beside its control without the key.
