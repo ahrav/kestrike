@@ -23,7 +23,7 @@
     "--no-cheating",
     "src/lib.rs"
   ],
-  "verified": 247,
+  "verified": 248,
   "sources": [
     "crates/kestrike/src/failover/window.rs",
     "crates/kestrike/src/failover/route_merge.rs",
@@ -31,6 +31,7 @@
     "crates/kestrike/src/storage/coverage/step.rs",
     "crates/kestrike/src/storage/device/custody.rs",
     "crates/kestrike/src/storage/device/spdk/certify.rs",
+    "crates/kestrike/src/storage/device/spdk/place.rs",
     "crates/kestrike/src/storage/extent/partition.rs",
     "crates/kestrike/src/storage/extent/plan.rs",
     "crates/kestrike/src/storage/extent/summary.rs",
@@ -57,6 +58,7 @@
     "certify::stage": "a callback stages exactly an accepted record's terminal; any other callback is a stray that changes nothing",
     "certify::takes": "only a free staging record takes a newly accepted command",
     "certify::terminal": "a delivery hands the table exactly a staged record's token and status",
+    "place::place": "a command of a slice is placed exactly when it begins at or ahead of its end, ends within the slice's length and the slice's end fits a u64; its namespace byte is the base plus its start, and it ends at or below the base plus the length",
     "custody::admits_submit": "submit reaches the driver only while admission is Open",
     "custody::after": "a legal event leaves a legal non-free set or frees the buffer, and frees only once its last obligation and device reference ended",
     "custody::after_refusal": "a refusal holds nothing, and a DeviceGone refusal loses the device",

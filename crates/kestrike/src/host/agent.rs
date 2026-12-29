@@ -310,8 +310,7 @@ struct Received {
     /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
     reported: Option<Reported>,
     held: bool,
-    /// The greatest count of refused capture starts that a sealed report carried for the status's volume and tenure.
-    refused_sealed: u64,
+    sealed: [u64; 3],
 }
 
 /// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
@@ -369,23 +368,23 @@ struct Left {
 enum Stays {
     Exit(EndedExit),
     Final(Box<Status>, u64),
-    /// The last status of a tenure, taken at the time beside it, whose count of refused capture starts stands above
-    /// the count a sealed report carried for that tenure.
-    Refused(Box<Status>, u64),
+    /// `Last` holds a tenure's last status and the time the agent took it. When the tenure ended, one of the
+    /// status's [`Agent::kept_counts`] exceeded its maximum in `Received::sealed`.
+    Last(Box<Status>, u64),
 }
 
 impl Left {
     fn exit(&self) -> Option<EndedExit> {
         match &self.kept {
             Stays::Exit(exit) => Some(*exit),
-            Stays::Final(..) | Stays::Refused(..) => None,
+            Stays::Final(..) | Stays::Last(..) => None,
         }
     }
 
     fn last(&self) -> Option<&Status> {
         match &self.kept {
             Stays::Exit(_) => None,
-            Stays::Final(status, _) | Stays::Refused(status, _) => Some(status.as_ref()),
+            Stays::Final(status, _) | Stays::Last(status, _) => Some(status.as_ref()),
         }
     }
 }
@@ -1023,10 +1022,10 @@ impl Agent {
                     .filter(unlatched)
             };
             let waits = |left: &&Left| {
-                let refused = |other: &Left| {
-                    other.volume == left.volume && matches!(other.kept, Stays::Refused(..))
+                let last = |other: &Left| {
+                    other.volume == left.volume && matches!(other.kept, Stays::Last(..))
                 };
-                matches!(left.kept, Stays::Final(..)) && self.left.iter().any(refused)
+                matches!(left.kept, Stays::Final(..)) && self.left.iter().any(last)
             };
             let finals = |first: bool| {
                 (self.left.iter().filter(|left| !waits(left)))
@@ -1114,7 +1113,7 @@ impl Agent {
                             && match &left.kept {
                                 Stays::Exit(exit) => entry.ended_exit == Some(*exit),
                                 Stays::Final(..) => entry.tenure.is_none(),
-                                Stays::Refused(last, _) => entry.tenure == last.tenure,
+                                Stays::Last(last, _) => entry.tenure == last.tenure,
                             }
                     };
                     left.sealed = entries.iter().any(carries);
@@ -1125,9 +1124,11 @@ impl Agent {
                         let same = |entry: &&VolumeEntry| {
                             (entry.volume, entry.tenure) == (own.volume, own.tenure)
                         };
-                        entries.iter().find(same)?.captures.refused
+                        entries.iter().find(same).map(Self::kept_counts)
                     });
-                    kept.refused_sealed = kept.refused_sealed.max(carried.unwrap_or(0));
+                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 3])) {
+                        *sealed = (*sealed).max(carried);
+                    }
                 }
                 (self.left).retain(|left| !(left.sealed && left.last().is_some()));
                 out.report = Some(report);
@@ -1261,9 +1262,7 @@ impl Agent {
         let grace = self.grace();
         (self.left).retain(|left| match &left.kept {
             Stays::Exit(_) => true,
-            Stays::Final(_, taken) | Stays::Refused(_, taken) => {
-                now.saturating_sub(*taken) <= grace
-            }
+            Stays::Final(_, taken) | Stays::Last(_, taken) => now.saturating_sub(*taken) <= grace,
         });
         let expired: Vec<VolumeId> = (self.carried.iter())
             .filter(|&&(_, at)| now.saturating_sub(at) > grace)
@@ -1474,11 +1473,11 @@ impl Agent {
                 published_after: self.turned_at,
                 reported: own.or(last),
                 held,
-                refused_sealed: continued.map_or(0, |kept| kept.refused_sealed),
+                sealed: continued.map_or([0; 3], |kept| kept.sealed),
             };
-            let ended = standing.filter(|kept| continued.is_none() && Self::refused_unsealed(kept));
+            let ended = standing.filter(|kept| continued.is_none() && Self::counts_unsealed(kept));
             if let Some(last) = ended.map(|kept| kept.status) {
-                self.keep_refused(last, now);
+                self.keep_last(last, now);
             }
             match row {
                 Some(at) => {
@@ -1511,17 +1510,26 @@ impl Agent {
             && Self::own_entry(status).is_some_and(|entry| entry.tenure.is_none())
     }
 
-    /// Whether the row's status names a tenure and counts more refused capture starts than a sealed report carried
-    /// for that tenure.
-    fn refused_unsealed(kept: &Received) -> bool {
-        let own = Self::own_entry(&kept.status).filter(|own| own.tenure.is_some());
-        own.and_then(|own| own.captures.refused)
-            .is_some_and(|refused| refused > kept.refused_sealed)
+    /// Returns the counts of `entry` that keep a tenure's last status for a sealed report: refused capture starts,
+    /// failed reads and failed writes, in that order.
+    fn kept_counts(entry: &VolumeEntry) -> [u64; 3] {
+        let refused = entry.captures.refused.unwrap_or(0);
+        let errors = [entry.read_errors, entry.write_errors];
+        let [reads, writes] = errors.map(|count| count.map_or(0, u64::from));
+        [refused, reads, writes]
     }
 
-    /// Keeps `last` for the next sealed report in place of its volume's row, as [`Agent::leave`] keeps a final
-    /// status that [`Agent::held_short`] accepts. `last` replaces a final status kept for its volume.
-    fn keep_refused(&mut self, last: Status, now: u64) {
+    fn counts_unsealed(kept: &Received) -> bool {
+        let own = Self::own_entry(&kept.status).filter(|own| own.tenure.is_some());
+        let counts = own.as_ref().map_or([0; 3], Self::kept_counts);
+        #[cfg(test)]
+        let counts = tests::refused_alone(counts);
+        (counts.iter().zip(kept.sealed)).any(|(count, sealed)| *count > sealed)
+    }
+
+    /// The next sealed report uses `last` in place of the volume's row. In `left`, `last` replaces any final status
+    /// or earlier tenure's last status for that volume.
+    fn keep_last(&mut self, last: Status, now: u64) {
         (self.left).retain(|left| !(left.volume == last.volume && left.last().is_some()));
         let own = Self::own_entry(&last);
         if own.is_some_and(|entry| Self::stamped(&last, entry).encode().is_ok()) {
@@ -1529,7 +1537,7 @@ impl Agent {
                 volume: last.volume,
                 shard: last.shard,
                 incarnation: last.incarnation,
-                kept: Stays::Refused(Box::new(last), now),
+                kept: Stays::Last(Box::new(last), now),
                 sealed: false,
             });
         }

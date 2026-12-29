@@ -170,7 +170,7 @@ slot in such a stop ends `StoragePressure` at its start and stores nothing.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,504 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,402,512 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -236,7 +236,7 @@ than under that charge, and 219 such owners 73,410,271,899.
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,552 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+3,109,428,560 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
 allowance is about 8,488 MB, the capture's headroom 3,880,034,268 bytes
 and the sum about 16,663 MB.
 
@@ -612,6 +612,24 @@ buffers they take
 earlier build refuses a configuration that holds either key, so take both
 out before one starts
 ([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
+
+A local drive can read a volume more slowly once the entire volume has been
+read many times since its bytes were written. On a 5.6 TB drive of an
+i9g.48xlarge that began after 50 to 60 reads of the entire volume, and the
+volume then read at 0.6 to 0.8 of its earlier rate. On one of an
+i9ge.48xlarge it began after about 60 reads, at 0.9, and on one of an
+i9g.24xlarge after some two hundred, at 0.9. Writing the volume anew brought
+the full rate back, and a volume that lay idle kept it. These are four
+fillings on three drives. What the drive does inside is not known, nor why
+two drives of one type differ in the count.
+
+The owner leaves an object at its place however often it is read. So where a
+volume is read more than some 50 times for each time its bytes are written,
+plan its reads at 0.6 of the drive's rate. At the drive's full rate a volume
+of 97.5 GB comes there in about seven minutes, and one over the whole drive
+in about seven hours. A load of 95 gets for each 5 puts of the same sizes
+writes its volume anew each 19 times that it reads it, and stays below the
+count.
 
 ## On a device of the kind hdd
 
@@ -1466,6 +1484,56 @@ that measure stood under the ceiling's bytes.
 
 [The failover runbooks](runbooks/failover/README.md) hold the operator's
 steps for both.
+
+## How long a deploy takes
+
+A deploy restarts each owner of the zone once, under the deploy gate of the
+zone loop, which admits at most one restart a tick
+([RB-wave](runbooks/failover/RB-wave.md)). With one host restarting at a
+time (`{wave_hosts}` 1) each owner takes the longer of two times:
+
+- two ticks and the time in which the owner answers nothing across its
+  restart: one tick until the request leaves, and about one until a report
+  shows the new tenure;
+- the wave's observation window (`{wave_window_us}`), from the restart to the
+  report that ends it.
+
+The first checkpoint of a new tenure comes on top, about 63 s at this plan's
+capture ceiling, once behind the first restart of the wave and once at the end
+of each color. At a `tick_us` of 10 s, a window of 10 s and two colors:
+
+| Zone | An owner dark for 5 s | An owner dark for 60 s |
+| --- | --- | --- |
+| 24 hosts, 96 owners | 42 to 46 minutes | 2.2 hours |
+| 96 hosts, 384 owners | 2.7 to 2.8 hours | 8.6 hours |
+
+A `{wave_hosts}` of `c` divides the restarts' part by up to `c`, down to one
+tick an owner: with 2 hosts at a time 96 hosts took 1.5 hours with owners dark
+for 5 s and 4.4 hours with 60 s. A window or a spacing above those times takes
+their place: a window of 300 s makes it 32 hours.
+
+**Keep `{wave_hosts}` at 2 or under, and at 1 while a host of the zone reports
+itself unhealthy.** Three hosts that report themselves unhealthy at once stop
+every takeover that rests on such a report (`SELF_SUSPECT` in
+`crates/kestrike/src/host/agent.rs`). A build that fails behind its first
+restart at 3 hosts a time then leaves each shard it reached with no owner until
+a person acts, and at 2 each such shard moves to its standby in about 12
+minutes. More hosts at a time took 69 minutes at the best.
+
+What a bad day adds:
+
+- **A lost host** holds the wave for about 13 minutes at a `detach_settle_us`
+  of 300 s, and then until a person retires that host in the directory. Where
+  the lost host still owed a restart, the wave needs a new release id, which
+  restarts every owner of each color that it names.
+- **A rollback** carries a new release id as well, so it takes as long as the
+  whole of each color that the wave has begun, whatever share of it had moved.
+- **The zone's own rolls** count against `{wave_hosts}`: with rolls of 10 s,
+  96 hosts at one host a time took 8.7 to 11 hours.
+
+These figures are of the zone loop and its gate over simulated hosts, volumes
+and store, on a simulated clock. No deploy of a real zone was timed, and no
+document gives the time in which an owner is dark across a restart.
 
 ## What a zone cannot do
 

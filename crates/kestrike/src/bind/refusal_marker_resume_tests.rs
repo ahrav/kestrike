@@ -354,17 +354,33 @@ fn a_second_attachment_that_writes_while_nobody_holds_holds_the_resume() {
     }
 }
 
-fn refused_with_no_retention_stored(world: &mut World) -> crate::failover::retire::Retirement {
+fn refused_with_no_retention_stored(
+    world: &mut World,
+    resumes: bool,
+) -> crate::failover::retire::Retirement {
+    let mut outcomes = vec![
+        (RecordStep::Create, Scripted::Errno(libc::EROFS)),
+        (RecordStep::Unlink, Scripted::Errno(libc::EROFS)),
+    ];
+    match resumes {
+        true => {
+            let behind_bump = Start {
+                exits: Some(3),
+                ..Start::default()
+            };
+            exited(world, behind_bump, "the first start");
+        }
+        false => outcomes.insert(0, (RecordStep::Create, Scripted::Pass)),
+    }
     SCRIPT.set(Some(Script {
-        outcomes: vec![
-            (RecordStep::Create, Scripted::Pass),
-            (RecordStep::Create, Scripted::Errno(libc::EROFS)),
-            (RecordStep::Unlink, Scripted::Errno(libc::EROFS)),
-        ],
+        outcomes,
         reached: vec![],
         observe: Box::new(|_| {}),
     }));
-    let first = world.start(Start::failing_write(Failed(None)));
+    let first = world.start(Start {
+        resumes,
+        ..Start::failing_write(Failed(None))
+    });
     let script = SCRIPT.take().unwrap();
     let End::Fresh(refused) = &first.end else {
         panic!("the first start ended {:?}", first.end);
@@ -387,10 +403,15 @@ fn refused_with_no_retention_stored(world: &mut World) -> crate::failover::retir
         "{:?}",
         refused.check
     );
-    assert_eq!(refused.flip, Some(bumped_target(&world.store)));
+    let attempts = 1 + u32::from(resumes);
+    let bumped = Target {
+        attempts,
+        ..bumped_target(&world.store)
+    };
+    assert_eq!(refused.flip, Some(bumped));
     assert_eq!(
         (world.marked(), world.local(), world.attempts()),
-        (false, Ok(local_record()), 1),
+        (false, Ok(local_record()), attempts),
         "the state directory stored no retention and kept the local record"
     );
     refused.retirement(shard(), holder().volume).unwrap()
@@ -399,14 +420,20 @@ fn refused_with_no_retention_stored(world: &mut World) -> crate::failover::retir
 #[test]
 fn a_restart_behind_a_flip_request_with_no_retention_stored_serves_as_the_owner_or_issues_nothing_once_flipped()
  {
+    for resumes in [false, true] {
+        a_restart_follows_the_records(resumes);
+    }
+}
+
+fn a_restart_follows_the_records(resumes: bool) {
     let mut unflipped = World::over(store(shard_record(0), volume_record()));
-    let request = refused_with_no_retention_stored(&mut unflipped);
+    let request = refused_with_no_retention_stored(&mut unflipped, resumes);
     let second = unflipped.start(Start::default());
     assert!(matches!(second.end, End::Restarted), "{:?}", second.end);
     let record = shard_now(&unflipped.store);
     assert_eq!(
         (record.owner, record.active, record.attempts),
-        (holder().host, holder().volume, 2),
+        (holder().host, holder().volume, 2 + u32::from(resumes)),
         "with no flip the record names the restarted host owner of the same volume"
     );
     assert_eq!(
@@ -416,7 +443,7 @@ fn a_restart_behind_a_flip_request_with_no_retention_stored_serves_as_the_owner_
     );
 
     let mut flipped = World::over(store(shard_record(0), volume_record()));
-    let request = refused_with_no_retention_stored(&mut flipped);
+    let request = refused_with_no_retention_stored(&mut flipped, resumes);
     Reconciler::new(client(&flipped.store))
         .flip(&StandbyGate::qualified(), shard(), request.target)
         .unwrap();
