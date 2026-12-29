@@ -1513,7 +1513,7 @@ impl<S: Store, L: WatermarkLog> Prepared<S, L> {
 
 /// The reach of the device kind and PCI identity `nvme` records: its single reach, or `Shared` for a kind whose
 /// ownership mechanism is NVMe reservations.
-pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
+pub(crate) fn reach(nvme: &NvmeBinding) -> Reach {
     match exclusion(nvme.kind.name(), nvme.pci) {
         Some(Exclusion::SingleReach(reach)) => reach,
         Some(Exclusion::Reservations) | None => Reach::Shared,
@@ -1536,7 +1536,7 @@ pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, S
     open_held(lock, held, nvme)?.activate()
 }
 
-fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
+pub(crate) fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
     let broken = unattached(nvme);
     if broken == Some(Unattached::Kind) {
         return Err(refusal(Unattached::Kind, nvme));
@@ -2329,7 +2329,8 @@ fn authority(name: &[u8]) -> bool {
 }
 
 /// Whether `name` is one of the volume's local records in the state directory, in any ASCII case: the
-/// authority record, its staging entry, a retained refusal or a single-reach hold.
+/// authority record, its staging entry, a retained refusal, a single-reach hold, or an entry of the store
+/// session's watermark log (`host::owner_store::log_entry`).
 #[cfg(any(test, kestrike_lab))]
 fn local_record(name: &std::ffi::OsStr) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -2337,7 +2338,10 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
     let retained = |prefix: &str| {
         (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
     };
-    authority(name) || retained(REFUSAL_PREFIX) || retained(UNCONFIRMED_PREFIX)
+    authority(name)
+        || retained(REFUSAL_PREFIX)
+        || retained(UNCONFIRMED_PREFIX)
+        || crate::host::owner_store::log_entry(name)
 }
 
 /// The order a reset removes the store directory's entries in: the last one stands until the local records
@@ -2871,7 +2875,11 @@ fn unguarded(
 /// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
 /// behind the sync of the state directory that [`store_dir`] makes: a look at each of the two names the next
 /// open reads, the shard record's and the watermark's, in the store directory, by which [`reset_order`]
-/// tells the entry that stands last; the records of the store directory but
+/// tells the entry that stands last; the entries of the owner's store session's watermark log in the state
+/// directory (`host::owner_store::log_entry`), the log first, each with a sync of the state directory: the
+/// records of the store that session reads are none of a reset's to remove, so behind a cut of the reset
+/// the absent log is what the session's next open refuses, until a reset has run to its end and a seed has
+/// recorded a new log; the records of the store directory but
 /// the last of [`reset_order`], with a sync of the store directory behind the first; the authority record and
 /// its staging entry ([`authority`]), each with a sync of the state directory; a look at the authority
 /// record's name, behind which the reset goes on only where the name links nothing; the refusals and holds
@@ -3024,7 +3032,11 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         recorded.push((name.clone(), (entry.dev(), entry.ino())));
         judged_local.insert(name.clone(), pinned);
     }
-    // The authority record and its staging entry, and what was retained for the record.
+    // The entries of the store session's watermark log, the log itself first; the authority record and its
+    // staging entry; and what was retained for the record.
+    let (mut logs, local): (Vec<_>, Vec<_>) =
+        (local.into_iter()).partition(|name| crate::host::owner_store::log_entry(name.as_bytes()));
+    logs.sort_by_key(|name| *name != crate::host::owner_store::WATERMARK_NAME);
     let (records, retained): (Vec<_>, Vec<_>) =
         (local.into_iter()).partition(|name| authority(name.as_bytes()));
     // What each of the two names the next open reads resolves to: a look through the held store directory
@@ -3081,13 +3093,6 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         Some((guard, ahead)) => (Some(guard), ahead),
         None => (None, &names[..]),
     };
-    for (at, name) in ahead.iter().enumerate() {
-        unlinked(name)?;
-        if at == 0 {
-            synced()?;
-        }
-    }
-    let mut removed = ahead.len();
     // What stands of the store while the local records go.
     let stands = match guard {
         Some(guard) => format!("the store's last entry {guard:?} stands"),
@@ -3102,6 +3107,19 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             )
         })
     };
+    // The session's watermark log goes ahead of every other entry: a reset does not remove the records of
+    // the store two hosts read, so behind a cut of it the absent log is what the session's next open
+    // refuses, until a reset has run to its end and a seed has recorded a new log.
+    for name in &logs {
+        gone(name)?;
+    }
+    for (at, name) in ahead.iter().enumerate() {
+        unlinked(name)?;
+        if at == 0 {
+            synced()?;
+        }
+    }
+    let mut removed = logs.len() + ahead.len();
     // The authority record goes ahead of what was retained for it, so no cut leaves an authority record
     // without its refusal or its hold, and the retained refusals and holds go only behind a look that finds
     // the record's name linking nothing: a look that finds an entry, or that fails otherwise, leaves them and

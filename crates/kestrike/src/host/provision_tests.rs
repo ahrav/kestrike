@@ -1490,6 +1490,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "HOST.KEY",
         "authority-refused-0a1b",
         "authority-unconfirmed-0a1b",
+        "watermark",
+        "WaterMark",
     ];
     for name in entries {
         let refused = with_keys(state.join(name));

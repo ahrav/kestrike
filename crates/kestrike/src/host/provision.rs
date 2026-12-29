@@ -272,11 +272,12 @@ impl fmt::Display for Unplaced {
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
 /// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
-/// record, the open file, the kill file, or by its prefix a retained record, the mark of the boot or an entry
-/// that a removal of the mark set aside. The two record files of the supervisor stand under the names the
-/// supervisor's shell gives them (`bind::supervise`), and a reset empties them in place; the kill file
-/// stands under the name the lab exercise's kill replaces it by, and a reset leaves it. A record's staging
-/// name is refused ahead of this, wherever its file stands.
+/// record, the open file, the kill file, an entry of the store session's watermark log
+/// ([`log_entry`](super::owner_store::log_entry)), or by its prefix a retained record, the mark of the boot
+/// or an entry that a removal of the mark set aside. The two record files of the supervisor stand under the
+/// names the supervisor's shell gives them (`bind::supervise`), and a reset empties them in place; the kill
+/// file stands under the name the lab exercise's kill replaces it by, and a reset leaves it. A record's
+/// staging name is refused ahead of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
     let own = [
@@ -295,6 +296,7 @@ fn entry(name: &OsStr) -> bool {
     };
     own.iter()
         .any(|entry| name.eq_ignore_ascii_case(entry.as_bytes()))
+        || super::owner_store::log_entry(name)
         || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME]
             .iter()
             .any(opens)

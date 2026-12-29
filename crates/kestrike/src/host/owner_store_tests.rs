@@ -1,0 +1,390 @@
+//! The cases of the owner's store session, over the store's test double: the seed with the host's number, the
+//! reopen over the log the first session wrote, the write at a stale version, and what stands ahead of the
+//! log's first read and of the store's first request.
+
+use std::fs;
+
+use super::{Seed, WATERMARK_NAME, log_entry, opened, paged, recorded_layout, seeded};
+use crate::bind::mappings_tests::sample;
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
+use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
+use crate::failover::attachments::InstanceId;
+use crate::failover::records::{
+    AttachmentEvent, EventKind, Host, Layout, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
+};
+use crate::host::config::tests::Scratch;
+use crate::net::ownership::Shard;
+use crate::storage::page_coverage::{ENTRY_LEN, page_len};
+use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::{
+    Client, ITEM_LIMIT, Key, Read, Refusal, StoreError, Version, WatermarkLog, Write,
+};
+
+/// The volume and the instance of the sample mappings.
+const VOLUME: &str = "vol-0123456789abcdef0";
+const INSTANCE: &str = "i-0123456789abcdef0";
+
+/// A layout the volume's creation admits.
+const LAYOUT: Layout = Layout {
+    units: 64,
+    slots: 3,
+    slot_units: 3,
+    entries: 64,
+};
+
+/// A state directory that holds the sample mappings, with their controller's binding.
+fn host(prefix: &str) -> (Scratch, NvmeBinding) {
+    let state = Scratch::new(prefix);
+    let mappings = sample(None);
+    mappings.write(&state.path("mappings")).unwrap();
+    (state, mappings.nvme.expect("the sample's controller"))
+}
+
+fn lock(state: &Scratch) -> OwnerLock {
+    OwnerLock::acquire(&state.path("")).expect("the state directory's lock")
+}
+
+/// The seed of host `number`: the sample's instance, the cases' layout and 1,024 keys.
+fn seed(number: u64) -> Seed {
+    Seed {
+        owner: (
+            Host::new(number).unwrap(),
+            InstanceId::new(INSTANCE).unwrap(),
+        ),
+        layout: LAYOUT,
+        keys: 1024,
+    }
+}
+
+fn shard() -> Shard {
+    Shard::new(1).unwrap()
+}
+
+fn volume() -> VolumeId {
+    VolumeId::new(VOLUME).unwrap()
+}
+
+/// The record the double holds under `key`, with its version.
+fn held<R: Record>(store: &Shared, key: Key) -> (u64, R) {
+    let sim = store.0.borrow();
+    let item = sim.current(&key).expect("the record stands");
+    (
+        item.version.get(),
+        R::decode(&item.value).expect("the record decodes"),
+    )
+}
+
+/// A session of the owner under `lock` over `store`, with its read of the cell's one shard.
+fn read_back<'l>(
+    lock: &'l mut OwnerLock,
+    nvme: &NvmeBinding,
+    store: &Shared,
+) -> (
+    Client<Shared, impl WatermarkLog + use<'l>>,
+    Result<Read<ShardRecord>, StoreError>,
+) {
+    let (_, mut client, (named, _)) = opened(lock, nvme, store.clone()).unwrap();
+    assert_eq!(named, shard());
+    let read = client.read::<ShardRecord>(Key::Shard(named));
+    (client, read)
+}
+
+/// A session seeds the shard's record with the host number it is given and the volume's record with that
+/// host's first attach, bound to its instance: host 7 here, where the file store named every owner host 1,
+/// so a seed that kept that constant fails. The coverage is one page for 4 intervals of each of 1,024 keys,
+/// 4,096 entries. A reopen reads the record back at its version, and it reads it under the log the first
+/// session wrote: behind a bump to version 2, a store that answers the reopened session's read with version
+/// 1 again is refused as a regression, which an open that recorded a new watermark would take as current. A
+/// write at a stale version is refused: with the session's read at version 2, a second client over the same
+/// store, as a second host's is, bumps the record to version 3, and the session's own bump from version 2
+/// ends on the condition with the record as the second client left it.
+#[test]
+fn a_session_seeds_with_its_host_number_reads_back_across_a_reopen_and_refuses_a_stale_write() {
+    let (state, nvme) = host("owner-store-seed");
+    let store = Shared::new();
+    let mut lock = lock(&state);
+    let cap = page_len(4096);
+    let line = format!(
+        "shard 1 at version 1 names host 7 owner of volume {VOLUME}; coverage pages: 1 of {cap} bytes"
+    );
+    assert_eq!(seeded(&mut lock, &nvme, store.clone(), &seed(7)), Ok(line));
+    let (version, record) = held::<ShardRecord>(&store, Key::Shard(shard()));
+    assert_eq!(
+        (version, record.owner.get(), record.active, record.attempts),
+        (1, 7, volume(), 0)
+    );
+    assert_eq!(
+        (record.generation.get(), record.pages.get(), record.reach),
+        (1, 1, Reach::Shared)
+    );
+    assert_eq!(record.page_cap.get() as usize, cap);
+    assert_eq!((record.standby, record.spare), (None, None));
+    let (version, recorded) = held::<VolumeRecord>(&store, Key::Volume(volume()));
+    let attach = AttachmentEvent {
+        seq: 0,
+        kind: EventKind::Attach,
+        host: Host::new(7).unwrap(),
+        era: 2,
+        instance: Some(InstanceId::new(INSTANCE).unwrap()),
+    };
+    assert_eq!((version, recorded.state), (1, VolumeState::Fresh));
+    assert_eq!(
+        (recorded.layout, recorded.shard, recorded.events),
+        (LAYOUT, Some(shard()), vec![attach])
+    );
+    assert_eq!(
+        store.0.borrow().commit_count(&Key::Page(shard(), 0)),
+        1,
+        "the shard's one coverage page"
+    );
+
+    let (mut client, read) = read_back(&mut lock, &nvme, &store);
+    let read = read.expect("the reopened session reads the seed");
+    assert_eq!(
+        (read.version(), read.value().owner.get()),
+        (Version::FIRST, 7)
+    );
+    client.bump(&read).expect("the session's bump");
+    drop(client);
+    store.schedule(Arm::StaleCurrentRead);
+    let (client, rolled_back) = read_back(&mut lock, &nvme, &store);
+    assert!(
+        matches!(rolled_back, Err(StoreError::Regression(_))),
+        "{:?}",
+        rolled_back.map(|read| read.version())
+    );
+    drop(client);
+
+    let (mut client, read) = read_back(&mut lock, &nvme, &store);
+    let read = read.expect("the record at its current version");
+    assert_eq!((read.version().get(), read.value().attempts), (2, 1));
+    let mut second = Client::open(store.clone(), MemLog::default()).unwrap();
+    let theirs = second.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    second.bump(&theirs).expect("the second host's bump");
+    assert_eq!(
+        client.bump(&read).err(),
+        Some(StoreError::Refused(Refusal::Condition))
+    );
+    let (version, record) = held::<ShardRecord>(&store, Key::Shard(shard()));
+    assert_eq!((version, record.attempts), (3, 2));
+}
+
+/// An open records no watermark: over a state directory with no log it is refused with the word that seeds,
+/// leaves no entry under the log's name and sends the store no request, where an open that recorded the empty
+/// watermark would take a lost log for a first start. A seed over a log that stands is refused with nothing
+/// written, since a seed follows a reset.
+#[test]
+fn an_open_over_no_watermark_log_is_refused_and_a_seed_over_one_that_stands_writes_nothing() {
+    let (state, nvme) = host("owner-store-unseeded");
+    let store = Shared::new();
+    let mut lock = lock(&state);
+    let refused = opened(&mut lock, &nvme, store.clone()).map(drop);
+    let absent = "owner store: the state directory holds no watermark log, and an open records none: a \
+                  session's first open follows `reset --config FILE fresh`, and a log that stood and is \
+                  gone is a lost log, behind which the cycle starts again at a reset";
+    assert_eq!(refused, Err(absent.to_owned()));
+    assert!(!fs::exists(state.path(WATERMARK_NAME)).unwrap());
+    assert_eq!(store.0.borrow().received(), 0);
+
+    seeded(&mut lock, &nvme, store.clone(), &seed(7)).expect("the first seed");
+    let (sent, before) = (store.0.borrow().received(), state.entries());
+    let stands =
+        "owner store: a watermark log stands in the state directory, and a seed follows a reset";
+    assert_eq!(
+        seeded(&mut lock, &nvme, store.clone(), &seed(7)),
+        Err(stands.to_owned())
+    );
+    assert_eq!(
+        (store.0.borrow().received(), state.entries()),
+        (sent, before)
+    );
+}
+
+/// Two hosts read one store: behind host 7's seed, a second host's seed over the same store, under its own
+/// state directory, finds the shard's record with another owner and is refused, and its session then opens
+/// and reads the record that names host 7.
+#[test]
+fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads_that_record() {
+    let (first, nvme) = host("owner-store-first");
+    let (second, _) = host("owner-store-second");
+    let store = Shared::new();
+    seeded(&mut lock(&first), &nvme, store.clone(), &seed(7)).expect("the first host's seed");
+    let mut theirs = lock(&second);
+    let conflict = format!("owner store: the seed of shard 1 and of volume {VOLUME}: Conflict");
+    assert_eq!(
+        seeded(&mut theirs, &nvme, store.clone(), &seed(8)),
+        Err(conflict)
+    );
+    let (_, mut client, _) = opened(&mut theirs, &nvme, store.clone()).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    assert_eq!(
+        (read.version(), read.value().owner.get()),
+        (Version::FIRST, 7)
+    );
+}
+
+/// A mapping the locked directory does not record, and one of a single reach, are refused ahead of the log
+/// and of the store: no entry stands under the log's name and the store took no request.
+#[test]
+fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log_and_the_store() {
+    let (state, nvme) = host("owner-store-mapping");
+    let store = Shared::new();
+    let mut lock = lock(&state);
+    let moved = NvmeBinding {
+        bdf: "0000:00:1e.0".into(),
+        ..nvme.clone()
+    };
+    let another = "owner store: the mappings of the locked state directory record another binding";
+    let local = NvmeBinding {
+        kind: DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        ..nvme
+    };
+    let single = "the mappings record kind nvme on reach Instance, which a lab owner does not open since it \
+                  fences through reservations: ";
+    for (mapping, refusal) in [(&moved, another), (&local, single)] {
+        let refused = opened(&mut lock, mapping, store.clone()).map(drop);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|text| text.starts_with(refusal)),
+            "{refused:?}"
+        );
+        let refused = seeded(&mut lock, mapping, store.clone(), &seed(7));
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|text| text.starts_with(refusal)),
+            "{refused:?}"
+        );
+    }
+    assert!(!fs::exists(state.path(WATERMARK_NAME)).unwrap());
+    assert_eq!(store.0.borrow().received(), 0);
+}
+
+/// The layout ahead of the plan is the one the volume's record holds: none over a store with no record, the
+/// seed's layout behind a seed, and a refusal for a record under the volume's key that names another volume.
+#[test]
+fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_stands() {
+    let (state, nvme) = host("owner-store-layout");
+    let mut store = Shared::new();
+    assert_eq!(recorded_layout(&mut store, &nvme), Ok(None));
+    seeded(&mut lock(&state), &nvme, store.clone(), &seed(7)).expect("the seed");
+    assert_eq!(recorded_layout(&mut store, &nvme), Ok(Some(LAYOUT)));
+
+    let (_, recorded) = held::<VolumeRecord>(&store, Key::Volume(volume()));
+    let other = NvmeBinding {
+        volume: "vol-0123456789abcdef1".into(),
+        ..nvme
+    };
+    let key = Key::Volume(VolumeId::new(&other.volume).unwrap());
+    let mut planted = store.clone();
+    crate::storage::store::Store::write(&mut planted, &key, &Write::Create(recorded.encode()));
+    let refused = "owner store: the volume record ahead of the plan: the record names another volume than \
+                   vol-0123456789abcdef1";
+    assert_eq!(recorded_layout(&mut store, &other), Err(refused.to_owned()));
+}
+
+/// The coverage of a seed is the fewest pages of one cap that hold the intervals inside the store's limit.
+/// For 1,024 keys of 4 intervals, 4,096 entries, one page holds them. For 10,000 keys, 40,000 entries, a page
+/// inside 409,600 bytes holds at most 8,532 entries of 48 bytes, so the entries take five pages of 8,000. For
+/// each count the pages hold every entry, each page stands inside the limit, and one page fewer of the
+/// largest cap the limit admits holds fewer than the entries. A limit that holds no entry, and a count of keys
+/// whose entries pass the width of a count, give no pages.
+#[test]
+fn a_seed_s_coverage_is_the_fewest_pages_of_one_cap_that_hold_its_intervals_inside_the_limit() {
+    let pages = |keys, limit| paged(keys, 4, limit).map(|(pages, cap)| (pages.get(), cap.get()));
+    assert_eq!(pages(1024, ITEM_LIMIT), Some((1, page_len(4096) as u32)));
+    assert_eq!(pages(10_000, ITEM_LIMIT), Some((5, page_len(8000) as u32)));
+    assert_eq!(pages(0, ITEM_LIMIT), Some((1, page_len(1) as u32)));
+    let most = (ITEM_LIMIT - page_len(0)) / ENTRY_LEN;
+    for keys in [1, 7, 2133, 2134, 4266, 4267, 100_000, 1_000_000] {
+        let (count, cap) = pages(keys, ITEM_LIMIT).expect("pages inside the limit");
+        let (entries, cap) = (keys as usize * 4, cap as usize);
+        let each = (cap - page_len(0)) / ENTRY_LEN;
+        assert!(cap <= ITEM_LIMIT, "{keys}: a page of {cap} bytes");
+        assert!(
+            usize::from(count) * each >= entries,
+            "{keys}: {count} pages of {each}"
+        );
+        assert!(
+            (usize::from(count) - 1) * most < entries,
+            "{keys}: {count} pages"
+        );
+    }
+    assert_eq!(pages(1024, page_len(0) + ENTRY_LEN - 1), None);
+    assert_eq!(pages(u64::MAX, ITEM_LIMIT), None);
+    assert_eq!(pages(u64::from(u16::MAX) * most as u64, ITEM_LIMIT), None);
+}
+
+/// A reset removes the session's watermark log ahead of the volume's local records: with the removal of the
+/// second entry failing, the log is gone and the authority record stands, so the session's next open is
+/// refused behind the cut. A reset that removed the local records first would leave the log beside a host
+/// with no authority record. A reset that runs to its end removes the log, its staging entry and the entry a
+/// conversion displaced it to, and keeps the mappings.
+#[test]
+fn a_reset_removes_the_watermark_log_ahead_of_the_local_records() {
+    let (state, nvme) = host("owner-store-reset");
+    let store = Shared::new();
+    let mut lock = lock(&state);
+    seeded(&mut lock, &nvme, store.clone(), &seed(7)).expect("the seed");
+    fs::write(state.path("authority"), b"a local record").unwrap();
+    let outcomes = [
+        (RecordStep::Unlink, Scripted::Pass),
+        (RecordStep::Unlink, Scripted::Errno(libc::EIO)),
+    ];
+    let reset = || crate::soak::store::emptied(&mut lock, &[]);
+    let (ended, _) = scripted_run(&outcomes, |_| {}, reset);
+    let ended = ended.expect_err("the second removal failed");
+    assert!(
+        ended.starts_with("local records: the entry \"authority\""),
+        "{ended}"
+    );
+    let stands = |name: &str| fs::exists(state.path(name)).unwrap();
+    assert_eq!((stands(WATERMARK_NAME), stands("authority")), (false, true));
+    let refused = opened(&mut lock, &nvme, store.clone()).map(drop);
+    assert!(refused.is_err_and(|text| {
+        text.starts_with("owner store: the state directory holds no watermark log")
+    }),);
+
+    fs::write(state.path(WATERMARK_NAME), b"a log").unwrap();
+    fs::write(state.path("watermark.tmp"), b"a staged log").unwrap();
+    fs::write(state.path("watermark.displaced"), b"a displaced log").unwrap();
+    assert_eq!(crate::soak::store::emptied(&mut lock, &[]), Ok(4));
+    let left = [
+        "authority",
+        "watermark",
+        "watermark.tmp",
+        "watermark.displaced",
+    ]
+    .map(stands);
+    assert_eq!((left, stands("mappings")), ([false; 4], true));
+}
+
+/// The names of the log's entries: the log, its staging entry and its displaced entry, in any ASCII case and
+/// with a trailing period behind the staging suffix, as the staging names of every record are told. A name
+/// that only begins with the log's, and the staging name of another record, are none.
+#[test]
+fn the_log_s_entries_are_the_log_its_staging_entry_and_its_displaced_entry_in_any_ascii_case() {
+    for name in [
+        "watermark",
+        "WaterMark",
+        "watermark.tmp",
+        "WATERMARK.TMP",
+        "watermark.tmp.",
+        "watermark.displaced",
+        "Watermark.Displaced",
+    ] {
+        assert!(log_entry(name.as_bytes()), "{name}");
+    }
+    for name in [
+        "watermarks",
+        "watermark.old",
+        "authority.tmp",
+        "a-watermark",
+        "watermark\u{e9}",
+    ] {
+        assert!(!log_entry(name.as_bytes()), "{name}");
+    }
+}

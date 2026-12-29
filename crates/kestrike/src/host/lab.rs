@@ -9,6 +9,14 @@
 //!   held by no type: the state directory's `bind.lock` entry stays bound to the file the lock was taken on,
 //!   from the acquisition's open until no guard of the lock is held, and the store directory stays under its
 //!   name in the locked state directory from the client's open through its last use.
+//! - [`lab_store`], [`lab_seed`] and [`lab_layout`]: the owner's store session over the store its caller built
+//!   and hands in, the one two owner hosts read. `lab_store` opens the session's client under the watermark
+//!   log of the locked state directory, takes the owner lock exclusively for the client's life and returns
+//!   the shared view of it, so a lock has one client at a time; it records no watermark, and over a state
+//!   directory with no log it is refused. `lab_seed` is the seed of a cycle's start, behind the reset: it
+//!   records the empty watermark and creates the volume's record and the shard's, with the host number it
+//!   is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
+//!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -55,8 +63,8 @@
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
 //!   value by inference and reads its cause through `Display`.
 //!
-//! In the tree as it stands the door is the one path to the client, the stop guard, the lab clock and the
-//! withheld attach with its three types, whose
+//! In the tree as it stands the door is the one path to the client, the store session's three functions, the
+//! stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
 //! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
 //! modules or of this one, and a wider visibility of `soak::store`, of `net::serving` or of the withheld
@@ -114,6 +122,9 @@
 //! ```
 
 pub use super::config::LabListing;
+pub use super::owner_store::lab_layout;
+pub use super::owner_store::lab_seed;
+pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::lab_client;

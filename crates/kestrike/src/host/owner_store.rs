@@ -1,0 +1,346 @@
+//! The owner's store session: the store client of one owner host over the store its caller built and hands in,
+//! checked against the watermark log of the locked state directory. The store is the one two owner hosts
+//! read; the module names no store class and builds none, so a library case reaches it over the store's test
+//! double and a lab build of the owner binary over the table it opened. The module compiles for tests and
+//! under the lab cfg alone, and the door's three functions, under the lab cfg alone, are the one way a binary
+//! reaches it. It constructs no gate and opens no device.
+//!
+//! Invariants:
+//!
+//! - LOG-UNDER-THE-LOCK: the watermark log is the file [`WATERMARK_NAME`] of the state directory the owner
+//!   lock holds, named through the lock's descriptor of that directory. [`opened`] and [`seeded`] take the
+//!   lock exclusively, and the client [`opened`] returns keeps that borrow for its life, so the log has one
+//!   writer in the process, and the file lock keeps every other process's out under the two conditions the
+//!   lab door states of it.
+//! - SEED-ALONE-RECORDS-A-LOG: a host records the empty watermark before its first client opens, and only
+//!   then. [`seeded`] records it, where the log's name links nothing, and no other function of the module
+//!   does: [`opened`] over a state directory with no watermark log is refused as an open over a lost log,
+//!   whatever the store holds.
+//! - MAPPING-BEFORE-STORE: [`opened`] and [`seeded`] refuse a mapping of another reach than `Shared`, one the
+//!   driver does not attach, and one that differs from the binding the locked directory's mappings record,
+//!   in that order, ahead of the log's first read and of the store's first request.
+//! - LAYOUT-READS-ALONE: [`recorded_layout`] sends the store one read of the volume's record, with no client
+//!   and no watermark, takes no lock and writes nothing: what it returns is held to no mark, and its caller
+//!   plans by it and serves nothing under it. The sequence's own read of the record, through the session's
+//!   client, is the one a tenure rests on.
+
+use std::io;
+use std::num::{NonZeroU16, NonZeroU32};
+use std::os::fd::AsFd;
+
+use crate::bind::{KEPT_ACT, KeptStaging, NvmeBinding, OwnerLock, staged_record};
+use crate::failover::attachments::InstanceId;
+use crate::failover::reconcile::Reconciler;
+use crate::failover::records::{
+    Ancestry, ERA, Host, Layout, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
+};
+use crate::failover::single_reach::SingleReachCheck;
+use crate::net::ownership::{Shard, ShardGeneration};
+use crate::soak::store::{attachable, reach};
+use crate::storage::OpenReason;
+use crate::storage::page_coverage::{ENTRY_LEN, page_len};
+use crate::storage::store::{Client, FileLog, Key, Store, Tracked, WatermarkLog};
+
+/// The name of the session's watermark log in the state directory.
+pub(crate) const WATERMARK_NAME: &str = "watermark";
+
+/// The shard of a lab cell's one volume.
+const SHARD: u32 = 1;
+
+/// Whether `name` is an entry of the session's watermark log in the state directory, in any ASCII case: the
+/// log, its staging entry, or the entry a converting record displaces the log to. A reset removes each, and
+/// the admission of a configuration's places refuses a file under one.
+pub(crate) fn log_entry(name: &[u8]) -> bool {
+    let displaced = crate::bind::DISPLACED_SUFFIX.as_bytes();
+    let stem = staged_record(name).or_else(|| {
+        let at = name.len().checked_sub(displaced.len())?;
+        name[at..]
+            .eq_ignore_ascii_case(displaced)
+            .then_some(&name[..at])
+    });
+    name.is_ascii()
+        && stem
+            .unwrap_or(name)
+            .eq_ignore_ascii_case(WATERMARK_NAME.as_bytes())
+}
+
+/// What an opened session names beside its client: the cell's one shard, and the lines of the log's staging
+/// entries that the open's sweep removed.
+type Named = (Shard, Vec<KeptStaging>);
+
+/// The lab cell's one shard.
+fn shard() -> Shard {
+    Shard::new(SHARD).expect("nonzero shard")
+}
+
+/// The volume of `nvme`, behind the three refusals of MAPPING-BEFORE-STORE, each as the text its caller prints.
+fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<VolumeId, String> {
+    let single = reach(nvme);
+    if single != Reach::Shared {
+        let check = SingleReachCheck::Reach(single);
+        return Err(format!(
+            "the mappings record kind {} on reach {single:?}, which a lab owner does not open since it fences through reservations: {}",
+            nvme.kind,
+            OpenReason::SingleReach(check)
+        ));
+    }
+    let volume = attachable(nvme)?;
+    let recorded = lock
+        .mappings()
+        .map_err(|error| format!("mappings: {error:?}"))?;
+    if recorded.nvme.as_ref() != Some(nvme) {
+        return Err(
+            "owner store: the mappings of the locked state directory record another binding"
+                .to_owned(),
+        );
+    }
+    Ok(volume)
+}
+
+/// The watermark log of the locked state directory, behind the sweep of its staging entries, with the lines
+/// of the entries the sweep removed.
+///
+/// # Errors
+///
+/// The log's name refused, and a staging entry the sweep kept, with the directory and the act that follows.
+fn log(lock: &OwnerLock) -> Result<(FileLog, Vec<KeptStaging>), String> {
+    let directory = lock.directory().as_fd();
+    let log = FileLog::in_dir(directory, WATERMARK_NAME)
+        .map_err(|error| format!("owner store: the watermark log: {error}"))?;
+    let (removed, kept) = log.swept(directory);
+    if !kept.is_empty() {
+        let kept = KeptStaging::joined(&kept, lock.state_dir(), KEPT_ACT);
+        return Err(format!("owner store: the watermark log: {kept}"));
+    }
+    Ok((log, removed))
+}
+
+/// The words of an open the watermark log refused.
+fn unopened(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::NotFound => {
+            "owner store: the state directory holds no watermark log, and an open records none: a \
+             session's first open follows `reset --config FILE fresh`, and a log that stood and is gone is \
+             a lost log, behind which the cycle starts again at a reset"
+                .to_owned()
+        }
+        _ => format!("owner store: the watermark log: {error}"),
+    }
+}
+
+/// The store session of the owner under `lock`: the client over `store`, checked against the watermark log
+/// of the locked state directory, with the shared view of the lock, the cell's one shard and the lines of
+/// the log's staging entries that the open's sweep removed. The client keeps the lock's exclusive borrow for
+/// its life, so a lock has one client at a time and outlives it (LOG-UNDER-THE-LOCK).
+///
+/// The call reads the mappings record, sweeps the log's staging entries, loads the watermark, writes its
+/// bytes back and syncs them, so the watermark the client works under is durable ahead of its first request.
+/// It sends the store no request.
+///
+/// # Errors
+///
+/// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; a staging
+/// entry of the log that the sweep kept; no watermark log (SEED-ALONE-RECORDS-A-LOG); and a log that
+/// `Client::open` refuses.
+pub(crate) fn opened<'l, S: Store>(
+    lock: &'l mut OwnerLock,
+    nvme: &NvmeBinding,
+    store: S,
+) -> Result<
+    (
+        &'l OwnerLock,
+        Client<S, impl WatermarkLog + Send + use<'l, S>>,
+        Named,
+    ),
+    String,
+> {
+    let lock: &'l OwnerLock = lock;
+    mapped(lock, nvme)?;
+    let (log, swept) = log(lock)?;
+    let client = Client::open(store, log).map_err(|error| unopened(&error))?;
+    Ok((lock, client, (shard(), swept)))
+}
+
+/// What a seed writes beside the mapping's volume: the host the shard's record names owner, with the instance
+/// its first attach binds, the layout of the volume's record, and the count of keys the shard's coverage
+/// pages hold intervals for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Seed {
+    pub(crate) owner: (Host, InstanceId),
+    pub(crate) layout: Layout,
+    pub(crate) keys: u64,
+}
+
+/// The fewest coverage pages of one cap, and that cap, that hold `intervals` intervals of each of `keys`
+/// keys with each page inside `limit` bytes, the store's limit on a page's value. `None` where no page holds
+/// an entry inside the limit or the count of pages passes 16 bits.
+fn paged(keys: u64, intervals: usize, limit: usize) -> Option<(NonZeroU16, NonZeroU32)> {
+    let entries = usize::try_from(keys).ok()?.checked_mul(intervals)?.max(1);
+    let most = limit.checked_sub(page_len(0))? / ENTRY_LEN;
+    let pages = entries.checked_div(most)? + usize::from(entries % most != 0);
+    let cap = page_len(entries.div_ceil(pages));
+    let pages = u16::try_from(pages).ok().and_then(NonZeroU16::new)?;
+    let cap = u32::try_from(cap).ok().and_then(NonZeroU32::new)?;
+    Some((pages, cap))
+}
+
+/// Seeds the session of the owner under `lock` over `store`: records the empty watermark, opens the client
+/// over it and creates, each by a conditional create, the volume's record and the shard's with its empty
+/// coverage pages (`Reconciler::create_first`). The shard's record names the cell's one shard at generation
+/// 1 and `E = 0`, the mapping's volume as active, `seed`'s host as owner and the store's namespace; the
+/// volume's record holds `seed`'s layout and that host's first attach, bound to its instance. Returns the
+/// line for the caller's operator. A call that finds the shard's record, as a second seed over one table
+/// does, creates nothing and returns that record's version where it names the same shard, generation,
+/// volume, owner, pages and reach.
+///
+/// # Errors
+///
+/// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; a
+/// watermark log that stands, since a seed follows a reset, with nothing written; coverage pages the store's
+/// limit does not hold; and the refusal of the create, with the watermark recorded: a record of the shard
+/// that names another owner or volume is refused `Conflict`.
+pub(crate) fn seeded<S: Store>(
+    lock: &mut OwnerLock,
+    nvme: &NvmeBinding,
+    store: S,
+    seed: &Seed,
+) -> Result<String, String> {
+    let volume = mapped(lock, nvme)?;
+    let (mut log, _) = log(lock)?;
+    log.seed().map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => {
+            "owner store: a watermark log stands in the state directory, and a seed follows a reset"
+                .to_owned()
+        }
+        _ => format!("owner store: the watermark log's first record: {error}"),
+    })?;
+    let shard = shard();
+    let limit = store.limit(&Key::Page(shard, 0));
+    let (host, instance) = seed.owner;
+    let Some((pages, page_cap)) = paged(seed.keys, super::plan::INTERVALS, limit) else {
+        return Err(format!(
+            "owner store: the store's limit of {limit} bytes on a coverage page holds no pages for {} keys",
+            seed.keys
+        ));
+    };
+    let record = ShardRecord {
+        shard,
+        generation: ShardGeneration::new(1).expect("generation 1"),
+        active: volume,
+        owner: host,
+        attempts: 0,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages,
+        page_cap,
+        namespace: store.namespace(),
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    };
+    let client = Client::open(store, log).map_err(|error| unopened(&error))?;
+    let created = Reconciler::new(client).create_first(record, seed.layout, ERA, Some(instance));
+    let read = created.map_err(|error| {
+        format!(
+            "owner store: the seed of shard {SHARD} and of volume {}: {error:?}",
+            volume.as_str()
+        )
+    })?;
+    Ok(format!(
+        "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes",
+        read.version().get(),
+        read.value().owner.get(),
+        volume.as_str()
+    ))
+}
+
+/// The layout the store's record of `nvme`'s volume holds, or `None` where the store holds no such record
+/// (LAYOUT-READS-ALONE).
+///
+/// # Errors
+///
+/// As the text its caller prints to its operator: a volume ID of the mapping that is no canonical name, a
+/// read the store did not answer, and a record that does not decode or names another volume.
+pub(crate) fn recorded_layout<S: Store>(
+    store: &mut S,
+    nvme: &NvmeBinding,
+) -> Result<Option<Layout>, String> {
+    const READ: &str = "owner store: the volume record ahead of the plan";
+    let volume = VolumeId::new(&nvme.volume).ok_or("owner store: the mappings' volume ID")?;
+    let key = Key::Volume(volume);
+    let Some(item) = store
+        .read(&key)
+        .map_err(|_| format!("{READ}: the store returned no value"))?
+    else {
+        return Ok(None);
+    };
+    match VolumeRecord::decode(&item.value) {
+        Ok(record) if record.names(&key) => Ok(Some(record.layout)),
+        Ok(_) => Err(format!(
+            "{READ}: the record names another volume than {}",
+            nvme.volume
+        )),
+        Err(error) => Err(format!("{READ}: {error:?}")),
+    }
+}
+
+/// [`opened`] for a lab build of the owner binary, which builds the store over its table and hands it in.
+///
+/// # Errors
+///
+/// Those of [`opened`].
+#[cfg(kestrike_lab)]
+pub fn lab_store<'l, S: Store + Send>(
+    lock: &'l mut OwnerLock,
+    nvme: &NvmeBinding,
+    store: S,
+) -> Result<
+    (
+        &'l OwnerLock,
+        Client<S, impl WatermarkLog + Send + use<'l, S>>,
+        Named,
+    ),
+    String,
+> {
+    opened(lock, nvme, store)
+}
+
+/// [`seeded`] for a lab build's `reset --config FILE fresh`, behind the reset that removed the session's
+/// watermark log: `owner` is the configuration's own host number with its instance, `layout` the plan's and
+/// `keys` the configuration's `keys_max`.
+///
+/// # Errors
+///
+/// Those of [`seeded`].
+#[cfg(kestrike_lab)]
+pub fn lab_seed<S: Store>(
+    lock: &mut OwnerLock,
+    nvme: &NvmeBinding,
+    store: S,
+    owner: (Host, InstanceId),
+    (layout, keys): (Layout, u64),
+) -> Result<String, String> {
+    let seed = Seed {
+        owner,
+        layout,
+        keys,
+    };
+    seeded(lock, nvme, store, &seed)
+}
+
+/// [`recorded_layout`] for a lab build's `run`, ahead of its plan.
+///
+/// # Errors
+///
+/// Those of [`recorded_layout`].
+#[cfg(kestrike_lab)]
+pub fn lab_layout<S: Store>(store: &mut S, nvme: &NvmeBinding) -> Result<Option<Layout>, String> {
+    recorded_layout(store, nvme)
+}
+
+#[cfg(test)]
+#[path = "owner_store_tests.rs"]
+mod tests;
