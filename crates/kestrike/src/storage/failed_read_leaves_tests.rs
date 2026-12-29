@@ -1093,6 +1093,51 @@ fn a_lease_held_across_the_removal_keeps_the_extent_until_it_drops() {
     );
 }
 
+#[test]
+fn an_extent_whose_bytes_failed_their_check_twice_is_free_again_behind_a_full_hold_set() {
+    use super::extent::HOLD_LIMIT;
+    use super::owner_fixture::fill_holds;
+    let storage = storage();
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let free = storage
+        .domain_report()
+        .expect("a watched storage")
+        .free_units;
+    let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let extent = held_units(&storage, lease.id());
+    change(
+        &storage,
+        &dev.control,
+        lease.id().slot_index(),
+        Place::Chunk(1),
+    );
+    fill_holds(&storage, HOLD_LIMIT);
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    assert_eq!(
+        granted(&mut dev),
+        [ReadStatus::ChunkMismatch { index: 1 }],
+        "premise"
+    );
+    drop(lease);
+    for _ in 0..8 {
+        maintain(&storage);
+        settle(&mut dev.volume, &dev.control);
+    }
+    assert!(missing(&storage, 1), "premise: the object left");
+    let report = storage.pool_report().expect("a live storage");
+    assert_eq!((report.holds_refused, report.kept_units), (0, 0));
+    let read = storage.domain_report().expect("a watched storage");
+    assert_eq!(read.free_units, free, "the place is free again");
+    let next = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+    assert_eq!(
+        held_units(&storage, next.id()),
+        extent,
+        "the next fill takes the place"
+    );
+    assert_eq!(dev.read(&next), bytes(PAYLOAD, 2));
+}
+
 fn wrong_twice<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, kind: DeviceKind) {
     let mut reader = storage.register().unwrap();
     let lease = lookup(&mut reader, &key(1), 3).unwrap();
