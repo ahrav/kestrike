@@ -20,8 +20,12 @@ pub(super) enum Act {
     /// End the stream, write a `verified` block over each named extent and read it back.
     Overwrite,
     /// Read each named extent again. The ask states the wait in microseconds that the command `readback` was given, and
-    /// the record repeats it. No other ask states a wait.
-    Readback { asked_wait_us: u64 },
+    /// the record repeats it. It names the overwrite that the command waited on, by the number of that one's ask, and the
+    /// disk reads for no other. No other ask states either.
+    Readback {
+        asked_wait_us: u64,
+        overwrite_ask: u64,
+    },
 }
 
 /// Whose record a line is: the start, by its ordinal and by `started`, the SHA-256 of its own record, as the record of
@@ -118,6 +122,8 @@ pub(super) struct Written {
 
 /// The later read of each named extent against the block the overwrite left there. `asked_wait_us` is the wait that the
 /// ask stated, as it stood there, and `waited_us` the time from the overwrite's `at_us` to the first of these reads.
+/// `overwrite_ask` names that overwrite by the number of its ask: the number that the disk held beside the blocks when
+/// it began these reads, and no copy of the ask's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Readback {
     #[serde(flatten)]
@@ -125,6 +131,7 @@ pub(super) struct Readback {
     pub(super) asked_wait_us: u64,
     pub(super) waited_us: u64,
     pub(super) extents: [Reread; EXTENTS],
+    pub(super) overwrite_ask: u64,
 }
 
 impl Readback {
@@ -177,7 +184,7 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
     fn of(&self) -> &Of;
 
     /// Whether the record answers the ask it names, which was for `act`: the stream's does so only while its stream runs,
-    /// and a readback's only where it repeats the wait of that ask.
+    /// and a readback's only where it repeats the wait of that ask and names the overwrite that the ask names.
     fn answers(&self, _act: Act) -> bool {
         true
     }
@@ -247,8 +254,10 @@ impl Answer for Readback {
     }
 
     fn answers(&self, act: Act) -> bool {
-        let asked_wait_us = self.asked_wait_us;
-        act == Act::Readback { asked_wait_us }
+        act == Act::Readback {
+            asked_wait_us: self.asked_wait_us,
+            overwrite_ask: self.overwrite_ask,
+        }
     }
 
     fn states(&self, ranges: &Ranges) -> bool {

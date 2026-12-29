@@ -343,7 +343,8 @@ pub(super) fn overwrite(
 
 /// `readback` asks for its reads of the named extents below `bound` once `wait_us` have passed behind the overwrite of
 /// the tenure that serves. The wait ends inside `wait_us`, since a record that states a time ahead of this clock is
-/// refused. An exact answer is a result only for that overwrite and that wait: its own `waited_us`, which the owner's
+/// refused. The ask names that overwrite, and an answer that names another one is none ([`Answer::answers`]). An exact
+/// answer is a result only for that overwrite and that wait: its own `waited_us`, which the owner's
 /// clock gave, is no shorter, and the overwrite whose record stands behind it is the one that this command waited on. The
 /// disk's worker publishes a later overwrite ahead of a readback of its blocks. An unequal extent is told in each case.
 pub(super) fn readback(
@@ -378,6 +379,7 @@ pub(super) fn readback(
         }
         let act = Act::Readback {
             asked_wait_us: wait_us,
+            overwrite_ask: overwrite.of.ask,
         };
         let record = whole(asked.ask::<Readback>(act, (clock, pause))?, &ranges)?;
         if !record.exact() {

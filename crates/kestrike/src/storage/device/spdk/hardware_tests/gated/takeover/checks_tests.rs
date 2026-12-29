@@ -64,14 +64,20 @@ fn ranges() -> [Value; EXTENTS] {
 /// The first bytes of the four named extents, by hand.
 const STARTS: [u64; EXTENTS] = [FIRST, FIRST + 4096, FIRST + 8192, FIRST + 12_288];
 
-/// The readback that the cases ask of a disk, with a wait that no reading of their clock gives.
-const REREAD: Act = Act::Readback {
-    asked_wait_us: 7_331,
-};
+/// A readback with a wait that no reading of the cases' clock gives, behind the overwrite of the ask `overwrite_ask`.
+const fn reread(overwrite_ask: u64) -> Act {
+    Act::Readback {
+        asked_wait_us: 7_331,
+        overwrite_ask,
+    }
+}
+
+/// The readback that the cases ask of a disk whose one overwrite answered the ask 1.
+const REREAD: Act = reread(1);
 
 /// The kind of the record of the check `act`.
 fn record_of(act: Act) -> &'static str {
-    if act == REREAD {
+    if matches!(act, Act::Readback { .. }) {
         "readback"
     } else {
         "overwrite"
@@ -234,7 +240,7 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
         row(3, (&whole, landed.clone()), true, Value::Null),
     ]);
     assert_eq!(overwrote, expected);
-    for (ask, act) in [(4, REREAD), (5, Act::Overwrite)] {
+    for (ask, act) in [(4, reread(3)), (5, Act::Overwrite)] {
         asks(dir, ask, act);
         turned(&mut disk, 8);
     }
@@ -292,13 +298,46 @@ fn a_readback_holds_each_extent_to_the_overwrite_s_block() {
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": digest(&setup.state),
         "session": SESSION, "ask": 2,
         "asked_wait_us": 7_331, "waited_us": submitted_us - at_us.unwrap(), "extents": extents,
+        "overwrite_ask": 1,
     });
     assert_eq!(stated(&setup, "readback"), Some(expected));
     drop(disk.returned());
 }
 
-/// A stream begun behind an overwrite writes over its blocks, so an ask for a readback beside it begins nothing: the
-/// stream goes on, and no read follows its writes. A disk that kept the blocks would read once those writes ended. The
+/// The disk holds the blocks of its last overwrite alone, so it reads for that one alone. Behind a second overwrite an
+/// ask that names the first gets no read and no record, and neither does one that names no overwrite of the tenure. The
+/// ask that names the second is read, and its record states that number. A disk that took any ask would answer for the
+/// first overwrite out of the second one's blocks.
+#[test]
+fn a_readback_is_read_only_for_the_overwrite_whose_blocks_the_disk_holds() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (inner, dir) = (Handle::default(), setup.state.as_path());
+    let mut disk = serving(inner.clone(), &setup, (&arena, &Kept::default()));
+    overwritten(&mut disk, &inner, dir, 1);
+    overwritten(&mut disk, &inner, dir, 2);
+    let from = taken(&inner);
+    for (ask, named) in [(3, 1), (4, 4), (5, 0)] {
+        asks(dir, ask, reread(named));
+        for _ in 0..2 {
+            turned(&mut disk, 8);
+        }
+        assert_eq!(kinds(&inner, from), [], "an ask that names {named}");
+        assert_eq!(stated(&setup, "readback"), None, "it names {named}");
+    }
+    asks(dir, 6, reread(2));
+    turned(&mut disk, 8);
+    assert_eq!(kinds(&inner, from), STARTS.map(|start| ("read", start)));
+    lands(&mut disk, &inner, from);
+    let record = stated(&setup, "readback").unwrap();
+    let read = (&record["ask"], &record["overwrite_ask"], equal(&record));
+    assert_eq!(read, (&json!(6), &json!(2), vec![true; EXTENTS]));
+    drop(disk.returned());
+}
+
+/// A stream begun behind an overwrite writes over its blocks, so an ask for a readback beside it begins nothing, also
+/// where it names that overwrite: the stream goes on, and no read follows its writes. A disk that kept the blocks and
+/// their number would read once those writes ended. The
 /// overwrite took the numbers 1 to 4, so the stream's blocks are numbered from 5, and its record states that first
 /// number: a record that stated 1 would name the overwrite's blocks as the stream's.
 #[test]
@@ -398,11 +437,13 @@ fn an_ask_of_another_start_record_than_the_tenure_s_own_has_no_block_written() {
     }
 }
 
-/// An ask for a readback that states no wait, and one for an overwrite that states one, are taken by no look: no read and
-/// no write goes out. The same ask with its wait is taken. A disk that read a missing wait as none would state a
-/// readback that was asked to wait for nothing.
+/// An ask for a readback that states no wait or names no overwrite, and one for an overwrite that states the two, are
+/// taken by no look: no read and no write goes out. The same ask with both is taken. A disk that read a missing wait as
+/// none would state a readback that was asked to wait for nothing, and one that filled a missing number in would answer
+/// for an overwrite that no command named.
 #[test]
-fn an_ask_that_lacks_its_wait_or_states_one_for_another_act_is_taken_by_no_look() {
+fn an_ask_that_lacks_its_wait_or_its_overwrite_or_states_them_for_another_act_is_taken_by_no_look()
+{
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (inner, dir) = (Handle::default(), setup.state.as_path());
@@ -413,7 +454,11 @@ fn an_ask_that_lacks_its_wait_or_states_one_for_another_act_is_taken_by_no_look(
     asks(dir, 2, REREAD);
     let whole = state::read(dir, &name).unwrap().unwrap();
     let another = whole.replacen("\"readback\"", "\"overwrite\"", 1);
-    for text in [lacking(&whole, "asked_wait_us"), another] {
+    for text in [
+        lacking(&whole, "asked_wait_us"),
+        lacking(&whole, "overwrite_ask"),
+        another,
+    ] {
         state::publish(dir, &name, text.as_bytes()).unwrap();
         for _ in 0..2 {
             turned(&mut disk, 8);
@@ -452,6 +497,11 @@ fn an_ask_that_stands_beside_a_check_is_taken_behind_an_exact_one_and_not_behind
         let mut from = taken(&inner);
         asks(dir, 2, first);
         turned(&mut disk, 8);
+        // A readback behind the overwrite of the ask 2 names that one.
+        let second = match (first, second) {
+            (Act::Overwrite, Act::Readback { .. }) => reread(2),
+            _ => second,
+        };
         asks(dir, 3, second);
         for _ in 0..2 {
             turned(&mut disk, 8);
@@ -974,6 +1024,12 @@ impl Played {
         ask.map(|ask| ask.of.ask)
     }
 
+    /// The number of the ask that the standing overwrite answers.
+    fn held(&self) -> u64 {
+        let record = recorded::<Overwrite>(self.cycle.dir(), "overwrite", 1, self.cycle.base());
+        record.unwrap().expect("an overwrite stands").of.ask
+    }
+
     fn of(&self, ask: u64) -> Of {
         Of {
             form: FORM,
@@ -1024,13 +1080,19 @@ fn overwrite_of(of: Of, unequal: Option<usize>) -> String {
     line(&Overwrite { of, at_us, extents })
 }
 
-fn readback_of(of: Of, (asked_wait_us, waited_us): (u64, u64), unequal: Option<usize>) -> String {
+/// The record of a readback behind the overwrite of the ask `overwrite_ask`.
+fn readback_of(
+    of: Of,
+    (asked_wait_us, waited_us): (u64, u64),
+    (overwrite_ask, unequal): (u64, Option<usize>),
+) -> String {
     let extents = rows(unequal);
     line(&Readback {
         of,
         asked_wait_us,
         waited_us,
         extents,
+        overwrite_ask,
     })
 }
 
@@ -1061,7 +1123,8 @@ fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_
     let over = |unequal| played.over(|of| played.lays("overwrite", &overwrite_of(of, unequal)));
     let back = |wait_us, unequal| {
         played.back(wait_us, |of| {
-            played.lays("readback", &readback_of(of, (wait_us, wait_us), unequal));
+            let text = readback_of(of, (wait_us, wait_us), (played.held(), unequal));
+            played.lays("readback", &text);
         })
     };
     assert_eq!(back(0, None), refused(), "no overwrite stands");
@@ -1111,8 +1174,9 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
         rows.into_iter().map(text).collect()
     }
     let with = |text: &str, rows: &[String]| {
-        let at = text.find("\"extents\":[").unwrap();
-        format!("{}\"extents\":[{}]}}\n", &text[..at], rows.join(","))
+        let from = text.find("\"extents\":[").unwrap();
+        let (ahead, behind) = (&text[..from], &text[text.rfind(']').unwrap()..]);
+        format!("{ahead}\"extents\":[{}{behind}", rows.join(","))
     };
     let changed = |change: &dyn Fn(&mut Reread)| {
         let mut all = rows(None);
@@ -1166,7 +1230,8 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
     for (at, rows) in listed.into_iter().map(texts).enumerate() {
         played.lays("overwrite", &overwrite_of(played.of(1), None));
         let laid = |of: Of| {
-            played.lays("readback", &with(&readback_of(of, (0, 0), None), &rows));
+            let whole = readback_of(of, (0, 0), (1, None));
+            played.lays("readback", &with(&whole, &rows));
         };
         assert_eq!(none(played.back(0, laid)), nothing(true), "readback {at}");
         let further = [played.over(|_| ()), played.back(0, |_| ())];
@@ -1183,7 +1248,7 @@ fn a_record_or_an_ask_that_lacks_a_member_ends_a_command_ahead_of_its_ask() {
     played.lays("overwrite", &overwrite_of(played.of(1), None));
     let stream = stream_of(played.of(1));
     let exact = overwrite_of(played.of(1), None);
-    let reread = readback_of(played.of(2), (0, 0), None);
+    let reread = readback_of(played.of(2), (0, 0), (1, None));
     let ask = line(&Ask {
         of: played.of(2),
         act: REREAD,
@@ -1192,6 +1257,8 @@ fn a_record_or_an_ask_that_lacks_a_member_ends_a_command_ahead_of_its_ask() {
         ("pending", &stream, "together"),
         ("readback", &reread, "asked_wait_us"),
         (ASK, &ask, "asked_wait_us"),
+        ("readback", &reread, "overwrite_ask"),
+        (ASK, &ask, "overwrite_ask"),
         ("pending", &stream, "started"),
         ("readback", &reread, "started"),
         (ASK, &ask, "started"),
@@ -1212,8 +1279,9 @@ fn a_record_or_an_ask_that_lacks_a_member_ends_a_command_ahead_of_its_ask() {
 
 /// The readback waits no longer than its own wait: a record that states a time ahead of the command's clock, as one from
 /// before a reboot can, is refused ahead of any wait. An exact answer passes only where the disk itself waited as long
-/// as the command was asked to, and an unequal one is told whenever it was read. The ask states that wait, no other
-/// act's ask states one, and a record that repeats another wait is no answer.
+/// as the command was asked to, and an unequal one is told whenever it was read. The ask states that wait and names the
+/// overwrite that the command waited on, no other act's ask states either, and a record that repeats another wait or
+/// names another overwrite is no answer.
 #[test]
 fn a_readback_passes_only_behind_its_whole_wait_and_waits_for_no_time_ahead_of_its_clock() {
     let played = Played::new();
@@ -1226,26 +1294,31 @@ fn a_readback_passes_only_behind_its_whole_wait_and_waits_for_no_time_ahead_of_i
     }
     let asked = || {
         let ask: Value = serde_json::from_str(&played.text(ASK).unwrap()).unwrap();
-        (ask["act"].clone(), ask.get("asked_wait_us").cloned())
+        let stated = ["asked_wait_us", "overwrite_ask"].map(|member| ask.get(member).cloned());
+        (ask["act"].clone(), stated)
     };
     played.gone("overwrite");
     played.over(|of| played.lays("overwrite", &overwrite_of(of, None)));
-    assert_eq!(asked(), (json!("overwrite"), None));
+    assert_eq!(asked(), (json!("overwrite"), [None, None]));
     played.lays("overwrite", &stands);
     let wait_us = 500_000;
     let rows = [
-        ((wait_us, wait_us - 1), None, (1, false)),
-        ((wait_us - 1, wait_us), None, (1, false)),
-        ((wait_us, wait_us), None, (0, true)),
-        ((wait_us, 0), Some(2), (1, true)),
+        ((wait_us, wait_us - 1), (1, None), (1, false)),
+        ((wait_us - 1, wait_us), (1, None), (1, false)),
+        ((wait_us, wait_us), (2, None), (1, false)),
+        ((wait_us, wait_us), (2, Some(2)), (1, false)),
+        ((wait_us, wait_us), (1, None), (0, true)),
+        ((wait_us, 0), (1, Some(2)), (1, true)),
     ];
-    for (waits, unequal, expected) in rows {
-        let laid = |of: Of| played.lays("readback", &readback_of(of, waits, unequal));
+    for (waits, names, expected) in rows {
+        let laid = |of: Of| played.lays("readback", &readback_of(of, waits, names));
         let ((exit, out), seen, _) = played.back(wait_us, laid);
         let given = (exit, tagged(&out, "READBACK").is_some());
-        assert_eq!(given, expected, "{waits:?}: {out}");
+        assert_eq!(given, expected, "{waits:?}, {names:?}: {out}");
         assert_eq!(seen, Some(AT_US + wait_us));
-        assert_eq!(asked(), (json!("readback"), Some(json!(wait_us))));
+        let stated = [json!(wait_us), json!(1)].map(Some);
+        assert_eq!(asked(), (json!("readback"), stated));
+        played.gone("readback");
     }
 }
 
@@ -1267,7 +1340,7 @@ fn an_exact_readback_behind_another_overwrite_than_the_one_it_waited_on_is_no_re
                 let ask = of.ask - 1;
                 played.lays("overwrite", &overwrite_of(Of { ask, ..of.clone() }, None));
             }
-            played.lays("readback", &readback_of(of, (0, 0), unequal));
+            played.lays("readback", &readback_of(of, (0, 0), (1, unequal)));
         };
         // The ask of the later overwrite stands between the one that was read and the readback's.
         let ask = played.of(played.asked().unwrap_or(1) + 1);
@@ -1314,6 +1387,7 @@ fn records_that_wait_together_are_published_in_the_order_in_which_the_disk_left_
         asked_wait_us: 0,
         waited_us: 0,
         extents: rows(None),
+        overwrite_ask: 1,
     };
     desk.borrow_mut().put(&overwrite(1));
     desk.borrow_mut().put(&readback(2));
@@ -1348,7 +1422,7 @@ fn a_record_of_another_session_and_a_stream_behind_the_overwrite_end_a_check_ahe
             "another tenure's overwrite, {at}"
         );
         played.lays("overwrite", &exact);
-        let foreign = readback_of(another(2), (0, 0), Some(1));
+        let foreign = readback_of(another(2), (0, 0), (1, Some(1)));
         played.lays("readback", &foreign);
         assert_eq!(
             further(),
@@ -1367,7 +1441,7 @@ fn a_record_of_another_session_and_a_stream_behind_the_overwrite_end_a_check_ahe
         "a stream behind it"
     );
     played.lays("pending", &stream(1));
-    let laid = |of: Of| played.lays("readback", &readback_of(of, (0, 0), None));
+    let laid = |of: Of| played.lays("readback", &readback_of(of, (0, 0), (2, None)));
     assert_eq!(played.back(0, laid).0.0, 0, "a stream ahead of it");
 }
 
@@ -1395,7 +1469,10 @@ fn a_second_command_beside_one_that_waits_for_its_answer_exits_2_and_leaves_its_
         (0, true),
         "{out}"
     );
-    let laid = |of: Of| played.lays("readback", &readback_of(of, (0, 0), None));
+    let laid = |of: Of| {
+        let text = readback_of(of, (0, 0), (played.held(), None));
+        played.lays("readback", &text);
+    };
     assert_eq!(
         played.back(0, laid).0.0,
         0,
