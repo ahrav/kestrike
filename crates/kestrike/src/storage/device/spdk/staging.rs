@@ -57,6 +57,11 @@ pub(crate) struct Staging {
     pub(crate) held: Vec<Held>,
     /// `failed_write` is `true` once a write accepted since the last `discard` staged an error status.
     pub(crate) failed_write: bool,
+    /// `polled` identifies the active completion poll's qpair.
+    polled: Option<usize>,
+    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
+    /// record's qpair in `placed`.
+    pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -106,6 +111,8 @@ impl Slots {
             commands,
             held: Vec::with_capacity(depth as usize),
             failed_write: false,
+            polled: None,
+            crossed: 0,
             strays: 0,
             timeouts: 0,
             last_timeout: None,
@@ -233,6 +240,10 @@ impl Staging {
         self.out[pair]
     }
 
+    pub(crate) fn poll(&mut self, pair: Option<usize>) {
+        self.polled = pair;
+    }
+
     /// Returns a record whose submission the native layer refused.
     pub(crate) fn refuse(&mut self, index: u32) {
         if matches!(self.records[index as usize], Record::Accepted { .. }) {
@@ -266,6 +277,7 @@ impl Staging {
         }
         self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
+        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
         self.out[pair] = self.out[pair].saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {
