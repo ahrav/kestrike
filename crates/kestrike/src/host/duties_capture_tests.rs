@@ -5595,12 +5595,8 @@ fn a_side_list_below_the_snapshot_is_refused_before_the_tenure_serves() {
     });
 }
 
-/// A proved pass waits while the lane holds a listing: a listing submitted on the turn the pass would publish stays
-/// the lane's one outstanding job until its completion is adopted, and the Publish goes out on a later turn to an
-/// idle lane. So a view that falls due waits behind one lane job, the listing or the Publish, which is the delay
-/// POLL-WITHIN-WINDOW admits periods against.
 #[test]
-fn a_proved_pass_waits_for_the_adoption_of_a_listing() {
+fn a_proved_pass_publishes_on_the_turn_of_a_listing_and_is_adopted_beside_it() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
         let plane = Plane(Box::new(Listing::new(&Events::default())));
@@ -5617,9 +5613,7 @@ fn a_proved_pass_waits_for_the_adoption_of_a_listing() {
         )
         .capturing(policy(), EngineBudget::unlimited())
         .unwrap();
-        let store = stage.store.clone();
-        let mut listing = None::<(u64, usize)>;
-        let mut waited = false;
+        let mut listing = None::<u64>;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -5632,36 +5626,38 @@ fn a_proved_pass_waits_for_the_adoption_of_a_listing() {
                 let idle = duties.plane.is_some() && duties.lane.outstanding() == 0;
                 if listing.is_none() && proving && idle {
                     duties.listing_at = now;
+                    duties.view_at = duties.view_at.max(now + VIEW_US);
                     duties.lane.inline_mut().hold();
-                    let commits = store.0.borrow().commit_count(&Key::Shard(shard()));
-                    listing = Some((now, commits));
+                    listing = Some(now);
                 }
                 let exit = duties.turn(owner, now);
                 let capture = duties.capture.as_ref().unwrap();
+                let publishing = matches!(capture.pass, Pass::Publishing { .. });
+                let published = capture.published;
                 assert!(
-                    !matches!(capture.pass, Pass::Publishing { .. })
-                        || duties.lane.outstanding() == 1,
-                    "a Publish beside another unadopted job"
+                    !publishing || duties.lane.outstanding() == 1,
+                    "a Publish beside another unadopted job of the lane"
                 );
-                if let Some((at, commits)) = listing {
-                    if now < at + VIEW_US / 2 {
-                        assert!(duties.plane.is_none(), "the listing is unadopted");
-                        assert!(
-                            matches!(capture.pass, Pass::Proving { .. }),
-                            "the pass kept its stage"
-                        );
-                        assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), commits);
-                        waited = true;
-                    } else {
-                        while duties.lane.inline_mut().release() {}
-                    }
+                let Some(at) = listing else {
+                    return exit;
+                };
+                assert!(duties.plane.is_none(), "the listing is unadopted");
+                assert!(
+                    publishing || published == 1,
+                    "the Publish goes out on the turn of the listing"
+                );
+                if now >= at + VIEW_US / 4 {
+                    duties.lane.inline_mut().release();
+                    ended.set(published == 1);
                 }
-                ended.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        assert!(waited, "the listing and the proved pass shared a turn");
+        assert!(
+            listing.is_some(),
+            "the listing and the proved pass shared a turn"
+        );
         assert_eq!(published(&duties), 1);
         assert_eq!(duties.capture.as_ref().unwrap().abandoned, 0);
     });

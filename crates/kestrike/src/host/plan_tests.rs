@@ -2541,6 +2541,8 @@ thread_local! {
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
     static BEGUN: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
     static STORE_US: Cell<Option<u64>> = const { Cell::new(None) };
+    static LISTING_US: Cell<Option<u64>> = const { Cell::new(None) };
+    static LISTED: Cell<u32> = const { Cell::new(0) };
     /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
     static PUTS: Cell<Option<crate::net::PutReport>> = const { Cell::new(None) };
     static LENDS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
@@ -3447,6 +3449,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         let mut submits = std::collections::VecDeque::<u64>::new();
         let mut free_at = 0_u64;
         let mut landing = None::<u64>;
+        let mut listing = None::<u64>;
         let mut started = None::<Instant>;
         let pace = Cell::new(1_u64);
         let once = Cell::new(false);
@@ -3538,6 +3541,11 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         duties.inline_lane().release();
                         (landing, free_at) = (None, now);
                     }
+                    if listing.is_some_and(|at| now >= at) {
+                        duties.inline_lane().release_listing();
+                        listing = None;
+                        LISTED.set(LISTED.get() + 1);
+                    }
                     // The inline lane charges the first `store_us` before running the job, starting at
                     // `submit.max(free_at)`. The job's completion lands `store_us` later for each further store
                     // call the job sent.
@@ -3560,6 +3568,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     let waiting = duties.inline_lane().deferred_len();
                     while submits.len() < waiting {
                         submits.push_back(now);
+                    }
+                    if listing.is_none() && duties.inline_lane().lists() {
+                        listing = Some(now + LISTING_US.get().unwrap_or(store_us));
                     }
                     slot_run(duties, owner, now).or(exit)
                 },
