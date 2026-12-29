@@ -92,6 +92,10 @@ fn a_shape_that_the_cell_s_input_check_refuses_by_its_text_is_refused_ahead_of_a
             "../../../../volume/read.rs",
             "\npub const MAX_READ_AHEAD: u8 = 7;\n",
         ),
+        (
+            "../../limits.rs",
+            "\npub(crate) const MAX_COMMAND: u32 = 256 << 10;\n",
+        ),
     ] {
         assert_eq!(cell(file).matches(stated).count(), 1, "{file}: {stated}");
     }
@@ -107,6 +111,7 @@ fn a_shape_that_the_cell_s_input_check_refuses_by_its_text_is_refused_ahead_of_a
         SHAPE.replace("\"table_depth\": 8", "\"table_depth\": 192"),
         more("\"write_join\": 0"),
         more("\"write_join\": 131072"),
+        more("\"write_join\": 262144").replace("131072", "524288"),
         more("\"best_fit\": false, \"hold_full\": true"),
         SHAPE.replace("\"read_ahead\": 0", "\"read_ahead\": 7"),
         SHAPE.replace("131072", "8192"),
@@ -122,6 +127,10 @@ fn a_shape_that_the_cell_s_input_check_refuses_by_its_text_is_refused_ahead_of_a
         (more("\"write_join\": 4294967296"), "write_join"),
         (more("\"write_join\": 4097"), "a write_join of 4097"),
         (more("\"write_join\": 135168"), "a write_join of 135168"),
+        (
+            more("\"write_join\": 266240").replace("131072", "524288"),
+            "a write_join of 266240",
+        ),
         (
             SHAPE.replace("\"table_depth\": 8", "\"table_depth\": 7"),
             "a table_depth of 7",

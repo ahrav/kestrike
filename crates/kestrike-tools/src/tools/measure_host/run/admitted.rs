@@ -38,6 +38,7 @@ const RESERVATION_COMMANDS: u64 = 2;
 const READ_AHEAD_MAX: u8 = 7;
 const BUFFER_BYTES: RangeInclusive<u32> = 8192..=1 << 21;
 const JOINED_BYTES: u64 = 4096;
+const COMMAND_BYTES: u32 = 256 << 10;
 
 pub(super) fn document(path: &Path) -> Result<(Vec<u8>, Doc), String> {
     let name = path.display().to_string();
@@ -93,9 +94,11 @@ fn shaped(path: &Path) -> Result<u64, String> {
                 "a buffer_bytes of {buffer} is no power of two from 8192 to 2097152"
             ));
         }
-        if !join.is_multiple_of(JOINED_BYTES) || join > u64::from(buffer) {
+        let most = buffer.min(COMMAND_BYTES);
+        if !join.is_multiple_of(JOINED_BYTES) || join > u64::from(most) {
             return Err(format!(
-                "a write_join of {join} is no multiple of {JOINED_BYTES} up to the buffer_bytes, {buffer}"
+                "a write_join of {join} is no multiple of {JOINED_BYTES} up to {most}, the smaller of \
+                 the buffer_bytes and the {COMMAND_BYTES} bytes of the largest command"
             ));
         }
         Ok(u64::from(ops))
