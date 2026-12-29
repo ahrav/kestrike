@@ -15,6 +15,10 @@ struct Input {
     sha256: String,
 }
 
+/// The SHA-256 of the whole list `workload-io2.json`. The list keeps the bytes of the kind's seal. A change of the list
+/// is a new seal or an append of the kind, and it changes this digest in the same commit.
+const SEALED_LIST: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f500da88e60e37";
+
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
@@ -107,6 +111,7 @@ fn each_input_the_io2_workload_s_seal_pins_holds_its_pinned_digest() {
         bytes
     };
     let sealed = bounded(SEAL);
+    assert_eq!(sha256_of(&sealed), SEALED_LIST, "{SEAL}");
     let sealed = std::str::from_utf8(&sealed).expect("a seal of UTF-8 text");
     let seal: Seal = serde_json::from_str(sealed).expect("a seal of a kind and its inputs");
     assert_eq!(seal.kind, "io2");
