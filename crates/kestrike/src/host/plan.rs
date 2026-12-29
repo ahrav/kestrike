@@ -1610,7 +1610,9 @@ impl Plan {
         let units = u64::from(self.layout.slot_units);
         let carried = |interval: u64| {
             let pass_ns = units.checked_mul(interval).filter(|pass_ns| *pass_ns > 0)?;
-            quarter.checked_mul(1_000_000_000).map(|blocks| blocks / pass_ns)
+            quarter
+                .checked_mul(1_000_000_000)
+                .map(|blocks| blocks / pass_ns)
         };
         carried(middle)?.checked_add(carried(fast)?)
     }

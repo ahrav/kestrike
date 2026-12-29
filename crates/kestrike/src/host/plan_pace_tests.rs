@@ -79,7 +79,9 @@ fn turned(store_us: u64, blocks_a_second: u64) -> Turned {
             open = rounds.is_multiple_of(50) && opened(&volume);
             return;
         }
-        let read = round.storage.with_suffix(|log| (log.head(), log.headroom()));
+        let read = round
+            .storage
+            .with_suffix(|log| (log.head(), log.headroom()));
         let Ok((head, Some((left, _)))) = read else {
             return;
         };
@@ -132,7 +134,12 @@ fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_se
     let runs: Vec<(u64, Turned)> = std::thread::scope(|scope| {
         let runs: Vec<_> = [4_000_u64, 20_000]
             .into_iter()
-            .map(|store_us| (store_us, scope.spawn(move || turned(store_us, BLOCKS_A_SECOND))))
+            .map(|store_us| {
+                (
+                    store_us,
+                    scope.spawn(move || turned(store_us, BLOCKS_A_SECOND)),
+                )
+            })
             .collect();
         (runs.into_iter())
             .map(|(store_us, run)| (store_us, run.join().expect("the tenure ends")))
