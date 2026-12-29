@@ -22,7 +22,8 @@ use crate::text::{Text, text};
 pub(crate) enum Ended {
     /// Both output streams reached their end and a look at the child's status found it ended, each
     /// before a clock reading reached the limit. The child can exit after the deadline because the
-    /// wait checks its status before reading the clock.
+    /// wait checks its status before reading the clock. With no deadline the variant also carries
+    /// the status of a child that the call killed where it stood stopped under trace.
     Exited(Output),
     /// The variant carries the spawn error, or the `InvalidInput` error of `environ::check` for a
     /// name that contains `=` after its first byte.
@@ -73,6 +74,8 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 /// process ignores SIGPIPE (Rust's default before `main`).
 ///
 /// If adding `limit` to the first clock reading overflows [`Instant`], the call runs without a deadline.
+/// Behind the end of both streams such a call still ends for a child that stands stopped under
+/// trace: it kills and reaps the child and returns [`Ended::Exited`] with that status.
 ///
 /// # Errors
 ///
@@ -201,8 +204,8 @@ fn run(
     };
     let mut pause = FIRST_PAUSE;
     loop {
-        match ended(&child) {
-            Ok(true) => {
+        match looked(&child) {
+            Ok(Looked::Ended) => {
                 let status = child.wait().map_err(|error| unwaited(program, &error))?;
                 return Ok(Ended::Exited(Output {
                     status,
@@ -210,7 +213,17 @@ fn run(
                     stderr,
                 }));
             }
-            Ok(false) => {}
+            // A child stopped under trace stays stopped until its tracer acts, and this call is
+            // its tracer. A deadline ends that wait in `passed`; with none, nothing else does.
+            Ok(Looked::Trapped) if deadline.is_none() => {
+                let status = killed(&mut child).map_err(|stop| stop.worded(program))?;
+                return Ok(Ended::Exited(Output {
+                    status,
+                    stdout,
+                    stderr,
+                }));
+            }
+            Ok(Looked::Trapped | Looked::Running) => {}
             Err(error) => return Err(unlooked(&mut child, error).worded(program)),
         }
         let left = deadline.map(|deadline| deadline.saturating_duration_since(now()));
@@ -323,9 +336,26 @@ fn unlooked(child: &mut Child, look: io::Error) -> Unstopped {
     }
 }
 
+/// What a look at the child's status finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looked {
+    /// The child runs, or a signal stopped it.
+    Running,
+    /// The child asked to be traced and stands stopped for its tracer, this process.
+    Trapped,
+    /// The child has exited or died by a signal and stands unreaped.
+    Ended,
+}
+
 /// `ended` reports whether the child has exited or died by a signal and leaves it unreaped, so `Child`
-/// reaps it only after its end. A child that a signal stopped reads as running.
+/// reaps it only after its end. A child that a signal stopped reads as running, and so does one
+/// stopped under trace.
 fn ended(child: &Child) -> io::Result<bool> {
+    Ok(looked(child)? == Looked::Ended)
+}
+
+/// `looked` looks at the child's status once and leaves the child unreaped and its state pending.
+fn looked(child: &Child) -> io::Result<Looked> {
     #[cfg(test)]
     if let Some(error) =
         LOOKING.with_borrow_mut(|hook| hook.as_mut().and_then(|hook| hook(child.id())))
@@ -342,7 +372,12 @@ fn ended(child: &Child) -> io::Result<bool> {
         };
         if found == 0 {
             let ends = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
-            return Ok(info.si_signo != 0 && ends.contains(&info.si_code));
+            return Ok(match info.si_code {
+                _ if info.si_signo == 0 => Looked::Running,
+                code if ends.contains(&code) => Looked::Ended,
+                libc::CLD_TRAPPED => Looked::Trapped,
+                _ => Looked::Running,
+            });
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {

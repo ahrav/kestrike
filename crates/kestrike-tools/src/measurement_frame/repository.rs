@@ -334,7 +334,9 @@ const NO_DEADLINE: &str = "git: a read of Git has no deadline, and the runner st
 /// `shown` returns the exit status and both streams of
 /// `git --no-replace-objects -C <root> <args> <last>`, whatever the status. It runs Git through
 /// [`command_within`] with a limit that sets no deadline, so a read waits for Git with no bound and
-/// the limit of `sources` is not read. The caller keeps the conditions of [`command_within`].
+/// the limit of `sources` is not read. One wait ends without Git's own end: a Git that stands
+/// stopped under trace behind the end of both streams is killed and reaped, and `shown` returns
+/// that status. The caller keeps the conditions of [`command_within`].
 ///
 /// # Errors
 ///

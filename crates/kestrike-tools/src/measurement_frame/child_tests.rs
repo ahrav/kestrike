@@ -1585,6 +1585,66 @@ fn a_child_stopped_under_trace_is_no_exit_and_ends_by_signal_9_at_the_limit() {
     }
 }
 
+/// With no deadline, a child that closes both streams and then stands stopped under trace ends the
+/// call: the runner kills and reaps it and returns its status with the streams read. Nothing else
+/// ends that wait, since the child stays stopped until its tracer acts. A runner that reads such a
+/// child as running waits for ever; the case's watchdog then kills the child, which ends the call
+/// behind the case's own bound, and the case fails.
+#[test]
+fn a_child_stopped_under_trace_behind_both_streams_ends_a_call_with_no_deadline() {
+    const WATCHDOG: Duration = Duration::from_secs(15);
+    crate::process::tests::sole_waiter();
+    let scratch = Scratch::new("child-traced");
+    fs::write(scratch.0.join("mode"), "traced-closed").expect("the mode is written");
+    let recorded = scratch.0.join("pid");
+    let start = Start::new(STARTED);
+    let mut environ: Environ = vec![
+        (STARTED.into(), start.place().into()),
+        (ROLE.into(), scratch.0.clone().into_os_string()),
+    ];
+    environ.extend(caller());
+    let (directory, written) = (scratch.0.clone(), recorded.clone());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let runner = thread::spawn(move || {
+        let ended = within(
+            std::env::current_exe()
+                .expect("the test executable is named")
+                .as_os_str(),
+            &[
+                "--exact",
+                "measurement_frame::child::tests::role_of_the_isolated_cases",
+                "--test-threads=1",
+            ],
+            &directory,
+            &environ,
+            None,
+            Duration::MAX,
+            Instant::now,
+        );
+        let reaped = !unreaped(read_pid(&written));
+        sender
+            .send((Instant::now(), ended, reaped))
+            .expect("the case takes the outcome");
+    });
+    let begun = Instant::now();
+    let outcome = receiver.recv_timeout(WATCHDOG);
+    if outcome.is_err() {
+        let pid = libc::pid_t::try_from(read_pid(&recorded)).expect("a process id fits pid_t");
+        sent(pid, libc::SIGKILL).expect("the watchdog kills the stopped child");
+    }
+    runner.join().expect("the runner's thread ends");
+    let (ended_at, ended, reaped) = outcome.expect("the call ends with no deadline");
+    assert!(ended_at.duration_since(begun) < WATCHDOG);
+    match ended.expect("the start returns an outcome") {
+        Ended::Exited(output) => {
+            assert_eq!(output.status.signal(), Some(libc::SIGKILL));
+        }
+        other => panic!("the child ended, not {other:?}"),
+    }
+    assert!(reaped, "the killed child was reaped");
+    start.expect_taken();
+}
+
 fn in_role(mode: &str, stdin: Stdio) -> (Scratch, std::process::Output) {
     let scratch = Scratch::new("child-role");
     fs::write(scratch.0.join("mode"), mode).expect("the mode is written");
@@ -1775,6 +1835,10 @@ fn the_isolated_role_runs_only_with_the_token_of_its_start() {
         (
             "a_child_stopped_under_trace_is_no_exit_and_ends_by_signal_9_at_the_limit",
             2,
+        ),
+        (
+            "a_child_stopped_under_trace_behind_both_streams_ends_a_call_with_no_deadline",
+            1,
         ),
         (
             "an_ignored_sigchld_is_a_fault_before_the_spawn_beside_the_default_that_starts",
