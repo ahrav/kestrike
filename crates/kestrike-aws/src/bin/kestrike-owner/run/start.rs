@@ -89,7 +89,7 @@ use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::{LabStop, lab_client, lab_provision};
+use kestrike::host::lab::{LabStop, lab_client_over, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
@@ -754,7 +754,24 @@ impl Start<'_> {
                 let unnamed = "the assignment names a volume or an instance no record names";
                 return short(unnamed.to_owned());
             };
-            let (lock, client, (shard, serving, _)) = match lab_client(lock, &nvme) {
+            let real = match std::env::var("KESTRIKE_PAIR_TABLE")
+                .map_err(|error| format!("KESTRIKE_PAIR_TABLE: {error}"))
+                .and_then(|name| {
+                    let config = kestrike_aws::Config::new(kestrike_aws::DYNAMODB, "us-west-2")
+                        .ok_or("the table's region")?;
+                    let client = kestrike_aws::Client::new(
+                        config,
+                        kestrike_aws::Https::new(),
+                        kestrike_aws::Role::instance(),
+                        kestrike_aws::SystemClock,
+                    );
+                    kestrike_aws::Table::open(client, &name)
+                        .map_err(|error| format!("the table {name}: {error}"))
+                }) {
+                Ok(table) => kestrike::storage::store::dynamo::Dynamo(table),
+                Err(refused) => return short(refused),
+            };
+            let (lock, client, (shard, serving, _)) = match lab_client_over(lock, &nvme, real) {
                 Ok(opened) => opened,
                 Err(refused) => return short(refused),
             };
