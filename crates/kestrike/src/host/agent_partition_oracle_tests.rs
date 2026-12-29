@@ -153,6 +153,15 @@ fn listed(roles: &[(u64, u64)], off: &[usize]) -> Vec<ShardRecord> {
         .collect()
 }
 
+fn placed_roles(drawn: &Drawn, version: &Version, off: &[usize]) -> Vec<ShardRecord> {
+    let placed = |host: u64| version.placed.iter().any(|(h, _)| *h == host);
+    let out = (0..drawn.roles.len()).filter(|at| {
+        let (owner, standby) = drawn.roles[*at];
+        off.contains(at) || !placed(owner) || !placed(standby)
+    });
+    listed(&drawn.roles, &out.collect::<Vec<usize>>())
+}
+
 type Cut = (BTreeSet<(u64, u64)>, u64, u64, u8);
 
 enum Act<'a> {
@@ -237,6 +246,7 @@ pub(crate) fn play(drawn: &Drawn) -> Hosts {
     });
     acts.sort_by_key(|(at, _)| *at);
     let (mut number, mut keyed) = (1, Vec::new());
+    let (mut placed, mut left_out) = (&drawn.version, &drawn.off[..]);
     for (at, act) in acts {
         hosts.run_until(at.min(drawn.until));
         let node = |h: u64| numbers.iter().position(|n| *n == h).unwrap();
@@ -261,8 +271,13 @@ pub(crate) fn play(drawn: &Drawn) -> Hosts {
                     }
                 }
                 keyed = rekeyed.to_vec();
+                placed = version;
+                hosts.set_records(placed_roles(drawn, placed, left_out));
             }
-            Act::Records(off) => hosts.set_records(listed(&drawn.roles, off)),
+            Act::Records(off) => {
+                left_out = off;
+                hosts.set_records(placed_roles(drawn, placed, left_out));
+            }
         }
     }
     hosts.run_until(drawn.until);

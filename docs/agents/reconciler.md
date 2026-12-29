@@ -3330,19 +3330,35 @@ does not hear the owner sends nothing. One answer withholds the standby's
 naming of that owner for as long as a DEAD vote counts behind the answer's
 receipt, and leaves its probe cycle, its votes and its count of suspects as
 they were; a copy of an old answer adds nothing once a window and the jitter
-have passed since its ask. So no standby that such an answer reaches names
-an owner that a host outside its partition hears, also where the eight hosts
-it sent its requests to are others. The DEAD votes still decide a naming. A
+have passed since its ask. The DEAD votes still decide a naming. A
 host from which no answer arrives counts as nothing: the naming goes ahead
 on the votes, and the takeover's fence keeps the shard to one owner. That
 holds for a standby that is cut from every host that hears an owner. A
-quorum that forms in a cycle's first window counts at that window's close,
-which gives the first answers one window and can bring a naming one window
-later. Three more limits hold. A standby asks the hosts that
-its own directory version places, so it asks a host that a newer version
-adds once it holds that version. An answer that is still on its way when the
-quorum counts stops nothing. And an asked host answers by its own detector
-bounds, so the hosts of a zone run with one set of bounds.
+standby asks the hosts that its own directory version places, so it asks a
+host that a newer version adds once it holds that version. An asked host
+answers by its own detector bounds, so the hosts of a zone run with one set
+of bounds.
+
+Four limits hold. Each was counted in runs of the agents over a simulated
+network.
+
+- **A lost owner is named up to one window later** than without the asks,
+  since a quorum that forms in a cycle's first window is judged again at
+  that window's close. Where the standby starts anew, pauses or comes to
+  suspect itself in that window, it begins again or names nobody. In the
+  runs a naming was lost for good only beside two further faults that last:
+  none of 220,000 runs with one lost host and at most one more fault lost
+  it.
+- **An answer withholds a naming for at most six and a half windows** behind
+  the turn at which the last host outside the owner's partition took the
+  owner's last heartbeat. A host that was paused takes its queue as new, so
+  its pause counts into that turn.
+- **While a zone rolls, the rule holds for an owner once its standby and one
+  host that hears it both run the new build.**
+- **With one host that hears the owner, and datagrams delayed by up to half
+  a window, a standby can still name an owner that serves:** 196 of 1,000
+  runs at sixteen hosts, where every run named it without the asks. With two
+  such hosts none did.
 
 Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
