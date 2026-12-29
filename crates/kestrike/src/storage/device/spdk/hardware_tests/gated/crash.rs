@@ -221,8 +221,8 @@ pub(crate) type Timing<'t> = (
 pub(super) type Shared<'t> = &'t (dyn Fn() -> Option<u64> + Sync);
 
 /// The watcher's look at whether the fill's owner has ended, as the fill's connection gives it
-/// ([`Call::ending`]): `false` where the connection gives none.
-pub(super) type Look<'t> = &'t (dyn Fn() -> bool + Sync);
+/// ([`Call::ending`]): `Ok(false)` where the connection gives none, and the look's words where it failed.
+pub(super) type Look<'t> = &'t (dyn Fn() -> Result<bool, String> + Sync);
 
 /// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it, one
 /// `pause` of `WATCH` between two reads. It reads the clock behind each read of the record, and takes a record
@@ -485,7 +485,8 @@ impl Drop for Ended<'_> {
 ///
 /// Behind a record inside the limit and ahead of its take of the word it asks `ended` once, and relays no record
 /// beside an owner whose connection reads as ended: the line then says that the owner had not ended at that look,
-/// and nothing of the owner behind it.
+/// and nothing of the owner behind it. A look that fails is no knowledge that the owner stands: the watcher
+/// returns it as its error, with no line written and the word left open.
 /// Beside a held instant it refuses a matching record that counts fewer acknowledged acts than a watch over `keys`
 /// keys is armed behind, as [`halfway`] reads it, and beside `streaming` a matching record that names a range or
 /// counts fewer acts than the fill asked behind. It refuses a matching record of either that states another act in
@@ -498,7 +499,8 @@ impl Drop for Ended<'_> {
 ///
 /// # Errors
 ///
-/// `watched` returns the refusal of the owner's record and the failure of a line's write.
+/// `watched` returns the refusal of the owner's record, the failure of the look at the owner's end and the failure
+/// of a line's write.
 pub(super) fn watched(
     (dir, base, ordinal): At<'_>,
     (instant, session, keys): (Instant, Option<u64>, u64),
@@ -546,8 +548,12 @@ pub(super) fn watched(
         };
         if let Some(record) = read {
             let limit = limit.lock().unwrap();
-            let late = limit.is_some_and(|end| !inside(now(), end));
-            if late || ended() || word.set(Word::Taken).is_err() {
+            if limit.is_some_and(|end| !inside(now(), end)) {
+                return Ok(false);
+            }
+            let gone =
+                ended().map_err(|why| format!("the fill's look at its owner's end: {why}"))?;
+            if gone || word.set(Word::Taken).is_err() {
                 return Ok(false);
             }
             drop(limit);
@@ -995,7 +1001,8 @@ fn plain(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
 /// ([`powered`]). Where that is the state `var` names, it sends the pattern as [`filling`] does at a point,
 /// waits for the confirmed trip record of that start and state ([`super::point::synced`]), looks once whether
 /// its connection to the owner has ended ([`Call::ending`]) and prints `INSTANT` with the state's word. An owner
-/// that had ended at that look gives no line, and the fill exits 1 behind its call. Where the last start armed
+/// that had ended at that look gives no line, and the fill exits 1 behind its call. A look that failed gives no
+/// line either: the fill tells the look's words and exits 1. Where the last start armed
 /// another state or none, it sends nothing and hands a connection back: the caller's fill is
 /// the plain one, and that connection asks once more as the plain fill makes it ([`plain`]).
 ///
@@ -1085,7 +1092,7 @@ where
 /// of `given`'s instant in `lines`, the wait for that relay, and the exits [`filling`] states. Under
 /// [`Lines::Instant`] the standing fill writes its `FILLED` line to `out` as the watcher writes its own, its
 /// relay bounds the watcher by the end of each call, and the watcher looks at the end of the fill's connection
-/// ahead of its take of the word; under
+/// ahead of its take of the word, where a look that failed ends the fill with exit 1 behind the look's words; under
 /// [`Lines::Both`] it writes it to the process's standard output, and the watcher reads no limit while a call is
 /// outstanding and takes no such look. `now` and
 /// `spawn` are those of [`filling_with`].
@@ -1119,8 +1126,8 @@ fn relaying<C: Call>(
     let (asking, done) = (&asked, &finished);
     let (sent, word) = (&noted.sent, &noted.word);
     let limit = &Mutex::new(None);
-    let gone: &Mutex<Option<Box<dyn Fn() -> bool + Send>>> = &Mutex::new(None);
-    let departed = || gone.lock().unwrap().as_ref().is_some_and(|look| look());
+    let gone: &Mutex<Option<Box<dyn Fn() -> Result<bool, String> + Send>>> = &Mutex::new(None);
+    let departed = || (gone.lock().unwrap().as_ref()).map_or(Ok(false), |look| look());
     let unrelayed = &noted.lost;
     let half = asks_behind(exercise.keys);
     let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));

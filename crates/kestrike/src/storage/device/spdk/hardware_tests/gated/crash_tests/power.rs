@@ -424,17 +424,17 @@ fn foreign(at: (&Path, &Base), state: State) -> [Trip; 5] {
 }
 
 /// A connection to no owner whose first call runs `plant` behind the fill's whole request. Each call is then
-/// acknowledged by `acks`, or with none ends as a channel that ended. Its look at the peer's end is `ended`'s
-/// first flag, and each look raises the second.
+/// acknowledged by `acks`, or with none ends as a channel that ended. Its look at the peer's end gives `ended`'s
+/// first flag, or fails with `ended`'s words where it holds some, and each look raises the second flag.
 struct Planting<'c, P> {
     plant: Option<P>,
     acks: Option<Counting<'c>>,
     ended: Option<Ended>,
 }
 
-/// The two flags of a connection's look at its peer's end: whether the peer has ended, and whether the look was
-/// taken.
-type Ended = (Arc<AtomicBool>, Arc<AtomicBool>);
+/// What a connection's look at its peer's end gives: the flag of whether the peer has ended, the flag that the
+/// look was taken, and the words of a look that fails.
+type Ended = (Arc<AtomicBool>, Arc<AtomicBool>, Option<&'static str>);
 
 impl<P: FnOnce()> Call for Planting<'_, P> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
@@ -447,11 +447,14 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
         }
     }
 
-    fn ending(&self) -> Option<Box<dyn Fn() -> bool + Send>> {
-        let (gone, looked) = self.ended.clone()?;
+    fn ending(&self) -> Option<Box<dyn Fn() -> Result<bool, String> + Send>> {
+        let (gone, looked, failure) = self.ended.clone()?;
         Some(Box::new(move || {
             looked.store(true, Ordering::Release);
-            gone.load(Ordering::Acquire)
+            match failure {
+                Some(why) => Err(why.to_owned()),
+                None => Ok(gone.load(Ordering::Acquire)),
+            }
         }))
     }
 }
@@ -557,7 +560,7 @@ fn a_fill_prints_no_line_for_an_owner_that_ended_behind_its_confirmed_record_and
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
-        let ended = (Arc::clone(&gone), Arc::clone(&looked));
+        let ended = (Arc::clone(&gone), Arc::clone(&looked), None);
         let filled = planted((at, false), (None, Some(ended)), |(dir, base), seen| {
             gone.store(ends, Ordering::Release);
             let trip = trip_of((dir, base), (1, at.0));
@@ -577,6 +580,68 @@ fn a_fill_prints_no_line_for_an_owner_that_ended_behind_its_confirmed_record_and
             "the owner ended: {ends}: the fill looked at its connection's end"
         );
     }
+}
+
+/// A look at the owner's end that fails is no knowledge that the owner stands. Behind a confirmed record the fill
+/// prints no `INSTANT` line for it, tells the look's words on its error stream and exits 1, for a descriptor
+/// that was not copied and for a poll that failed alike, though the owner acknowledged every act; a turn of its
+/// watcher returns those words, writes nothing and leaves the fill's word open. No call's error closes the word
+/// here, so a watcher that took the failed look for an owner that stands would print the line and the fill
+/// would exit 0, and one that took it for an owner that ended would leave the words untold. The child writes
+/// the cell's lines to its own descriptors, so its standard error holds what the fill told.
+#[test]
+fn a_fill_prints_no_line_behind_a_look_at_its_owner_s_end_that_failed_and_exits_1_with_the_look_s_words()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::crash_tests::power::a_fill_prints_no_line_behind_a_look_at_its_owner_s_end_that_failed_and_exits_1_with_the_look_s_words",
+        Duration::from_secs(120),
+        || {
+            let at = FILLS[0];
+            for failure in [
+                "the connection's descriptor was not copied: InvalidInput",
+                "the poll of the connection: InvalidInput",
+            ] {
+                let words = format!("the fill's look at its owner's end: {failure}");
+                let looked = Arc::new(AtomicBool::new(false));
+                let ended = (
+                    Arc::new(AtomicBool::new(false)),
+                    Arc::clone(&looked),
+                    Some(failure),
+                );
+                let fill = || {
+                    planted((at, true), (None, Some(ended)), |(dir, base), _| {
+                        let trip = trip_of((dir, base), (1, at.0));
+                        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+                    })
+                };
+                let (filled, told) = heard(fill);
+                let (exit, out) = filled.unwrap_or_else(|| panic!("{failure}: {told}"));
+                assert_eq!(exit, 1, "{failure}: {out}: {told}");
+                assert!(!out.contains("INSTANT"), "{failure}: {out}");
+                assert!(
+                    looked.load(Ordering::Acquire),
+                    "{failure}: the fill looked at its connection's end"
+                );
+                let line = format!("cell: {words}");
+                let lines = told.lines().filter(|told| *told == line);
+                assert_eq!(lines.count(), 1, "{failure}: {told}");
+                let cycle = Cycle::new();
+                launched(&cycle, 1);
+                let (dir, word) = (cycle.dir(), std::sync::OnceLock::new());
+                let trip = trip_of((dir, cycle.base()), (1, at.0));
+                state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+                let of = (Instant::Point(at.0), Lines::Instant);
+                let timed = (None, &clock_us as Shared<'_>);
+                let turn =
+                    super::looked_turn(&cycle, of, &word, timed, &|| Err(failure.to_owned()));
+                assert_eq!(
+                    turn,
+                    (Err(words), String::new(), true),
+                    "{failure}: the watcher's turn"
+                );
+            }
+        },
+    );
 }
 
 /// `turned` gives the fill's watcher one turn over `cycle`, its last, with a whole request written and `word` as

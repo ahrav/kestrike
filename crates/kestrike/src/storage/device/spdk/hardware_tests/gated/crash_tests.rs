@@ -28,10 +28,10 @@ use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Handed, Interrupted, JUDGED, Lacking, Lines, MARKED, NO_IDENTITY, NODE_LATE, Noted, Relay,
-    Reused, STOOD, Shared, Signals, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling,
-    filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
-    unreached, watched,
+    Handed, Interrupted, JUDGED, Lacking, Lines, Look, MARKED, NO_IDENTITY, NODE_LATE, Noted,
+    Relay, Reused, STOOD, Shared, Signals, Stream, Timing, UNPROVEN_STOP, Word, checking, filled,
+    filling, filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled,
+    streamed, unreached, watched,
 };
 use super::instant_tests::heard;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
@@ -11923,12 +11923,24 @@ fn a_call_that_ends_with_no_acknowledgment_closes_the_fill_s_word_ahead_of_the_f
 
 /// `last_turn` gives the watcher of start 1 under `SESSION`, which relays `instant` in `lines`, one turn that is its
 /// last, with a whole request written
-/// and ask 1 published. It returns what the watcher returned, what it wrote and whether it left `word` open.
+/// and ask 1 published, beside an owner whose end reads as not ended. It returns what the watcher returned, what it
+/// wrote and whether it left `word` open.
 fn last_turn(
     cycle: &Cycle,
     (instant, lines): (Instant, Lines),
     word: &std::sync::OnceLock<Word>,
     (limit, now): (Option<u64>, Shared<'_>),
+) -> (Result<bool, String>, String, bool) {
+    looked_turn(cycle, (instant, lines), word, (limit, now), &|| Ok(false))
+}
+
+/// `looked_turn` is [`last_turn`] with `ended` as the watcher's look at its owner's end.
+fn looked_turn(
+    cycle: &Cycle,
+    (instant, lines): (Instant, Lines),
+    word: &std::sync::OnceLock<Word>,
+    (limit, now): (Option<u64>, Shared<'_>),
+    ended: Look<'_>,
 ) -> (Result<bool, String>, String, bool) {
     let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
     let mut out = Vec::new();
@@ -11937,7 +11949,7 @@ fn last_turn(
         (instant, Some(SESSION), cycle.exercise.keys),
         (&asked, &raised),
         (&raised, word),
-        (&Mutex::new(limit), now, &|| false),
+        (&Mutex::new(limit), now, ended),
         (lines, &mut out),
     );
     let open = word.get().is_none();
