@@ -1859,7 +1859,6 @@ fn released_by_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     ended
 }
 
-/// After a payload command fails, service releases the slot but leaves fill A's extent allocated as waste.
 fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     let ended = released_by_its_terminal(run, sibling);
     let hold = &run.hold;
@@ -2082,8 +2081,6 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
     });
 }
 
-/// A failed write stops every later reservation, which hides an early release of the write right. Both payload
-/// commands write their full payloads, so an early release lets a reservation claim units from the fill's extent.
 #[test]
 fn a_reservation_for_the_units_of_an_ended_fill_with_no_failed_write_is_refused_until_its_held_write_ends()
  {
@@ -2354,8 +2351,6 @@ fn count_planted_to_zero(sibling: Sibling, order: &[Reading]) {
     no_reservation_overlaps(&run.hold);
 }
 
-/// The test sets the slot count to zero while the held write is outstanding to model release at a sibling's
-/// written terminal. Service then returns the slot, and a reservation receives units of the fill's extent.
 #[test]
 #[should_panic(expected = "a reservation received a unit of an extent under a held write")]
 fn negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment() {
