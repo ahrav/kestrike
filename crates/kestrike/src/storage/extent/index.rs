@@ -12,6 +12,7 @@
 //! A tree's first leaf changes only when the tree gains or frees its root leaf: a split keeps the lower keys in the split node, and a merge keeps the left node.
 
 use super::allocator::ExtentAllocator;
+use super::parts::PARTS;
 use super::plan::START_BITS;
 pub(super) use super::plan::{SATURATED, key_run, run_key};
 
@@ -153,8 +154,11 @@ pub(crate) struct IndexHeads {
     pub(super) capacity: u32,
     longest: u64,
     spare: u32,
+    /// On a multipart volume, `next` is the part index following the last placement, modulo the part count. [`ExtentAllocator::index_part_fit`] breaks ties in records-out counts by scanning in ascending index order from `next`, wrapping to zero.
+    pub(super) next: u32,
 }
 
+// `next` occupies four bytes of alignment padding after `spare`, preserving the size of `IndexHeads`.
 const _: () = assert!(size_of::<IndexHeads>() == 2360);
 
 impl Default for IndexHeads {
@@ -168,6 +172,7 @@ impl Default for IndexHeads {
             capacity: 0,
             longest: 0,
             spare: NONE,
+            next: 0,
         }
     }
 }
@@ -323,13 +328,18 @@ impl ExtentAllocator<'_> {
         self.long_fit(n)
     }
 
-    /// The lookup of a volume of several parts. For `n < 256` units with a nonempty exact tree at or above `n`, it reads that tree's first leaf, one visit, and [`fewest_out`](Self::fewest_out) chooses among the leaf's runs. Otherwise it reads tree 0, `None` when that tree is empty or the run it reaches is shorter than `n`. Where the volume holds a run of at least [`SATURATED`] units, whose key holds no length, such runs take turns by part: the lookup takes the lowest such run at or after the first unit of [`turn`](Self::turn)'s part, within the best fit's `3h + 1` visits for `h` inner levels. With no such run there, and on a volume that holds none, it reads the tree's last leaf, which holds its largest keys, for `h + 1` visits, and `fewest_out` chooses among that leaf's runs. A reservation whose limit is below its span's bound reads the last leaf alone.
+    /// For `n < TREES` with a nonempty exact tree at or above `n`, a reservation with `by_count` set tries [`part_first`](Self::part_first). When that returns `None` or `by_count` is clear, the lookup reads the first leaf of the lowest such tree, one visit, and [`fewest_out`](Self::fewest_out) chooses among its runs.
     #[inline(always)]
     pub(super) fn index_part_fit(&mut self, n: u64) -> Option<Found> {
         let mask = &self.root.index.mask;
         if n < TREES as u64
             && let Some(tree) = exact_at_or_above(mask, n as usize)
         {
+            if self.by_count
+                && let Some(found) = self.part_first(tree)
+            {
+                return Some(found);
+            }
             self.work += 1;
             let leaf = self.root.index.firsts[tree];
             return self.fewest_out(tree, leaf, n);
@@ -357,6 +367,73 @@ impl ExtentAllocator<'_> {
         // Every key lies below the last key value, so its descent ends in the tree's last leaf.
         let leaf = self.descend(0, EMPTY - 1);
         self.fewest_out(0, leaf, n)
+    }
+
+    /// The lookup gives part priority over run length and starts each part's search at `tree`.
+    ///
+    /// The lookup prefers fewer records out and breaks ties by forward cyclic distance from `next`. Within a part, it returns the lowest run start in the first exact tree at or above `tree` that has a run starting in that part.
+    ///
+    /// The lookup budgets `3 * index_height(capacity)` work units beyond the entry value of `self.work`. It returns `None` before a descent if fewer than `3 * height + 1` units remain.
+    #[inline(never)]
+    fn part_first(&mut self, tree: usize) -> Option<Found> {
+        let parts = self.root.parts as usize;
+        let out = self.root.cursor.to_le_bytes();
+        let next = self.root.index.next as usize;
+        let mut order = [0u16; PARTS as usize];
+        for (place, entry) in order.iter_mut().enumerate().take(parts) {
+            let part = (next + place) % parts;
+            *entry = u16::from(out[part]) << 8 | (place as u16) << 4 | part as u16;
+        }
+        order[..parts].sort_unstable();
+        let mask = self.root.index.mask;
+        let allowed = self.work + 3 * index_height(self.root.index.capacity as usize) as usize;
+        let range = self.part_range();
+        let mut read = [0u64; MASK_WORDS];
+        for entry in &order[..parts] {
+            let (begin, end) = range(u64::from(entry & 0xF));
+            let mut tree = Some(tree);
+            while let Some(length) = tree {
+                let height = usize::from(self.root.index.heights[length]);
+                let (word, bit) = (length / 64, 1 << (length % 64));
+                // A tree of one leaf costs one unit, however many parts read that leaf.
+                let cost = match height == 0 && read[word] & bit != 0 {
+                    true => 0,
+                    false => 3 * height + 1,
+                };
+                if self.work + cost > allowed {
+                    return None;
+                }
+                let key = run_key(begin, length as u64);
+                let leaf = if height == 0 {
+                    self.work += cost;
+                    read[word] |= bit;
+                    self.root.index.roots[length]
+                } else {
+                    self.descend(length, key)
+                };
+                let node = &self.nodes[leaf as usize];
+                let rank = node.rank(key);
+                let found = if rank < KEYS && node.0[rank] != EMPTY {
+                    Some(Found {
+                        key: node.0[rank],
+                        tree: length,
+                        leaf,
+                        traced: true,
+                    })
+                } else {
+                    self.next_leaf(length)
+                };
+                if let Some(found) = found
+                    && key_run(found.key).0 < end
+                {
+                    return Some(found);
+                }
+                tree = (length + 1 < TREES)
+                    .then(|| exact_at_or_above(&mask, length + 1))
+                    .flatten();
+            }
+        }
+        None
     }
 
     /// The part whose runs of at least [`SATURATED`] units take the next record: among the parts with the fewest records out, the first at or after the part that the volume's free units name, one part on for each full-extent charge of units placed. The choice reads the root alone.
