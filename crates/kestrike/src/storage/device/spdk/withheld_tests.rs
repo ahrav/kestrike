@@ -2989,9 +2989,9 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
         !stage.contains("short_pairs"),
         "the stage's check reads no grant of queue pairs, so it refuses none"
     );
-    let taken = "        let Some(pending) = stage.take() else {\n";
-    let said = "        if let Some((asked, granted)) = pending.short_pairs() {\n            said(\n                err,\n";
-    let installed = "            None => pending.install_fresh(metadata, registration),\n";
+    let taken = "    let Some(pending) = stage.take() else {\n";
+    let said = "    if let Some((asked, granted)) = pending.short_pairs() {\n        said(\n            err,\n";
+    let installed = "    let connected = installed(pending);\n";
     let at = |text: &str| {
         assert_eq!(tenure.matches(text).count(), 1, "{text}");
         tenure.find(text).unwrap()
@@ -3002,4 +3002,37 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
          install"
     );
     assert_eq!(tenure.matches("short_pairs").count(), 1);
+}
+
+#[test]
+fn the_owner_opens_its_client_ahead_of_its_bring_up_and_composes_a_single_reach_device_by_the_mechanism()
+ {
+    let (start, tenure) = (owner_run("start.rs"), owner_run("tenure.rs"));
+    let once = |text: &str, part: &str| {
+        assert_eq!(text.matches(part).count(), 1, "{part}");
+        text.find(part).unwrap()
+    };
+    let client = once(&start, "match lab_client(lock, &nvme) {");
+    let refused = once(
+        &start,
+        "Err(refused) => return short(refused),\n            };\n            let holder",
+    );
+    let brought = once(&start, "let ended = bring_up(");
+    assert!(client < refused && refused < brought);
+    let single = once(&tenure, "Some(Exclusion::SingleReach(reach)) => {");
+    let shared = once(&tenure, "Some(Exclusion::Reservations) | None => {");
+    for part in [
+        "pending.install_single_fresh(metadata, registration, (admission, reach))",
+        "pending.install_single_restart(registration, (record, reach, &built))",
+        "Some(Single { mapped, admit })",
+    ] {
+        let at = once(&tenure, part);
+        assert!(single < at && at < shared, "{part}");
+    }
+    assert!(shared < once(&tenure, "(connect, None))"));
+    once(
+        &tenure,
+        "            clock: fencing,\n            single,\n",
+    );
+    once(&tenure, "execution: run.1.execution(),");
 }

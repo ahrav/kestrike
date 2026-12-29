@@ -1608,7 +1608,7 @@ pub fn bring_up<P, C, B, R>(
 where
     P: Platform,
     C: CallerStage<P>,
-    B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
+    B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (Returned<'b, 'e>, R),
 {
     if config.dma.allow_no_iommu && held.is_none() {
         return Ended {
@@ -1701,7 +1701,7 @@ where
     P: Platform,
     S: Stages<P>,
     C: CallerStage<P>,
-    B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
+    B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (Returned<'b, 'e>, R),
 {
     let unstarted = |error| Ended {
         body: Err(error),
@@ -2011,7 +2011,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     where
         's: 'e,
         C: CallerStage<P>,
-        B: for<'b> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
+        B: for<'b> FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (Returned<'b, 'e>, R),
     {
         let config = self.config;
         let mut registration = match self.stages.register(env, arena, config.dma) {
