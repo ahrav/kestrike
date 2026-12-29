@@ -71,8 +71,9 @@ const BACKOFF_US: u64 = 10_000;
 /// that holds a comma is a list of steps, run in their order: `t` traps `SIGTERM` with an exit of 0,
 /// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
 /// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
-/// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
-/// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
+/// signal ends the child, `s` ends the child by `SIGKILL`, and `k` starts a process that keeps the status
+/// pipe's write end, and neither of the child's output streams, for 90 s and writes its process ID to the
+/// file `keeper`. A list whose child
 /// the case stops opens with `t`, so the stop finds the trap.
 const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4 fd=$5
@@ -107,6 +108,7 @@ case $act in
         x=*) exit "${step#x=}" ;;
         i) idle ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
+        s) kill -KILL $$ ;;
       esac
     done ;;
 esac
@@ -1120,16 +1122,77 @@ fn the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_ta
     );
 }
 
+/// The label and the unsettled state of each start's words over `acts`, with the program gone from the start
+/// `gone` on. A start finds its serving frame laid out under `serving`.
+fn asked_over(
+    name: &str,
+    acts: &[&str],
+    gone: usize,
+    exited: &dyn Fn(i32, Option<Ended>) -> Exited,
+) -> Vec<(Option<Ended>, bool)> {
+    let stage = Stage::new(name);
+    let program = stage.dir.join("sh");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let stop = AtomicBool::new(false);
+    let asked = RefCell::new(Vec::new());
+    let words = |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
+        let mut asked = asked.borrow_mut();
+        let act = acts[asked.len()];
+        if asked.len() == gone {
+            fs::remove_file(&program).unwrap();
+        }
+        asked.push((ended, unsettled));
+        if asked.len() == acts.len() {
+            stop.store(true, Ordering::Release);
+        }
+        let mut frame = [0; STATUS_LEN];
+        let named = (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(2).unwrap(),
+        );
+        let serving = Status {
+            tenure: Some(named),
+            ..self::status(incarnation, Phase::Serving, ended)
+        };
+        assert_eq!(encode_status(&serving, &mut frame), Ok(STATUS_LEN));
+        let incarnation = incarnation.get().to_string();
+        fs::write(
+            stage.dir.join(format!("frame-{incarnation}-serving")),
+            frame,
+        )
+        .unwrap();
+        let dir = stage.dir.as_os_str().to_owned();
+        let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+        let status = status.to_string();
+        let own = [incarnation.as_str(), word(ended), act, status.as_str()];
+        words.chain([dir]).chain(own.map(OsString::from)).collect()
+    };
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: VolumeId::new("vol-0a").unwrap(),
+        program: Program {
+            path: &program,
+            words: &words,
+            exited,
+        },
+        policy: policy(),
+        time: &Source::INITIAL,
+        cell: &StatusCell::default(),
+        stop: &stop,
+        err: &mut err,
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(no_child_stands(&stage), Ok(()));
+    asked.into_inner()
+}
+
 #[test]
 fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
     exact_child::run(
         "bind::supervise::tests::each_start_s_words_take_the_core_s_label_and_its_unsettled_state",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::new("supervise-unsettled");
-            let stop = AtomicBool::new(false);
-            let asked = RefCell::new(Vec::new());
-            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
             let labelled = |code: i32, carried: Option<Ended>| {
                 let label = match code {
                     11 => Some(Ended::RoleChanged),
@@ -1142,44 +1205,39 @@ fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
                     planned: false,
                 }
             };
-            let words =
-                |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
-                    let mut asked = asked.borrow_mut();
-                    asked.push((ended, unsettled));
-                    if asked.len() == acts.len() {
-                        stop.store(true, Ordering::Release);
-                    }
-                    let act = acts[asked.len().min(acts.len()) - 1];
-                    let dir = stage.dir.as_os_str().to_owned();
-                    let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-                    let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
-                    let own = [incarnation.as_str(), word(ended), act, status.as_str()];
-                    words.chain([dir]).chain(own.map(OsString::from)).collect()
-                };
-            let mut err = Vec::new();
-            let ended = supervise(Supervision {
-                state: &stage.state,
-                volume: VolumeId::new("vol-0a").unwrap(),
-                program: Program {
-                    path: Path::new("/bin/sh"),
-                    words: &words,
-                    exited: &labelled,
-                },
-                policy: policy(),
-                time: &Source::INITIAL,
-                cell: &StatusCell::default(),
-                stop: &stop,
-                err: &mut err,
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];
+            let asked = asked_over("supervise-unsettled", &acts, acts.len(), &labelled);
             let expected = [
                 (None, true),
                 (Some(Ended::RoleChanged), false),
                 (Some(Ended::Takeover), true),
                 (Some(Ended::Held), true),
             ];
-            assert_eq!(asked.into_inner(), expected);
-            assert_eq!(no_child_stands(&stage), Ok(()));
+            assert_eq!(asked, expected);
+        },
+    );
+}
+
+/// The label `fault` of a start behind a signal stands in the words of each start until a child names an end of
+/// its own, and the core reads the ends between them with no label: behind a served child it reads the
+/// takeovers settled, and behind a start that served nothing it reads them unsettled again.
+#[test]
+fn a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label() {
+    exact_child::run(
+        "bind::supervise::tests::a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label",
+        CHILD_DEADLINE,
+        || {
+            let fault = Some(Ended::Fault);
+            let kept = [(None, true), (fault, false), (fault, true), (fault, true)];
+            let acts = ["f=serving,s", "exit-1", "exit-1", "serve"];
+            let asked = asked_over("supervise-signal-kept", &acts, acts.len(), &exited);
+            assert_eq!(asked, kept, "a code that keeps the label of its start");
+            let asked = asked_over("supervise-signal-gone", &acts, 1, &exited);
+            assert_eq!(asked, kept, "a start that makes no child");
+            let acts = ["f=serving,s", "exit-7", "serve"];
+            let asked = asked_over("supervise-signal-over", &acts, acts.len(), &exited);
+            let over = [(None, true), (fault, false), (None, true)];
+            assert_eq!(asked, over, "a code with no label");
         },
     );
 }
