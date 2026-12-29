@@ -4729,7 +4729,7 @@ One line a row goes to standard output, in the table's order, and each notice to
 | Each row compiles | `ROW: compiles over START` | 0 |
 | An error in a laid file, one line for each | `ROW: FILE:LINE: ERROR`, with `FILE` as `HEAD` names it: an error in the start tree's `binding.rs` reads `binding_start.rs`, and one in its `cell_form.rs` reads `cell_form.start.rs` | 1 |
 | The start commit is absent, as in a clone of depth 1 | `ROW: no verdict: the start commit START is not in this checkout` | 3 |
-| No record of the start tree holds the install's header digest by `HEAD`'s rule, or the install's metadata does not read | `ROW: no verdict: no native install that HEAD's rule takes at DIR: REASON` | 3 |
+| No record of the start tree holds the install's header digest by `HEAD`'s rule, that digest reads differently at its second take, or the install's metadata does not read | `ROW: no verdict: no native install that HEAD's rule takes at DIR: REASON` | 3 |
 | An error in a file that is not laid | `ROW: no verdict: an error outside the laid files: FILE:LINE: ERROR`, or `ROW: no verdict: an error with no place: ERROR` | 3 |
 | The build passed its limit | `ROW: no verdict: the build passed its limit of 30m`, behind a line for each error the compiler had reported by then; an error in a laid file among them makes the row broken | 3, or 1 |
 | The build failed with no compiler error | `ROW: no verdict: the build failed with no compiler error, Cargo's exit N`, behind the last 40 lines of Cargo's standard error | 3 |
@@ -4770,7 +4770,11 @@ What the tool asks of the host:
   `native-install` reads from a record's target line) against each record of the start tree. For a
   record whose digest that is, it states the raw digest, taken by the start tree's own script, in the
   scratch tree's record and says so in one line on standard error; it rewrites a record only where
-  its entry is a regular file with one name. With no such record the row gets no
+  its entry is a regular file with one name. It takes each digest by the rule first, then the raw
+  digest, and then once more each digest by the rule that a record matched, and it writes no record
+  ahead of that second take: two takes that differ give the row no verdict, since the install changed
+  while the tool read it. An install that is replaced and put back between the two takes is not seen.
+  With no such record the row gets no
   verdict. The start tree's script then selects its record itself and keeps each other check. The tool
   applies that one rule of `HEAD`'s and nothing more of `HEAD`'s selection of an install.
 - Git 2.32 or later, `cargo`, `bash`, `pkg-config`, a C compiler, `ar` and `nm` on `PATH`: the last four
@@ -4870,9 +4874,11 @@ opens with `skipped:` and names the premise, and fails where `KESTRIKE_REQUIRE_B
 body. The cases of
 `cargo test -p kestrike-tools --test tools -- start_form_overlays::` start the built tool for its usage
 line, for a checkout that holds neither start commit and for a standard output that refuses the rows'
-lines. No
-case builds a start form or reads a native install, so none reaches the tool's reads of an install and
-its rewrite of a record: the two rows' real builds are runs on a checkout of
+lines. One case calls the tool's digest step with the three answers of `pkg-config` as values and two
+scripts in the place of the digest scripts: it holds the order of the takes, the refusal of two takes
+that differ, and that no record is written ahead of the second take. No
+case builds a start form or reads a native install's metadata, so none reaches the tool's read of
+`pkg-config`'s answers: the two rows' real builds are runs on a checkout of
 the repository.
 
 ## The tool record-places

@@ -887,6 +887,111 @@ fn a_lock_with_an_unknown_table_or_with_no_package_refuses_the_row() {
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
+/// The install's header digest by `HEAD`'s rule is taken a second time behind the raw digest and
+/// ahead of any write of a record, so no record states the raw digest of an install that replaced
+/// the one the rule took. The case calls the digest step with the three answers of `pkg-config` as
+/// values and two scripts in the place of the digest scripts, `HEAD`'s and the start tree's: each
+/// adds its name to one log and prints the line of its list that its count of starts names. Equal
+/// takes rewrite the record, in the order rule, raw, rule; a second take that differs refuses
+/// with both digests and leaves the record every byte; and with two records under two prefixes,
+/// both matched, the second prefix is taken again as well.
+#[test]
+fn the_install_s_digest_by_head_s_rule_is_taken_again_behind_the_raw_one_and_ahead_of_any_write() {
+    use super::install::{Answers, stated};
+
+    let scratch = Scratch::new("start-form-install");
+    let [top, tree] = ["top", "tree"].map(|name| scratch.0.join(name));
+    let log = scratch.0.join("log");
+    let script = |under: &Path, name: &str| {
+        let list = scratch.0.join(format!("{name}.digests"));
+        let text = format!(
+            "echo {name} >> '{log}'\nsed -n \"$(grep -c '^{name}$' '{log}')p\" '{list}'\n",
+            log = log.display(),
+            list = list.display()
+        );
+        let path = under.join("native/digest.sh");
+        fs::create_dir_all(path.parent().expect("a script has a directory")).unwrap();
+        fs::write(path, text).unwrap();
+        list
+    };
+    let [rule, raw] = [(&top, "rule"), (&tree, "raw")].map(|(under, name)| script(under, name));
+    let records = tree.join("records");
+    fs::create_dir(&records).unwrap();
+    let install = Install {
+        records: "records",
+        script: "native/digest.sh",
+    };
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let children = children(&vec![("PATH".into(), path)]);
+    let flags = ["-I/install/include".to_owned()];
+    let answers = Answers {
+        flags: &flags,
+        includedir: "/install/include",
+        prefix: "/install",
+    };
+    // A record whose target line gives the record's prefix `/opt/NAME`.
+    let record = |name: &str, digest: &str| {
+        let text = format!(
+            "Target: -I/opt/{name}/include -Inative\nHeader digest: {digest}\nPatches: none\n"
+        );
+        fs::write(records.join(name), &text).unwrap();
+        text
+    };
+    let held = |name: &str| fs::read_to_string(records.join(name)).unwrap();
+    // One run of the digest step over the digests each script prints, in the order of its starts,
+    // with the log of the starts.
+    let taken = |rules: &[&String], raws: &[&String]| {
+        let lines = |digests: &[&String]| -> String {
+            digests.iter().map(|digest| format!("{digest}\n")).collect()
+        };
+        fs::write(&rule, lines(rules)).unwrap();
+        fs::write(&raw, lines(raws)).unwrap();
+        fs::write(&log, "").unwrap();
+        let found = stated(&install, [&top, &tree], &children, &answers);
+        (found, fs::read_to_string(&log).unwrap())
+    };
+    let changed = |first: &str, second: &str| {
+        format!(
+            "the install's header digest by HEAD's rule read {first} and then {second}, so the \
+             install changed while the tool read it"
+        )
+    };
+    let [first, second, own, other, moved] =
+        ['a', 'b', 'c', 'd', 'e'].map(|digit| digit.to_string().repeat(64));
+
+    let stood = record("one", &first);
+    let (found, starts) = taken(&[&first, &first], &[&own]);
+    let notice = format!(
+        "the scratch tree's record records/one states this install's raw header digest {own} in \
+         the place of {first}"
+    );
+    assert_eq!(found, Ok(vec![notice]));
+    assert_eq!(held("one"), stood.replace(&first, &own));
+    assert_eq!(
+        starts, "rule\nraw\nrule\n",
+        "the second take stands behind the raw digest"
+    );
+
+    let stood = record("one", &first);
+    let (found, _) = taken(&[&first, &second], &[&own]);
+    assert_eq!(found, Err(changed(&first, &second)));
+    assert_eq!(
+        held("one"),
+        stood,
+        "no record is written ahead of the second take"
+    );
+
+    let stood = [record("one", &first), record("two", &other)];
+    let (found, starts) = taken(&[&first, &other, &first, &moved], &[&own]);
+    assert_eq!(
+        found,
+        Err(changed(&other, &moved)),
+        "each matched prefix is taken again"
+    );
+    assert_eq!([held("one"), held("two")], stood);
+    assert_eq!(starts, "rule\nrule\nraw\nrule\nrule\n");
+}
+
 /// A lay that the overlay's own checks refuse is no verdict with the lay's words, and the start
 /// tree it made goes with the row's directory: a patch off its digest, a patched file off its
 /// digest, and a patch of `HEAD` that is off its digest and does not apply, which the digest

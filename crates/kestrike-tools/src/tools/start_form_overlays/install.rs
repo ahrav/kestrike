@@ -4,7 +4,10 @@
 //! can be one a start tree refuses. [`taken`] applies `HEAD`'s header-digest rule to the records
 //! of the start tree and, for a record the rule matches, states the raw digest in the scratch
 //! start tree's record, so the start tree's script passes its digest comparison for such an
-//! install, and for no other, and keeps each other check of its own. That is the one rule of
+//! install, and for no other, and keeps each other check of its own. It takes the digest by the
+//! rule a second time behind the raw one and writes no record ahead of that: an install replaced
+//! between the two takes would otherwise get a record of headers that `HEAD`'s rule never took,
+//! which the start tree's script then compares with itself. That is the one rule of
 //! `HEAD`'s that the tool applies: it runs nothing more of `HEAD`'s selection of an install, and
 //! it compares nothing with `HEAD`'s own records.
 //!
@@ -69,18 +72,13 @@ fn digest(script: &Path, words: &[&OsStr], children: &Environ) -> Result<String,
 
 /// `taken` holds the install that `children` names to `HEAD`'s rule for the records of the start
 /// tree at `tree`, and states the install's raw header digest in each record the rule takes it
-/// for. It returns one notice for each record it rewrote: `the scratch tree's record RECORD states
-/// this install's raw header digest RAW in the place of DIGEST`.
+/// for. It reads the three answers of `pkg-config` for the install and hands them to [`stated`],
+/// whose notices it returns.
 ///
 /// # Errors
 ///
 /// `no native install that HEAD's rule takes at DIR: REASON`, with `DIR` the metadata directory
-/// and `REASON` the refusal of the reader of `pkg-config`'s answers, the digest script's last line,
-/// the path and the error's kind for a record or the records' directory that cannot be read or
-/// written, `RECORD is no regular file of one name in the start tree` for a record the rule
-/// matches whose entry is a link or another entry than a regular file, or has a second name, which
-/// the tool does not rewrite, or `no install record of the start tree holds its header digest
-/// DIGEST`.
+/// and `REASON` the refusal of the reader of `pkg-config`'s answers or a refusal of [`stated`].
 pub(super) fn taken(
     install: &Install<'_>,
     [top, tree]: [&Path; 2],
@@ -95,84 +93,12 @@ pub(super) fn taken(
         )?;
         let includedir = answered(&directory, &["--variable=includedir", "libdpdk"])?.concat();
         let prefix = answered(&directory, &["--variable=prefix", "libdpdk"])?.concat();
-        let raw: Vec<&OsStr> = [&includedir]
-            .into_iter()
-            .chain(&flags)
-            .map(OsStr::new)
-            .collect();
-        let records = tree.join(install.records);
-        let unread =
-            |path: &Path, error: &std::io::Error| format!("{}: {:?}", path.display(), error.kind());
-        let listed = fs::read_dir(&records).map_err(|error| unread(&records, &error))?;
-        let mut names: Vec<OsString> = listed.flatten().map(|entry| entry.file_name()).collect();
-        names.sort();
-        let (mut ruled, mut notices) = (Vec::<(Option<String>, String)>::new(), Vec::new());
-        let mut rewritten = None;
-        for name in &names {
-            let path = records.join(name);
-            let Ok(text) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let stated = text.lines().find_map(|line| line.strip_prefix(STATED));
-            let target = text.lines().find(|line| line.starts_with(TARGET));
-            let (Some(line), Some(stated)) = (target, stated) else {
-                continue;
-            };
-            let record = record_prefix(includedir.as_bytes(), prefix.as_bytes(), line.as_bytes());
-            let record = record.and_then(|record| std::str::from_utf8(record).ok());
-            let record = record.map(str::to_owned);
-            let known = ruled.iter().find(|(prefix, _)| *prefix == record);
-            let by_rule = match known {
-                Some((_, digest)) => digest.clone(),
-                None => {
-                    let mut words: Vec<&OsStr> = Vec::new();
-                    if let Some(record) = &record {
-                        words.extend(["--prefixes", &prefix, record].map(OsStr::new));
-                    }
-                    words.extend(&raw);
-                    let taken = digest(&top.join(install.script), &words, children)?;
-                    ruled.push((record, taken.clone()));
-                    taken
-                }
-            };
-            if by_rule != stated {
-                continue;
-            }
-            let own = match &rewritten {
-                Some(own) => own,
-                None => rewritten.insert(digest(&tree.join(install.script), &raw, children)?),
-            };
-            if own != stated {
-                // The rewrite goes by the record's name, so the entry is held to the rule the lay
-                // holds a file it rewrites to: a regular file with one name, read with no link
-                // followed. It says what stood there at this read.
-                let entry = fs::symlink_metadata(&path).map_err(|error| unread(&path, &error))?;
-                if !entry.file_type().is_file() || entry.nlink() != 1 {
-                    return Err(format!(
-                        "{}/{} is no regular file of one name in the start tree",
-                        install.records,
-                        Path::new(name).display()
-                    ));
-                }
-                let (from, to) = (format!("{STATED}{stated}"), format!("{STATED}{own}"));
-                fs::write(&path, text.replacen(&from, &to, 1))
-                    .map_err(|error| unread(&path, &error))?;
-                notices.push(format!(
-                    "the scratch tree's record {}/{} states this install's raw header digest \
-                     {own} in the place of {stated}",
-                    install.records,
-                    Path::new(name).display()
-                ));
-            }
-        }
-        if rewritten.is_none() {
-            let digests: Vec<&str> = ruled.iter().map(|(_, digest)| digest.as_str()).collect();
-            return Err(format!(
-                "no install record of the start tree holds its header digest {}",
-                digests.join(" or ")
-            ));
-        }
-        Ok(notices)
+        let answers = Answers {
+            flags: &flags,
+            includedir: &includedir,
+            prefix: &prefix,
+        };
+        stated(install, [top, tree], children, &answers)
     };
     read().map_err(|reason| {
         format!(
@@ -180,4 +106,141 @@ pub(super) fn taken(
             Path::new(&directory).display()
         )
     })
+}
+
+/// What `pkg-config` answered for an install: the words of its compiler flags, its include root
+/// and the `prefix` variable of its libdpdk metadata.
+pub(super) struct Answers<'a> {
+    pub(super) flags: &'a [String],
+    pub(super) includedir: &'a str,
+    pub(super) prefix: &'a str,
+}
+
+/// `stated` is the part of [`taken`] behind `pkg-config`'s answers. It takes the header digest by
+/// `HEAD`'s rule once for each record prefix among the records of the start tree at `tree`, in the
+/// order of the records' names, and a record whose stated digest is that take is matched. It then
+/// takes the raw digest by the start tree's script, and then the digest by the rule once more for
+/// each prefix that matched a record, in the order of the first takes. Only behind that second
+/// take does it write: each matched record whose stated digest is not the raw one gets the raw
+/// one, with the notice `the scratch tree's record RECORD states this install's raw header digest
+/// RAW in the place of DIGEST`. An install that is replaced and put back between the two takes
+/// is not seen.
+///
+/// # Errors
+///
+/// The digest script's last line; the path and the error's kind for a record or the records'
+/// directory that cannot be read or written; `no install record of the start tree holds its
+/// header digest DIGEST` where no record is matched, with no raw digest taken; `the install's
+/// header digest by HEAD's rule read A and then B, so the install changed while the tool read it`
+/// for two takes that differ, with no record written; and `RECORD is no regular file of one name
+/// in the start tree` for a matched record whose entry is a link or another entry than a regular
+/// file, or has a second name, which the tool does not rewrite.
+pub(super) fn stated(
+    install: &Install<'_>,
+    [top, tree]: [&Path; 2],
+    children: &Environ,
+    answers: &Answers<'_>,
+) -> Result<Vec<String>, String> {
+    let Answers {
+        flags,
+        includedir,
+        prefix,
+    } = *answers;
+    let raw: Vec<&OsStr> = [includedir]
+        .into_iter()
+        .chain(flags.iter().map(String::as_str))
+        .map(OsStr::new)
+        .collect();
+    let records = tree.join(install.records);
+    let unread =
+        |path: &Path, error: &std::io::Error| format!("{}: {:?}", path.display(), error.kind());
+    let listed = fs::read_dir(&records).map_err(|error| unread(&records, &error))?;
+    let mut names: Vec<OsString> = listed.flatten().map(|entry| entry.file_name()).collect();
+    names.sort();
+    let by_rule = |record: &Option<String>| {
+        let mut words: Vec<&OsStr> = Vec::new();
+        if let Some(record) = record {
+            words.extend(["--prefixes", prefix, record].map(OsStr::new));
+        }
+        words.extend(&raw);
+        digest(&top.join(install.script), &words, children)
+    };
+    // The first takes, each with its record prefix, and the matched records: a record's name, its
+    // text and the place of its prefix's take.
+    let mut ruled = Vec::<(Option<String>, String)>::new();
+    let mut matched = Vec::<(&OsString, String, usize)>::new();
+    for name in &names {
+        let Ok(text) = fs::read_to_string(records.join(name)) else {
+            continue;
+        };
+        let stated = text.lines().find_map(|line| line.strip_prefix(STATED));
+        let target = text.lines().find(|line| line.starts_with(TARGET));
+        let (Some(line), Some(stated)) = (target, stated) else {
+            continue;
+        };
+        let record = record_prefix(includedir.as_bytes(), prefix.as_bytes(), line.as_bytes());
+        let record = record.and_then(|record| std::str::from_utf8(record).ok());
+        let record = record.map(str::to_owned);
+        let at = match ruled.iter().position(|(prefix, _)| *prefix == record) {
+            Some(at) => at,
+            None => {
+                let taken = by_rule(&record)?;
+                ruled.push((record, taken));
+                ruled.len() - 1
+            }
+        };
+        if ruled[at].1 == stated {
+            matched.push((name, text, at));
+        }
+    }
+    if matched.is_empty() {
+        let digests: Vec<&str> = ruled.iter().map(|(_, digest)| digest.as_str()).collect();
+        return Err(format!(
+            "no install record of the start tree holds its header digest {}",
+            digests.join(" or ")
+        ));
+    }
+    let own = digest(&tree.join(install.script), &raw, children)?;
+    let mut again: Vec<usize> = matched.iter().map(|(_, _, at)| *at).collect();
+    again.sort_unstable();
+    again.dedup();
+    for at in again {
+        let (record, first) = &ruled[at];
+        let second = by_rule(record)?;
+        if second != *first {
+            return Err(format!(
+                "the install's header digest by HEAD's rule read {first} and then {second}, so \
+                 the install changed while the tool read it"
+            ));
+        }
+    }
+    let mut notices = Vec::new();
+    for (name, text, at) in &matched {
+        // A matched record states the first take of its prefix.
+        let stated = &ruled[*at].1;
+        if own == *stated {
+            continue;
+        }
+        // The rewrite goes by the record's name, so the entry is held to the rule the lay holds
+        // a file it rewrites to: a regular file with one name, read with no link followed. It
+        // says what stood there at this read.
+        let path = records.join(name);
+        let entry = fs::symlink_metadata(&path).map_err(|error| unread(&path, &error))?;
+        if !entry.file_type().is_file() || entry.nlink() != 1 {
+            return Err(format!(
+                "{}/{} is no regular file of one name in the start tree",
+                install.records,
+                Path::new(name).display()
+            ));
+        }
+        let (from, to) = (format!("{STATED}{stated}"), format!("{STATED}{own}"));
+        fs::write(&path, text.replacen(&from, &to, 1)).map_err(|error| unread(&path, &error))?;
+        notices.push(format!(
+            "the scratch tree's record {}/{} states this install's raw header digest {own} in \
+             the place of {stated}",
+            install.records,
+            Path::new(name).display()
+        ));
+    }
+    Ok(notices)
 }
