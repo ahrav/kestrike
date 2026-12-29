@@ -635,6 +635,11 @@ fn without<T>(
     done
 }
 
+/// `unequal` is the record `text` with its first equal extent stated as unequal.
+fn unequal(text: &str) -> Option<String> {
+    Some(text.replacen("\"equal\":true", "\"equal\":false", 1))
+}
+
 /// `closing` has a disk of the start 1 write the closing record of a stream of which its driver took the first `taken`
 /// writes and refused each other one, over `cycle`'s own directory, and returns it. With fewer than four the disk never
 /// had a write out on each extent, so no `pending` prints a line for that stream. The ask and the record that stood there
@@ -672,16 +677,18 @@ fn closing(cycle: &Cycle, taken: usize) -> String {
 /// A cycle of the form `self`: the former fills, keeps its writes out and is killed, and the same host starts again.
 /// The first tenure preempted nothing, so its `successor` prints no line. The restart's prints its fence, and the
 /// check is a result whose one report holds the records. In the tenure of the restart each record is then taken
-/// away or changed in turn: the arm `event` withholds the result or fails it by the record's own rule, and the arm
-/// `control` keeps the standing verdict beside each. A pending record of the restart itself stands all along and
+/// away or changed in turn: the arm `event` withholds the result or fails it by the record's own rule. The arm
+/// `control` fails it by the same rule for an unequal extent, and keeps the standing verdict beside each other change, a
+/// refused record among them, with no refusal in its report. A pending record of the restart itself stands all along and
 /// takes the former's place in none of them. A closing record that the disk left for a stream of three writes or of none
 /// takes it no more, and one of a stream that had four out at a pick does. A failed record of an earlier start, of either
-/// kind, fails the later start's check, and a verdict that a standing rule failed keeps that rule beside one. A record
-/// that is no evidence, of another session, short of an extent or of a member, unreadable or gone behind its listing,
-/// withholds the result by its name, and leaves a failure that another record proves as it is. So does one that states
-/// another start record than the one at its ordinal, for each kind, also where a later launch's start record took that
-/// name, and one whose start record is gone or does not read, which other readers of the check refuse ahead of these
-/// rules. A readback of any start that began ahead of its asked wait withholds it too, where no extent of it differs.
+/// kind, fails the later start's check, and a verdict that a standing rule failed keeps that rule beside one in both
+/// arms. A record that is no evidence, of another session, short of an extent or of a member, unreadable or gone behind
+/// its listing, withholds the result by its name, and leaves a failure that another record proves as it is. So does one
+/// that states another start record than the one at its ordinal, for each kind, also where a later launch's start record
+/// took that name, and one whose start record is gone or does not read, which other readers of the check refuse ahead of
+/// these rules. A readback of any start that began ahead of its asked wait withholds it too, where no extent of it
+/// differs.
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
@@ -732,7 +739,6 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     rig.grant = Some(12);
-    let unequal = |text: &str| Some(text.replacen("\"equal\":true", "\"equal\":false", 1));
     let conflict = |text: &str| {
         let mut fence: Fence = serde_json::from_str(text).unwrap();
         let preempts = |command: &&mut Command| command.kind == Kind::PreemptAndAbort;
@@ -874,20 +880,24 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             without(dir, ("readback", 2), &unequal, || check(Arm::Event))
         });
         // The takeover's rules alone, behind a standing verdict of the case.
-        let ruled = |ok: bool, code: &str| {
-            let mut event = exercise.clone();
-            event.arm = Arm::Event;
+        let ruled = |arm: Arm, ok: bool, code: &str| {
+            let mut exercise = exercise.clone();
+            exercise.arm = arm;
             let result = json!({"ok": ok, "reason_code": code});
             let report = json!({"result": result});
-            let taken = Taken::of(&event, 2, given_by(Form::Own));
+            let taken = Taken::of(&exercise, 2, given_by(Form::Own));
             let (_, verdict) = taken.ruled(report, Ok((result, "{}".to_owned())));
             verdict.map(|(result, _)| result["reason_code"].clone())
         };
-        let kept = without(dir, ("overwrite", 2), &unequal, || ruled(false, "check:3"));
-        assert_eq!(kept, Ok(json!("check:3")), "a standing failure's rule");
-        assert_eq!(ruled(true, "opened warm"), Ok(json!("opened warm")));
+        for arm in arms {
+            let kept = || ruled(arm, false, "check:3");
+            let kept = without(dir, ("overwrite", 2), &unequal, kept);
+            assert_eq!(kept, Ok(json!("check:3")), "a standing failure's rule");
+        }
+        let warm = || ruled(Arm::Event, true, "opened warm");
+        assert_eq!(warm(), Ok(json!("opened warm")));
         for change in [&unread as Change<'_>, &gone] {
-            let unstarted = without(dir, ("start", 2), change, || ruled(true, "opened warm"));
+            let unstarted = without(dir, ("start", 2), change, warm);
             let why = "cell-fence.2 does not state the start record that stands at its ordinal";
             assert_eq!(unstarted, Err(why.to_owned()));
         }
@@ -983,15 +993,21 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             None => (*exit, withheld.clone()),
         }
     };
-    let event: Vec<_> = judged.iter().map(|[event, _]| read(event)).collect();
-    let mut expected = vec![(1, "withheld"); WITHHELD];
-    expected.extend([(0, "check:overwrite"), (0, "check:readback")]);
-    expected.extend([(0, "holds"); 2]);
+    // Each row in the arm `event` and in the arm `control`.
+    let mut expected = vec![[(1, "withheld"), (0, "holds")]; WITHHELD];
+    expected.extend([[(0, "check:overwrite"); 2], [(0, "check:readback"); 2]]);
+    expected.extend([[(0, "holds"); 2]; 2]);
     let expected: Vec<_> = expected
         .into_iter()
-        .map(|(exit, word)| (exit, word.to_owned()))
+        .map(|arms| arms.map(|(exit, word)| (exit, word.to_owned())))
         .collect();
-    assert_eq!(event, expected);
+    let given: Vec<_> = judged
+        .iter()
+        .map(|arms| arms.each_ref().map(read))
+        .collect();
+    assert_eq!(given, expected);
+    let mut control = judged.iter().map(|[_, control]| &control.2["refused"]);
+    assert!(control.all(Value::is_null), "a refusal told in `control`");
     assert_eq!(read(&both), (0, "check:overwrite".to_owned()));
     for (given, rule) in earlier.iter().zip(["check:readback", "check:overwrite"]) {
         assert_eq!(
@@ -1047,9 +1063,6 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     for (reason, name) in reasons.into_iter().zip(named) {
         assert!(reason.contains(name), "{name}: {reason}");
     }
-    for [_, control] in &judged {
-        assert_eq!(read(control), (0, "holds".to_owned()), "{}", control.2);
-    }
     let reports = std::fs::read_dir(dir).unwrap().filter(|entry| {
         let name = entry.as_ref().unwrap().file_name();
         name.to_string_lossy().starts_with("cell-check")
@@ -1059,11 +1072,12 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
 
 /// The arm `control` runs `start`, `fill`, `pending`, `overwrite`, `check` and `readback` in one tenure on the first
 /// host, in each form: the check asks no fence record and keeps the standing verdict, and the report states the
-/// records that stand. The arm `event` withholds the result of the same tenure of the form `self`. For the two other
-/// forms, whose successor is the second host's, that arm and the command `successor` exit 2, publish no report and ask
-/// for nothing.
+/// records that stand. Where the overwrite record states an unequal extent, the check fails that tenure as
+/// `check:overwrite`, with no fence record and no former behind it. The arm `event` withholds the result of the same
+/// tenure of the form `self`. For the two other forms, whose successor is the second host's, that arm and the command
+/// `successor` exit 2, publish no report and ask for nothing.
 #[test]
-fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() {
+fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_unequal_extent() {
     for form in [Form::Own, Form::Foreign, Form::Refused] {
         let mut cycle = Cycle::new();
         cycle.exercise.arm = Arm::Control;
@@ -1079,7 +1093,15 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_alone() 
             assert_eq!(fill(exercise, &given), (0, String::new()));
             let streamed = ran(|timing, out| pending(exercise, by, shape().bytes, timing, out));
             let written = ran(|timing, out| overwrite(exercise, by, shape().bytes, timing, out));
-            let control = checked(exercise, Arm::Control, Some(form), 1);
+            let check = || checked(exercise, Arm::Control, Some(form), 1);
+            let (exit, failed, _) = without(dir, ("overwrite", 1), &unequal, check);
+            let rule = failed.map(|result| result["reason_code"].clone());
+            assert_eq!(
+                (exit, rule),
+                (0, Some(json!("check:overwrite"))),
+                "{form:?}"
+            );
+            let control = check();
             let stood = standing(dir, ASK, 1);
             let fence = ran(|timing, out| successor(exercise, by, issued(), timing, out));
             assert_eq!(standing(dir, ASK, 1), stood, "{form:?}");

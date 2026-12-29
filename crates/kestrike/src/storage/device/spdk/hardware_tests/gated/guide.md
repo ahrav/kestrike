@@ -548,8 +548,12 @@ The standing rules judge the keys. Behind them, in the arm `event`:
   does not clear an earlier finding. A failed command leaves an extent unequal too. Where no such record stands,
   the standing verdict is the result.
 
-In the arm `control` the cycle is one tenure with no successor, in any form. The check asks no fence record and
-adds none of these rules, so the standing rules alone give its verdict. In both arms the check's one report,
+In the arm `control` the cycle is one tenure with no successor, in any form. The check adds one of these rules there,
+that on an unequal extent: an overwrite record with one fails a verdict that holds as `check:overwrite`, and a readback
+record with one as `check:readback`. A failed command leaves an extent unequal there too, so a control cycle whose
+overwrite or readback command failed fails by this rule. The other rules stay with `event`: in `control` the check asks
+no fence record, no pending record and no asked wait, and a record that is no evidence counts for nothing in the
+verdict. In both arms the check's one report,
 `cell-check.<start>`, holds `takeover`: the `form`; the judged start's `fence`, or `null`; and the lists
 `pending`, `overwrite` and `readback` of every start's record up to the judged one, each `null` where a record of
 the kind was refused.
