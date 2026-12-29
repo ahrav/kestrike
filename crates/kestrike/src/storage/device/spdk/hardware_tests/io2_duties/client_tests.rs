@@ -1,15 +1,17 @@
-//! The client of a tenure's owner over the simulated rig: the run of a tenure that the front's cases share, a request
-//! past its deadline, and what each end of a request reads as.
+//! The client of a tenure's owner over the simulated rig: the run of a tenure that the front's cases share, requests past
+//! their deadline, an owner that is unheard, eight large fills at once, and what each
+//! end of a request reads as.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use super::super::cell::ops::{Op, Outcome, Request};
-use super::super::cell::owner::{CellRig, Shape};
+use super::super::cell::ops::{Class, Op, Outcome, Request, content};
+use super::super::cell::owner::{Cut, Shape};
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::boot_ticks;
 use super::super::io2::tenure::Counted;
-use super::client::{Flight, Objects, TapeClient, WAIT_US, fetched, uploaded};
+use super::client::{Flight, Handed, Objects, TapeClient, WAIT_US, fetched, uploaded};
 use super::host_form;
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::small;
@@ -17,10 +19,13 @@ use super::tenure::{Turn, tenure};
 use super::tenure_tests::{WAIT, doubled};
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::host::Exit;
+use crate::net::link::Net;
 use crate::net::{
-    HEADER_LEN, KIND_AT, Kind, Outcome as Fetched, REQUEST_AT, Status, UploadOutcome,
+    FRAGMENT_LEN, HEADER_LEN, Header, KIND_AT, Kind, Outcome as Fetched, Status, UploadOutcome,
+    parse,
 };
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{Crc32c, EXTENT_PAYLOAD};
 
 /// The tape's seed of these cases.
 pub(super) const SEED: u64 = 5;
@@ -74,74 +79,224 @@ pub(super) fn watched(
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }
 
-/// The kind and the wire ID of each frame that stands in the link toward `side`: 0 is the client's and 1 the owner's. A
-/// datagram holds one frame, or gets alone.
-pub(super) fn frames(client: &TapeClient<'_>, side: usize) -> Vec<(u8, [u8; 8])> {
+/// The header of each frame that stands in the link toward `side`, as the product's parser reads it: 0 is the client's
+/// side and 1 the owner's. A datagram holds one frame, or gets alone.
+pub(super) fn frames(net: &RefCell<Net<'_>>, side: usize) -> Vec<Header> {
+    let crc = Crc32c::detect();
     let mut seen = Vec::new();
-    client.net.borrow_mut().retain(side, |datagram| {
-        let packed = datagram[KIND_AT] == Kind::Get as u8;
-        for frame in datagram
-            .chunks(HEADER_LEN)
-            .take(if packed { 64 } else { 1 })
-        {
-            let wire = frame[REQUEST_AT..REQUEST_AT + 8].try_into().unwrap();
-            seen.push((frame[KIND_AT], wire));
-        }
+    net.borrow_mut().retain(side, |datagram| {
+        let one = match datagram[KIND_AT] == Kind::Get as u8 {
+            true => HEADER_LEN,
+            false => datagram.len(),
+        };
+        let frames = datagram.chunks(one);
+        seen.extend(frames.map(|frame| parse(crc, frame, false).unwrap().header()));
         true
     });
     seen
 }
 
-/// A request whose deadline passes with no answer ends failed, one that the owner was asked for as well as one that the
-/// client's ten slots had no room for, and its slot frees. Twelve requests are started at once, and the client's clock
-/// steps past their deadline behind the turn that sends a batch of eight: fills first, whose end the client does not
-/// know, and then gets, whose own batch leaves although the fills had taken every slot.
+/// A request whose deadline passes with no answer ends failed in the first turn behind it, one that the owner was asked
+/// for as well as one that the client's ten slots had no room for, and each slot frees. Twelve requests are started at
+/// once, and the client's clock steps past their deadline behind the turn that sends a batch of eight: fills first, whose
+/// end the client does not know, and then gets, twice. A turn with no request stands between two waves, for the last of
+/// the ten cancels that the gets ahead of it owe. Ten of each wave hold a slot in the wave's first turn, so the wave ahead
+/// of it left none taken.
+///
+/// The deadline is the longest that the owner's endpoint keeps a request, as the plan of the tenure states it.
 #[test]
 fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
     let sized = mixed(12);
-    let classes = sized.0.classes.clone();
+    let plan = Plan::new(&sized.0, &sized.1, 24, 32).unwrap();
+    assert_eq!(plan.endpoint(20).unwrap().serve.max_wait_us, WAIT_US);
     let objects = Objects {
         seed: SEED,
-        classes: &classes,
+        classes: &sized.0.classes,
     };
-    let mut ops = [(Op::Fill, Kind::PutBegin), (Op::Get, Kind::Get)].into_iter();
-    let (mut ahead_us, mut ends) = (0, Vec::new());
+    let gets = (Op::Get, Kind::Get);
+    let mut waves = [(Op::Fill, Kind::PutBegin), gets, gets].into_iter();
+    let (mut ahead_us, mut idle, mut ends) = (0, 0, Vec::new());
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let now = now_us() + ahead_us;
-        let asks = match client.ready() && client.in_flight() == 0 {
-            true => ops.next(),
+        idle += u32::from(client.ready() && client.in_flight() == 0);
+        let wave = match idle == 2 {
+            true => waves.next(),
             false => None,
         };
-        for key in 0..asks.map_or(0, |_| 12) {
-            let request = request(asks.unwrap().0, key);
-            client.start((now, now), request, objects).unwrap();
+        if let Some((op, _)) = wave {
+            idle = 0;
+            for key in 0..12 {
+                client.start((now, now), request(op, key), objects).unwrap();
+            }
         }
-        let end = &mut |flight: Flight, outcome| {
+        let end = &mut |flight: Flight, outcome, _| {
             ends.push((flight.request.op, outcome));
             Ok(())
         };
-        client.turn(now, end).unwrap();
-        if let Some((op, kind)) = asks {
-            let sent = frames(&client, 1).into_iter();
-            let sent = sent.filter(|(sent, _)| *sent == kind as u8).count();
-            assert_eq!((client.in_flight(), sent), (12, 8), "{op:?}");
-            ahead_us += WAIT_US;
-        }
-        ends.len() == 24
+        client.turn(&mut || Some(now), end).unwrap();
+        let Some((op, kind)) = wave else {
+            assert_eq!(client.in_flight(), 0, "a flight past its deadline");
+            return ends.len() == 36;
+        };
+        let sent = frames(&client.net, 1).into_iter();
+        let sent = sent.filter(|frame| frame.kind == kind).count();
+        let stands = (client.in_flight(), client.admitted(), sent);
+        assert_eq!(stands, (12, 10, 8), "{op:?}");
+        ahead_us += WAIT_US;
+        false
     });
     let failed = |op| std::iter::repeat_n((op, Outcome::Error), 12);
-    let failed = failed(Op::Fill).chain(failed(Op::Get));
+    let failed = [Op::Fill, Op::Get, Op::Get].into_iter().flat_map(failed);
     assert_eq!(ends, failed.collect::<Vec<_>>());
+}
+
+/// A fill is acknowledged although its owner is unheard for its first 100 ms, which is longer than twenty resends 3 ms
+/// apart last: every frame toward the client is dropped until then. The fill behind it ends failed although the owner
+/// published it, since the client's clock passes the fill's deadline while its `PutResult` frame stands in the link. A fill
+/// that the owner refuses, as it does ahead of its log's opening, is sent again.
+#[test]
+fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_is_no_success() {
+    let sized = mixed(2);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let (mut ahead_us, mut begun_us) = (0, 0);
+    let (mut asked, mut ends) = (None, Vec::new());
+    watched(&sized, &mut |turn| {
+        let mut client = turn.client.borrow_mut();
+        let key = ends.len() as u64;
+        if client.ready() && client.in_flight() == 0 {
+            (begun_us, asked) = (now_us(), None);
+            let begin = (begun_us, begun_us);
+            client
+                .start(begin, request(Op::Fill, key), objects)
+                .unwrap();
+        }
+        let stands = client.in_flight() == 1;
+        if stands && key == 0 && now_us() < begun_us + 100_000 {
+            client.net.borrow_mut().clear(0);
+        }
+        let published =
+            |frame: &Header| frame.kind == Kind::PutResult && Some(frame.request) == asked;
+        if stands && key == 1 && frames(&client.net, 0).iter().any(published) {
+            ahead_us = WAIT_US;
+        }
+        let end = &mut |flight: Flight, outcome, end_us| {
+            if outcome != Outcome::Refused {
+                ends.push((
+                    flight.request.key,
+                    outcome,
+                    end_us - flight.start_us >= 100_000,
+                ));
+            }
+            Ok(())
+        };
+        client.turn(&mut || Some(now_us() + ahead_us), end).unwrap();
+        let sent = frames(&client.net, 1).into_iter();
+        let mut begun = sent.filter(|frame| frame.kind == Kind::PutBegin);
+        asked = begun.next_back().map(|frame| frame.request).or(asked);
+        ends.len() == 2
+    });
+    let expected = [(0, Outcome::Acked, true), (1, Outcome::Error, true)];
+    assert_eq!(ends, expected);
+}
+
+/// Eight fills of the largest class, 30 fragments each, all send data while the client hears of no receipt: each receipt
+/// is dropped, so no buffer of a fill comes free, and no fill can wait for another one's. The buffers rest on the bound of
+/// one extent, so a list with a longer class is refused, also for a request of another class, and holds no flight.
+#[test]
+fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
+    let sized = mixed(32);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let long = Class {
+        metadata: 1,
+        body: EXTENT_PAYLOAD as usize,
+    };
+    let long = [objects.classes[0], long];
+    let mut started = false;
+    let mut sending = std::collections::BTreeSet::new();
+    watched(&sized, &mut |turn| {
+        let mut client = turn.client.borrow_mut();
+        let now = now_us();
+        if client.ready() && !started {
+            started = true;
+            let refused = Objects {
+                classes: &long,
+                ..objects
+            };
+            let refused = client.start((now, now), request(Op::Get, 0), refused);
+            let why = Cut::new("client: a class passes one extent's payload");
+            assert_eq!((refused, client.in_flight()), (Err(why), 0));
+            for key in (0..32).filter(|key| request(Op::Fill, *key).class == 2) {
+                client
+                    .start((now, now), request(Op::Fill, key), objects)
+                    .unwrap();
+            }
+        }
+        let heard = |datagram: &[u8]| datagram[KIND_AT] != Kind::PutAck as u8;
+        client.net.borrow_mut().retain(0, heard);
+        let end = &mut |flight: Flight, outcome, _| panic!("{:?} {outcome:?}", flight.request);
+        client.turn(&mut || Some(now), end).unwrap();
+        let sent = frames(&client.net, 1).into_iter();
+        let data = sent.filter(|frame| frame.kind == Kind::PutData);
+        sending.extend(data.map(|frame| frame.request));
+        sending.len() == 8
+    });
+}
+
+/// The lengths of the largest class, of 30 fragments.
+const LARGEST: Class = Class {
+    metadata: SIZES[2].0,
+    body: SIZES[2].1,
+};
+
+/// What a get of key 2 handed out behind the fragments of `bytes`.
+fn handed(bytes: &[u8]) -> Handed {
+    let mut handed = Handed::of(SEED, request(Op::Get, 2), LARGEST);
+    for fragment in bytes.chunks(FRAGMENT_LEN as usize) {
+        handed.take((LARGEST.metadata, LARGEST.body), fragment);
+    }
+    handed
+}
+
+/// A complete get hits where each byte is the object's. One other byte in the first, a middle or the last fragment, a
+/// byte too few, a byte too many and the same bytes under another split are each no hit.
+#[test]
+fn one_other_byte_in_any_fragment_is_no_hit() {
+    let bytes = content(SEED, 2, 1, LARGEST.staged());
+    let complete = |handed: &Handed| fetched(Fetched::Complete, handed);
+    assert_eq!(complete(&handed(&bytes)), Outcome::Hit);
+    let fragment = FRAGMENT_LEN as usize;
+    for at in [0, 15 * fragment + 9, bytes.len() - 1] {
+        let mut other = bytes.clone();
+        other[at] ^= 1;
+        let outcome = complete(&handed(&other));
+        assert_eq!(outcome, host_form::mismatched(), "byte {at}");
+    }
+    let long = content(SEED, 2, 1, LARGEST.staged() + 1);
+    for other in [&bytes[..bytes.len() - 1], &long] {
+        assert_eq!(complete(&handed(other)), host_form::mismatched());
+    }
+    let mut split = Handed::of(SEED, request(Op::Get, 2), LARGEST);
+    split.take((0, LARGEST.staged()), &bytes);
+    assert_eq!(complete(&split), host_form::mismatched());
 }
 
 /// Each end that the product's client reads of a get and of a fill, as the cell's outcome and as the io2 module counts
 /// it. A refusal and a failure stand apart, and neither is a success: a get's refusal is the owner's pressure ahead of
-/// any byte, and behind handed-out bytes the same status is a failure. A get that ended complete with other bytes than
-/// the object's is counted with the failed gets. An expired object reads as missing, as the owner's status for it does.
+/// any byte, and behind handed-out bytes the same status is a failure. A get that handed out other bytes than the
+/// object's is counted with the failed gets, whether it ended complete or not.
 #[test]
 fn an_end_that_is_no_success_counts_as_refused_or_failed_and_as_no_hit_or_acknowledged_fill() {
     let pressure = Status::ReadOpsPressure;
+    let bytes = content(SEED, 2, 1, LARGEST.staged());
+    let [none, part, whole] = [0, 9_000, bytes.len()].map(|len| handed(&bytes[..len]));
+    let other = handed(&[bytes[0] ^ 1]);
     let one = |member: fn(&mut Counted) -> &mut u64| {
         let mut counted = Counted {
             completed: 1,
@@ -159,35 +314,39 @@ fn an_end_that_is_no_success_counts_as_refused_or_failed_and_as_no_hit_or_acknow
         counted.row(op, outcome);
         counted
     };
-    for (end, whole, outcome, count) in [
-        (Fetched::Complete, true, Outcome::Hit, one(|c| &mut c.hits)),
+    let mismatched = host_form::mismatched();
+    let failed = one(|c| &mut c.failed);
+    for (end, handed, outcome, count) in [
         (
             Fetched::Complete,
-            false,
-            host_form::mismatched(),
-            one(|c| &mut c.failed),
+            &whole,
+            Outcome::Hit,
+            one(|c| &mut c.hits),
         ),
-        (Fetched::Missing, false, Outcome::Miss, answered),
+        (Fetched::Complete, &part, mismatched, failed),
+        (Fetched::Missing, &none, Outcome::Miss, answered),
         (
             Fetched::Pressure(pressure),
-            false,
+            &none,
             Outcome::Refused,
             one(|c| &mut c.refused),
         ),
         (
             Fetched::Incomplete(pressure),
-            true,
+            &whole,
             Outcome::Error,
-            one(|c| &mut c.failed),
+            failed,
         ),
+        (Fetched::Incomplete(pressure), &part, Outcome::Error, failed),
+        (Fetched::Incomplete(pressure), &other, mismatched, failed),
         (
             Fetched::Failed(Status::TimedOut),
-            false,
+            &none,
             Outcome::Error,
-            one(|c| &mut c.failed),
+            failed,
         ),
     ] {
-        assert_eq!(fetched(end, whole), outcome, "{end:?}");
+        assert_eq!(fetched(end, handed), outcome, "{end:?}");
         assert_eq!(counted(Op::Get, outcome), count, "{end:?}");
     }
     for (end, outcome, count) in [

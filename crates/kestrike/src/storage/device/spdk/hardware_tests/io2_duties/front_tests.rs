@@ -1,18 +1,20 @@
-//! The front over the simulated rig: the load, a tape's hits and misses with their samples, and the bound of its flights.
+//! The front over the simulated rig: the load, a tape's hits and misses with their samples, the bound of its flights, and
+//! its steps under a clock that a case sets.
 
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::super::cell::ops::{Class, Op, Outcome, Request};
+use super::super::cell::ops::{Class, Op, Outcome, Request, key_bytes};
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
-use super::client::{Objects, TapeClient};
+use super::client::{Objects, TapeClient, WAIT_US};
 use super::client_tests::{SEED, frames, mixed, now_us, request, watched};
 use super::front::{Front, answered};
 use super::host_form;
-use crate::net::Kind;
+use crate::net::link::Net;
+use crate::net::{Kind, Status};
 
 const FLIGHTS: usize = 8;
 /// The class beside those of `mixed`, and its index.
@@ -56,19 +58,21 @@ impl Ticking {
     }
 }
 
-/// Whether a frame's byte `kind` is one of `kinds`.
-fn one_of(kind: u8, kinds: &[Kind]) -> bool {
-    kinds.iter().any(|&known| known as u8 == kind)
-}
+/// The kinds of the frames that end a request.
+const ENDS: [Kind; 4] = [Kind::Complete, Kind::Error, Kind::PutResult, Kind::PutError];
 
 /// What the frames in the link show of a client's requests, by their wire IDs: those that it asked and those whose end
 /// the owner sent.
 #[derive(Default)]
 struct Wired {
-    asked: BTreeSet<[u8; 8]>,
+    /// Each asked request's operation and key.
+    asked: BTreeMap<u64, (Op, [u8; 32])>,
     /// The requests that the owner has taken up: a fill by its authority, a get by its start.
-    taken: BTreeSet<[u8; 8]>,
-    answered: BTreeSet<[u8; 8]>,
+    taken: BTreeSet<u64>,
+    /// The kind of the frame that ended each answered request.
+    answered: BTreeMap<u64, Kind>,
+    /// The answered requests whose sample was handed over.
+    sampled: BTreeSet<u64>,
     /// The most requests that stood asked and not answered behind a turn of the client.
     most: usize,
     /// The requests that the owner had taken up when it sent the first end.
@@ -77,31 +81,66 @@ struct Wired {
 
 impl Wired {
     /// Reads the frames that stand toward the client, ahead of the turn that can take them. The owner can send the end of
-    /// an earlier request again, of a load's among them, so a frame counts for a request that was seen asked alone.
-    fn ahead(&mut self, client: &TapeClient<'_>) {
-        for (kind, id) in frames(client, 0) {
-            if !self.asked.contains(&id) {
+    /// an earlier request again, of a load's among them, so a frame counts for a request that was seen asked alone. The
+    /// owner refuses a fill of these cases for the one cause that they bear, a log that is not open, and its status for
+    /// that is `ObjectPressure`, among others of its causes.
+    fn ahead(&mut self, net: &RefCell<Net<'_>>) {
+        for frame in frames(net, 0) {
+            let id = frame.request;
+            if !self.asked.contains_key(&id) {
                 continue;
             }
-            if one_of(kind, &[Kind::PutAuthority, Kind::Start]) {
+            if [Kind::PutAuthority, Kind::Start].contains(&frame.kind) {
                 self.taken.insert(id);
             }
-            let ends = [Kind::Complete, Kind::Error, Kind::PutResult, Kind::PutError];
-            if one_of(kind, &ends) {
+            if frame.kind == Kind::PutError {
+                assert_eq!(frame.status, Status::ObjectPressure as u16, "a refusal");
+            }
+            if ENDS.contains(&frame.kind) {
                 if self.answered.is_empty() {
                     self.together = self.taken.len();
                 }
-                self.answered.insert(id);
+                self.answered.entry(id).or_insert(frame.kind);
             }
         }
     }
 
     /// Reads the requests that stand toward the owner, behind the turn that sent them.
-    fn behind(&mut self, client: &TapeClient<'_>) {
-        let sent = frames(client, 1).into_iter();
-        let sent = sent.filter(|(kind, _)| one_of(*kind, &[Kind::Get, Kind::PutBegin]));
-        self.asked.extend(sent.map(|(_, id)| id));
+    fn behind(&mut self, net: &RefCell<Net<'_>>) {
+        for frame in frames(net, 1) {
+            let op = match frame.kind {
+                Kind::Get => Op::Get,
+                Kind::PutBegin => Op::Fill,
+                _ => continue,
+            };
+            self.asked.insert(frame.request, (op, frame.key));
+        }
         self.most = self.most.max(self.asked.len() - self.answered.len());
+    }
+
+    /// Holds `sample`, which a turn hands over, to the one frame that ended its request: a frame that stood in the link
+    /// ahead of that turn, stands there no more, is of the kind that the outcome asks for, and gave no sample yet.
+    fn sampled(&mut self, net: &RefCell<Net<'_>>, sample: &Sample) {
+        let asked = (sample.op, key_bytes(sample.key));
+        let kind = match sample.outcome {
+            Outcome::Miss => Kind::Error,
+            Outcome::Acked => Kind::PutResult,
+            Outcome::Refused => Kind::PutError,
+            _ => Kind::Complete,
+        };
+        let stands = frames(net, 0);
+        let read = |id: &u64| {
+            !stands
+                .iter()
+                .any(|frame| (frame.request, frame.kind) == (*id, kind))
+        };
+        let ended = self.answered.iter().find(|&(id, ended)| {
+            self.asked[id] == asked && *ended == kind && !self.sampled.contains(id) && read(id)
+        });
+        let id = *ended
+            .unwrap_or_else(|| panic!("no frame ended {sample:?}"))
+            .0;
+        self.sampled.insert(id);
     }
 }
 
@@ -123,16 +162,17 @@ struct Played {
 }
 
 /// Loads the first `population` of the keys that `mixed(keys)` sizes, through a front, and plays the stretches of `tape`
-/// behind it in turn, each through a front of its own, until the owner's report has named two new checkpoints of the
-/// tenure since the tape began or no stretch is left. All of it is one tenure over the simulated rig. The tape's rows can
-/// name one class more than the load's, [`OTHER`], whose objects have the length of the first class under another split.
+/// behind it in turn, each through a front of its own of `flights` flights. It plays until the owner's report has named
+/// two new checkpoints of the tenure since the tape began and a get has hit a key that the tape filled, or no stretch is
+/// left. All of it is one tenure over the simulated rig. The tape's rows can name one class more than the load's,
+/// [`OTHER`], whose objects have the length of the first class under another split.
 ///
 /// # Panics
 ///
 /// Where the load hands out a sample or ends without an acknowledgment of each key, and where a sample is handed over
-/// ahead of the frame that ends its request, or ends at a reading that the clock gave ahead of the client's receive of
-/// that frame.
-fn played(keys: u64, population: u64, tape: &[Vec<Row>]) -> Played {
+/// that [`Wired::sampled`] refuses, or in a turn in which the client received nothing, or that ends at another reading
+/// than the clock's last, or at one that the clock gave ahead of the client's receive.
+fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Played {
     let sized = mixed(keys);
     let mut classes = sized.0.classes.clone();
     classes.push(OTHER.1);
@@ -143,7 +183,7 @@ fn played(keys: u64, population: u64, tape: &[Vec<Row>]) -> Played {
     let load: Vec<Row> = (0..population).map(fill).collect();
     let mut front = Front::load(&load, objects, FLIGHTS);
     let (clock, mut rest) = (Ticking::default(), tape.iter());
-    let (mut named, mut handed) = (None, 0);
+    let mut newest = None;
     let mut left = Played {
         stretches: Vec::new(),
         checkpoints: 0,
@@ -151,13 +191,17 @@ fn played(keys: u64, population: u64, tape: &[Vec<Row>]) -> Played {
     };
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
-        let checkpoint = turn.checkpoint();
-        let checkpoint = checkpoint.filter(|named| named.session == turn.session);
-        let fresh = checkpoint != std::mem::replace(&mut named, checkpoint);
+        let named = turn.checkpoint();
+        let named = named.filter(|named| named.session == turn.session);
+        // `None` stands below each capture, and a report that names none, or an older one, moves nothing.
+        let capture = named.map(|named| named.capture);
+        let fresh = capture > newest;
+        newest = newest.max(capture);
         let wired = &mut left.wired[usize::from(!left.stretches.is_empty())];
-        wired.ahead(&client);
-        let (net, answered) = (Rc::clone(&client.net), wired.answered.len());
+        let net = Rc::clone(&client.net);
+        wired.ahead(&net);
         let received = || net.borrow().report(0).delivered;
+        let before = received();
         let read = &mut || clock.read(received());
         let ended = match left.stretches.last_mut() {
             None => {
@@ -167,8 +211,8 @@ fn played(keys: u64, population: u64, tape: &[Vec<Row>]) -> Played {
             Some(stretch) => {
                 left.checkpoints += usize::from(fresh);
                 let take = &mut |sample: Sample| {
-                    handed += 1;
-                    assert!(handed <= answered, "no frame ended {sample:?}");
+                    wired.sampled(&net, &sample);
+                    assert!(received() > before, "read a turn late: {sample:?}");
                     let read = (clock.last_us.get(), clock.received.get());
                     assert_eq!((sample.end_us, received()), read, "read behind the end");
                     stretch.samples.push(sample);
@@ -177,7 +221,7 @@ fn played(keys: u64, population: u64, tape: &[Vec<Row>]) -> Played {
                 front.step(&mut client, read, take)
             }
         };
-        wired.behind(&client);
+        wired.behind(&net);
         if !ended.unwrap() {
             return false;
         }
@@ -191,7 +235,10 @@ fn played(keys: u64, population: u64, tape: &[Vec<Row>]) -> Played {
                 stretch.counts = front.counts();
                 let order = |sample: &Sample| (sample.intended_us, sample.start_us);
                 stretch.samples.sort_by_key(order);
-                if left.checkpoints >= 2 {
+                let filled =
+                    |sample: &Sample| sample.key >= population && sample.outcome == Outcome::Hit;
+                let samples = left.stretches.iter().flat_map(|played| &played.samples);
+                if left.checkpoints >= 2 && samples.into_iter().any(filled) {
                     return true;
                 }
             }
@@ -200,7 +247,7 @@ fn played(keys: u64, population: u64, tape: &[Vec<Row>]) -> Played {
             return true;
         };
         let begin_us = clock.read(received()).unwrap();
-        front = Front::tape((rows, begin_us), objects, FLIGHTS);
+        front = Front::tape((rows, begin_us), objects, flights);
         left.stretches.push(Stretch {
             begin_us,
             samples: Vec::new(),
@@ -223,7 +270,7 @@ fn each_key_that_a_load_filled_hits_with_its_exact_bytes_at_the_row_s_intended_t
         class: OTHER.0,
         ..rows[0].request
     };
-    let left = played(24, 24, std::slice::from_ref(&rows));
+    let left = played(FLIGHTS, (24, 24), std::slice::from_ref(&rows));
     let Stretch {
         begin_us,
         samples,
@@ -249,12 +296,12 @@ fn each_key_that_a_load_filled_hits_with_its_exact_bytes_at_the_row_s_intended_t
 
 /// A get of a key outside the population misses and is answered by a fill of its object. The fill's sample starts behind
 /// the get's end and holds the get's intended time, and it ends acknowledged at the read of the owner's `PutResult` frame.
-/// A get of the key in the next stretch, which begins behind the last end of this one, then hits. Meanwhile the duties'
-/// passes go on: the owner's report names two new checkpoints of the tenure while the stretches play, each a half second
-/// of new keys, so that a pass always has a change to publish.
+/// A get of a key that the tape filled, in the next stretch, which begins behind the last end of this one, then hits.
+/// Meanwhile the duties' passes go on: the owner's report names two new checkpoints of the tenure while the stretches
+/// play, each a half second of new keys, so that a pass always has a change to publish.
 ///
-/// The owner refuses a fill between a cold tenure's first Publish and its log's opening. Such a fill counts as refused,
-/// and its key stays absent and misses once more.
+/// The owner refuses a fill that comes to its publication around a cold tenure's first Publish, ahead of its log's
+/// opening. Such a fill counts as refused, and its key stays absent.
 #[test]
 fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes_go_on() {
     // A new key each 50 ms, and between two of them the key that is ten behind the first.
@@ -264,10 +311,10 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
             .collect()
     };
     let tape: Vec<Vec<Row>> = (0..40).map(stretch).collect();
-    let left = played(10 + 400, 10, &tape);
+    let left = played(FLIGHTS, (10 + 400, 10), &tape);
     let (stretches, checkpoints) = (&left.stretches, left.checkpoints);
     let mut resident: BTreeSet<u64> = (0..10).collect();
-    let (mut acked, mut refused) = (0, 0);
+    let (mut acked, mut refused, mut filled) = (0, 0, 0);
     for (rows, played) in tape.iter().zip(stretches) {
         let mut samples = played.samples.iter();
         let mut next = || samples.next().expect("a sample for each request");
@@ -284,6 +331,7 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
             );
             assert_eq!(asked.intended_us, due_us);
             if outcome == Outcome::Hit {
+                filled += u64::from(key >= 10);
                 continue;
             }
             let filled = next();
@@ -306,11 +354,103 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
     let sampled = stretches.iter().map(|played| played.samples.len() as u64);
     println!("{acked} fills acknowledged, {refused} refused, {checkpoints} new checkpoints");
     assert_eq!(counted, (refused, sampled.sum()));
-    assert!(
-        acked > refused,
-        "{acked} acknowledged and {refused} refused"
-    );
+    assert!(filled > 0, "no get of a key that the tape filled");
     assert!(checkpoints >= 2, "the tenure's new checkpoints");
+}
+
+/// Three rows are due at once over one flight, and the first and the last of them miss. Each miss is answered ahead of
+/// the next row, and the stretch ends behind the fill of the last one. The fills' own ends are the owner's.
+#[test]
+fn a_fill_that_a_miss_asks_for_starts_ahead_of_a_row_that_is_due() {
+    let rows = vec![get(0, 6), get(0, 2), get(0, 7)];
+    let left = played(1, (8, 4), std::slice::from_ref(&rows));
+    let samples = left.stretches[0].samples.iter();
+    let order: Vec<_> = samples.map(|sample| (sample.op, sample.key)).collect();
+    let [get, fill] = [Op::Get, Op::Fill];
+    assert_eq!(order, [(get, 6), (fill, 6), (get, 2), (get, 7), (fill, 7)]);
+}
+
+/// Two gets that miss are due at once, and the front is stepped again once the frames that end both stand in the link. One
+/// poll reads both, so both samples end at the one reading behind it, whatever the first of them costs the front's caller.
+/// Both start at the reading of the turn that sent them.
+#[test]
+fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
+    let sized = mixed(4);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let (rows, clock) = ([get(0, 0), get(0, 1)], Ticking::default());
+    let mut front = Front::tape((&rows, now_us()), objects, FLIGHTS);
+    let mut read = Vec::new();
+    watched(&sized, &mut |turn| {
+        let mut client = turn.client.borrow_mut();
+        let ends = frames(&client.net, 0).into_iter();
+        let ends = ends.filter(|frame| frame.kind == Kind::Error).count();
+        if client.in_flight() == 2 && ends < 2 {
+            return false;
+        }
+        let take = &mut |sample: Sample| {
+            read.push((sample.start_us, sample.end_us));
+            clock.last_us.set(clock.last_us.get() + 1_000);
+            Ok(())
+        };
+        let step = front.step(&mut client, &mut || clock.read(0), take);
+        assert_eq!(step, Ok(false));
+        read.len() == 2
+    });
+    assert_eq!(read[0], read[1]);
+}
+
+/// The front under a clock that the case sets, over a client whose session stands and that the owner answers nothing
+/// meanwhile. A row starts at the first step that reads its intended time and not a microsecond ahead of it. A front of no
+/// flight or of nine, a front over another one's flights, a clock that goes back and a load's fill that failed are each a
+/// cut. A front that was cut answers its cut from then on, also where no flight of its own is left.
+#[test]
+fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
+    fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<bool, Cut> {
+        let none = &mut |sample| panic!("no request is answered: {sample:?}");
+        front.step(client, &mut || Some(at), none)
+    }
+    let sized = mixed(4);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let (rows, load) = ([get(10, 0)], [fill(1)]);
+    watched(&sized, &mut |turn| {
+        let client = &mut *turn.client.borrow_mut();
+        let at = client.read(&mut || Some(now_us())).unwrap();
+        let mut idle = Front::tape((&[], at), objects, FLIGHTS);
+        assert_eq!(step(&mut idle, client, at), Ok(true));
+        if !client.ready() {
+            return false;
+        }
+        for flights in [0, FLIGHTS + 1] {
+            let mut front = Front::tape((&rows, at), objects, flights);
+            let why = format!("front: {flights} flights over an owner of 8 PUTs");
+            assert_eq!(step(&mut front, client, at + 10), Err(Cut::new(why)));
+        }
+        let mut load = Front::load(&load, objects, FLIGHTS);
+        assert_eq!(step(&mut load, client, at), Ok(false));
+        let failed = Err(Cut::new("load: the fill of key 1 error"));
+        let at = at + WAIT_US;
+        assert_eq!(step(&mut load, client, at), failed);
+        assert_eq!((client.in_flight(), load.counts().fills_failed), (0, 1));
+        assert_eq!(step(&mut load, client, at), failed);
+
+        let mut tape = Front::tape((&rows, at), objects, FLIGHTS);
+        assert_eq!(step(&mut tape, client, at + 9), Ok(false));
+        assert_eq!(client.in_flight(), 0, "a row ahead of its time");
+        assert_eq!(step(&mut tape, client, at + 10), Ok(false));
+        assert_eq!(client.in_flight(), 1, "a row at its time");
+        let why = Cut::new("front: the client holds another front's flights");
+        assert_eq!(step(&mut idle, client, at + 10), Err(why));
+        for at in [at + 9, at + 10] {
+            assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
+        }
+        true
+    });
 }
 
 /// Nine gets of the largest class are due at once. The frames in the link show eight of them asked and unanswered
@@ -322,7 +462,7 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
 fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sample() {
     let keys = (0..36).filter(|key| request(Op::Get, *key).class == 2);
     let rows: Vec<Row> = keys.map(|key| get(0, key)).collect();
-    let left = played(36, 36, std::slice::from_ref(&rows));
+    let left = played(FLIGHTS, (36, 36), std::slice::from_ref(&rows));
     let Stretch {
         begin_us, samples, ..
     } = &left.stretches[0];

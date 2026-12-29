@@ -9,9 +9,12 @@
 //!   next row and whose sample holds the get's intended time.
 //! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front was given. A row that is due then waits, and
 //!   the wait stands inside its sample.
-//! - ENDS-AT-READ: a sample's end is a reading of the front's clock directly behind the client's read of the request's
-//!   end.
+//! - ENDS-AT-READ: a sample's end is the reading of the front's clock that stands directly behind the client's poll in
+//!   which it read the request's end. One reading ends each request of that poll.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
+//! - ONE-FRONT: a front counts and samples the flights that it started and no other. It is cut where the client holds a
+//!   flight of another front, so a client goes from one front to the next once the first has answered that it is done.
+//!   The first cut ends a front: each later step answers it again and does nothing else.
 
 use std::collections::VecDeque;
 
@@ -59,14 +62,19 @@ pub(super) struct Front<'r> {
     /// that the owner refused.
     owed: VecDeque<(u64, Request)>,
     counts: Counted,
+    /// The flights that this front started and whose end it has not read.
+    standing: usize,
+    /// The cut that ended this front.
+    cut: Option<Cut>,
 }
 
 impl<'r> Front<'r> {
     /// A load: `rows` are the tape's load rows, each a fill, in a closed loop of `flights` flights. A fill that the owner
-    /// refused is sent again, ahead of the next row, until the owner acknowledges it. The owner refuses each fill that
-    /// ends between a cold tenure's first Publish and the opening of its log, a stretch that a load meets, and it refuses
-    /// a fill past the blocks that the log's last step made room for. A load of more than the owner can hold therefore
-    /// does not end, and its caller bounds it.
+    /// refused is sent again, ahead of the next row, until the owner acknowledges it. The owner refuses a fill that comes
+    /// to its publication while the storage asks a log record of it and the log is not open, a stretch that a load meets
+    /// in a cold tenure, around the first Publish. A load whose fills stay refused does not end, and its caller bounds
+    /// it. A load that ended had each row acknowledged once. That says nothing of a key that the owner evicted since, to
+    /// make room for a later one.
     pub(super) fn load(rows: &'r [Row], objects: Objects<'r>, flights: usize) -> Self {
         Self {
             rows,
@@ -76,6 +84,8 @@ impl<'r> Front<'r> {
             next: 0,
             owed: VecDeque::new(),
             counts: Counted::default(),
+            standing: 0,
+            cut: None,
         }
     }
 
@@ -103,34 +113,57 @@ impl<'r> Front<'r> {
     ///
     /// # Errors
     ///
-    /// The cut names a clock that does not read, a row that states no time in an open tape, or a load's fill that failed,
-    /// or it is the client's or `take`'s own.
+    /// The cut names a clock that does not read or goes back, a row that states no time in an open tape, a load's fill
+    /// that failed, a flight of another front, or a count of flights that is none or passes the owner's PUTs, or it is
+    /// the client's or `take`'s own. A cut front answers the same cut from then on.
     pub(super) fn step(
         &mut self,
         client: &mut TapeClient<'_>,
         clock: &mut dyn FnMut() -> Option<u64>,
         take: &mut dyn FnMut(Sample) -> Result<(), Cut>,
     ) -> Result<bool, Cut> {
-        let mut now = || clock().ok_or_else(|| Cut::new("clock"));
-        while client.ready() && client.in_flight() < self.flights {
-            let start_us = now()?;
+        if let Some(cut) = &self.cut {
+            return Err(cut.clone());
+        }
+        let stepped = self.stepped(client, clock, take);
+        self.cut = stepped.as_ref().err().cloned();
+        stepped
+    }
+
+    fn stepped(
+        &mut self,
+        client: &mut TapeClient<'_>,
+        clock: &mut dyn FnMut() -> Option<u64>,
+        take: &mut dyn FnMut(Sample) -> Result<(), Cut>,
+    ) -> Result<bool, Cut> {
+        let (flights, puts) = (self.flights, client.puts);
+        if !(1..=puts).contains(&flights) {
+            let why = format!("front: {flights} flights over an owner of {puts} PUTs");
+            return Err(Cut::new(why));
+        }
+        if client.in_flight() != self.standing {
+            return Err(Cut::new("front: the client holds another front's flights"));
+        }
+        while client.ready() && client.in_flight() < flights {
+            let start_us = client.read(clock)?;
             let Some((intended_us, request)) = self.due(start_us)? else {
                 break;
             };
             client.start((intended_us, start_us), request, self.objects)?;
+            self.standing += 1;
         }
-        client.turn(now()?, &mut |flight, outcome| {
-            let end_us = now()?;
+        client.turn(clock, &mut |flight, outcome, end_us| {
+            self.standing -= 1;
             match self.ended(&flight, outcome, end_us)? {
                 Some(sample) => take(sample),
                 None => Ok(()),
             }
         })?;
-        Ok(self.next == self.rows.len() && self.owed.is_empty() && client.in_flight() == 0)
+        Ok(self.next == self.rows.len() && self.owed.is_empty() && self.standing == 0)
     }
 
-    /// Counts `flight`, whose end the client read as `outcome` and the clock at `end_us`, owes the fill that the end asks
-    /// for, and returns the sample of an open tape's request.
+    /// Counts `flight`, whose end the client read as `outcome` in the poll behind which the clock read `end_us`, owes the
+    /// fill that the end asks for, and returns the sample of an open tape's request.
     fn ended(
         &mut self,
         flight: &Flight,

@@ -113,8 +113,20 @@ pub(super) fn attachment(
     }
 }
 
-/// The cell's outcome of a get that ended complete with other bytes than the named object's. The start commit's cell has
-/// no outcome of its own for it. Over either tree the io2 module's count takes it for a failed get.
+/// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a
+/// byte. The start commit's cell has no outcome of its own for it. Over either tree the io2 module's count takes it for a
+/// failed get.
 pub(super) fn mismatched() -> Outcome {
     Outcome::Mismatched
+}
+
+mod mismatched_tests {
+    use super::super::super::cell::ops::Outcome;
+
+    /// This tree's cell names the outcome, and the judge of the samples refuses a file that holds one. The module's other
+    /// cases take the outcome from the form, so this one alone fails where the form answers another failure.
+    #[test]
+    fn a_get_of_other_bytes_ends_mismatched_over_this_tree_s_cell() {
+        assert_eq!(super::mismatched(), Outcome::Mismatched);
+    }
 }

@@ -10,10 +10,14 @@
 //!   owner's `PutResult` frame alone.
 //! - EXACT-BYTES: a get ends `Hit` only where it ended complete and the fragments that it handed out are, in order and to
 //!   the last byte, the object that the request names, under that object's split into metadata and body. A get that ended
-//!   complete with anything else ends `Mismatched` over this tree's cell.
-//! - DECIDED: each flight ends once, [`WAIT_US`] behind its start at the latest where the client is turned then. The
-//!   product's client decides a request that it took by that deadline, and one that it had no room for until then ends as
-//!   an error.
+//!   complete with anything else ends `Mismatched` over this tree's cell, and so does one that ended incomplete behind a
+//!   byte that is not the object's.
+//! - DECIDED: each flight ends once, at the latest in the first turn that starts [`WAIT_US`] behind the flight's own
+//!   start. A flight that ends in such a turn is no success: the product's client has expired a get by then, and a fill
+//!   whose answer is read then ends as an error, as a request does that the client had no room for until then. A fill
+//!   that ended so can still have published at the owner.
+//! - ONE-CLOCK: each reading that a turn and its caller take of the clock stands at or behind the one before it, over the
+//!   client's life. A clock that goes back or does not read is a cut.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -22,7 +26,8 @@ use std::sync::Arc;
 
 use super::super::cell::ops::{Class, Op, Outcome, Pattern, Request, content, key_bytes};
 use super::super::cell::owner::Cut;
-use super::host_form;
+use super::{host_form, sizing};
+use crate::entropy::os_entropy;
 use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
 use crate::net::{
@@ -31,15 +36,15 @@ use crate::net::{
     UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::{TestPlatform, arena};
-use crate::storage::{BufferArena, CacheVersion, EngineBudget, PoolKind, contain};
+use crate::storage::{BufferArena, CacheVersion, EXTENT_PAYLOAD, EngineBudget, PoolKind, contain};
 
 /// Datagrams that one poll of the client receives at most, and request frames that it stages at most.
 const BATCH: u32 = 8;
-const PACKET_LEN: u32 = 16_384;
+/// The bytes of a receive buffer at either end of the link.
+pub(super) const PACKET_LEN: u32 = 16_384;
 /// The deadline of a request, in microseconds behind its flight's start: the longest that the owner's endpoint keeps a
-/// request, which cuts a longer wait of a client to its own. A request that the owner still works on is therefore ended
-/// by the owner's word where it has one. A stall of the owner's thread is one of the client's as well, so a stall past
-/// this ends every flight that stands as failed.
+/// request, which cuts a longer wait of a client to its own. A stall of the owner's thread is one of the client's as
+/// well, so a stall past this ends every flight that stands as failed.
 pub(super) const WAIT_US: u64 = OWNER.serve.max_wait_us;
 /// A fill's time to live, about 49.7 days, so no object of a tape expires while the tape plays.
 const TTL_MS: u32 = u32::MAX;
@@ -50,10 +55,12 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// The configuration of a client that fills the session which `owner` admits: its slots and its window are the owner's.
 /// Its receive boxes back a whole window for each of those slots, so a get of an admitted slot never waits for one.
 ///
-/// The two ladders end a request whose owner answers nothing. A get is resent 30 times, behind a first wait of 3 ms that
-/// doubles to 24 ms, which comes to 693 ms, and a fill's control frame 20 times, each 3 ms behind the last. A resend falls
-/// due once a poll at most, and each poll of this client follows one of the owner on the same thread, so no stall of that
-/// thread spends a ladder. The session's opening gives up behind 50 resends 20 ms apart.
+/// A get whose owner answers nothing is resent 30 times, behind a first wait of 3 ms that doubles to 24 ms, and then ends
+/// as failed, which comes to 693 ms. A fill's control frame is resent each 3 ms up to the request's deadline: the owner
+/// answers a repeated PREPARE only once the fill is ready for its data, and it can hold a fill in silence until then,
+/// while the fill waits for a free run, a write command or a buffer. A resend falls due once a poll at most, and each
+/// poll of this client follows one of the owner on the same thread, so no stall of that thread spends the get's ladder.
+/// The session's opening gives up behind 50 resends 20 ms apart.
 fn config(owner: &OwnerConfig) -> ClientConfig {
     ClientConfig {
         endpoint: owner.endpoint,
@@ -67,7 +74,7 @@ fn config(owner: &OwnerConfig) -> ClientConfig {
         },
         upload: UploadConfig {
             retry_us: 3_000,
-            attempts: 20,
+            attempts: (WAIT_US / 3_000) as u32,
         },
         bootstrap_retry_us: 20_000,
         bootstrap_attempts: 50,
@@ -79,9 +86,12 @@ fn config(owner: &OwnerConfig) -> ClientConfig {
 pub(super) struct Memory {
     config: ClientConfig,
     packets: BufferArena<TestPlatform>,
-    /// One source buffer for each fragment that the owner grants a PUT ahead of its receipt, for all PUTs that it admits.
+    /// A source buffer for each fragment of a largest object, for each request slot: a fill's fragments are all copied
+    /// once the owner is ready for them, ahead of the grants that send them, and no fill waits for another one's buffers.
     sources: BufferArena<TestPlatform>,
     releases: Releases,
+    /// The PUTs that the owner's endpoint admits at once.
+    puts: usize,
 }
 
 impl Memory {
@@ -94,11 +104,13 @@ impl Memory {
         let config = config(owner);
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;
+        let fragments = EXTENT_PAYLOAD.div_ceil(u64::from(FRAGMENT_LEN)) as u32;
         // The fixtures' arenas panic where they do not map.
         contain(|| Self {
             packets: packet_arena(config.fetch.boxes + BATCH, PACKET_LEN),
-            sources: arena(owner.put.puts * owner.put.window),
+            sources: arena(config.caps.slots * fragments),
             releases,
+            puts: owner.put.puts as usize,
             config,
         })
         .map_err(|_| Cut::new("client: an arena does not map"))
@@ -119,11 +131,57 @@ pub(super) struct Objects<'c> {
     pub(super) classes: &'c [Class],
 }
 
+/// What a get handed out so far, held to the object that its request names.
+pub(super) struct Handed {
+    class: Class,
+    /// The object's bytes behind those handed out.
+    rest: Pattern,
+    taken: usize,
+    /// Whether each fragment so far holds the object's bytes at its place.
+    same: bool,
+    /// Whether each fragment so far stands under the object's split into metadata and body.
+    split: bool,
+}
+
+impl Handed {
+    /// Nothing yet of the object that `request` names, an object of `class` under the tape's `seed`.
+    pub(super) fn of(seed: u64, request: Request, class: Class) -> Self {
+        Self {
+            class,
+            rest: Pattern::new(seed, request.key, request.version),
+            taken: 0,
+            same: true,
+            split: true,
+        }
+    }
+
+    /// Takes the next fragment, `bytes` of an object of `split` lengths of metadata and body.
+    pub(super) fn take(&mut self, split: (usize, usize), bytes: &[u8]) {
+        self.split &= split == (self.class.metadata, self.class.body);
+        self.same &= self.rest.matches(bytes);
+        self.taken += bytes.len();
+    }
+
+    /// Whether the object was handed out to its last byte and nothing else was.
+    fn whole(&self) -> bool {
+        self.same && self.split && self.taken == self.class.staged()
+    }
+
+    /// Whether a byte was handed out that the object does not hold at its place.
+    fn other(&self) -> bool {
+        !self.same || self.taken > self.class.staged()
+    }
+}
+
 /// One request of the client, from its start to the read of its end.
 pub(super) struct Flight {
     /// The instant at which the tape asks for the request, on the clock of its starter.
     pub(super) intended_us: u64,
+    /// The reading of the turn in which the product's client took the request. A request that it never took holds the
+    /// flight's own start.
     pub(super) start_us: u64,
+    /// [`WAIT_US`] behind the flight's own start.
+    deadline_us: u64,
     pub(super) request: Request,
     pub(super) class: Class,
     /// The product client's handle, from the turn in which it had room for the request.
@@ -135,11 +193,7 @@ enum Doing {
     Get {
         /// The largest metadata and the largest body that the get takes, those of the tape's classes.
         caps: (u32, u32),
-        /// The object's bytes behind those that the get handed out.
-        rest: Pattern,
-        taken: usize,
-        /// Whether each fragment so far is the object's.
-        exact: bool,
+        handed: Handed,
     },
     Fill {
         bytes: Vec<u8>,
@@ -150,56 +204,51 @@ enum Doing {
 }
 
 impl Flight {
-    /// Hands the request to the product's client, which refuses it where its slots or its boxes are taken: by requests
-    /// that ended and whose slots a later turn frees. The flight is then offered again at the next turn.
+    /// Hands the request to the product's client, once. A client whose slots or whose boxes are taken refuses it, and the
+    /// flight is offered again at the next turn.
+    ///
+    /// # Errors
+    ///
+    /// The cut names a refusal for another cause than room, as one ahead of the session is.
     fn offered(&mut self, client: &mut Wire<'_>, now_us: u64) -> Result<(), Cut> {
+        if self.id.is_some() {
+            return Ok(());
+        }
         let key = key_bytes(self.request.key);
-        let left_us = (self.start_us + WAIT_US).saturating_sub(now_us);
+        let left_us = self.deadline_us.saturating_sub(now_us);
         let taken = match &self.doing {
-            _ if self.id.is_some() => return Ok(()),
-            Doing::Get { caps, .. } => {
-                let get = client.get(key, caps.0, caps.1, now_us, left_us);
-                get.map_err(|refused| {
-                    let full = [GetRefused::ReceivePressure, GetRefused::RequestPressure];
-                    (full.contains(&refused), format!("{refused:?}"))
-                })
-            }
+            Doing::Get { caps, .. } => match client.get(key, caps.0, caps.1, now_us, left_us) {
+                Err(GetRefused::ReceivePressure | GetRefused::RequestPressure) => return Ok(()),
+                taken => taken.map_err(|refused| format!("{refused:?}")),
+            },
             Doing::Fill { .. } => {
                 let version = CacheVersion(self.request.version);
-                let put = client.put(key, version, now_us, left_us);
-                put.map_err(|refused| {
-                    let full = refused == PutRefused::RequestPressure;
-                    (full, format!("{refused:?}"))
-                })
+                match client.put(key, version, now_us, left_us) {
+                    Err(PutRefused::RequestPressure) => return Ok(()),
+                    taken => taken.map_err(|refused| format!("{refused:?}")),
+                }
             }
         };
-        match taken {
-            Ok(id) => self.id = Some(id),
-            Err((true, _)) => {}
-            Err((false, why)) => return Err(Cut::new(format!("client: a request, {why}"))),
-        }
+        let id = taken.map_err(|why| Cut::new(format!("client: a request, {why}")))?;
+        (self.id, self.start_us) = (Some(id), now_us);
         Ok(())
     }
 
-    /// Moves the request on by what the client's last poll brought, and returns its end once the client reads one.
+    /// Moves the request on by what the client's poll at `now_us` brought, and returns its end once the client reads one.
     fn moved(&mut self, client: &mut Wire<'_>, now_us: u64) -> Option<Outcome> {
+        let late = now_us >= self.deadline_us;
         let Some(id) = self.id else {
-            return (now_us >= self.start_us + WAIT_US).then_some(Outcome::Error);
+            return late.then_some(Outcome::Error);
         };
         let class = self.class;
         match &mut self.doing {
-            Doing::Get {
-                rest, taken, exact, ..
-            } => {
+            Doing::Get { handed, .. } => {
                 while let Some(fragment) = client.take(id) {
                     let split = fragment.manifest();
                     let split = (split.metadata_len as usize, split.body_len as usize);
-                    *exact &= split == (class.metadata, class.body);
-                    *exact &= rest.matches(fragment.bytes());
-                    *taken += fragment.bytes().len();
+                    handed.take(split, fragment.bytes());
                 }
-                let whole = *exact && *taken == class.staged();
-                client.outcome(id).map(|outcome| fetched(outcome, whole))
+                client.outcome(id).map(|outcome| fetched(outcome, handed))
             }
             Doing::Fill {
                 bytes,
@@ -207,7 +256,12 @@ impl Flight {
                 next,
             } => {
                 if let Some(outcome) = client.put_outcome(id) {
-                    return Some(uploaded(outcome));
+                    // The product's client reads an answer ahead of its own deadlines, so a late one decides the fill
+                    // there.
+                    return Some(match late {
+                        true => Outcome::Error,
+                        false => uploaded(outcome),
+                    });
                 }
                 if !*prepared {
                     // Refused until the owner's authority for the fill is in.
@@ -238,12 +292,13 @@ fn supplied(client: &mut Wire<'_>, id: RequestId, bytes: &[u8], next: &mut u32) 
     }
 }
 
-/// The cell's outcome of a get that the product's client ended as `outcome`, where `whole` says that it handed out the
-/// named object's bytes to the last one. A get that ended behind handed-out bytes failed, whatever its status.
-pub(super) fn fetched(outcome: Fetched, whole: bool) -> Outcome {
+/// The cell's outcome of a get that the product's client ended as `outcome` and that `handed` out what it did. A get that
+/// ended with an error status behind handed-out bytes failed, also where the same status ahead of any byte is a refusal.
+pub(super) fn fetched(outcome: Fetched, handed: &Handed) -> Outcome {
     match outcome {
-        Fetched::Complete if whole => Outcome::Hit,
+        Fetched::Complete if handed.whole() => Outcome::Hit,
         Fetched::Complete => host_form::mismatched(),
+        Fetched::Incomplete(_) if handed.other() => host_form::mismatched(),
         Fetched::Missing => Outcome::Miss,
         Fetched::Pressure(_) => Outcome::Refused,
         Fetched::Failed(_) | Fetched::Incomplete(_) => Outcome::Error,
@@ -268,6 +323,10 @@ pub(super) struct TapeClient<'m> {
     flights: Vec<Flight>,
     /// Requests that ended and whose slots the product's client has not freed.
     ended: Vec<RequestId>,
+    /// The PUTs that the owner's endpoint admits at once, which are the workload's concurrency.
+    pub(super) puts: usize,
+    /// The last reading of the clock.
+    read_us: u64,
 }
 
 impl<'m> TapeClient<'m> {
@@ -287,19 +346,28 @@ impl<'m> TapeClient<'m> {
         let count = memory.sources.config().pool(PoolKind::ReadResponse).count;
         let sources = crate::net::sources(&memory.sources, count, &mut budget)
             .map_err(|error| Cut::new(format!("client: sources {error:?}")))?;
-        let nonce = |bytes: &mut [u8; 16]| {
-            *bytes = crate::net::boot_nonce()?;
-            Ok(())
-        };
         let (config, releases, routes) = (memory.config, &memory.releases, Arc::new(routes));
-        contain(|| configured_client(0, config, pool, releases, link, sources, nonce, routes))
+        contain(|| configured_client(0, config, pool, releases, link, sources, os_entropy, routes))
             .map(|client| Self {
                 client,
                 net,
                 flights: Vec::new(),
                 ended: Vec::new(),
+                puts: memory.puts,
+                read_us: 0,
             })
             .map_err(|_| Cut::new("client: the initialization panicked"))
+    }
+
+    /// A reading of `clock`, the one clock of the client's life.
+    ///
+    /// # Errors
+    ///
+    /// The cut names a clock that does not read, or that reads below the last reading.
+    pub(super) fn read(&mut self, clock: &mut dyn FnMut() -> Option<u64>) -> Result<u64, Cut> {
+        let at = clock().filter(|&at| at >= self.read_us);
+        self.read_us = at.ok_or_else(|| Cut::new("clock"))?;
+        Ok(self.read_us)
     }
 
     /// Whether the client's session stands, so that the owner takes its requests.
@@ -312,12 +380,21 @@ impl<'m> TapeClient<'m> {
         self.flights.len()
     }
 
-    /// Starts a flight for `request` of one of `objects`, asked for at `intended_us` and started at `start_us`, a reading
-    /// of the clock that the turns take. The next turn sends it.
+    /// The flights that hold a slot of the product's client.
+    pub(super) fn admitted(&self) -> usize {
+        let held = self.flights.iter().filter(|flight| flight.id.is_some());
+        held.count()
+    }
+
+    /// Starts a flight for `request` of one of `objects`, asked for at `intended_us` and started at `start_us`, a
+    /// [`read`](Self::read) of the clock that the turns take. A turn sends it once the product's client has a slot for it
+    /// and room in its batch. The caller starts a flight only while the client is [`ready`](Self::ready): one that stands
+    /// ahead of the session cuts each turn, ahead of the frames that would open the session.
     ///
     /// # Errors
     ///
-    /// The cut names a request of no class, or an invalidation, which no tape holds.
+    /// The cut names a request of no class, objects of more than one extent, or an invalidation, which no tape holds.
+    /// The client then holds no flight for the request.
     pub(super) fn start(
         &mut self,
         (intended_us, start_us): (u64, u64),
@@ -333,16 +410,17 @@ impl<'m> TapeClient<'m> {
         let Some(&class) = objects.classes.get(class) else {
             return Err(Cut::new(format!("client: key {key} names no class")));
         };
+        // The wire's lengths, a fill's allocation and the source buffers each rest on this bound.
+        let long = |class: &Class| class.staged() as u64 > EXTENT_PAYLOAD;
+        if objects.classes.iter().any(long) {
+            return Err(Cut::new("client: a class passes one extent's payload"));
+        }
         let doing = match op {
             Op::Get => {
-                let largest = |bytes: fn(&Class) -> usize| objects.classes.iter().map(bytes).max();
-                let metadata = largest(|class| class.metadata).unwrap_or(0) as u32;
-                let body = largest(|class| class.body).unwrap_or(0) as u32;
+                let (metadata, body) = sizing::caps(objects.classes);
                 Doing::Get {
-                    caps: (metadata, body),
-                    rest: Pattern::new(objects.seed, key, version),
-                    taken: 0,
-                    exact: true,
+                    caps: (metadata as u32, body as u32),
+                    handed: Handed::of(objects.seed, request, class),
                 }
             }
             Op::Fill => Doing::Fill {
@@ -355,6 +433,7 @@ impl<'m> TapeClient<'m> {
         self.flights.push(Flight {
             intended_us,
             start_us,
+            deadline_us: start_us.saturating_add(WAIT_US),
             request,
             class,
             id: None,
@@ -363,18 +442,23 @@ impl<'m> TapeClient<'m> {
         Ok(())
     }
 
-    /// One turn of the client at `now_us`, a reading of one clock that never goes back over the client's life. The first
-    /// turn asks for the session. Each turn sends what stands to be sent, takes one batch from the link, and calls `ended`
-    /// for each flight that this batch or its deadline ended, directly behind the read of that end.
+    /// One turn of the client. The first turn asks for the session. Each turn sends what stands to be sent and takes one
+    /// batch from the link in one poll of the product's client, and then calls `ended` for each flight that this batch or
+    /// its deadline ended, with one reading of `clock` for all of them. That reading stands directly behind the poll,
+    /// ahead of each comparison and copy of a fragment and of each call of `ended`.
     ///
     /// # Errors
     ///
-    /// The cut names a link that failed, a session that the owner did not open or that is gone, or is `ended`'s own.
+    /// The cut names a clock that [`read`](Self::read) refuses, a link that failed, a session that the owner did not
+    /// open, or a request that the product's client refused for another cause than room, or it is `ended`'s own. A session
+    /// that is lost once it stood is named at the next request that is offered. The requests that stood then end as
+    /// errors.
     pub(super) fn turn(
         &mut self,
-        now_us: u64,
-        ended: &mut dyn FnMut(Flight, Outcome) -> Result<(), Cut>,
+        clock: &mut dyn FnMut() -> Option<u64>,
+        ended: &mut dyn FnMut(Flight, Outcome, u64) -> Result<(), Cut>,
     ) -> Result<(), Cut> {
+        let now_us = self.read(clock)?;
         let client = &mut self.client;
         if client.state() == SessionState::Idle {
             client.session(now_us);
@@ -393,14 +477,15 @@ impl<'m> TapeClient<'m> {
         if client.state() == SessionState::Failed {
             return Err(Cut::new("client: no session"));
         }
+        let end_us = self.read(clock)?;
         let mut at = 0;
         while let Some(flight) = self.flights.get_mut(at) {
-            match flight.moved(client, now_us) {
+            match flight.moved(&mut self.client, now_us) {
                 None => at += 1,
                 Some(outcome) => {
                     let flight = self.flights.remove(at);
                     self.ended.extend(flight.id);
-                    ended(flight, outcome)?;
+                    ended(flight, outcome, end_us)?;
                 }
             }
         }

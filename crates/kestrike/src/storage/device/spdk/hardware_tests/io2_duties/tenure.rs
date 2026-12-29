@@ -5,8 +5,8 @@
 //! - DUTIES-OWN-PASS: the tenure hands the duties a capture policy and turns them. It starts, steps and publishes no
 //!   pass, so a checkpoint of the tenure's session that the owner's report names comes from a Publish that the
 //!   duties' own pass submitted to the lane.
-//! - LANE-APART: the lane takes the client that the tenure opened before the first serving turn, on a thread of its
-//!   own, and the recovery helpers that encode a cut run on theirs. The tenure refuses a thread that sets
+//! - LANE-APART: the lane takes the store's client that the tenure opened before the first serving turn, on a thread of
+//!   its own, and the recovery helpers that encode a cut run on theirs. The tenure refuses a thread that sets
 //!   `INLINE_RECOVERY` or `PARK_RECOVERY`, which would run either on the owner's thread. It reads both flags ahead of its
 //!   first write, ahead of the lane's start and ahead of each duties' turn. In a test build the owner can still wait for a
 //!   running job of the capture pool, an encode or the discard of a pass's leftovers: a poll of a pool started under
@@ -19,8 +19,8 @@
 //!   and an arena that carry the plan, with the buffers free that the open takes, an attach that a dry run takes, a clock
 //!   that reads, and no entry at the store's name in the state directory.
 //! - SEED-ONCE: the tenure makes the store's directory itself, by a create that asks mode 0700 and refuses a taken
-//!   name, directly ahead of the client's open, and it refuses a state directory that holds an entry at the store's
-//!   name, whatever the entry holds. The module does these two things for a fresh store and no more. The client's open
+//!   name, directly ahead of the open of the store's client, and it refuses a state directory that holds an entry at the
+//!   store's name, whatever the entry holds. The module does these two things for a fresh store and no more. That open
 //!   then creates the watermark log, and the seed behind it the coverage page, the shard and the volume record. For
 //!   each of the four, the store's look for an absent name and its publication are two steps. In the start commit's
 //!   tree the publication is a rename that replaces what stands at the name, and the create then reports success.
@@ -28,12 +28,12 @@
 //!   the four can put a log or a record at its name between the look and the rename, and the rename replaces it. In
 //!   this tree the publication refuses a taken name, so what took the name stands and the create returns a refusal. On
 //!   both trees the tenure's create does not make the directory known to be empty at the open, and a tenure starts
-//!   fresh and opens cold only where no such writer came. A second client of this process over the same directory is
-//!   admitted: no lock of the file store refuses it, and in the start commit's tree its open can write an older
+//!   fresh and opens cold only where no such writer came. A second store client of this process over the same directory
+//!   is admitted: no lock of the file store refuses it, and in the start commit's tree its open can write an older
 //!   watermark over a newer one. Keeping one from the tenure's store directory while the tenure lives is the duty of
 //!   whoever holds the tenure's lock value, the `watch` hook of a case and its threads among them: that hook runs on
 //!   the tenure's thread while the tenure lives. The duty runs from the tenure's call until the lane, where one
-//!   started, has joined and the tenure's client is dropped, behind a refused step and behind a cut that reads
+//!   started, has joined and the tenure's store client is dropped, behind a refused step and behind a cut that reads
 //!   unproven as well. No code holds that duty. The owner lock of the state directory, which the caller holds, keeps
 //!   out the processes that take it. Behind its create the module holds off no process that does not take it: such a
 //!   process can replace the directory, or put a log or a record in it that the open takes for the store's own.
@@ -65,7 +65,7 @@ use std::sync::atomic::AtomicBool;
 use super::super::cell::owner::{CellRig, Cut, MARKED, condemned_at_draw};
 use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::super::gated::sizing::INTERVALS;
-use super::client::{Memory, TapeClient};
+use super::client::{Memory, PACKET_LEN, TapeClient};
 use super::host_form;
 use super::sizing::Plan;
 use crate::bind::{FreshRecords, OwnerLock};
@@ -118,7 +118,6 @@ const STORE_DEADLINE_US: u64 = 5_000;
 /// drain. Each is held at a reading of the turn clock: the fencer's, one ahead of each poll of the bring-up, and the
 /// tenure's own behind it. It interrupts no connect, no store request and no poll, which can each pass it.
 const PATIENCE_US: u64 = 10_000_000;
-const PACKET_LEN: u32 = 16_384;
 /// The number of the seed's one attach event, whose reservation key the host-local record holds.
 const ATTACH: u32 = 0;
 
@@ -425,9 +424,9 @@ fn seed<S: Store, L: WatermarkLog>(
 /// bound of the plan's layout that the duties stand at, an open of theirs that stopped, or a withdrawal of the owner
 /// that names no exit ends it as one too, so a tenure that ran its passes to its stop is one that returns
 /// [`Exit::Stopped`]. The store is the soak's file store, which this call makes under the state directory that `local`'s
-/// lock holds, and the lane thread can own its client. The owner's endpoint admits one client, which the tenure makes
-/// over the owner's link and each turn shows `watch` ([`Turn::client`]). Where no watch turns it, no request reaches the
-/// owner.
+/// lock holds, and the lane thread can own the store's client. The owner's endpoint admits one wire client, which the
+/// tenure makes over the owner's link and each turn shows `watch` ([`Turn::client`]). Where no watch turns it, no request
+/// reaches the owner.
 ///
 /// `stop` is read behind each serving turn, and a set-up that failed ends the tenure at the first one whatever `stop`
 /// reads. One that is set while the tenure opens waits for that turn, or for the refusal that ends the open. Cutting the
