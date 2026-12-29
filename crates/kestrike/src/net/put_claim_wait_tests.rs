@@ -773,6 +773,40 @@ fn a_prepare_asks_journal_room_for_the_puts_that_hold_a_grant_and_itself_and_not
     });
 }
 
+#[test]
+fn each_prepare_waits_behind_the_one_grant_and_takes_it_when_the_put_that_holds_it_is_cancelled() {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        open_log(&scene, 6);
+        assert_eq!(
+            scene.storage.suffix_admits(2),
+            Some(Err(SuffixShort::Room)),
+            "premise: the journal has room for one record"
+        );
+        let mut holder: Option<(usize, u64, u8, u64)> = None;
+        for turn in 0..5 {
+            let (peer, name) = (turn as usize % 2, 10 + turn);
+            let at = request(peer as u16, u64::from(turn) + 1);
+            let serial = scene.begin(peer, at, name);
+            let shape = super::put_tests::prepare(serial, 100, 60_000);
+            let header = scene.frame(peer, Kind::PutPrepare, at, name, shape);
+            scene.inject(peer, &header);
+            scene.polls(3);
+            if let Some((other, held, key, granted)) = holder {
+                assert_eq!(answers(&mut scene, peer), [], "turn {turn}: waits");
+                let stop = super::put_tests::cancel(granted);
+                let header = scene.frame(other, Kind::PutCancel, held, key, stop);
+                scene.inject(other, &header);
+                scene.polls(4);
+                let ended = [(Kind::PutError, Some(Status::Cancelled))];
+                assert_eq!(answers(&mut scene, other), ended, "turn {turn}");
+            }
+            let ready = vec![(Kind::PutReady, None)];
+            assert_eq!(answers(&mut scene, peer), ready, "turn {turn}: granted");
+            holder = Some((peer, at, name, serial));
+        }
+    });
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Refusing {
     Held,
