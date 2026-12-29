@@ -68,7 +68,7 @@ A run prints the line only where all six hold, each read of the fill span alone:
 1. A pass of the duties stood in flight for 95 percent or more of the span, bounded from below as "The gaps of the fill span" states.
 2. Two or more Publishes of this tenure's lane were adopted inside the span.
 3. The span opened behind the second of two captures of this tenure that the owner's report named in a line, and behind a sample that read the log open. A pass starts only once the duties read their open as done, so the second capture shows that they did.
-4. Every fill that the span counts was recorded in a log that stood open. The opening sample reads the tenure's own session, which the log takes at its open. From then on the owner records a fill or refuses it, and a refused fill voids the span.
+4. Every fill that the span counts was recorded in a log that stood open. The opening sample reads the tenure's own session, which the log takes at its open. From then on the owner acknowledges no fill that the log did not record.
 5. The span holds the acknowledged fills that the judge asks of a 99th percentile, 368 or more. Under that the judge prints no line.
 6. No request of the span was refused, and none failed.
 
@@ -123,6 +123,8 @@ A fill of the population's load that the owner refused is sent again until it is
 | The capture mutex, lost at each of 4 tries | `Contended` | A step of the log holds it for a read or a change of the log. A fill's publication waits for none of it and is refused. Rare, and it voids the span |
 | The pool's slots, its free units and its retired units | `StoragePressure` | Ruled out by the plan, which counts the span's new keys with the population |
 | The owner's PUTs | `RequestPressure` | Ruled out: 8 PUTs for 8 flights |
+
+In the head's tree the owner can hold a fill until the log or the pool has room, up to the client's deadline. Such a wait stays inside the fill's sample and voids nothing. A fill that gets no room in time ends refused or failed, and voids the span. `RECORD` states the waits of the tenure under `reported`, as `journal_waits`, `room_waits` and `record_waits`, and null for each that the tree's report lacks. At the start commit each row of the table is a refusal and no delay. So a fill's time can hold a wait for the log's room on the one tree and not on the other, which is a named limit of comparing the two.
 
 How rare `Contended` is on the cell is not known. Over a simulated rig on a test build, which is no figure of this measure, none of 120,315 acknowledged fills had one beside it. Fourteen further spans of 60 seconds there, seven on each tree, made the same four tries once in every turn. At the share of turns that lost all four, a span of 15,000 fills expects 0.01 to 0.07 of them. A span that one voids is not played again inside its run.
 
