@@ -2373,7 +2373,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     assert_eq!(bounds(Some(Hdd)).limits.flush_ns, 1);
     assert_eq!(SUFFIX.limits.flush_ns, 1);
-    page.states("On an EBS volume and a rotating disk that age is one nanosecond");
+    page.states("On a rotating disk the age is one nanosecond");
     let ebs = bounds(Some(Ebs));
     assert_eq!(bounds(None), ebs);
     let volume = bounds_at(Some(Ebs), 4096);
@@ -2382,7 +2382,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (volume.limits.flush_ns, volume.limits.rest_ns),
         (ebs.limits.flush_ns, ebs.limits.rest_ns)
     );
-    assert_eq!((ebs.limits.flush_ns, ebs.limits.rest_ns), (1, 0));
+    let gather = u64::from(ebs.limits.flush_ns);
+    assert_eq!(gather, 2_000_000);
+    page.states(
+        "On an EBS volume that age is two milliseconds: the records that arrive within two milliseconds of a \
+         block's first record share it",
+    );
+    let a_second = 1_000_000_000 / gather;
+    let seconds = (delta + a_second / 2) / a_second;
+    page.states(&format!(
+        "writes {a_second} blocks a second at the most, so the {} blocks of 4,096 keys or more last about \
+         {seconds} s",
+        grouped(delta)
+    ));
     let nvme = bounds(Some(Nvme));
     let wait = u64::from(nvme.limits.flush_ns) / 1_000;
     page.states(&format!(
@@ -2426,19 +2438,33 @@ fn the_sizing_page_states_the_plan_s_figures() {
         unpaced / 100,
         unpaced % 100
     ));
-    let most_ns = SUFFIX.limits.rest_ns;
-    assert_eq!(
-        [nvme, bounds(Some(Hdd))].map(|kind| kind.limits.rest_ns),
-        [most_ns; 2]
+    let (rest_ns, most_ns) = (
+        u64::from(ebs.limits.rest_ns),
+        u64::from(SUFFIX.limits.rest_ns),
     );
+    assert_eq!(u64::from(nvme.limits.rest_ns), most_ns);
     page.states(&format!(
-        "A block rests one charge behind its first record at the most, and {} milliseconds at the most.",
-        most_ns / 1_000_000
+        "and at the most the cap of its device's kind: {} milliseconds on an NVMe device and a rotating disk, \
+         {} on an EBS volume",
+        most_ns / 1_000_000,
+        rest_ns / 1_000_000
     ));
-    page.states(
-        "On an EBS volume the log paces no seal, and a block that is not full seals at the kind's age near the \
-         bound as well.",
-    );
+    let counted = |charge_ns: u64| charge_ns * 3 * blocks / 8 / 10_000_000;
+    let (aged, capped) = (counted(gather), counted(rest_ns));
+    page.states(&format!(
+        "On an EBS volume, whose age is two milliseconds, an owner of 4,096 keys or more whose pass is counted \
+         under {}.{:02} s is charged less than that age and seals as before, and one whose pass is counted at \
+         {}.{:02} s is charged the cap of {} milliseconds.",
+        aged / 100,
+        aged % 100,
+        capped / 100,
+        capped % 100,
+        rest_ns / 1_000_000
+    ));
+    page.states(&format!(
+        "the tenure seals up to {} blocks a second, more than its pace counts for a pass",
+        1_000_000_000 / rest_ns
+    ));
     page.states(
         "an owner of 32,633 members under 3,500 and under 4,500 changes of cached keys a second was \
          acknowledged 0.9986 and 0.9986 of them at the first pass and 0.9983 and 0.9982 at the second over \

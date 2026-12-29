@@ -4711,7 +4711,11 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     };
     // A PUT is granted while the log has room for a record of the widest body, five blocks, so the last five of
     // the tenure's 16,387 blocks take no PUT.
-    assert_eq!(published, 16_382);
+    assert_eq!(
+        published,
+        3 * 16_382,
+        "three PUTs share each block that gathers for the two milliseconds of the plan"
+    );
     // The two PUTs the bound refused waited for that room and ended with no grant: the wrong form takes each whole
     // and refuses its publication.
     let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
@@ -4775,7 +4779,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     let last = |key: u64| {
         (
             Fetched::Complete,
-            object(key, if key < 6 { 2_047 } else { 2_046 }),
+            object(key, if key < 2 { 6_143 } else { 6_142 }),
         )
     };
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
@@ -5745,13 +5749,13 @@ fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
 }
 
 #[test]
-fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
+fn a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
     for pause in [5, 6] {
         assert_eq!(
             fills_a_tenure(pause, 2),
-            [16_382; 2],
+            [2 * 16_382; 2],
             "a pause of {pause} rounds between a publication and the next PUT: the owner is full inside the \
-             first tenure, each later fill's REMOVE and INSERT share one of the 16,387 blocks, and the last \
+             first tenure, the REMOVE and the INSERT of two later fills share one of the 16,387 blocks, and the last \
              five blocks take no PUT"
         );
     }
@@ -5808,8 +5812,10 @@ fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_pub
     let named = record.checkpoint.expect("the tenure names a checkpoint");
     assert_eq!(
         (named.slot, named.capture, record.cut),
-        (1, 2, 16_387 - 16_387 / 2),
-        "the open's publication and one more, which starts at block 8,194 with half the region left"
+        (0, 1, 0),
+        "the open's publication alone: eight records a round fill a block of 54 in seven rounds, 0.7 of the two \
+         milliseconds it may gather, so the 167,976 records take some 3,111 blocks, and the next pass starts at \
+         block 8,194: {head}"
     );
 }
 fn lab() -> (Config, Plan) {
@@ -7386,23 +7392,29 @@ fn blocks_and_commits(stepping: Stepping) -> (u64, u64) {
     let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
     assert_eq!((exit, refused), (Exit::Stopped, 0));
     let (_, head, commits) = began.expect("the record opened");
-    (ended.0 - head, ended.1 - commits)
+    let blocks = ended.0 - head;
+    assert!(
+        (3 * blocks..=4 * blocks).contains(&sent[0]),
+        "premise: a block gathers three PUTs or four in its two milliseconds: {} in {blocks}",
+        sent[0]
+    );
+    (blocks, ended.1 - commits)
 }
 
 #[test]
-fn one_client_s_puts_commit_the_shard_record_at_most_once_in_fifteen_blocks() {
+fn one_client_s_puts_commit_the_shard_record_at_most_once_in_four_blocks() {
     let (blocks, commits) = blocks_and_commits(LAB);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 15 <= blocks,
+        commits * 4 <= blocks,
         "{commits} commits in {blocks} blocks: the storage asks a step once 17 replaced objects' slots wait, \
-         half of the 34 that 1,088 slots rest, and the margin asks one in each 128 blocks: 17 x 128 / 145 = 15"
+         half of the 34 that 1,088 slots rest. A block gathers four PUTs at the most, so those slots stand in \
+         17 / 4 = 4.25 blocks, and the margin asks one step in each 128 blocks: 4.25 x 128 / 132.25 = 4.1"
     );
 }
 
 #[test]
-fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_four_blocks()
-{
+fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_blocks() {
     let stepping = Stepping {
         period_only: true,
         ..LAB
@@ -7410,8 +7422,9 @@ fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_
     let (blocks, commits) = blocks_and_commits(stepping);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 24 <= blocks,
-        "{commits} commits in {blocks} blocks"
+        commits * 20 <= blocks,
+        "{commits} commits in {blocks} blocks: a block seals 2 ms behind its first record, and the next PUT's record opens the \
+         next within 0.5 ms, so a view period of 50 ms holds 50 / 2.5 = 20 blocks or more"
     );
 }
 
@@ -10313,7 +10326,8 @@ fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suff
         assert_eq!(published, vec![UploadOutcome::Published; 29], "{at}");
         let (cut, head) = cut.expect("the power was cut behind the PUTs");
         let units = cut.shard().checkpoint.map(|named| named.units);
-        let split = (Some(1 + u32::from(early > 0)), (29 - early) as u64);
+        let blocks = ((29 - early) as u64).div_ceil(3);
+        let split = (Some(1 + u32::from(early > 0)), blocks);
         assert_eq!((units, head), split, "premise: {at}");
 
         let mut reads = Requests {
@@ -12128,6 +12142,18 @@ fn a_volume_at_its_most_keys_plans_with_its_lists_by_place_outside_the_engine_bu
     assert!(storage.init_peak() <= 1 << 28);
 }
 
+/// The fills of five units that cost more residents than their own five and what the fills ahead of them left of
+/// theirs. A fill that costs more leaves nothing.
+fn dearer_than_their_own(costs: &[u64]) -> usize {
+    let (mut left, mut dearer) = (0_u64, 0);
+    for cost in costs {
+        let own = left + 5;
+        dearer += usize::from(*cost > own);
+        left = own.saturating_sub(*cost);
+    }
+    dearer
+}
+
 #[test]
 fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_found_behind_the_run_s_repair()
  {
@@ -12141,21 +12167,14 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
         found.len()
     );
     let gone = found[17..].iter().filter(|found| !**found).count();
-    let ahead = |fill: usize| {
-        if fill == 0 {
-            0
-        } else {
-            5_u64.saturating_sub(each[16 + fill])
-        }
-    };
-    let dearer = (each[17..].iter().enumerate()).filter(|(fill, cost)| **cost > 5 + ahead(*fill));
-    let dearer = dearer.count();
+    let dearer = dearer_than_their_own(&each[17..]);
     assert_eq!(
         (gone, dearer),
         (0, 0),
         "the fills of five units gone of 100, and those that cost more than their own five residents and what \
-         the fill ahead of them left of its five, on the keys of \
-         the two older cases. The warm load's members are old to the window by the load's clock, so each \
+         the fills ahead of them left of theirs, on the keys of \
+         the two older cases. A journal block gathers the removals of the fills of two milliseconds, so the \
+         low-unit mark takes their residents together once their units return. The warm load's members are old to the window by the load's clock, so each \
          fill's run is made from the five one-unit residents beside the free units and each of the 100 fills \
          is found at the end: {:?}, {refusals} refusals",
         &each[17..]
@@ -12185,15 +12204,10 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
             found.len()
         );
         let gone = found[17..].iter().filter(|found| !**found).count();
-        let (mut ahead, mut spent, mut dearer) = (0_i64, 0_i64, 0_usize);
-        for (fill, pair) in each[16..].windows(2).enumerate() {
-            let left = if fill == 0 {
-                0
-            } else {
-                5_u64.saturating_sub(pair[0])
-            };
-            dearer += usize::from(pair[1] > 5 + left);
-            spent += pair[1] as i64 - 5;
+        let dearer = dearer_than_their_own(&each[17..]);
+        let (mut ahead, mut spent) = (0_i64, 0_i64);
+        for cost in &each[17..] {
+            spent += *cost as i64 - 5;
             ahead = ahead.max(spent);
         }
         assert!(
@@ -12208,7 +12222,7 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
     assert!(
         apart <= 1,
         "{costs:?}: the sets of keys on which a fill of five units cost more than its own five residents and what \
-         the fill ahead of it left of its five. A member that the warm load restored is old to the window, so a \
+         the fills ahead of it left of theirs. A member that the warm load restored is old to the window, so a \
          fill's run is made from the five one-unit residents beside the free units, and those the window finds \
          free already are left to the low-unit mark, which takes them once the run's units have returned at the \
          certified end, behind the next fill's begin. The run moves up five units a fill. On one set it starts \
