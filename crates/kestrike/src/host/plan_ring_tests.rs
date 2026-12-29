@@ -484,15 +484,15 @@ fn four_regions(recorded: Option<u64>, region: u64) {
         "{kept:?}"
     );
     assert!(kept.cut > 2 * region && kept.capture >= 4, "{kept:?}");
-    let (reserve, removals) = (32_768 / 32, 2 * 55 + 1);
+    let (reserve, removals) = (32_768 / 16, 2 * 55 + 1);
     let low = 1 + 23 + removals + reserve;
-    assert_eq!((reserve, low), (1_024, 1_159));
+    assert_eq!((reserve, low), (2_048, 2_183));
     assert_eq!(
         kept.members,
         32_768 - low,
         "premise: the pool is full above its low-unit mark. For objects of one unit the mark is one unit, one for \
          each of the 23 PUTs, two for each of the 55 REMOVE records of a log block and one more, and the reserve \
-         of one part in 32 of the payload for removals that wait for their certified end: {kept:?}"
+         of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
     assert!(
@@ -1217,7 +1217,11 @@ fn a_power_cut_on_each_side_of_a_turned_tenure_s_publish_keeps_the_invalidate_it
         assert_eq!((left.rolls, &left.exits.1), (0, &Exit::Stopped), "{left:?}");
         let gone = left.wanted.iter().filter(|(_, version)| version.is_none());
         assert!(gone.count() >= 1 && left.wanted.len() == 8, "{left:?}");
-        assert!(left.installed >= 7, "the restart loads warm: {left:?}");
+        let present = left.wanted.iter().filter(|(_, version)| version.is_some());
+        assert!(
+            left.installed as usize >= present.count(),
+            "the restart loads warm with each key the tenure left: {left:?}"
+        );
         let expected = served_as_wanted(&left.wanted);
         for (at, (read, expected)) in left.read.iter().zip(&expected).enumerate() {
             assert!(
