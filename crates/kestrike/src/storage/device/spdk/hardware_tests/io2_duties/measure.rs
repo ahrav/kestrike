@@ -42,7 +42,7 @@ use super::super::cell::tools::{
     Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::super::io2::admission::{Io2, admitted};
-use super::super::io2::measure::{AdmittedDir, class_admitted, load, reread, unwound};
+use super::super::io2::measure::{AdmittedDir, class_admitted, load, reread, standing_of, unwound};
 use super::super::io2::relay::clipped;
 use super::super::io2::stand::{Volume, tenured};
 use super::super::io2::tenure::identity as numbers;
@@ -54,6 +54,8 @@ use super::rows::{ROWS, copy_of, id};
 use super::sizing::{Plan, RECORD as SHAPE};
 use crate::storage::warm_cycle;
 
+/// The samples file of the fill span, under a name that the cell reserves for a second samples file of a run.
+pub(super) const FILL_SAMPLES: &str = "cell-samples-capture";
 /// The variable that names the volume's serial.
 pub(super) const SERIAL: &str = "KESTRIKE_CELL_ADMITTED_SERIAL";
 /// The cell's variables that this entry takes no value of: it runs its own shape, and it has no phases to step or to end
@@ -81,7 +83,7 @@ A run zeroes the volume's metadata, loads the workload's population through the 
 the tape's steady gets of loaded keys against an owner whose duties run capture passes back to back. It prints one
 line of a measure, io2.hit-latency-p99-duties-capture, and one line SPAN beside it, or neither. The rule file
 value-rules-io2-duties.md states what the row holds. The samples file is cell-samples, with the span as its phase
-steady. An admitted run removes cell-record and cell-samples of an earlier run ahead of the bind.
+steady. An admitted run removes cell-record, cell-samples and cell-samples-capture of an earlier run ahead of the bind.
 The volume stays reserved behind a run, to the pair that every run of the kind's cell issues as.";
 
 fn usage(why: &str) -> i32 {
@@ -247,7 +249,18 @@ pub(super) fn vacant(lock: &OwnerLock, line: &str) -> bool {
         entry.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
     matches!(stated, Ok(Some(stated)) if stated == line.as_bytes())
-        && [RECORD, SAMPLES].into_iter().all(absent)
+        && [RECORD, SAMPLES, FILL_SAMPLES].into_iter().all(absent)
+}
+
+/// Removes the fill span's samples of an earlier run from the held state directory `held`, behind the cell's retirement of
+/// that run's other files.
+///
+/// # Errors
+///
+/// The text names the file and the error.
+pub(super) fn retired(held: &Path) -> Result<(), String> {
+    let removed = state::remove(held, FILL_SAMPLES);
+    removed.map_err(|error| format!("{FILL_SAMPLES}: {:?}", error.kind()))
 }
 
 /// The span that a run timed with the plan of its tenure, or why it timed none.
@@ -505,7 +518,9 @@ fn measured(var: Var<'_>) -> i32 {
     };
     let mut now = clock_us;
     let mut custody = None;
-    let bound = begun(&binding::held_state(&lock), &device, left)
+    let held = binding::held_state(&lock);
+    let bound = begun(&held, &device, left)
+        .and_then(|()| retired(&held).map_err(|why| (why, standing_of(device.step))))
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
             let tools = runnable(&tools, device.step)?;

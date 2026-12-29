@@ -23,7 +23,8 @@ use super::bound::Asked;
 use super::bound_tests::{PACE_NS, over_the_rig, small};
 use super::hit::Left;
 use super::measure::{
-    Behind, End, Entered, Entry, SERIAL, Stated, entered, probed, retaken, targeted, vacant,
+    Behind, End, Entered, Entry, FILL_SAMPLES, SERIAL, Stated, entered, probed, retaken, retired,
+    targeted, vacant,
 };
 use super::sizing::Plan;
 use super::span_tests::spanned;
@@ -195,7 +196,8 @@ fn entering(state: &Path) -> Result<Entered, String> {
 
 /// A run holds its directory to its end: a second run is refused while the first one's guard stands, with nothing
 /// changed. Behind its tenure the run takes the owner lock again only where the directory's name still leads to the
-/// guarded one, and it publishes under a lock only where the directory states the run and holds none of its outputs.
+/// guarded one, and it publishes under a lock only where the directory states the run and holds none of its outputs. The
+/// fill span's samples of an earlier run go ahead of the bind, and no file of another name goes with them.
 #[test]
 fn a_run_publishes_only_in_the_directory_it_entered_which_no_second_run_enters_meanwhile() {
     let state = Dir::new();
@@ -212,11 +214,26 @@ fn a_run_publishes_only_in_the_directory_it_entered_which_no_second_run_enters_m
         &lock,
         &run.line.replace("made-run-1", "made-run-2")
     ));
-    for name in [RECORD, SAMPLES] {
+    for name in [RECORD, SAMPLES, FILL_SAMPLES] {
         std::fs::write(state.path().join(name), "another's").unwrap();
         assert!(!vacant(&lock, &run.line), "{name}");
         std::fs::remove_file(state.path().join(name)).unwrap();
     }
+    let held = held_state(&lock);
+    let standing = names(&held);
+    assert_eq!(retired(&held), Ok(()));
+    std::fs::write(held.join(FILL_SAMPLES), "an earlier run's").unwrap();
+    let near = ["cell-samples-capture.1", SAMPLES].map(|name| held.join(name));
+    for name in &near {
+        std::fs::write(name, "another's").unwrap();
+    }
+    assert_eq!(retired(&held), Ok(()));
+    assert!(near.iter().all(|name| name.exists()));
+    for name in &near {
+        std::fs::remove_file(name).unwrap();
+    }
+    assert_eq!(names(&held), standing);
+    assert!(vacant(&lock, &run.line));
     drop(lock);
     let aside = state.path().with_extension("aside");
     std::fs::rename(state.path(), &aside).unwrap();
