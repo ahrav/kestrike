@@ -276,6 +276,8 @@ pub(super) struct Composed {
     pub(super) member: Member,
     pub(super) sha256: String,
     miss_share: Share,
+    /// Under the planned turn the owner evicts at the plan's watermarks and a new key's fill takes an evicted slot, so a tenure's table holds `population + spare_slots` keys.
+    evicting: bool,
 }
 
 impl Composed {
@@ -286,7 +288,12 @@ impl Composed {
             member: split.member,
             sha256: sha256_of(bytes),
             miss_share: miss_share(&split.rest),
+            evicting: false,
         })
+    }
+
+    pub(super) fn turned(&mut self, planned: bool) {
+        self.evicting = planned;
     }
 
     fn charged(&self, plan: &Plan) -> Result<[u128; 4], String> {
@@ -376,12 +383,15 @@ impl Composed {
 
     pub(super) fn counted(&self) -> Option<[u64; 4]> {
         let [population, rows, _] = self.workload.tape_rows();
+        let spare = u64::try_from(self.member.spare_slots).ok()?;
+        if self.evicting {
+            return Some([population.checked_add(spare)?, 0, 0, spare]);
+        }
         let (share, of) = self.miss_share;
         let expected = (u128::from(rows) * u128::from(share)).div_ceil(u128::from(of));
         let expected = u64::try_from(expected).ok()?;
         let root = rows.isqrt();
         let above = (root + u64::from(root * root < rows)).checked_mul(4)?;
-        let spare = u64::try_from(self.member.spare_slots).ok()?;
         let count = population.checked_add(expected)?.checked_add(above)?;
         Some([count.checked_add(spare)?, expected, above, spare])
     }
@@ -392,12 +402,19 @@ impl Composed {
         let holds = |keys: u64| {
             let mut sized = plan.clone();
             sized.shape.keys = keys;
+            if self.evicting {
+                sized.population = keys.saturating_sub(spare);
+            }
             self.attached(&sized)
         };
         let Err(refused) = holds(count) else {
             return Ok(());
         };
-        let (mut low, mut high) = (plan.population.saturating_add(spare), count);
+        let least = match self.evicting {
+            true => spare.saturating_add(1),
+            false => plan.population.saturating_add(spare),
+        };
+        let (mut low, mut high) = (least, count);
         let most = match holds(low) {
             Err(_) => "none".to_owned(),
             Ok(()) => {
@@ -411,6 +428,12 @@ impl Composed {
                 low.to_string()
             }
         };
+        if self.evicting {
+            return Err(format!(
+                "{refused}: under KESTRIKE_CELL_TURN=plan the input check plans {count} keys, the {} of the population and {spare} spare slots, since the fill behind a get of a new key takes a slot that an eviction freed, and the largest count that this plan holds, the population and those spare slots, is {most}",
+                plan.population
+            ));
+        }
         Err(format!(
             "{refused}: the input check plans {count} keys, the {} of the population, {expected} expected new keys of the open rows, {above} above them and {spare} spare slots, and the largest count that this plan holds is {most}",
             plan.population
@@ -535,7 +558,11 @@ impl Composed {
         }
         let spare = u64::try_from(self.member.spare_slots).unwrap_or(u64::MAX);
         let mut sized = plan.clone();
-        sized.shape.keys = keys.saturating_add(spare);
+        let held = match self.evicting {
+            true => population,
+            false => keys,
+        };
+        sized.shape.keys = held.saturating_add(spare);
         Ok(sized)
     }
 }

@@ -130,6 +130,10 @@ for a kind that the host plans no owner over:
   those keys do not take, the spare slots and one more. The input check and the check behind the tape hold the
   plan to them, RECORD states them under turn and its full.marks names them, and the run line's retired_units
   stays the member's;
+- each tenure's plan holds the population's keys and the spare slots of a phase of fills, whatever new keys
+  the tape holds: the owner evicts by those watermarks, so the fill behind a get of a new key takes a slot
+  that an eviction freed. The input check and the check behind the tape plan that count in the place of the
+  tape's keys, and the input check's refusal of it names the largest count that the plan holds;
 - a maintenance call takes the storage's least work times the plan's multiple, in the place of 1048576 steps.
   Behind a call that reports no more work the loop makes no call until a reading ahead of a call stands 1000 us
   past the reading ahead of that one. A fill or a replace that began and then ended, an accepted invalidation
@@ -221,7 +225,7 @@ each runs on the run's clock, 1 to 3600 in digits alone and 120 where unset, and
 KESTRIKE_CELL_FILLS. A run of the class candidate, baseline or noise refuses a set KESTRIKE_CELL_FILLS, as it
 refuses edges and KESTRIKE_CELL_ENDS.
 A phase of fills starts fills of new keys one behind the other, rates.concurrency in flight, and starts none
-at or behind its seconds' end. Its keys lie past the keys of the tenure's plan, each start a key of its own,
+at or behind its seconds' end. Its keys lie past the keys of the tenure's plan and past the tape's, each start a key of its own,
 in the classes of the tape's load rows in their order. A fill that is refused counts under its cause and
 waits. Behind a maintenance call it starts again where the storage's domain shows a free slot and either a
 free run of its record's units or more free units than at the look before, or 10000 microseconds behind the
@@ -239,9 +243,9 @@ fills' under the name fills-back, and RECORD states its commands under full.comm
 Where a phase of fills is asked, each tenure's plan holds rates.concurrency plus retired_units object slots
 above the tape's keys, one for each fill in flight and one for each unit that a retired object can hold, and
 the free-slot mark of its watermarks is one more than that count. With none asked the plan holds the tape's
-keys and one free slot.
+keys and one free slot. Under KESTRIKE_CELL_TURN=plan the population's keys stand in the place of the tape's.
 The input check refuses retired_units below rates.concurrency plus 1 times the units of the largest class,
-and names that product. It plans the owner with the population, the open rows times rates.miss_share rounded
+and names that product. Under cell it plans the owner with the population, the open rows times rates.miss_share rounded
 up, four times the rounded-up square root of the open rows and the spare slots, and refuses a file where the
 watermarks or the attach charge refuse the plan of that count, with the largest count that the plan holds.
 Its refusal of a population names the largest population that fits.
@@ -409,6 +413,7 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         fills_held(&plan)?;
         plan.shape = plan.storing();
     }
+    composed.turned(turn.is_some());
     composed.spared(fills, plan.shape.filling())?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
