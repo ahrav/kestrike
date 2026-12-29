@@ -13,7 +13,7 @@ const WINDOW_OF_THREE_TICKS_US: u64 = 3 * TICK_US;
 const WINDOW_INSIDE_ONE_TICK_US: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub(super) enum Shape {
     Label,
     Starting,
     Unreported,
@@ -24,7 +24,7 @@ enum Shape {
 }
 
 impl Shape {
-    fn leaves(self, world: &mut World, at: Shard) {
+    pub(super) fn leaves(self, world: &mut World, at: Shard) {
         let retirement = (
             ShardState::RetirementRequested,
             Some(Blocker::RetirementRequested),
@@ -63,7 +63,7 @@ impl Shape {
         }
     }
 
-    fn returns(self, world: &mut World, at: Shard) {
+    pub(super) fn returns(self, world: &mut World, at: Shard) {
         let record = world.records.get_mut(&at).unwrap();
         match self {
             Self::Silent => world.hosts.get_mut(&record.owner).unwrap().fresh = true,
@@ -297,6 +297,10 @@ const LANDS_BEHIND_THE_WINDOW: Cell = Cell {
     ..INSIDE_THE_WINDOW
 };
 
+fn unheld(cell: Cell) -> usize {
+    (cell.window_us / TICK_US) as usize + 1
+}
+
 fn beside(cell: Cell, shape: Shape) -> Rolled {
     rolled(Cell {
         shape: Some(shape),
@@ -304,7 +308,7 @@ fn beside(cell: Cell, shape: Shape) -> Rolled {
     })
 }
 
-fn as_beside_a_label(cell: Cell, shapes: &[Shape], restarts: usize) {
+fn beyond_a_label(cell: Cell, shapes: &[Shape], restarts: usize, beyond: usize) {
     for hosts in [8, 96] {
         let cell = Cell { hosts, ..cell };
         let label = beside(cell, Shape::Label);
@@ -312,34 +316,38 @@ fn as_beside_a_label(cell: Cell, shapes: &[Shape], restarts: usize) {
         for &shape in shapes {
             let read = beside(cell, shape);
             assert_eq!(
-                read.admitted, label.admitted,
+                read.admitted,
+                label.admitted + beyond,
                 "{hosts} hosts, {shape:?}: the gate ended {:?} with {} shards that no host serves; beside a \
                  withdrawal label it ended {:?}",
-                read.last, read.unserved, label.last
+                read.last,
+                read.unserved,
+                label.last
             );
         }
     }
 }
 
 #[test]
-fn a_wave_admits_no_more_restarts_beside_an_owner_that_starts_again_without_end_behind_the_release_than_beside_a_withdrawal_label()
+fn beside_an_owner_that_starts_again_without_end_behind_the_release_a_wave_admits_the_restarts_of_one_window_beyond_a_withdrawal_label()
  {
     let shapes = [Shape::Starting, Shape::Unreported];
-    as_beside_a_label(BEHIND_THE_RELEASE, &shapes, 2);
+    beyond_a_label(BEHIND_THE_RELEASE, &shapes, 2, 1);
 }
 
 #[test]
 fn a_restart_that_lands_behind_its_observation_window_is_not_released_into_a_wave_beside_an_owner_that_starts_again_without_end()
  {
     let shapes = [Shape::Starting, Shape::Unreported];
-    as_beside_a_label(LANDS_BEHIND_THE_WINDOW, &shapes, 2);
+    beyond_a_label(LANDS_BEHIND_THE_WINDOW, &shapes, 2, 0);
 }
 
 #[test]
-fn a_wave_admits_no_more_restarts_beside_a_pair_whose_row_reads_a_retirement_request_and_whose_owner_serves_nothing_than_beside_a_withdrawal_label()
+fn beside_a_pair_whose_row_reads_a_retirement_request_and_whose_owner_serves_nothing_a_wave_admits_the_restarts_of_one_window_beyond_a_withdrawal_label()
  {
-    as_beside_a_label(INSIDE_THE_WINDOW, &[Shape::Retiring, Shape::Flip], 1);
-    as_beside_a_label(BEHIND_THE_RELEASE, &[Shape::Retiring, Shape::Flip], 2);
+    let shapes = [Shape::Retiring, Shape::Flip];
+    beyond_a_label(INSIDE_THE_WINDOW, &shapes, 1, 1);
+    beyond_a_label(BEHIND_THE_RELEASE, &shapes, 2, 1);
 }
 
 #[test]
@@ -366,10 +374,10 @@ fn a_restart_short_of_its_basic_evidence_holds_the_wave_beside_an_owner_that_sta
  {
     for shape in [Shape::Starting, Shape::Unreported] {
         let read = beside(INSIDE_THE_WINDOW, shape);
-        let fault = 3;
-        let held = Some((fault, Reason::OwnerNotServing));
+        let from = 3 + unheld(INSIDE_THE_WINDOW);
+        let held = Some((from, Reason::OwnerNotServing));
         assert_eq!((read.held, read.last), (held, UNVERIFIED), "{shape:?}");
-        assert_eq!(read.held_ticks, read.ticks - fault, "{shape:?}");
+        assert_eq!(read.held_ticks, read.ticks - from, "{shape:?}");
     }
 }
 #[test]
@@ -387,7 +395,7 @@ fn a_canary_between_its_basic_and_its_full_evidence_holds_with_the_alarm_beside_
             "{shape:?}"
         );
         let (evidence, fault) = (2, 3);
-        let held = Some((fault, Reason::OwnerNotServing));
+        let held = Some((fault + unheld(cell), Reason::OwnerNotServing));
         assert_eq!(read.held, held, "{shape:?}");
         assert_eq!(read.alarm, Some(evidence + ALARM_TICKS), "{shape:?}");
     }
@@ -432,7 +440,7 @@ fn a_healthy_zone_holds_for_no_restart_of_its_own_and_rolls_in_the_ticks_it_take
 }
 
 #[test]
-fn an_owner_s_own_restart_behind_the_release_holds_the_wave_for_its_ticks_alone_and_the_wave_then_goes_on_by_itself()
+fn an_owner_s_own_restart_behind_the_release_holds_the_wave_from_one_window_on_for_its_ticks_alone_and_the_wave_then_goes_on_by_itself()
  {
     for hosts in [8, 96] {
         for lasts in [1, 5, 50, 250] {
@@ -450,29 +458,30 @@ fn an_owner_s_own_restart_behind_the_release_holds_the_wave_for_its_ticks_alone_
                 (restarts, &[A, B][..], DONE),
                 "{name}"
             );
-            let fault = 3;
-            let held = Some((fault, Reason::OwnerNotServing));
+            let from = 3 + unheld(cell);
+            let ticks = lasts - unheld(cell);
+            let held = (ticks > 0).then_some((from, Reason::OwnerNotServing));
             assert_eq!(read.held, held, "{name}");
             assert_eq!(
                 (read.held_ticks, read.ticks),
-                (lasts, restarts + 2 + lasts),
+                (ticks, restarts + 2 + ticks),
                 "{name}"
             );
-            let alarm = (lasts > ALARM_TICKS).then_some(fault + ALARM_TICKS);
+            let alarm = (ticks > ALARM_TICKS).then_some(from + ALARM_TICKS);
             assert_eq!(read.alarm, alarm, "{name}");
         }
     }
 }
 
 #[test]
-fn an_owner_s_restart_of_one_tick_behind_every_restart_costs_the_wave_one_held_tick_a_restart() {
+fn an_owner_s_restart_of_two_ticks_behind_every_restart_costs_the_wave_one_held_tick_a_restart() {
     let cell = Cell {
-        lasts: Some(1),
+        lasts: Some(2),
         ..BEHIND_THE_RELEASE
     };
     let read = beside(cell, Shape::Starting);
     assert_eq!((read.admitted, &read.done[..]), (8, &[A, B][..]));
-    assert_eq!((read.held_ticks, read.ticks, read.alarm), (8, 18, None));
+    assert_eq!((read.held_ticks, read.ticks, read.alarm), (7, 17, None));
 }
 
 #[test]
@@ -504,8 +513,7 @@ fn a_finished_release_holds_for_no_owner_that_leaves_service() {
 const WAITLESS: Read = (State::Held, Some(Reason::Enrolling));
 
 #[test]
-fn a_wave_admits_no_restart_from_the_first_view_that_shows_a_restarted_host_without_its_standby_entry()
- {
+fn beside_a_restarted_host_without_its_standby_entry_a_wave_admits_the_restarts_of_one_window() {
     let window = (WINDOW_OF_THREE_TICKS_US / TICK_US) as usize;
     let mut released = 0;
     for hosts in [8, 24, 96] {
@@ -524,29 +532,37 @@ fn a_wave_admits_no_restart_from_the_first_view_that_shows_a_restarted_host_with
                         "{hosts} hosts, {layout:?}, a restart lands {flight} ticks behind its admission, {onset:?}"
                     );
                     let (lack, before) = read.lack.unwrap();
+                    let unreleased = onset == Onset::Landing && flight < window;
+                    let beyond =
+                        usize::from(onset != Onset::Done && !unreleased && flight <= window);
                     assert_eq!(
-                        read.admitted, before,
+                        read.admitted,
+                        before + beyond,
                         "{name}: the gate ended {:?} with {} shards whose standby does not wait",
-                        read.last, read.unserved
+                        read.last,
+                        read.unserved
                     );
                     let paired = match layout {
                         Layout::BareCanary => 2,
                         _ => 1,
                     };
-                    let unreleased = onset == Onset::Landing && flight < window;
                     let restarts = match onset {
                         Onset::Done => hosts as usize / 2,
                         _ if unreleased => paired,
-                        _ => paired + 1,
+                        _ => paired + 1 + beyond,
+                    };
+                    let from = match onset {
+                        Onset::Done => lack,
+                        _ => lack + unheld(cell),
                     };
                     assert_eq!(read.admitted, restarts, "{name}");
                     let (last, held) = match unreleased {
                         true => (UNVERIFIED, None),
-                        false => (WAITLESS, Some((lack, Reason::Enrolling))),
+                        false => (WAITLESS, Some((from, Reason::Enrolling))),
                     };
                     assert_eq!((read.last, read.held), (last, held), "{name}");
                     if !unreleased {
-                        assert_eq!(read.alarm, Some(lack + ALARM_TICKS), "{name}");
+                        assert_eq!(read.alarm, Some(from + ALARM_TICKS), "{name}");
                         released += 1;
                     }
                 }
@@ -557,8 +573,8 @@ fn a_wave_admits_no_restart_from_the_first_view_that_shows_a_restarted_host_with
 }
 
 #[test]
-fn a_first_color_s_host_whose_standby_entry_leaves_behind_the_color_s_done_holds_the_second_color()
-{
+fn a_first_color_s_host_whose_standby_entry_leaves_behind_the_color_s_done_holds_the_second_color_from_one_window_on()
+ {
     for hosts in [8, 96] {
         for layout in [Layout::Paired, Layout::Pool] {
             let cell = Cell {
@@ -573,18 +589,19 @@ fn a_first_color_s_host_whose_standby_entry_leaves_behind_the_color_s_done_holds
             let (lack, before) = read.lack.unwrap();
             assert_eq!(
                 (read.admitted, before),
-                (hosts as usize / 2, hosts as usize / 2),
+                (hosts as usize / 2 + 1, hosts as usize / 2),
                 "{name}: the gate ended {:?}",
                 read.last
             );
             assert_eq!((&read.done[..], read.last), (&[A][..], WAITLESS), "{name}");
-            assert_eq!(read.held, Some((lack, Reason::Enrolling)), "{name}");
+            let from = lack + unheld(cell);
+            assert_eq!(read.held, Some((from, Reason::Enrolling)), "{name}");
         }
     }
 }
 
 #[test]
-fn a_standby_entry_that_leaves_behind_the_release_holds_the_wave_for_its_ticks_alone_and_the_wave_then_goes_on_by_itself()
+fn a_standby_entry_that_leaves_behind_the_release_holds_the_wave_from_one_window_on_for_its_ticks_alone_and_the_wave_then_goes_on_by_itself()
  {
     for hosts in [8, 96] {
         for lasts in [1, 5, 50, 250] {
@@ -602,14 +619,16 @@ fn a_standby_entry_that_leaves_behind_the_release_holds_the_wave_for_its_ticks_a
                 (restarts, &[A, B][..], DONE),
                 "{name}"
             );
-            let lack = 3;
-            assert_eq!(read.held, Some((lack, Reason::Enrolling)), "{name}");
+            let from = 3 + unheld(cell);
+            let ticks = lasts - unheld(cell);
+            let held = (ticks > 0).then_some((from, Reason::Enrolling));
+            assert_eq!(read.held, held, "{name}");
             assert_eq!(
                 (read.held_ticks, read.ticks),
-                (lasts, restarts + 2 + lasts),
+                (ticks, restarts + 2 + ticks),
                 "{name}"
             );
-            let alarm = (lasts > ALARM_TICKS).then_some(lack + ALARM_TICKS);
+            let alarm = (ticks > ALARM_TICKS).then_some(from + ALARM_TICKS);
             assert_eq!(read.alarm, alarm, "{name}");
         }
     }
@@ -623,12 +642,15 @@ fn a_pair_that_is_short_on_both_sides_holds_the_wave_with_the_owner_s_reason() {
         ..BEHIND_THE_RELEASE
     };
     let (read, mut gate, mut world) = rolled_with(cell);
-    assert_eq!((read.admitted, read.last), (2, WAITLESS));
+    assert_eq!((read.admitted, read.last), (3, WAITLESS));
     let pair = shard(5);
     assert_eq!(world.records[&pair].standby, Some(host(1)));
     assert_eq!(world.unlisted, [pair]);
     world.later(TICK_US);
     Shape::Starting.leaves(&mut world, pair);
+    let first = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((first.state, first.reason), WAITLESS);
+    world.later(TICK_US);
     let both = tick(&mut gate, &mut world, Vec::new());
     assert_eq!((both.state, both.reason), OWNERLESS);
 }
