@@ -924,6 +924,11 @@ event: seq 3 attach host 12 era 8 instance none
 
 The commands below read the store. Enter
 the commands whole, then type or paste the key on one line where they wait.
+The commands name themselves `store_read` in the shell they are entered in
+and read one key: for each further key enter `store_read` there, then the
+key. It reads under the values that the commands were entered with, which its
+`table:` and `region:` lines print. For another value, and in another shell,
+enter the commands whole again.
 The commands hold each value of the operator file once: ahead of entering
 them, replace `{store_read_profile}` in the request, and `{region}` and
 `{store_table}` on the line of their own above it, between the quotes. The
@@ -953,7 +958,7 @@ reconciler reads: record it as listed and escalate it to the runbook's
 escalation owner.
 
 ```bash
-(
+store_read() (
   shopt -u nocasematch
   unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table &&
   unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table &&
@@ -995,6 +1000,7 @@ escalation owner.
     { s=$?; echo "val: $val"; exit "$s"; }
   printf '%s\n' "$fields"
 )
+store_read
 ```
 
 The commands print `pk:` and the key they read, then `table:` and `region:`,
