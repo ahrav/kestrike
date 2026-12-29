@@ -248,6 +248,44 @@ fn seated(
     (disk, pages)
 }
 
+#[test]
+fn a_leased_range_refuses_the_medium_ahead_of_its_authority_and_its_stop_returns_the_lease_and_the_range()
+ {
+    let mut drive = lender("leased");
+    let setup = crate::bind::authority_tests::Setup::new();
+    let env = Box::leak(Box::new(Environment::detached()));
+    let arena = Box::leak(Box::new(registration_tests::new_arena()));
+    let mut registration = registration_tests::ready(env, arena);
+    let seat = drive.lend(0).unwrap();
+    let entry = seat.entry().clone();
+    let leased = Leased::new(seat, &setup.lock, &mut registration);
+    assert_eq!((leased.entry(), registration.devices()), (&entry, 1));
+    let mut disk = leased.into_disk();
+    assert_eq!(disk.pair(), None, "a lease installs no authority");
+    let submits = count(Call::Submit);
+    for write in [true, false] {
+        let refused = submit(&mut disk, &mut [0; PAGE], write, 0, 0);
+        assert!(refused.is_err(), "write {write}: {refused:?}");
+    }
+    assert_eq!(
+        count(Call::Submit),
+        submits,
+        "no command reached the device"
+    );
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let proof = disk
+        .stop_proof()
+        .expect("the drained range proves its stop");
+    assert_eq!(registration.device_stopped(proof), Ok(()));
+    assert_eq!(registration.devices(), 0);
+    drop(disk);
+    assert_eq!(drive.turn(1), Turn::Lending);
+    assert!(
+        drive.lend(0).is_ok(),
+        "the range is free for its next tenure"
+    );
+}
+
 fn submit(
     disk: &mut SpdkDisk<'_, Scripted, Lent>,
     pages: &mut [u8],

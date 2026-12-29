@@ -998,6 +998,7 @@ impl Owner for Crowd {
         Tenure {
             label: Some(Ended::Stopped),
             planned: proven,
+            done: false,
             unpublished: None,
             client: None,
             returned: None,
