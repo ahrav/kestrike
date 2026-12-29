@@ -1395,3 +1395,30 @@ fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_
         drop(pages);
     }
 }
+
+#[test]
+fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
+    let mut drive = lender("loss-ahead-of-a-submit");
+    let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    assert_eq!(seeing.submit(true, 0, 0), Err(RefusalReason::DeviceGone));
+    assert!(
+        sibling.disk.lost(),
+        "premise: the sibling reads the flag with no pick"
+    );
+    let from = calls().len();
+    for (write, token) in [(true, 0), (false, 1)] {
+        assert_eq!(
+            sibling.submit(write, token, token),
+            Err(RefusalReason::DeviceGone),
+            "a driver that reads lost takes no command: write {write}"
+        );
+    }
+    assert_eq!(calls().len(), from, "a refused submit makes no native call");
+    assert_eq!(
+        sibling.disk.controller_event(),
+        Some(ControllerEvent::Reset)
+    );
+    assert_eq!(sibling.disk.witness().accepted, 0);
+    assert_eq!(drive.turn(0), Turn::Closing);
+}
