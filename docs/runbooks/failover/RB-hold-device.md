@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1126,7 +1126,8 @@ Three things follow for a person.
   `the dataplane did not start: Environment(Directory(` is the refusal of a hugepage directory that this section's
   opening states, which no shortage causes and no reboot ends: its act is the directory. A line that holds
   `Environment(Config)`, `Environment(Capture)`, `Environment(PreInit(`, `Environment(Core {` or
-  `Environment(AlreadyInitialized)` is no shortage either, and no file of the pool causes it. A line that holds
+  `Environment(AlreadyInitialized)` is no shortage either, and no file of the pool causes it: give that line to
+  `{escalation_owner}` as a matter of its own, apart from the reboot. A line that holds
   `the dataplane did not start: Dma(` with `no IOMMU pins a huge page here` is another refusal, which no file of the
   pool causes: the host's kernel can move a huge page by itself, and
   [the bind runbook's section on such a host](RB-bind-volume.md#a-host-whose-kernel-can-move-its-huge-pages) has its
