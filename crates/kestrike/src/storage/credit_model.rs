@@ -66,7 +66,7 @@
 //!
 //! Bounds: loom `0.7.2`, preemption bound 3; each property holds on every
 //! schedule the bounded search reached. Run with
-//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release credit_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release credit_model`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };

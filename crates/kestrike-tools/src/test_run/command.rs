@@ -17,7 +17,7 @@ use regex::Regex;
 
 use super::build::unchanged;
 use super::{
-    Host, Reproduction, Request, Run, Stop, attempt, build, finish, release_units, select,
+    Host, Reproduction, Request, Run, Stop, attempt, build, finish, release_settings, select,
 };
 use super::{INTERRUPTED, REJECTED, STREAM_FAILED};
 use crate::args::{self, Kind, Opt, Parsed, Prefixes, Reader, any};
@@ -277,7 +277,7 @@ pub fn reproduce(
     };
     let released;
     let environ = if release {
-        released = release_units(process.environ);
+        released = release_settings(process.environ);
         &released
     } else {
         process.environ

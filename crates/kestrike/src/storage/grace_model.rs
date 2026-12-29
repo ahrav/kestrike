@@ -162,7 +162,7 @@
 //! controls, 2 for the maintenance, terminal and handoff kernels above;
 //! each property holds on every schedule the bounded search reached. Run
 //! with
-//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release grace_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release grace_model`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };

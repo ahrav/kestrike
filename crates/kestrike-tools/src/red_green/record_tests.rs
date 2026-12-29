@@ -38,6 +38,7 @@ const PROVEN: &str = r#"{
       "expect_streams": [
         "stdout"
       ],
+      "lto": null,
       "seconds": 12.346,
       "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
       "verdict": "reproduced: on attempt 1"
@@ -50,6 +51,7 @@ const PROVEN: &str = r#"{
       },
       "codegen_units": null,
       "exit": 0,
+      "lto": null,
       "seconds": 0.001,
       "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
       "verdict": "not reproduced in 1 attempts"
@@ -93,6 +95,7 @@ const WITHOUT_THE_TEXT: &str = r#"{
       "codegen_units": null,
       "exit": 1,
       "expect_streams": [],
+      "lto": null,
       "seconds": 3.0,
       "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
       "verdict": "reproduced: on attempt 1"
@@ -133,6 +136,7 @@ const REFUSED_AT_THE_BASE: &str = r#"{
       "codegen_units": null,
       "evidence_error": "an error",
       "exit": 1,
+      "lto": null,
       "seconds": 2.062,
       "sha256": null,
       "verdict": "reproduced"
@@ -172,6 +176,7 @@ const SIGNAL_DEATH: &str = r#"{
       "attempt_sha256": {},
       "codegen_units": null,
       "exit": -9,
+      "lto": null,
       "seconds": 1.5,
       "sha256": null,
       "verdict": ""
@@ -242,6 +247,7 @@ const PARTIAL: &str = r#"{
       },
       "codegen_units": null,
       "exit": 1,
+      "lto": null,
       "seconds": 4.0,
       "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
       "verdict": "reproduced: on attempt 1"
@@ -424,11 +430,11 @@ fn record_writes_each_state_of_the_receipt() {
 /// A leg's `codegen_units` is the text its `artifact.json` records for
 /// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in its `environment`, and null for every other document: no
 /// such member, a member that is no text, an `environment` or a document that is no object, and bytes
-/// that are no JSON or no UTF-8.
+/// that are no JSON or no UTF-8. Its `lto` is the text recorded for `CARGO_PROFILE_RELEASE_LTO`, which
+/// the first document alone names, and null for the rest.
 #[test]
-fn a_leg_holds_the_codegen_units_its_artifact_records() {
-    let named =
-        br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "RUSTFLAGS": ""}}"#;
+fn a_leg_holds_the_codegen_units_and_the_lto_setting_its_artifact_records() {
+    let named = br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false", "RUSTFLAGS": ""}}"#;
     let rows: [(&[u8], Option<&str>); 10] = [
         (named, Some("16")),
         (
@@ -472,6 +478,13 @@ fn a_leg_holds_the_codegen_units_its_artifact_records() {
             "{}",
             String::from_utf8_lossy(data)
         );
+        let lto = (data == named).then(|| Value::String(Text::from("false")));
+        assert_eq!(
+            entry.get("lto"),
+            Some(&lto.unwrap_or(Value::Null)),
+            "{}",
+            String::from_utf8_lossy(data)
+        );
     }
     for evidence in [
         Evidence::Absent,
@@ -481,6 +494,7 @@ fn a_leg_holds_the_codegen_units_its_artifact_records() {
             panic!("a leg's entry is an object");
         };
         assert_eq!(entry.get("codegen_units"), Some(&Value::Null));
+        assert_eq!(entry.get("lto"), Some(&Value::Null));
     }
 }
 

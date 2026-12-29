@@ -252,8 +252,8 @@ fn a_checkout_hook_never_runs_in_a_leg_worktree() {
 /// A named head, package, integration target, release profile and build directory reach both legs: the
 /// default base is the merge base with `refs/remotes/origin/main`, a `--cargo` without a directory
 /// part runs from `PATH`, and the invoking checkout's index and working tree stay as they were. Each
-/// release leg builds at 16 codegen units, whatever count the invoking environment names, and the
-/// receipt holds the count the leg's own record names.
+/// release leg builds at 16 codegen units with link-time optimization off, whatever values the invoking
+/// environment names, and the receipt holds the values the leg's own record names.
 #[test]
 fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     let mut fx = Fixture::new();
@@ -274,6 +274,7 @@ fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     env.push(("CARGO_TARGET_DIR".into(), "../shared".into()));
     env.push(("CARGO_BUILD_BUILD_DIR".into(), elsewhere.into_os_string()));
     env.push(("CARGO_PROFILE_RELEASE_CODEGEN_UNITS".into(), "1".into()));
+    env.push(("CARGO_PROFILE_RELEASE_LTO".into(), "fat".into()));
     let done = fx.red_green(&Call {
         extra: vec!["--release".into()],
         package: "fixture-pkg".to_owned(),
@@ -326,22 +327,25 @@ fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
                 "table_it".to_owned()
             ]
         );
-        assert_eq!(
-            [
-                text(at(
-                    at(&record, "environment"),
-                    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
-                )),
-                text(at(at(at(&receipt, "legs"), leg), "codegen_units")),
-            ],
-            ["16", "16"],
-            "{leg}"
-        );
+        for (variable, member, value) in [
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "codegen_units", "16"),
+            ("CARGO_PROFILE_RELEASE_LTO", "lto", "false"),
+        ] {
+            assert_eq!(
+                [
+                    text(at(at(&record, "environment"), variable)),
+                    text(at(at(at(&receipt, "legs"), leg), member)),
+                ],
+                [value, value],
+                "{leg}"
+            );
+        }
     }
     assert_eq!(text(at(&fx.tree_of("base"), "table_tests.rs")), "#[test]\n");
     let builds = fx.builds();
     for build in &builds {
         assert_eq!(text(at(build, "units")), "16");
+        assert_eq!(text(at(build, "lto")), "false");
         let argv = texts(at(build, "argv"));
         assert_eq!(
             argv[..5],

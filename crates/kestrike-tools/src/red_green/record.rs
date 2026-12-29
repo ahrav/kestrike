@@ -66,15 +66,16 @@ fn digest(data: &[u8]) -> Value {
     Value::String(Text::from(python::hexdigest(data)))
 }
 
-/// The variable whose value a leg's `artifact.json` records as the codegen-unit count of the leg's
-/// release build.
+/// The variables whose values a leg's `artifact.json` records as the codegen-unit count and the LTO
+/// setting of the leg's release build.
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+const LTO: &str = "CARGO_PROFILE_RELEASE_LTO";
 
-/// The codegen-unit count that `artifact`, the bytes of a leg's `artifact.json`, records for the leg's
-/// build: the text of [`UNITS`] in the document's `environment` object. It is `None` where the bytes
+/// The value that `artifact`, the bytes of a leg's `artifact.json`, records for the leg's build under
+/// `name`: the text of that member in the document's `environment` object. It is `None` where the bytes
 /// are no UTF-8 JSON document, the document or its `environment` is no object, or the member is absent
 /// or no text.
-fn recorded_units(artifact: &[u8]) -> Option<Text> {
+fn recorded_setting(artifact: &[u8], name: &str) -> Option<Text> {
     let document = json::parse(std::str::from_utf8(artifact).ok()?).ok()?;
     let Value::Object(document) = document else {
         return None;
@@ -82,17 +83,19 @@ fn recorded_units(artifact: &[u8]) -> Option<Text> {
     let Some(Value::Object(environment)) = document.get("environment") else {
         return None;
     };
-    match environment.get(UNITS) {
-        Some(Value::String(units)) => Some(units.clone()),
+    match environment.get(name) {
+        Some(Value::String(value)) => Some(value.clone()),
         _ => None,
     }
 }
 
 fn leg(name: &str, leg: &Leg) -> Value {
     let seconds = python::round(&Value::Float(leg.seconds), 3).expect("a float rounds");
-    let units = match &leg.evidence {
-        Evidence::Read(readings) => recorded_units(&readings.data),
-        Evidence::Absent | Evidence::Unreadable(_) => None,
+    let setting = |name| match &leg.evidence {
+        Evidence::Read(readings) => {
+            recorded_setting(&readings.data, name).map_or(Value::Null, Value::String)
+        }
+        Evidence::Absent | Evidence::Unreadable(_) => Value::Null,
     };
     let (artifact, sha256, outputs, error) = match &leg.evidence {
         Evidence::Absent => (Value::Null, Value::Null, object([]), None),
@@ -110,7 +113,8 @@ fn leg(name: &str, leg: &Leg) -> Value {
         ("seconds", seconds),
         ("artifact", artifact),
         ("sha256", sha256),
-        ("codegen_units", units.map_or(Value::Null, Value::String)),
+        ("codegen_units", setting(UNITS)),
+        ("lto", setting(LTO)),
         ("attempt_sha256", outputs),
     ];
     entry.extend(error.map(|error| ("evidence_error", error)));
