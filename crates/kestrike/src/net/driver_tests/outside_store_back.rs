@@ -24,11 +24,23 @@ use crate::net::packet::{PacketPool, test_arena};
 use crate::net::rules::Message;
 use crate::net::session::Caps;
 use crate::storage::owner_fixture::{
-    Shape, SimControl, TestPlatform, arena, sequence_storage_for_puts,
+    Shape, SimControl, TestPlatform, arena, sequence_storage_for_puts, set_clock,
 };
+use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::{BufferArena, CacheVersion, EngineBudget, PoolKind};
+use crate::storage::{BufferArena, CacheVersion, EngineBudget, PoolKind, Storage};
+
+#[path = "outside_store_costs.rs"]
+mod costs;
+#[path = "outside_store_model.rs"]
+mod model;
+#[path = "outside_store_sets.rs"]
+mod sets;
+#[path = "outside_store_times.rs"]
+mod times;
+#[path = "outside_store_walks.rs"]
+mod walks;
 
 use super::super::questions::SHIPPED;
 use super::super::{LIMITS, ONE_SLOT, ROUND_US, SHAPE, fenced, fixed, slot_zero};
@@ -90,6 +102,12 @@ struct Zone<'s, 'm> {
     control: SimControl,
     coverage: StoreClient<Shared, MemLog>,
     turn: u64,
+    storage: &'s Storage<TestPlatform>,
+    /// How far the storage's clock runs ahead of the links'.
+    ahead_ns: u64,
+    /// The owner writes no coverage page of itself.
+    pages_held: bool,
+    entries: u32,
     /// The life of each put.
     life_ms: u32,
 }
@@ -116,7 +134,7 @@ fn object(value: Value) -> Vec<u8> {
 /// The key of a name, spread over the coverage's pages as a digest is.
 fn name_key(name: u32) -> [u8; 32] {
     let mut key = [0x5A; 32];
-    let spread = u64::from(name).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let spread = SplitMix64::new(name.into()).next_u64();
     key[..8].copy_from_slice(&spread.to_le_bytes());
     key[8..12].copy_from_slice(&name.to_le_bytes());
     key
@@ -148,19 +166,39 @@ fn answer(terminal: &Terminal) -> Answer {
     }
 }
 
-/// Runs `body` over a zone of seed `seed` whose two processes hold a session each.
-fn zone(seed: u64, body: impl FnOnce(&mut Zone<'_, '_>)) {
-    let _sessions = crate::storage::restart_sessions();
-    crate::storage::store_tests::PAGES.set(64);
-    let puts = PLANNED.put.puts;
-    let reads = PLANNED.request_slots - puts;
-    let shape = Shape {
+/// What a case sizes: the volume, the coverage's pages and the entries of each process's table.
+#[derive(Debug, Clone, Copy)]
+struct Size {
+    shape: Shape,
+    pages: u16,
+    page_cap: u32,
+    entries: u32,
+}
+
+const SMALL: Size = Size {
+    shape: Shape {
         units: 960,
         slots: 32,
-    };
+    },
+    pages: 64,
+    page_cap: 4096,
+    entries: 16,
+};
+
+fn zone(seed: u64, body: impl FnOnce(&mut Zone<'_, '_>)) {
+    zone_of(SMALL, seed, body);
+}
+
+/// Runs `body` over a zone of seed `seed` whose two processes hold a session each.
+fn zone_of(size: Size, seed: u64, body: impl FnOnce(&mut Zone<'_, '_>)) {
+    let _sessions = crate::storage::restart_sessions();
+    crate::storage::store_tests::PAGES.set(size.pages);
+    crate::storage::store_tests::PAGE_CAP.set(size.page_cap);
+    let puts = PLANNED.put.puts;
+    let reads = PLANNED.request_slots - puts;
     let mut storage = sequence_storage_for_puts(
         LIMITS.body_cap as usize,
-        shape,
+        size.shape,
         (reads, puts, puts as usize),
     );
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(
@@ -231,6 +269,10 @@ fn zone(seed: u64, body: impl FnOnce(&mut Zone<'_, '_>)) {
         control,
         coverage,
         turn: 0,
+        storage: &storage,
+        ahead_ns: 0,
+        pages_held: false,
+        entries: size.entries,
         life_ms: 7_200_000,
     };
     zone.start(0);
@@ -269,7 +311,7 @@ impl Zone<'_, '_> {
         };
         let config = DriverConfig {
             clients: &[client],
-            entries: 16,
+            entries: self.entries,
             limits: LIMITS,
             slots: &ONE_SLOT[..],
             key_function: slot_zero,
@@ -310,6 +352,10 @@ impl Zone<'_, '_> {
                 !taken
             });
         }
+        set_clock(
+            self.storage,
+            &[Some((now + 1_000_000) * 1_000 + self.ahead_ns)],
+        );
         for command in self.control.held() {
             if !command.posted {
                 self.control.release(command.token);
@@ -317,8 +363,10 @@ impl Zone<'_, '_> {
         }
         self.control.tick(64);
         self.owner.poll(now);
-        let covered = (self.owner).cover_pending(&mut self.coverage, &mut Vec::new(), now);
-        assert!(covered.is_ok(), "the owner keeps its fencing");
+        if !self.pages_held {
+            let covered = (self.owner).cover_pending(&mut self.coverage, &mut Vec::new(), now);
+            assert!(covered.is_ok(), "the owner keeps its fencing");
+        }
         self.turn += 1;
     }
 
@@ -329,7 +377,11 @@ impl Zone<'_, '_> {
     }
 
     fn submit(&mut self, host: usize, name: u32, request: Request, bytes: &[u8]) -> OperationId {
-        let mut buffer = vec![0; (LIMITS.metadata_cap + LIMITS.body_cap) as usize];
+        let len = match request {
+            Request::Get => (LIMITS.metadata_cap + LIMITS.body_cap) as usize,
+            _ => bytes.len(),
+        };
+        let mut buffer = vec![0; len];
         buffer[..bytes.len()].copy_from_slice(bytes);
         let now = self.now();
         let submit = Submit {
@@ -401,21 +453,20 @@ impl Zone<'_, '_> {
         );
     }
 
-    /// Sends a put of the row whose BEGIN stays on the way until [`Zone::land`].
-    fn hold_put(&mut self, host: usize, name: u32, version: u64, value: Value) -> OperationId {
-        self.hosts[host].gate = &[Kind::PutBegin];
-        let id = self.put(host, name, version, value);
+    /// Sends a put of `row`, a version and a value, whose frames of `kind` stay on the way until [`Zone::land`].
+    fn hold(&mut self, host: usize, name: u32, row: (u64, Value), kind: Kind) -> OperationId {
+        self.hosts[host].gate = match kind {
+            Kind::PutData => &[Kind::PutData],
+            _ => &[Kind::PutBegin],
+        };
+        let id = self.put(host, name, row.0, row.1);
         for _ in 0..1_000 {
-            if self.hosts[host]
-                .kept
-                .iter()
-                .any(|frame| kind_of(frame) == Some(Kind::PutBegin))
-            {
+            if (self.hosts[host].kept.iter()).any(|frame| kind_of(frame) == Some(kind)) {
                 return id;
             }
             self.round();
         }
-        panic!("the BEGIN leaves")
+        panic!("the frame leaves")
     }
 
     fn land(&mut self, host: usize, id: OperationId) -> Answer {
@@ -497,7 +548,7 @@ fn outside_a_put_above_every_purged_version_is_what_the_key_answers_from_then_on
         let store = Store::went_back(zone, 4, 2);
         // Ahead of the moment version 5 was committed and 1 through 4 purged. Process 0 missed, and read version 5.
         zone.purge(0, KEY, 4);
-        let late = zone.hold_put(0, KEY, 5, value(0, 5));
+        let late = zone.hold(0, KEY, (5, value(0, 5)), Kind::PutBegin);
         let refused = Answer::Ended(Outcome::Failed, Some(Status::Contended));
         assert_eq!(zone.get(1, KEY), Answer::Miss);
         assert_eq!(zone.fill(1, KEY, store.version, store.value), refused);
