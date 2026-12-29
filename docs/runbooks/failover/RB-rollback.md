@@ -1343,8 +1343,8 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   and the zone loop's view holds none, so the acceptance of a move through the loop is `TBD - BLOCKS EXECUTION`
   (O-12). While the move stands the gate counts its host in the flight, so the wave admits no restart that the
   move's host would join in the flight until the move has ended: a restart of an owner whose record names that
-  host standby holds `standby-in-flight`, and a restart that would add a host to a flight that already holds
-  `{wave_hosts}` hosts waits `host-cap` ([RB-wave](RB-wave.md) step 4).
+  host standby holds `standby-in-flight`, and a restart that would add a host to a flight whose `{wave_hosts}`
+  places are taken waits `host-cap` ([RB-wave](RB-wave.md) step 4).
   A host that gained a shard is not moved outside the gate: it stays in place. Where the host's own color is
   the installed color and has not read `Done`, the host takes the gate's path: the shard is a candidate of
   the wave, which restarts the host once its checks pass. Where the host's color is recorded done, also
