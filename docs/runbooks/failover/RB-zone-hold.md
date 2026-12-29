@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -125,7 +125,9 @@ escalate to `{escalation_owner}` with the rows.
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** `{approver}` agrees, with `gate` in the zone's document read ahead of a set and ahead of a
-  clear, for what each does to the gate (What the code does). A null `gate` shows that the loop holds no deploy
+  clear, for what each does to the gate (What the code does). A clear waits on [RB-wave](RB-wave.md)'s rule on
+  `{wave_hosts}` and the unhealthy hosts as well, since behind it the gate admits restarts and delivers those that it
+  had admitted. A null `gate` shows that the loop holds no deploy
   phase. Where no controller serves the loop, as on the reconciler service of this tree, no wave, no queued
   command and no move stands, and the edit goes on. Where one does, a document ahead of the controller's open
   reads null as well while its record holds a wave, an unreleased action or a host's move: ask the wave's
