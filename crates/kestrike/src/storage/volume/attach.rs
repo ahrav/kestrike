@@ -501,7 +501,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
     ///
-    /// The integrator reserves the arena's receive-write pool for this volume's fills and its maintenance pool for this volume's metadata commands; attach trusts the integrator to enforce both preconditions. `ReceiveBuffersBelowFills` compares `fill_records + 1` with the receive-write buffers plus the receive-small buffers of at least `SMALL_EXTENT` bytes, each count less its retired buffers. A later segment's buffer comes from the receive-write pool, so some fill acquires one while the fills staged on that pool number fewer than its buffers that are not retired.
+    /// The integrator reserves the arena's receive-write pool for this volume's fills and its maintenance pool for this volume's metadata commands; attach trusts the integrator to enforce both preconditions. `ReceiveBuffersBelowFills` compares `fill_records + 1` with the receive-write buffers plus the receive-small buffers of at least `SMALL_EXTENT` bytes, each count less its retired buffers. A later segment's buffer comes from the receive-write pool, so some fill acquires one while the fills staged on that pool number fewer than its buffers that are not retired. Over an arena with both pools that condition rests on [`Owner::start`](crate::net::Owner::start), which knows how many PUTs stay small and refuses a receive-write pool too short for the other fills.
     ///
     /// # Errors
     ///

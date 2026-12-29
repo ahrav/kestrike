@@ -610,13 +610,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Acquires a buffer for the first fill segment. `units` counts the entire extent.
     pub(crate) fn acquire_fill_buffer(&self, units: u32) -> Result<Buffer<'a>, PoolExhausted> {
-        let pools = self.table.pools();
-        let small = pools.report(PoolKind::ReceiveSmall).buffer_len >= SMALL_EXTENT;
         let kind = match PutClass::of(u64::from(units) * IO_UNIT as u64) {
-            PutClass::Small if small => PoolKind::ReceiveSmall,
+            PutClass::Small if self.stages_small() => PoolKind::ReceiveSmall,
             PutClass::Small | PutClass::Large => PoolKind::ReceiveWrite,
         };
-        pools.acquire_unclaimed(kind)
+        self.table.pools().acquire_unclaimed(kind)
+    }
+
+    fn stages_small(&self) -> bool {
+        let (_, small) = self.table.pools().pool(PoolKind::ReceiveSmall).span();
+        small.buffer_len >= SMALL_EXTENT
+    }
+
+    /// `staging_bound` returns the unretired receive-write buffer count and the minimum required count: one per fill record for its first segment, plus one for a later segment. When `stages_small()` is true, `small` counts fill records the caller restricts to [`PutClass::Small`]; their first segments use the small-receive pool.
+    pub(crate) fn staging_bound(&self, small: u32) -> (u32, usize) {
+        let receive = self.table.pools().pool(PoolKind::ReceiveWrite);
+        let apart = if self.stages_small() { small } else { 0 };
+        let staging = self.storage.fill_records.saturating_sub(apart as usize);
+        let (_, spec) = receive.span();
+        (spec.count - receive.retired(), staging.saturating_add(1))
     }
 
     pub(crate) fn fill_buffers(&self) -> (u32, Option<u32>) {

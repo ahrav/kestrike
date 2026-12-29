@@ -7,11 +7,13 @@ use crate::storage::owner_fixture::write_tokens;
 use crate::storage::owner_fixture::{
     BODY_CAP, Device, FIXTURE, INTERPOSE_BEFORE_REVALIDATION, PUTS, SimControl, SimDisk,
     TestPlatform, arena, cut_next_publication, publish, sequence_storage_with_metadata, set_clock,
-    storage, storage_leasing, storage_marked, storage_watched,
+    storage, storage_for_puts, storage_leasing, storage_marked, storage_watched,
 };
+use crate::storage::volume_fixture::{BUFFER, arena_classed};
 use crate::storage::{
     AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, PutClass,
-    RawPartition, RefusalReason, Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
+    RawPartition, RefusalReason, SMALL_EXTENT, Storage, SubmitRefusal, VolumeWatermarks,
+    WorkBudget,
 };
 
 use super::auth::{KeyEntry, KeyRing};
@@ -2305,6 +2307,47 @@ fn a_start_whose_receive_pools_fall_short_of_a_put_class_is_refused() {
         );
         let error = started.err().map(|(error, _)| error);
         assert_eq!(error, expected, "{write} {small} {small_puts}");
+    }
+}
+
+#[test]
+fn a_receive_write_pool_that_the_first_segments_of_large_fills_can_hold_whole_refuses_start() {
+    let refused = |buffers, needed| Err(OwnerError::ReceiveBuffersBelowFills { buffers, needed });
+    for (receive, small, small_puts, needed, expected) in [
+        (3, (2, SMALL_EXTENT), 0, 5, refused(3, 5)),
+        (3, (2, SMALL_EXTENT), 2, 3, Ok(())),
+        (2, (3, SMALL_EXTENT), 2, 3, refused(2, 3)),
+        (5, (2, SMALL_EXTENT / 2), 2, 5, Ok(())),
+    ] {
+        let storage = storage_for_puts(4, 4);
+        let buffers = arena_classed((receive, BUFFER), small);
+        let pool = pool();
+        let (_end, first, _net) = network(64, 8384, 92, [Faults::default(); 2]);
+        let (_other, second, _net) = network(64, 8384, 93, [Faults::default(); 2]);
+        let config = OwnerConfig {
+            put: PutConfig {
+                small_puts,
+                peer_small_puts: small_puts / 2,
+                ..OWNER.put
+            },
+            ..OWNER
+        };
+        let device = published(&storage, Device::new(&storage, &buffers));
+        let bound = device.volume.staging_bound(small_puts);
+        assert_eq!(bound, (receive, needed), "{small:?} {small_puts}");
+        let started = start_on(
+            device,
+            &storage,
+            &pool,
+            vec![first, second],
+            (config, &PRINCIPALS),
+            super::auth::os_entropy,
+        );
+        let started = started.map(|_| ()).map_err(|(error, budget)| {
+            assert_eq!(budget, EngineBudget::new(1 << 26), "{error:?}");
+            error
+        });
+        assert_eq!(started, expected, "{receive} {small:?} {small_puts}");
     }
 }
 

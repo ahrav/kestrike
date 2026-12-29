@@ -20,7 +20,9 @@ use super::claim_exit_tests::{
 };
 use super::config::StorageConfig;
 use super::device::sim::{Event, Fault, QuiesceMode, SimControl, Unwind};
-use super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, RefusalReason, SubmitRefusal};
+use super::device::{
+    CommandToken, DeviceStatus, IO_UNIT, Operation, RefusalReason, SMALL_EXTENT, SubmitRefusal,
+};
 use super::extent::ExtentLocator;
 use super::fill::Record;
 use super::finalize::{Blockers, Finalization, FinalizeError};
@@ -43,8 +45,8 @@ use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::{TestPlatform, blocked, finalize};
 use super::volume_fixture::{
-    BUFFER, Device, SESSION, ample_io, arena, arena_with, attach_with, extent, place, record_bytes,
-    settle, step,
+    BUFFER, Device, SESSION, ample_io, arena, arena_classed, arena_with, attach_with, extent,
+    place, record_bytes, settle, step,
 };
 use super::word::ABANDONED;
 use super::writable::INTERPOSE_BEFORE_REVALIDATION;
@@ -5937,23 +5939,12 @@ fn a_write_set_refuses_the_tag_65_535_and_names_the_tag_65_534_at_its_write_s_en
     assert_eq!(ended, [65_534]);
 }
 
-fn arena_classed(receive: (u32, u32), small: u32) -> super::device::BufferArena<TestPlatform> {
-    use super::volume_fixture::{arena_of, maintenance_len, specs_with};
-    let mut pools = specs_with((4, BUFFER), receive, maintenance_len(), 0);
-    pools.push(super::device::PoolSpec {
-        kind: super::device::PoolKind::ReceiveSmall,
-        count: small,
-        buffer_len: super::device::SMALL_EXTENT,
-    });
-    arena_of(TestPlatform::heap(4096), &pools)
-}
-
 #[test]
 fn a_fill_of_one_unit_stages_on_a_small_buffer_and_a_fill_of_five_units_on_a_receive_write_buffer()
 {
     use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
     let storage = wide(4, 8);
-    let buffers = arena_classed((3, BUFFER), 2);
+    let buffers = arena_classed((3, BUFFER), (2, SMALL_EXTENT));
     let mut dev = Device::new(&storage, &buffers);
     let free = |kind| buffers.report(kind).free;
     assert_eq!((free(ReceiveSmall), free(ReceiveWrite)), (2, 3));
@@ -6010,12 +6001,59 @@ fn a_fill_of_one_unit_stages_on_a_small_buffer_and_a_fill_of_five_units_on_a_rec
 }
 
 #[test]
+fn four_fills_of_three_segments_stand_still_over_three_receive_write_buffers_and_two_of_them_end() {
+    use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
+    let (large, small) = (2 * BUFFER as usize + 100, 1_000);
+    for (lens, staged, ends) in [
+        ([large; 4], [true, true, true, false], false),
+        ([large, large, small, small], [true; 4], true),
+    ] {
+        let storage = wide(4, 8);
+        let buffers = arena_classed((3, BUFFER), (2, SMALL_EXTENT));
+        let mut dev = Device::new(&storage, &buffers);
+        let payloads = lens.map(|len| bytes(len, 5));
+        let mut fills: Vec<_> = (1..=4)
+            .map(|n| reserve(&storage, &key(n), 0, lens[usize::from(n) - 1]).unwrap())
+            .collect();
+        let mut taken = [0; 4];
+        let mut out = Vec::with_capacity(16);
+        for _ in 0..256 {
+            for ((fill, taken), payload) in fills.iter_mut().zip(&mut taken).zip(&payloads) {
+                let end = (*taken + IO_UNIT).min(payload.len());
+                let piece = &payload[*taken..end];
+                if let Ok(count) = fill.receive(&mut dev.volume, piece, &mut ample_io()) {
+                    *taken += count;
+                }
+            }
+            step(&mut dev.volume, &dev.control, &mut out);
+            out.clear();
+        }
+        assert_eq!(taken.map(|taken| taken > 0), staged, "{lens:?}: {taken:?}");
+        let ready: Vec<_> = fills
+            .iter()
+            .map(|fill| fill.is_ready(&dev.volume))
+            .collect();
+        assert_eq!(ready, [ends; 4], "{lens:?}: {taken:?}");
+        let free = [ReceiveWrite, ReceiveSmall].map(|kind| buffers.report(kind).free);
+        if ends {
+            assert_eq!(free, [3, 2]);
+        } else {
+            assert_eq!(free, [0, 2], "a later segment takes no small buffer");
+            assert!(
+                taken.iter().all(|&taken| taken < BUFFER as usize),
+                "{taken:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn two_small_fills_side_by_side_leave_in_one_joined_command_on_a_receive_write_buffer() {
     use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
     let mut config = wide_config(8, 128);
     config.volume.write_join = 2 * BUFFER;
     let storage = wide_from(2, &config);
-    let buffers = arena_classed((2, 2 * BUFFER), 2);
+    let buffers = arena_classed((2, 2 * BUFFER), (2, SMALL_EXTENT));
     let (volume, control) = attach_with(&storage, &buffers, 2 * BUFFER);
     let mut dev = Device { volume, control };
     let free = |kind| buffers.report(kind).free;

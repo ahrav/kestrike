@@ -293,6 +293,11 @@ pub enum OwnerError {
         buffers: u32,
         needed: u32,
     },
+    /// Beyond the PUTs that [`PutBuffers`](Self::PutBuffers) counts, `needed` also counts the fill records above the `put.puts` limit, because local fills can occupy them.
+    ReceiveBuffersBelowFills {
+        buffers: u32,
+        needed: usize,
+    },
     /// `put.puts` is positive, the volume carries watermarks, and `low_units` lies below `floor`, the [`structural_floor`](crate::storage::ValidatedConfig::structural_floor) of `put.puts`, or `floor` is the error that method returns. At the floor, while every eviction counted in `in_flight_units` also counts toward `retired_units`, a read whose units rule is not short keeps at least `put.puts × Cmax + 1` units claimable for every claim that passes the retired-pressure check.
     ///
     /// The check counts `put.puts` alone. Local fills claim against the same clean reserve, so a deployment that streams them beside PUTs sizes `low_units` from the floor of their sum.
@@ -1681,7 +1686,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `NoWatermarks`, `NoMaintainer`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `PutBuffers`, `ReceiveBuffersBelowFills`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `NoWatermarks`, `NoMaintainer`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1777,6 +1782,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 needed,
             };
             return refuse(error, bundle, transport);
+        }
+        let (buffers, needed) = bundle.volume.staging_bound(config.put.small_puts);
+        if (buffers as usize) < needed {
+            return refuse(
+                OwnerError::ReceiveBuffersBelowFills { buffers, needed },
+                bundle,
+                transport,
+            );
         }
         if puts > 0
             && let Some(terms) = storage.floor_terms()
