@@ -4788,10 +4788,6 @@ the tools binary into `target/tools`: from an empty `target/tools` on an aarch64
 processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 s, 36.7 s and 36.7 s
 at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
 the committed census takes about 5 s.
-The six builds above were taken ahead of `opt-level = 2` for the tools crate in the dev profile, and
-the launcher passes its build no profile value; one reading at each level, 78 s at level 0 and 190 s
-at level 2 at four Cargo jobs, stands with its frame in the entry of 2026-12-27 on the dev profile's
-level for the tools crate, under "Tooling" in `docs/DECISIONS.md`.
 
 ## Cases that read the host sources
 
