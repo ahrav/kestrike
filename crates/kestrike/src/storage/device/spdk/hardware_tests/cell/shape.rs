@@ -207,6 +207,7 @@ pub(crate) struct Record {
     region: Option<u64>,
     share: Option<crate::storage::HostShare>,
     parts: Option<u32>,
+    budget: Option<usize>,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -279,11 +280,12 @@ impl Record {
             region: None,
             share: None,
             parts: None,
+            budget: None,
         })
     }
 
-    pub(crate) fn journaled(record: Option<Self>, concurrency: u32, kind: &str) -> Self {
-        let absent = || Self {
+    fn absent(concurrency: u32) -> Self {
+        Self {
             sha256: String::new(),
             values: Values::absent(concurrency),
             tick: TICK,
@@ -291,11 +293,15 @@ impl Record {
             region: None,
             share: None,
             parts: None,
-        };
+            budget: None,
+        }
+    }
+
+    pub(crate) fn journaled(record: Option<Self>, concurrency: u32, kind: &str) -> Self {
         Self {
             journal: Some(super::binding::paced(kind)),
             region: Some(super::binding::region(kind)),
-            ..record.unwrap_or_else(absent)
+            ..record.unwrap_or_else(|| Self::absent(concurrency))
         }
     }
 
@@ -356,21 +362,24 @@ impl Record {
     }
 
     pub(crate) fn lending(record: Option<Self>, concurrency: u32, packets: u32) -> Self {
-        let absent = || Self {
-            sha256: String::new(),
-            values: Values::absent(concurrency),
-            tick: TICK,
-            journal: None,
-            region: None,
-            share: None,
-            parts: None,
-        };
-        let record = record.unwrap_or_else(absent);
+        let record = record.unwrap_or_else(|| Self::absent(concurrency));
         let values = Values {
             packets: Some(packets),
             ..record.values
         };
         Self { values, ..record }
+    }
+
+    /// The storage of a plan over the record validates under `bytes`, where a plan over any other takes [`ENGINE_BUDGET`].
+    pub(crate) fn budgeted(record: Option<Self>, concurrency: u32, bytes: usize) -> Self {
+        Self {
+            budget: Some(bytes),
+            ..record.unwrap_or_else(|| Self::absent(concurrency))
+        }
+    }
+
+    pub(crate) fn budget(&self) -> Option<usize> {
+        self.budget
     }
 
     pub(crate) fn hitting(&self, gets: u32) -> Self {

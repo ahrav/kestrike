@@ -485,7 +485,9 @@ impl Shape {
         let held = values.gets.unwrap_or(self.concurrency).max(filling) as usize;
         let config = StorageConfig {
             page_size: 4096,
-            engine_budget: ENGINE_BUDGET,
+            engine_budget: (self.record.as_ref())
+                .and_then(Record::budget)
+                .unwrap_or(ENGINE_BUDGET),
             body_cap: (self.classes.iter())
                 .map(|class| class.body)
                 .max()

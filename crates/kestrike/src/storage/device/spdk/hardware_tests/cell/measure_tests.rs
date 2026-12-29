@@ -5053,6 +5053,48 @@ fn the_two_words_of_the_cell_read_their_defaults_unset_and_refuse_every_other_wo
     );
 }
 
+/// The table of 1,834,944 objects takes more than the 268,435,456 bytes of the default, and the stated bytes hold it.
+#[test]
+fn a_run_of_the_product_s_owner_reads_its_workload_under_the_engine_bytes_it_states() {
+    let scratch = Scratch::new();
+    let whole = super::inputs_tests::admitted(&scratch);
+    let workload = scratch.path().join("drive.json");
+    let text = concat!(
+        r#"{"kind":"nvme","inputs":[],"sizes":{"object_bytes":[8192,15743,241011,8076],"#,
+        r#""metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"#,
+        r#""volume_gib":120,"population_objects":1834944,"keys":"uniform"},"#,
+        r#""rates":{"concurrency":8,"requests_per_second":1000,"miss_share":0.05,"raw_flush":false},"#,
+        r#""durations":{"steady_s":48,"saturation_s":60,"restart_span_s":48,"refill_cap_s":3600},"#,
+        r#""seeds":[1]}"#
+    );
+    std::fs::write(&workload, text).unwrap();
+    let bytes = (120_u64 << 30).to_string();
+    let read = |owner: &[(&str, &str)]| {
+        let row = [
+            ("WORKLOAD", workload.to_str().unwrap()),
+            ("SEED", "1"),
+            ("CLASS", "characterization"),
+            ("BYTES", bytes.as_str()),
+        ];
+        let changed = super::inputs_tests::given(&whole, &[&row, owner].concat());
+        let read = |name: &str| changed.get(name).cloned().map(Into::into);
+        on_low_cpus(|| cell_checked(&read)).map(drop)
+    };
+    let limit = |bytes: u64| format!("EngineBudgetExceeded {{ limit: {bytes},");
+    let product = [("OWNER", "product"), ("SINCE_TRIM_BYTES", "0")];
+    let stated = |bytes| [product[0], product[1], ("ENGINE_BYTES", bytes)];
+    for (owner, bytes) in [
+        (&[][..], 268_435_456),
+        (&[("ENGINE_BYTES", "536870912")], 268_435_456),
+        (&product, 268_435_456),
+        (&stated("268439552"), 268_439_552),
+    ] {
+        let refused = read(owner).unwrap_err();
+        assert!(refused.contains(&limit(bytes)), "{owner:?}: {refused}");
+    }
+    assert_eq!(read(&stated("536870912")), Ok(()));
+}
+
 #[test]
 fn the_input_check_reads_the_two_words_beside_the_class_characterization_alone() {
     let scratch = Scratch::new();

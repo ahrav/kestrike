@@ -142,6 +142,13 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     }))
 }
 
+/// The engine budget that a run of the product's owner states, and `None` where the words name no such owner.
+pub(crate) fn engine_bytes(var: Var<'_>) -> Result<Option<usize>, String> {
+    let stated = asked(var)?.map(|turned| usize::try_from(turned.engine_bytes));
+    let rule = |_| format!("{}: a count of bytes", Reader::name(ENGINE));
+    stated.transpose().map_err(rule)
+}
+
 struct Unanswered;
 
 impl Metadata for Unanswered {

@@ -3115,6 +3115,18 @@ pub(crate) fn checked_over(
     let volume = workload.volume_bytes();
     let rule = format!("the workload's volume size, {volume} bytes");
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
+    let mut budget: Option<usize> = None;
+    binding::head_form! {
+        if matches!(arena, Arena::Cell) {
+            budget = super::counted::engine_bytes(var)?;
+        }
+    }
+    // The storage of the product's owner takes the bytes that its run states.
+    let budgeted = |record: Option<Record>, concurrency: u32| match budget {
+        Some(bytes) => Some(Record::budgeted(record, concurrency, bytes)),
+        None => record,
+    };
+    plan.shape.record = budgeted(None, plan.shape.concurrency);
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     // A stated rate is judged here whether or not a shape record is named, under the reservation limits the
@@ -3135,6 +3147,7 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
     };
+    plan.shape.record = budgeted(plan.shape.record.take(), plan.shape.concurrency);
     journal_laid(journal, &mut plan, (&workload.kind, end))?;
     let planned = match (inputs.shape.as_deref(), arena) {
         (None, Arena::Cell) => (
@@ -3154,7 +3167,8 @@ pub(crate) fn checked_over(
         plan.shape.record = Some(Record::lending(record, plan.shape.concurrency, packets));
     }
     let sized = plan.storing();
-    super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;
+    let attach = binding::attach_budget(&workload.kind);
+    super::shape::dry_checked(&sized, attach.max(budget.unwrap_or(0)), arena)?;
     let arrival = match arena {
         Arena::Cell => {
             let turn = binding::arrival_turn(&workload.kind);
