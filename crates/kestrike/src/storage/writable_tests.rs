@@ -3200,16 +3200,18 @@ fn lend_frames<'s, 'a>(
     packets
 }
 
-/// This helper uses the PUT DATA layout of [`lend_frames`]. After `TableFull` or `PoolExhausted`, it steps the device and retries the refused piece with its original checksum. Once `lend_offer` succeeds, it checks each fragment with `fill.verified`.
-fn offer_frames<'s, 'a>(
-    dev: &mut Device<'s, 'a>,
+/// PUT DATA frames reserve `IO_UNIT` bytes before each payload fragment. The first frame of a multi-frame record also reserves space for the record header.
+fn frames<'a>(
     buffers: &'a super::device::BufferArena<TestPlatform>,
-    fill: &mut WritableFill<'s, 'a, TestPlatform>,
     payload: &[u8],
+    first: usize,
     around: u8,
-) -> Vec<super::device::Buffer<'a>> {
+) -> (
+    Vec<super::device::Buffer<'a>>,
+    Vec<(super::device::NicHold<'a>, u32)>,
+) {
     let crc = Crc32c::detect();
-    let fragments = cut(payload.len(), fill.lends(&dev.volume).unwrap());
+    let fragments = cut(payload.len(), first);
     let header = match fragments.len() {
         1 => 0,
         _ => header_bytes(payload.len() as u64, CHUNK) as usize,
@@ -3229,6 +3231,20 @@ fn offer_frames<'s, 'a>(
         pieces.push((piece, crc.checksum(fragment)));
         packets.push(packet);
     }
+    (packets, pieces)
+}
+
+/// This helper uses the PUT DATA layout of [`lend_frames`]. After `TableFull` or `PoolExhausted`, it steps the device and retries the refused piece with its original checksum. Once `lend_offer` succeeds, it checks each fragment with `fill.verified`.
+fn offer_frames<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    payload: &[u8],
+    around: u8,
+) -> Vec<super::device::Buffer<'a>> {
+    let first = fill.lends(&dev.volume).unwrap();
+    let fragments = cut(payload.len(), first);
+    let (packets, pieces) = frames(buffers, payload, first, around);
     let stated: Vec<u32> = pieces.iter().map(|(_, checksum)| *checksum).collect();
     let (mut offered, mut again, mut lent) = (pieces.into_iter(), None, 0);
     let mut out = Vec::with_capacity(16);
@@ -4162,6 +4178,128 @@ fn a_fill_revoked_inside_one_offer_takes_no_later_piece_of_it_and_sends_no_comma
     let _ = dev.volume.poll_storage(0, &mut out);
     assert!(packets.iter().all(|packet| !packet.device_held()));
     service(&storage);
+}
+
+/// The tuple gives body bytes, command bytes, and piece count. A sixteen-chunk command places the sixth offered piece inside the first segment.
+const SIXTEEN: (usize, u32, usize) = (253_888, 131_072, 32);
+
+fn sixteen_chunk_storage() -> (
+    Storage<TestPlatform>,
+    super::device::BufferArena<TestPlatform>,
+) {
+    let config = StorageConfig {
+        body_cap: SIXTEEN.0,
+        ..wide_config(8, 512)
+    };
+    let buffers = super::volume_fixture::pools_on(
+        TestPlatform::heap(4096),
+        (2 * SIXTEEN.2 as u32, BUFFER),
+        (4, SIXTEEN.1),
+        super::volume_fixture::maintenance_len(),
+    );
+    (wide_from(2, &config), buffers)
+}
+
+/// A revocation or a storage cutoff ahead of the sixth piece of an offer refuses that piece and sends no command. With no stop, the same offer stores the encoder's record in two commands.
+#[test]
+fn a_revocation_or_a_cutoff_inside_a_segment_s_run_refuses_the_next_piece_and_sends_no_command() {
+    for stop in [
+        None,
+        Some(ReceiveError::Revoked),
+        Some(ReceiveError::Closed),
+    ] {
+        let (storage, buffers) = sixteen_chunk_storage();
+        let mut dev = Device::granting(&storage, &buffers, (SIXTEEN.1, 8));
+        dev.volume.lend_ahead(true);
+        let payload = bytes(SIXTEEN.0, 33);
+        let k = key(1);
+        let mut fill = reserve(&storage, &k, 0, SIXTEEN.0).unwrap();
+        let locator = locator_of(&storage, &fill);
+        let first = fill.lends(&dev.volume).unwrap();
+        let before = super::volume_fixture::writes(&dev.control);
+        let (packets, pieces) = frames(&buffers, &payload, first, AROUND);
+        assert_eq!(pieces.len(), SIXTEEN.2, "premise: thirty-two fragments");
+        let stated: Vec<u32> = pieces.iter().map(|(_, checksum)| *checksum).collect();
+        let mut offer = pieces.into_iter().enumerate().map(|(n, piece)| {
+            match stop.filter(|_| n == 5) {
+                Some(ReceiveError::Revoked) => {
+                    let ended = storage.invalidate(&k, TRIES, &mut budget());
+                    assert!(ended.is_ok(), "premise: the key's attempt is revoked");
+                }
+                Some(_) => storage.close(),
+                None => {}
+            }
+            piece
+        });
+        let offered = fill.lend_offer(&mut dev.volume, &mut offer, &mut ample_io());
+        settle(&mut dev.volume, &dev.control);
+        let commands = super::volume_fixture::writes(&dev.control) - before;
+        let offered = offered.map_err(|(taken, _, refusal)| (taken, refusal));
+        drop(offer);
+        let Some(refusal) = stop else {
+            assert_eq!((offered, commands), (Ok(SIXTEEN.2), 2));
+            for (range, checksum) in cut(SIXTEEN.0, first).iter().zip(stated) {
+                assert!(fill.verified(range.start as u64, checksum));
+            }
+            pumped(&mut dev, &mut fill);
+            let built = record_bytes(&storage, k, fill.id(), dev.volume.session(), &[], &payload);
+            assert!(
+                extent(&storage, &dev.control, locator) == built,
+                "the extent holds the record the header encoder builds"
+            );
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert!(dev.read(&lease) == payload);
+            drop((lease, packets));
+            retire_all(&storage, &[k]);
+            continue;
+        };
+        assert_eq!(
+            (offered, commands),
+            (Err((5, refusal)), 0),
+            "the sixth piece and those behind it stay with the caller and no command of the fill leaves"
+        );
+        fill.abort();
+        let mut out = Vec::with_capacity(16);
+        let _ = dev.volume.poll_storage(0, &mut out);
+        assert!(packets.iter().all(|packet| !packet.device_held()));
+    }
+}
+
+#[test]
+fn a_drive_lost_ahead_of_an_offer_s_sixth_piece_refuses_the_sixteenth_that_ends_the_segment_and_sends_no_command()
+ {
+    let (storage, buffers) = sixteen_chunk_storage();
+    let mut dev = Device::granting(&storage, &buffers, (SIXTEEN.1, 8));
+    dev.volume.lend_ahead(true);
+    let payload = bytes(SIXTEEN.0, 34);
+    let mut fill = reserve(&storage, &key(1), 0, SIXTEEN.0).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let before = super::volume_fixture::writes(&dev.control);
+    let (packets, pieces) = frames(&buffers, &payload, first, AROUND);
+    let control = dev.control.clone();
+    let mut offer = pieces.into_iter().enumerate().map(|(n, piece)| {
+        if n == 5 {
+            control.set_gone();
+        }
+        piece
+    });
+    let offered = fill.lend_offer(&mut dev.volume, &mut offer, &mut ample_io());
+    let (taken, piece, refusal) = offered.unwrap_err();
+    assert_eq!(
+        (
+            taken,
+            refusal,
+            super::volume_fixture::writes(&dev.control) - before
+        ),
+        (15, ReceiveError::Lost, 0),
+        "the piece that ends the first segment is refused and no command of the fill leaves"
+    );
+    assert!(packets[..15].iter().all(|packet| packet.device_held()));
+    drop((piece, offer));
+    assert!(packets[15..].iter().all(|packet| !packet.device_held()));
+    fill.abort();
 }
 
 /// A submit the device refuses at a segment's end ends a verified input there: the call returns the bytes before the segment end, and the bytes after it, which the input's crc32c also covers, then arrive through `receive`.

@@ -272,6 +272,7 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     check: u32,
     /// [`lend`](Self::lend) caches [`Volume::sends_ahead`] on the first call that passes the refutation and fragment-length checks.
     ahead: Option<bool>,
+    /// Whether the admission that [`offered`](Self::offered) passed for an earlier piece of this call stands for the next piece. On a fill that sends ahead, a piece that ends a segment and a copied piece clear it.
     admitted: bool,
     refuted: bool,
 }
@@ -1006,6 +1007,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     }
 
     /// [`lend_offer`](Self::lend_offer) processes `pieces` in iterator order and returns the number taken on success.
+    /// On a fill that sends ahead, `lend_offer` runs [`lend`](Self::lend)'s full admission checks before lending the first piece, any segment-ending piece, and any piece immediately following a segment-ending or copied piece. At a segment boundary, the checks precede submission. For other pieces, `lend_offer` rechecks only the storage's cutoff and the record's revocation.
     ///
     /// # Errors
     ///
@@ -1065,7 +1067,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if (self.received == 0 && !fronts) || !whole || joins {
             return self.copy_lent(volume, piece, checksum, budget);
         }
-        if let Err(refusal) = self.offered(volume, budget) {
+        if let Err(refusal) = self.offered(volume, len, budget) {
             return Err((piece, refusal));
         }
         let extent = self.extent;
@@ -1123,8 +1125,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         #[cfg(test)]
         LENT.set((LENT.get().0, LENT.get().1 + 1));
         let received = self.received - extent.offset;
-        if at + len as u64 == cut.end(layout, index)
-            && flush(
+        if at + len as u64 == cut.end(layout, index) {
+            // A fill that sends ahead passes the whole admission again at its next piece, ahead of the retry of a submit this flush leaves staged.
+            self.admitted &= !ahead;
+            if flush(
                 staging,
                 &mut self.reservation,
                 &self.record,
@@ -1134,8 +1138,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 budget,
             )
             .is_err()
-        {
-            self.submit_refused = true;
+            {
+                self.submit_refused = true;
+            }
         }
         Ok(())
     }
@@ -1170,16 +1175,27 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.refuted = true;
     }
 
+    /// `offered` checks admission before lending `len` bytes or retrying a staged submission.
+    /// `offered` runs [`receive`](Self::receive)'s full admission checks for the first piece of each call. On a fill that sends ahead, it also runs them for each segment-ending piece and each piece immediately following a flush or a copied piece. For all other pieces, `offered` rechecks only the storage's cutoff and the record's revocation.
     fn offered<D: Disk>(
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
+        len: usize,
         budget: &mut WorkBudget,
     ) -> Result<(), ReceiveError> {
-        if !self.admitted || self.ahead == Some(true) {
+        let submits = self.ahead == Some(true)
+            && self.staging.as_ref().is_none_or(|staging| {
+                let (layout, cut) = (&self.extent.layout, Cut::of(volume));
+                let at = layout.header_bytes() as u64 + self.received - self.extent.offset;
+                let index = staging.index + u64::from(at == cut.end(layout, staging.index));
+                at + len as u64 == cut.end(layout, index)
+            });
+        if !self.admitted || submits {
             self.receive_piece(volume, &[], None, budget)?;
             self.admitted = true;
             return Ok(());
         }
+        // Between driver calls, the last admission's checks for volume loss, close, and serving authority remain valid.
         if self.storage.closed().load(Ordering::Relaxed) {
             return Err(ReceiveError::Closed);
         }
@@ -1233,6 +1249,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     self.check = chunk;
                 }
                 self.stated += len as u64;
+                self.admitted &= self.ahead != Some(true);
                 #[cfg(test)]
                 LENT.set((LENT.get().0 + len, LENT.get().1));
                 Ok(())
