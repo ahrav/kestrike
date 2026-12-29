@@ -287,6 +287,8 @@ struct Fill<'o> {
     sent: u32,
     grant: u32,
     wrong: Option<u32>,
+    wrongs: u64,
+    refused: u64,
     results: u32,
     errors: Vec<u16>,
 }
@@ -306,6 +308,8 @@ impl<'o> Fill<'o> {
             sent: 0,
             grant: count.min(THREE.put.window),
             wrong: wrong.then_some(count / 2),
+            wrongs: 0,
+            refused: unauthenticated(scene),
             results: 0,
             errors: Vec::new(),
         }
@@ -315,18 +319,30 @@ impl<'o> Fill<'o> {
         self.results > 0 || !self.errors.is_empty()
     }
 
+    /// A refusal that finds the wrong fragment in the lane frees its place and leaves the upload open, so an
+    /// upload still open behind each refusal sends that fragment again.
     fn offer(&mut self, scene: &mut Scene<'_, '_>) {
-        if self.ended() || self.sent >= self.grant.min(self.count) {
+        if self.ended() {
             return;
         }
+        if self.wrongs > 0 && unauthenticated(scene) - self.refused >= self.wrongs {
+            self.send(scene, self.count / 2);
+        }
+        if self.sent < self.grant.min(self.count) {
+            self.send(scene, self.sent);
+            self.sent += 1;
+        }
+    }
+
+    fn send(&mut self, scene: &mut Scene<'_, '_>, at: u32) {
         let peer = self.upload.peer;
-        let (header, body) = piece(scene, self.upload, self.object, self.sent);
+        let (header, body) = piece(scene, self.upload, self.object, at);
         let mut frame = scene.sealed(peer, &header, &body, |_| {});
-        if self.wrong == Some(self.sent) {
+        if self.wrong == Some(at) {
             frame = wrongly_tagged(scene, peer, &frame);
+            self.wrongs += 1;
         }
         scene.nets[peer].borrow_mut().inject(1, &frame);
-        self.sent += 1;
     }
 
     fn hear(&mut self, peer: usize, replies: &[Header]) {
@@ -450,8 +466,13 @@ fn fills_cross_on_the_checking_thread(len: usize, ahead: bool, wrong: bool) {
                 [(0, refusal), (1, vec![]), (1, vec![])],
                 "{case}: the wrong tag ends its own upload, and the two bodies beside it publish"
             );
-            assert_eq!(unauthenticated(&scene) - refused, 1, "{case}");
+            let wrongs = fills[0].wrongs;
+            assert!(
+                (1..=wrongs).contains(&(unauthenticated(&scene) - refused)),
+                "{case}: {wrongs} frames with a wrong tag"
+            );
             let least = whole + fills[0].count / 2 + 1;
+            let sent = sent + wrongs as u32 - 1;
             assert!(
                 (least..=sent).contains(&taken),
                 "{case}: the thread made {taken} verdicts of {sent} fragments sent"
