@@ -1419,11 +1419,14 @@ impl Host {
     /// under a kernel built without them. The kernel writes `Hugepagesize` behind those lines, so a text that ends
     /// ahead of their place shows no absence.
     ///
-    /// The object read is the object judged. [`held`](Self::held) pins `meminfo` once and holds that pin to the
-    /// calling thread's mount table, and the text comes through a descriptor opened from the pin. A call that
-    /// succeeds has read the pinned object, whatever its name leads to by then. The path is judged behind the pin,
-    /// so a name that leads elsewhere by then can make the call refuse. The reading is that object's text at the
-    /// read.
+    /// The text read is the pinned object's. [`held`](Self::held) pins `meminfo` once, judges the path under the
+    /// calling thread's mount table behind the pin, and holds the pin to that table: the pin's mount is one that
+    /// the table lists with procfs's type above the pin's own path. The text comes through a descriptor opened
+    /// from the pin, so a call that succeeds has read the pinned object, whatever its name leads to by then.
+    /// `held` does not show that the pin is the entry that the path's judgment walked: a name that led to a file
+    /// of another listed procfs mount at the pin, and leads back by the judgment, passes both. The path is judged
+    /// behind the pin, so a name that leads elsewhere by then can make the call refuse. The reading is the pinned
+    /// object's text at the read.
     ///
     /// # Errors
     ///

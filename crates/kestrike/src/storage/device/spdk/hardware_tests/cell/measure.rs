@@ -393,7 +393,26 @@ const OVERCOMMIT: &str = "sys/vm/nr_overcommit_hugepages";
 const HUGEPAGE_SIZES: &str = "kernel/mm/hugepages";
 const OUTSIDE_POOL: [&str; 2] = ["nr_overcommit_hugepages", "surplus_hugepages"];
 
-/// `hugepages_pooled` returns `Ok` where every hugepage of the host stands in a reserved pool: the overcommit setting reads 0, and each size's overcommit and surplus counts read 0. An owner with no IOMMU behind its volume starts only on such a host: a killed owner's hugepages then return to a pool and to no other use, which bounds what its controller can still write between the kill and the close of its device file to memory that one later owner maps. A count above 0, a count that cannot be read and a host that lists no size are refused, each by its name. The sizes are listed through the descriptor of the directory of sizes that was judged. Each size's directory is pinned once below that descriptor, with no link followed at its name, and both of its counts are opened below that one pin, so the two counts of a size are one directory's, and no read resolves a name of the judged directory again; the two counts are two reads and no one reading of the pair.
+/// The number that `digits` state as a canonical decimal: `0`, or ASCII digits that start with 1 through 9.
+fn canonical(digits: &str) -> Option<u64> {
+    let plain = digits == "0" || !digits.starts_with('0');
+    let decimal = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    (plain && decimal).then(|| digits.parse().ok()).flatten()
+}
+
+/// The count that `bytes` state as the kernel prints one: a canonical decimal, with the whitespace at either end removed.
+fn count_of(bytes: Vec<u8>) -> Option<u64> {
+    canonical(String::from_utf8(bytes).ok()?.trim())
+}
+
+/// Whether `name` has the form of a hugepage size's name as the kernel lists one: `hugepages-`, a canonical decimal above 0 and `kB`.
+fn names_size(name: &std::ffi::OsStr) -> bool {
+    let listed = name.to_str();
+    let kilobytes = listed.and_then(|name| name.strip_prefix("hugepages-")?.strip_suffix("kB"));
+    (kilobytes.and_then(canonical)).is_some_and(|kilobytes| kilobytes > 0)
+}
+
+/// `hugepages_pooled` returns `Ok` where every hugepage of the host stands in a reserved pool: the overcommit setting reads 0, and each size's overcommit and surplus counts read 0. An owner with no IOMMU behind its volume starts only on such a host: a killed owner's hugepages then return to a pool and to no other use, which bounds what its controller can still write between the kill and the close of its device file to memory that one later owner maps. A count above 0, a count that cannot be read and a host that lists no size are refused, each by its name. A listed name of another form than a size's, `hugepages-`, a decimal above 0 and `kB`, refuses the host by that name, whatever stands below it; the form is the name's alone and shows nothing of what wrote the directory. The setting and each count are read as canonical decimals, as [`free_pages_of`] reads its count, and another spelling of a number is a count that cannot be read. The sizes are listed through the descriptor of the directory of sizes that was judged. Each size's directory is pinned once below that descriptor, with no link followed at its name, and both of its counts are opened below that one pin, so the two counts of a size are one directory's, and no read resolves a name of the judged directory again; the two counts are two reads and no one reading of the pair.
 pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
     let (sys, proc) = (host.sys(), host.proc());
     let refused = |name: &dyn std::fmt::Display, read: Option<u64>| match read {
@@ -401,21 +420,25 @@ pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
         Some(count) => Err(format!("hugepages: {name} reads {count}, above 0")),
         None => Err(format!("hugepages: {name} cannot be read as a count")),
     };
-    let counted =
-        |bytes: Vec<u8>| -> Option<u64> { std::str::from_utf8(&bytes).ok()?.trim().parse().ok() };
     let overcommit = shown(
         proc,
         libc::PROC_SUPER_MAGIC,
         &proc.join(OVERCOMMIT),
         ATTRIBUTE_BYTES,
     );
-    refused(&OVERCOMMIT, overcommit.and_then(counted))?;
+    refused(&OVERCOMMIT, overcommit.and_then(count_of))?;
     let unlisted = || format!("hugepages: {HUGEPAGE_SIZES} cannot be listed");
     let sizes = judged_directory(sys, &sys.join(HUGEPAGE_SIZES)).map_err(|_| unlisted())?;
     let mut names = sizes.names().map_err(|_| unlisted())?;
     names.sort();
     if names.is_empty() {
         return Err(format!("hugepages: {HUGEPAGE_SIZES} lists no size"));
+    }
+    if let Some(odd) = names.iter().find(|name| !names_size(name)) {
+        let odd = odd.to_string_lossy();
+        return Err(format!(
+            "hugepages: {HUGEPAGE_SIZES} lists {odd}, which names no size"
+        ));
     }
     for size in names {
         // One pin of the size's directory carries both of its counts.
@@ -424,7 +447,7 @@ pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
             let root = (sys, libc::SYSFS_MAGIC);
             let read = (held.as_ref())
                 .and_then(|held| shown_below(root, held, count, ATTRIBUTE_BYTES))
-                .and_then(counted);
+                .and_then(count_of);
             let named = format!("{}/{count}", size.to_string_lossy());
             #[cfg(test)]
             COUNT_READ
@@ -3249,11 +3272,7 @@ fn free_pages(count: &Path) -> Option<u64> {
 pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
     let sysfs = |file: &File| on(file, libc::SYSFS_MAGIC);
     let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs)?;
-    let count = String::from_utf8(bytes).ok()?;
-    let count = count.trim();
-    let canonical = count == "0" || !count.starts_with('0');
-    let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
-    (canonical && digits).then(|| count.parse().ok()).flatten()
+    count_of(bytes)
 }
 
 /// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.

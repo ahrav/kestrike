@@ -1,12 +1,12 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and a reuse's look-up for a live node.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory; two cases of the hugepage counts call their read, `hugepages_pooled`, by itself, and one case runs a reuse's probe under a cover of the descriptors' directory. They hold seven obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory; five cases of the hugepage counts call their read, `hugepages_pooled`, by itself, and one case runs a reuse's probe under a cover of the descriptors' directory. They hold seven obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
-//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark. The sizes and their counts are those of the directory of sizes that was judged, and both counts of a size are those of one directory. A directory of sizes that cannot be listed refuses as a count does.
+//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark. The sizes and their counts are those of the directory of sizes that was judged, and both counts of a size are those of one directory. A directory of sizes that cannot be listed refuses as a count does, a listed name that has no size's form refuses the host by that name, and a zero in another spelling than the canonical decimal is no count.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 //! - JUDGED-LOOK-UP: a reuse looks for a live node of its name through the descriptor of the `block` directory that was judged, so a cover of the descriptors' directory behind the judgment leaves the node found.
 
@@ -673,6 +673,87 @@ fn the_removal_of_a_mark_of_this_boot_takes_the_certificate_by_value_from_the_pr
     let device = include_str!("../device.rs");
     let first = "|held, boot| quiet(&Host::system(), binding, held, boot),";
     assert_eq!(device.matches(first).count(), 1, "the volume's read");
+}
+
+/// A directory at `dir` with both counts of a size at 0.
+fn pooled_size(dir: &Path) {
+    fs::create_dir(dir).unwrap();
+    for count in ["nr_overcommit_hugepages", "surplus_hugepages"] {
+        fs::write(dir.join(count), "0\n").unwrap();
+    }
+}
+
+/// The refusal of a directory of sizes that lists `name`, which has no size's form.
+fn no_size(name: &str) -> Result<(), String> {
+    Err(format!(
+        "hugepages: kernel/mm/hugepages lists {name}, which names no size"
+    ))
+}
+
+/// HUGEPAGE-COUNTS: a directory of sizes whose one entry has no size's name refuses the host by that name. Both counts below the entry read 0 and the setting reads 0, so the name alone refuses. A read that takes every listed name for a size admits the host, where a host that lists no size is refused.
+#[test]
+fn a_directory_of_sizes_whose_one_entry_names_no_size_refuses_the_host() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let sizes = place.host.sys().join("kernel/mm/hugepages");
+    fs::rename(sizes.join("hugepages-2048kB"), sizes.join("backup")).unwrap();
+    assert_eq!(hugepages_pooled(&place.host), no_size("backup"));
+}
+
+/// HUGEPAGE-COUNTS: an entry with no size's name refuses the host beside a size, whichever the listing gives first, so no entry of the directory is passed over. Every count reads 0. The rows are the forms a size's name does not have: another word, a size of 0, a size with a leading zero or a sign, another unit and no unit.
+#[test]
+fn a_name_of_no_size_beside_a_size_refuses_the_host() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let sizes = place.host.sys().join("kernel/mm/hugepages");
+    let odd = [
+        "backup",
+        "zz",
+        "hugepages-0kB",
+        "hugepages-02048kB",
+        "hugepages-+2048kB",
+        "hugepages-2048KB",
+        "hugepages-2048",
+        "hugepages-kB",
+    ];
+    for name in odd {
+        pooled_size(&sizes.join(name));
+        assert_eq!(hugepages_pooled(&place.host), no_size(name));
+        fs::remove_dir_all(sizes.join(name)).unwrap();
+    }
+    pooled_size(&sizes.join("hugepages-1048576kB"));
+    assert_eq!(hugepages_pooled(&place.host), Ok(()), "two sizes");
+}
+
+/// HUGEPAGE-COUNTS: the setting and each count are canonical decimals. A zero in another spelling, `00` or `+0`, is a count that cannot be read, at the setting and at each count of a size, with every other count at 0; the kernel's own form, `0` and a line feed, reads as 0.
+#[test]
+fn a_zero_in_another_spelling_than_the_canonical_decimal_is_no_count() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let size = (place.host.sys()).join("kernel/mm/hugepages/hugepages-2048kB");
+    let rows = [
+        (
+            place.host.proc().join("sys/vm/nr_overcommit_hugepages"),
+            "sys/vm/nr_overcommit_hugepages",
+        ),
+        (
+            size.join("nr_overcommit_hugepages"),
+            "hugepages-2048kB/nr_overcommit_hugepages",
+        ),
+        (
+            size.join("surplus_hugepages"),
+            "hugepages-2048kB/surplus_hugepages",
+        ),
+    ];
+    for (count, name) in rows {
+        for spelling in ["00\n", "+0\n"] {
+            fs::write(&count, spelling).unwrap();
+            let unread = format!("hugepages: {name} cannot be read as a count");
+            assert_eq!(hugepages_pooled(&place.host), Err(unread), "{spelling:?}");
+        }
+        fs::write(&count, "0\n").unwrap();
+        assert_eq!(hugepages_pooled(&place.host), Ok(()), "{name} at 0");
+    }
 }
 
 const COVERED: &str = "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_reuse_finds_its_live_node_under_a_cover_of_the_descriptors_directory";
