@@ -404,6 +404,8 @@ struct Wires {
     dues: u32,
     receipts: Box<[Option<Receipt>]>,
     ack_at: Box<[u64]>,
+    /// `kept` uses the same bit layout as `busy`. A bit is set exactly while `ack_at` holds a final ACK time below [`SUCCEEDED`] for its slot.
+    kept: Box<[u64]>,
     waits: u32,
     ack_floor: u64,
 }
@@ -429,7 +431,7 @@ impl Wires {
             + size_of::<Option<Receipt>>()
             + size_of::<u64>();
         usize::from(peers)
-            .checked_mul(width as usize * slot + 6 * width.div_ceil(64) as usize * size_of::<u64>())
+            .checked_mul(width as usize * slot + 7 * width.div_ceil(64) as usize * size_of::<u64>())
     }
 
     fn new(peers: u16, width: u32) -> Self {
@@ -448,6 +450,7 @@ impl Wires {
             dues: 0,
             receipts: vec![None; peers * width as usize].into_boxed_slice(),
             ack_at: vec![u64::MAX; peers * width as usize].into_boxed_slice(),
+            kept: vec![0; peers * words].into_boxed_slice(),
             waits: 0,
             ack_floor: u64::MAX,
         }
@@ -491,15 +494,20 @@ impl Wires {
     fn waiting(&self, peer: PeerId, limit: u32) -> Option<u16> {
         let first = usize::from(peer.0) * self.width as usize;
         let row = usize::from(peer.0) * self.words;
-        let times = self.ack_at.get(first..first + limit as usize)?;
         let mut earliest: Option<(u64, u16)> = None;
-        for (slot, due_us) in times.iter().enumerate() {
-            let taken = self.busy[row + slot / 64] | self.refused[row + slot / 64];
-            if *due_us != u64::MAX
-                && taken & 1 << (slot % 64) == 0
-                && earliest.is_none_or(|(least, _)| *due_us < least)
-            {
-                earliest = Some((*due_us, slot as u16));
+        for word in 0..self.words {
+            let at = row + word;
+            let mut open = *self.kept.get(at)? & !(self.busy[at] | self.refused[at]);
+            while open != 0 {
+                let slot = word * 64 + open.trailing_zeros() as usize;
+                open &= open - 1;
+                if slot as u32 >= limit {
+                    break;
+                }
+                let due_us = self.ack_at[first + slot];
+                if earliest.is_none_or(|(least, _)| due_us < least) {
+                    earliest = Some((due_us, slot as u16));
+                }
             }
         }
         earliest.map(|(_, slot)| slot)
@@ -510,9 +518,12 @@ impl Wires {
         let first = usize::from(peer.0) * self.width as usize;
         let row = usize::from(peer.0) * self.words;
         let mut raised = false;
-        for slot in 0..self.width as usize {
-            let (word, bit) = (row + slot / 64, 1 << (slot % 64));
-            if self.ack_at[first + slot] < SUCCEEDED && self.busy[word] & bit != 0 {
+        for word in row..row + self.words {
+            let mut held = self.kept[word] & self.busy[word];
+            while held != 0 {
+                let bit = held.isolate_lowest_one();
+                held &= held - 1;
+                let slot = (word - row) * 64 + bit.trailing_zeros() as usize;
                 self.unwait(first + slot);
                 raised |= self.raise(Operation::Get, word, bit);
             }
@@ -533,6 +544,7 @@ impl Wires {
         self.routes[place] = table;
         if self.ack_at[place] != u64::MAX {
             self.ack_at[place] |= SUCCEEDED;
+            self.kept[at] &= !(1 << (slot % 64));
         }
     }
 
@@ -566,6 +578,7 @@ impl Wires {
         let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
         if self.ack_at[place] != u64::MAX {
             self.ack_at[place] &= !SUCCEEDED;
+            self.kept[at] |= 1 << (slot % 64);
         }
     }
 
@@ -660,10 +673,11 @@ impl Wires {
 
     fn wait(&mut self, left: Left, receipt: Receipt, due_us: u64) {
         let slot = RequestId::from_wire(left.wire).slot();
-        if let Some((at, ..)) = self.place(left.peer, slot) {
+        if let Some((at, word, bit)) = self.place(left.peer, slot) {
             self.unwait(at);
             self.receipts[at] = Some(receipt);
             self.ack_at[at] = due_us;
+            self.kept[word] |= bit;
             self.waits += 1;
             self.ack_floor = self.ack_floor.min(due_us);
         }
@@ -677,12 +691,18 @@ impl Wires {
 
     fn unwait(&mut self, at: usize) {
         if self.ack_at[at] != u64::MAX {
-            self.ack_at[at] = u64::MAX;
+            self.unkeep(at);
             self.waits -= 1;
             if self.waits == 0 {
                 self.ack_floor = u64::MAX;
             }
         }
+    }
+
+    fn unkeep(&mut self, at: usize) {
+        let (peer, slot) = (at / self.width as usize, at % self.width as usize);
+        self.ack_at[at] = u64::MAX;
+        self.kept[peer * self.words + slot / 64] &= !(1 << (slot % 64));
     }
 
     #[cold]
@@ -699,7 +719,7 @@ impl Wires {
                 floor = floor.min(due_us);
                 continue;
             }
-            self.ack_at[at] = u64::MAX;
+            self.unkeep(at);
             self.waits -= 1;
             let (peer, slot) = (at / width, at % width);
             raised |= self.raise(
@@ -786,6 +806,7 @@ impl Wires {
         self.dues = 0;
         self.receipts.fill(None);
         self.ack_at.fill(u64::MAX);
+        self.kept.fill(0);
         self.waits = 0;
         self.ack_floor = u64::MAX;
     }
