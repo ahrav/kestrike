@@ -150,6 +150,8 @@ pub(super) struct Capture {
     units_from: Option<u64>,
     proved: Option<(u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
+    /// `earlier` stores the two passes preceding `measured`, newest first. Unfilled slots contain `(0, 0)`.
+    pub(super) earlier: [(u64, u64); 2],
     pub(super) pace: Pace,
     pub(super) lets: u64,
     /// `asked` records the inputs of the projection's last run. `due_ahead` records whether that run found a
@@ -423,6 +425,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             units_from: None,
             proved: None,
             measured: None,
+            earlier: [(0, 0); 2],
             pace: Pace::default(),
             lets: 0,
             asked: None,
@@ -789,7 +792,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
             unit_ns: capture.policy.paced_unit_ns(),
             pass: match capture.measured {
-                Some((run_us, beside_us)) => PassTime::Measured { run_us, beside_us },
+                Some(last) => PassTime::Measured([last, capture.earlier[0], capture.earlier[1]]),
                 None => PassTime::Walked {
                     trips_us,
                     n_max: capture.policy.n_max() as u64,
@@ -1412,6 +1415,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if let (Some(from), Some((proved, runs))) = (capture.units_from, capture.proved.take()) {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
+            if let Some(last) = capture.measured {
+                capture.earlier = [last, capture.earlier[0]];
+            }
             capture.measured = Some((written.div_ceil(runs.max(1)), beside));
             capture.ended = now;
         }
@@ -1670,10 +1676,10 @@ impl Pace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PassTime {
-    Measured {
-        run_us: u64,
-        beside_us: u64,
-    },
+    /// `Measured` stores the tenure's last three measured passes, newest first. Each entry holds the microseconds
+    /// of one run of units and the microseconds beside the units; unfilled entries contain `(0, 0)`. The
+    /// projection takes the maximum of the three projected durations.
+    Measured([(u64, u64); 3]),
     Walked {
         trips_us: u64,
         n_max: u64,
@@ -1779,9 +1785,12 @@ impl Asked {
         let shared_us = share(units.saturating_mul(2), fastest);
         let asked_us = u128::from(paced_us.max(shared_us));
         let pass_us = match self.pass {
-            PassTime::Measured { run_us, beside_us } => {
-                let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
-                u128::from(beside_us).saturating_add(measured_us.max(asked_us))
+            PassTime::Measured(passes) => {
+                let taken = |(run_us, beside_us): (u64, u64)| {
+                    let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
+                    u128::from(beside_us).saturating_add(measured_us.max(asked_us))
+                };
+                passes.map(taken).into_iter().max().unwrap_or(0)
             }
             PassTime::Walked {
                 trips_us,
