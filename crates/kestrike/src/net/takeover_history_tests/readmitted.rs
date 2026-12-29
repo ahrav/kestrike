@@ -1698,14 +1698,14 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
             &shown.history
         ),
         (
-            "clocked: 5 turns, exit Some(Deposed)",
+            "clocked: 4 turns, exit Some(Deposed)",
             (0, 1, 0),
             (Vec::new(), Vec::new()),
             &Ok(4)
         ),
         "the tick writes the removal's block ahead of the refused coverage write, and the recovery keeps the \
-         object; the step that the log needs goes out a turn ahead of the page job, so the exit comes at the \
-         fifth turn: {name}"
+         object; C's tenure takes its blocks again and its log asks no step at that turn, so the page job \
+         goes out and the exit comes at the fourth turn: {name}"
     );
     let turning: &'static [Act] = &[F9, Act::Turn(TURNS)];
     let waiting = Row {

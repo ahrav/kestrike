@@ -397,6 +397,7 @@ impl SuffixLog {
             let base = match self.ring {
                 Ring::Turns if floorless => u64::MAX,
                 Ring::Turns => floor.min(self.durable),
+                Ring::Once | Ring::Ended if floorless => self.start,
                 Ring::Once | Ring::Ended => floor.min(self.start),
             };
             let capacity = base.saturating_add(j);
