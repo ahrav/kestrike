@@ -1425,7 +1425,8 @@ impl Coverage {
         }
     }
 
-    /// The exact blocked set of `values`, the values of pages `0..B` in order.
+    /// The exact blocked set of `values`, the values of pages `0..B` in order, each a page that means under format 2
+    /// what it means under the format it names ([`keeps_meaning`]).
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of_pages(pages: NonZeroU16, values: &[CoveragePage]) -> Self {
         let unbounded = Limits {
@@ -1736,10 +1737,12 @@ impl Coverage {
     }
 
     /// Covers the blocked set of `value`, the value of page `page`. Returns `false` and covers nothing when `page` is
-    /// at or past `B`, or `value`'s entries do not decode or hold a key of another page.
+    /// at or past `B`, `value` names format 1 and the table of the formats does not take it ([`keeps_meaning`]): the
+    /// coverage places every key by format 2, or `value`'s entries do not decode or hold a key of another page.
     #[must_use]
     fn absorb(&mut self, page: u16, value: &CoveragePage) -> bool {
         if usize::from(page) >= self.saturated.len()
+            || !keeps_meaning(value, self.pages)
             || !entries_on(&value.entries, page, self.pages)
         {
             return false;

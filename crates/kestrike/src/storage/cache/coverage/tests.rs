@@ -10,7 +10,7 @@ use super::{
     Limits, Marks, Progress, SHRINKS, Withdraw, decode_entries, encode_entries, loaded_within,
     merge, merge_each, merged, page_len, page_of,
 };
-use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
+use crate::failover::records::{CoveragePage, PageFormat, Record, ShardRecord, SuccessorRule};
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Key, Read, StoreError};
 use crate::storage::store_tests::{client, page, record};
@@ -188,6 +188,39 @@ fn absorb_refuses_a_page_past_b_or_a_key_of_another_page() {
     assert_eq!(coverage, Coverage::new(PAGES, limits));
     assert!(coverage.absorb(1, &misplaced));
     assert!(coverage.covers(&on_one.0, CacheVersion(2)));
+}
+
+/// The coverage places every key by format 2, so it absorbs a page of format 1 only where the table of the formats
+/// takes it. A saturated format-1 page of two pages blocks the keys format 1 placed on it, which the coverage
+/// cannot state: it is refused and nothing is covered. The same page under format 2 is absorbed, and so is the
+/// empty unsaturated page of format 1 and, in a coverage of one page, the saturated one. A coverage that took the
+/// first page would block the keys that format 2 places on it and admit the ones it does not.
+#[test]
+fn absorb_refuses_a_format_1_page_that_the_table_of_the_formats_refuses() {
+    let limits = Limits {
+        intervals: 2,
+        page_bytes: 1 << 20,
+    };
+    let saturated = |format| CoveragePage {
+        saturated: true,
+        format,
+        ..CoveragePage::default()
+    };
+    let blank = CoveragePage {
+        format: PageFormat::Prefix,
+        ..CoveragePage::default()
+    };
+    let mut coverage = Coverage::new(PAGES, limits);
+    assert!(!coverage.absorb(0, &saturated(PageFormat::Prefix)));
+    assert_eq!(coverage, Coverage::new(PAGES, limits));
+    assert!(coverage.absorb(1, &blank));
+    assert_eq!(coverage, Coverage::new(PAGES, limits));
+    assert!(coverage.absorb(0, &saturated(PageFormat::Hashed)));
+    assert!(coverage.page_saturated(&key(&mut SplitMix64::new(0x1385), 0)));
+    let one = NonZeroU16::MIN;
+    let mut single = Coverage::new(one, limits);
+    assert!(single.absorb(0, &saturated(PageFormat::Prefix)));
+    assert!(single.page_saturated(&[0; 32]));
 }
 
 #[test]
