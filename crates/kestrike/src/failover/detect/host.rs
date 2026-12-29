@@ -211,25 +211,12 @@ pub struct ProbeReply {
     pub reading: Reading,
 }
 
-/// The asked host reports its own observation of the suspect named in the ask.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hearing {
-    /// A verified heartbeat of the suspect arrived at most `h + jitter` ago.
-    Heard,
-    /// The last verified heartbeat of the suspect arrived `D` windows ago or earlier.
-    Silent,
-    /// The host lacks a heartbeat from the suspect, has one aged more than `h + jitter` but less than `D` windows,
-    /// distrusts its clock, or hears the suspect return.
-    Cannot,
-}
-
 /// A placed host's answer to an ask of [`Watch::asks`]. The caller authenticates it and binds it to an ask this
 /// `Watch` issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heard {
     pub request: ProbeRequest,
     pub prober: Host,
-    pub hearing: Hearing,
 }
 
 /// A nomination of `shard`'s record `(g, owner, E)`, decided under the owner's observation `generation`. The caller
@@ -1128,20 +1115,20 @@ impl Watch {
     }
 
     pub fn hear(&mut self, heard: Heard, now: u64) -> Result<(), WatchRefusal> {
-        let rest = now.saturating_add(self.reach());
-        let suspect = heard.request.suspect;
-        let tracked = self.peers.iter().position(|p| p.host == suspect);
+        let (request, d) = (heard.request, &self.bounds.detect);
+        let counted = now.min(request.issued.saturating_add(d.h + d.jitter));
+        let rest = counted.saturating_add(self.reach());
+        let tracked = self.peers.iter().position(|p| p.host == request.suspect);
         let p = &mut self.peers[tracked.ok_or(WatchRefusal::Stale)?];
-        if heard.request.generation != peer_of(&self.detector, p.slot).generation() {
+        let peer = peer_of(&self.detector, p.slot);
+        if request.generation != peer.generation() || request.issued > peer.window_at() {
             return Err(WatchRefusal::Stale);
         }
         let partition = partition_of(&self.placement, heard.prober).ok_or(WatchRefusal::Prober)?;
         if heard.prober == self.own || partition == p.partition {
             return Err(WatchRefusal::Prober);
         }
-        if heard.hearing == Hearing::Heard {
-            p.rest = rest;
-        }
+        p.rest = p.rest.max(rest);
         Ok(())
     }
 
@@ -1152,23 +1139,11 @@ impl Watch {
         d.h * u64::from(a.rounds) + d.jitter
     }
 
-    pub(crate) fn hearing(
-        &self,
-        suspect: Host,
-        age: Option<u64>,
-        now: u64,
-        clock: Clock,
-    ) -> Hearing {
+    pub(crate) fn hearing(&self, suspect: Host, age: Option<u64>, now: u64) -> bool {
         let b = &self.bounds.detect;
-        let heard = match self.liveness(suspect) {
+        match self.liveness(suspect) {
             Some(read) => read == Liveness::Alive && self.hears(suspect, now),
             None => age.is_some_and(|age| age <= b.h + b.jitter),
-        };
-        let silent = |age| age >= u64::from(b.d) * b.h && !self.returning(suspect, now);
-        match age {
-            _ if heard => Hearing::Heard,
-            Some(age) if silent(age) && self.trusts(now, clock) => Hearing::Silent,
-            _ => Hearing::Cannot,
         }
     }
 
@@ -1538,11 +1513,10 @@ impl Watch {
         self.peers.iter().filter_map(|p| self.request(p))
     }
 
-    /// Yields the requests of [`Watch::probes`] about suspects that read silent and own a shard this observer
-    /// stands by for. The caller sends each to every placed host outside the suspect's partition as an ask.
-    pub fn asks(&self) -> impl Iterator<Item = ProbeRequest> + '_ {
-        let asked = self.peers.iter().filter(|p| self.asks_about(p));
-        asked.filter_map(|p| self.request(p))
+    /// Returns whether `suspect` reads silent and owns a shard this observer stands by for. The caller then sends
+    /// the suspect's request of [`Watch::probes`] to every placed host outside the suspect's partition as an ask.
+    pub fn asks(&self, suspect: Host) -> bool {
+        (self.peers.iter()).any(|p| p.host == suspect && self.asks_about(p))
     }
 
     fn asks_about(&self, p: &Watched) -> bool {
