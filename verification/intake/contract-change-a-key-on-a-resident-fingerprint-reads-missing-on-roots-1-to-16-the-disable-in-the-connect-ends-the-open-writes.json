@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16-the-disable-in-the-connect-ends-the-open-writes",
+  "kind": "contract-change",
+  "changed": "The invariant of a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16 names another premise in its LIMITS, and every other word of it stands. The clause as the base holds it: \"END-self, the premise of a same-host restart's self preempt, is the external assumption that the same-host restart it stands for rests on\"; and as this change leaves it: \"STOPPED-ENDS-LANDING of docs/storage-assumptions.md, that the disable of the controller in a start's connect ends the writes the earlier incarnation left open, is the external assumption that the same-host restart it stands for rests on\". The record's reference names docs/storage-assumptions.md with STOPPED-ENDS-LANDING where it named quint/README.md with END-self. Runs of 2026-12-28 on volumes of the kind io2 with one host attached measured END-self false: open writes went on landing behind the completion of a preempt of the own key. What ends the earlier incarnation's open writes at a same-host restart is the disable of the controller in the start's connect, ahead of the preempt. The run itself leans on neither premise, as before. No test, control, model or rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16",
+    "reason": "Its invariant names the external assumption that the same-host restart the relaunch stands for rests on."
+  }
+}
