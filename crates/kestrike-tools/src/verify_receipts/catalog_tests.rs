@@ -54,6 +54,7 @@ const RUNNERS: &str = concat!(
     "  sweep:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  loom:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  kani:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
+    "  qemu:\n    runs-on: [self-hosted, linux, x64, heavy]\n",
     "  nightly:\n    runs-on: [self-hosted, linux, x64, ",
     "\"${{ github.event_name == 'push' && 'build' || 'heavy' }}\"]\n",
 );
@@ -2820,12 +2821,15 @@ fn a_control_is_judged_against_the_test_s_text_in_the_builds_that_hold_the_test(
 /// The inventory of [`LIVE_SOURCES`]: the integration target `live` of the crate `far`.
 const LIVE: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
   "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
-  "far": {"required": {"live": {"tests": ["commented", "documented", "dead", "spoken"]}},
+  "far": {"required": {"live": {"tests": ["commented", "documented", "dead", "spoken",
+                                           "marked", "opened", "noted", "parted"]}},
           "ignored": {}}}}"#;
 
-/// Four tests: one holds the violation's words in a comment of its body, one in the
-/// documentation above its header, one in a statement under a `cfg`, and one in the message
-/// of an assertion the build compiles.
+/// Tests of the target `live`. Four hold the violation's words in a comment of the body, in
+/// the documentation above the header, in a statement under a `cfg`, and in the message of
+/// an assertion the build compiles. Two hold them in a statement under a `cfg` whose
+/// attribute is written with a mark the lexer reads as white space, and two in a body below
+/// a header whose own run holds a `cfg` behind a comment's line or a blank line.
 const LIVE_SOURCES: [(&str, &str); 4] = [
     ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
     (
@@ -2841,7 +2845,13 @@ const LIVE_SOURCES: [(&str, &str); 4] = [
             "    /* assert!(violated()) */\n    holds();\n}\n\n",
             "#[test]\nfn dead() {\n    #[cfg(any())]\n    assert!(violated());\n",
             "    holds();\n}\n\n",
-            "#[test]\nfn spoken() {\n    assert!(holds(), \"the invariant is violated\");\n}\n",
+            "#[test]\nfn spoken() {\n    assert!(holds(), \"the invariant is violated\");\n}\n\n",
+            "#[test]\nfn marked() {\n    #\u{200e}[cfg(any())]\n    assert!(violated());\n",
+            "    holds();\n}\n\n",
+            "#[test]\nfn opened() {\n    {\n        #!\u{200f}[cfg(any())]\n",
+            "        assert!(violated());\n    }\n    holds();\n}\n\n",
+            "#[test]\n// a note\n#[cfg(test)]\nfn noted() {\n    assert!(violated());\n}\n\n",
+            "#[test]\n\n#[cfg(test)]\nfn parted() {\n    assert!(violated());\n}\n",
         ),
     ),
 ];
@@ -2872,6 +2882,38 @@ fn a_control_s_violation_is_matched_in_the_code_the_build_compiles_and_in_no_com
         assert_eq!(judged("dead", violation), absent("dead", violation));
     }
     assert_eq!(judged("spoken", "the invariant is violated"), []);
+}
+
+/// U+200E and U+200F are white space to the Rust lexer. A statement under a `cfg` whose
+/// attribute holds one behind its `#`, or between the `!` of an inner attribute and its
+/// bracket, may stand in no build of the lane as one written with a space there: the
+/// function gives no text, and a control on it is refused whatever its violation.
+#[test]
+fn a_cfg_in_a_body_written_with_a_lexer_s_mark_between_its_tokens_gives_no_text() {
+    let inventory = json::parse(LIVE).unwrap();
+    for test in ["marked", "opened"] {
+        for violation in ["assert!(violated())", "holds();"] {
+            let records = [cites("a", &[test], &[control(test, violation)])];
+            let found = of_record(&judged_in(&LIVE_SOURCES, &inventory, &records), "a");
+            let reason = format!("'{violation}' is absent from the attributes and body of {test}");
+            assert_eq!(found, [("missing-violation".to_owned(), reason)], "{test}");
+        }
+    }
+}
+
+/// The run of attributes that a function's header owns is no part of its body. A `cfg` of
+/// that run that stands behind a comment's line or behind a blank line is the header's
+/// still: the function gives its text, and a control whose violation the body holds is
+/// admitted. A read that starts the function's own text above that line takes the `cfg`
+/// for one of the body and gives no text.
+#[test]
+fn a_cfg_of_the_header_s_own_run_is_no_cfg_of_the_body_behind_a_comment_or_a_blank_line() {
+    let inventory = json::parse(LIVE).unwrap();
+    for test in ["noted", "parted"] {
+        let records = [cites("a", &[test], &[control(test, "assert!(violated())")])];
+        let found = of_record(&judged_in(&LIVE_SOURCES, &inventory, &records), "a");
+        assert_eq!(found, [], "{test}");
+    }
 }
 
 const KERNEL: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
@@ -2912,7 +2954,7 @@ const KERNEL_SOURCES: [(&str, &str); 9] = [
             "const NAMED: &str = \"bundle::by_a_constant\";\n",
             "const CASES: [(&str, fn()); 2] = [\n",
             "    (\"bundle::two_processes_agree\", agree),\n    (NAMED, agree),\n];\n",
-            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn main() {\n    run(&CASES);\n}\n",
+            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n",
         ),
     ),
     (
@@ -3671,11 +3713,13 @@ fn the_library_lanes_crate_is_the_one_the_lane_script_s_commands_select() {
 }
 
 /// An inventory whose lanes each cite the tests of one library: the lanes that run it under
-/// Miri, the `loom` module, the `asan` entry, a qualified lane whose entry names no `arch`,
-/// one that names `aarch64` and one that names an architecture no lane host has.
+/// Miri, the `loom` module, the `asan` entry, the `qemu` entry, a qualified lane whose entry
+/// names no `arch`, one that names `aarch64` and one that names an architecture no lane host
+/// has.
 const ARCHED: &str = r#"{"baseline": "b1",
   "miri": {"crate": "kestrike", "tests": ["m::arm", "m::intel"], "ignored": []},
   "miri_sweep": {"tests": ["m::arm", "m::intel"]},
+  "qemu": {"crate": "kestrike", "target": "kestrike", "tests": ["m::arm", "m::intel"]},
   "loom": {"model": {"target": "kestrike", "ignored": [], "tests": ["m::arm", "m::intel"]}},
   "asan": {"targets": ["kestrike"], "ignored": {},
            "required": {"kestrike": {"modules": ["m"],
@@ -3727,9 +3771,11 @@ const ARCHED_SOURCES: [(&str, &str); 3] = [
 ];
 
 /// A lane whose command compiles one build is read for that build on the architecture of its
-/// job's runner, and for no other. The jobs of `miri`, `sweep`, `loom`, `asan` and `kani` run
-/// on x86-64 hosts: a test, a sanitizer's test and a harness that only the aarch64 build
-/// holds are refused, with their controls, and the ones the x86-64 build holds are admitted.
+/// job's runner, and for no other. The jobs of `miri`, `sweep`, `loom`, `qemu`, `asan` and
+/// `kani` run on x86-64 hosts: a test, a sanitizer's test and a harness that only the aarch64
+/// build holds are refused, with their controls, and the ones the x86-64 build holds are
+/// admitted. The `qemu` lane's command runs the workspace lane's plain test build on its
+/// runner alone.
 /// The sanitizer's test is admitted under the sanitizer's `cfg`, which the plain build does
 /// not set. A qualified lane is read on its runner's architecture, or on the one its entry
 /// names. Where nothing establishes the architecture, a job with no runner of a known
@@ -3751,7 +3797,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
         let text = format!("'{violation}' is absent from the attributes and body of {test}");
         vec![name.clone(), name, ("missing-violation".to_owned(), text)]
     };
-    for job in ["miri", "sweep", "loom"] {
+    for job in ["miri", "sweep", "loom", "qemu"] {
         let refused = absent("m::arm", "assert!(arm_only())", "library");
         assert_eq!(
             judged(job, "m::arm", "assert!(arm_only())"),
@@ -3814,6 +3860,14 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
         mode: Mode::Kani,
     };
     assert_eq!(builds, Builds::One(x86_64));
+    // The `qemu` lane's one build is the plain test build of its runner's architecture.
+    let runner = lane_jobs().into_iter().find(|(job, _)| *job == "qemu");
+    let arch = runner.and_then(|(_, job)| job.arch).expect("a runner");
+    let plain = Build {
+        arch,
+        mode: Mode::Plain,
+    };
+    assert_eq!(judge.builds_of("qemu", Some(arch)), Builds::One(plain));
     let mut text = |harness: &str| {
         let harness = Text::from(harness);
         let text = judge.resolved_text(&harness, "kani", Resolved::Case, builds);
@@ -3821,7 +3875,7 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
     };
     assert_eq!(text("m::arm_harness"), "");
     assert!(text("m::intel_harness").contains("assert!(intel_proof())"));
-    for lane in ["miri", "sweep", "loom", "asan", "kani"] {
+    for lane in ["miri", "sweep", "loom", "qemu", "asan", "kani"] {
         assert_eq!(judge.builds_of(lane, None), Builds::Unread, "{lane}");
     }
 }
@@ -3929,13 +3983,15 @@ const HARNESS_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 2] = [(\"m::t\", quiet), (\"held::runs\", held::runs)];\n",
     "fn quiet() {}\n",
     "mod m {\n    pub fn t() {\n        assert!(wide())\n    }\n}\n",
-    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The root of the target `pro_be` of [`HARNESSES`]: its table of cases names `held::keeps`.
 const HYPHENATED_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::keeps\", held::keeps)];\n",
-    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The sources of [`HARNESSES`]: the manifest of `k` declares the test targets `probe` and
@@ -4019,7 +4075,8 @@ const HARNESSED_HOLDER: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}
 const HARNESSED_HOLDER_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
-    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 fn held_by_a_harness(harness: &str, tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
@@ -4085,7 +4142,7 @@ const PHANTOM_ROOT: &str = "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\n
 const PHANTOM_TABLE_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
-    "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\nfn main() {\n    run(&CASES);\n}\n",
+    "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The refusals of one workspace record under [`BINARY`] that cites `tests` with `controls`,
@@ -4416,7 +4473,7 @@ const HOLDER_TABLE_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
     "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n\n",
-    "fn main() {\n    run(&CASES);\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The refusals of one workspace record under [`HOLDER_LISTED`] that cites `tests` with
@@ -4799,7 +4856,7 @@ const TABLES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
 fn tabled(gate: &str, case: &str) -> String {
     format!(
         "{gate}\nmod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
-         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
+         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn run() {{}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
     )
 }
 
@@ -4819,7 +4876,7 @@ fn a_table_of_cases_counts_where_the_lane_s_build_compiles_it() {
     let manifest = format!("[package]\nname = \"k\"\n{manifest}");
     let gated = tabled("#[cfg(any())]", "g::runs");
     let attributed = "#[cfg(any())]\nconst CASES: [(&str, fn()); 1] = [(\"a::runs\", runs)];\n\
-                      fn runs() {}\nfn main() {\n    run(&CASES);\n}\n";
+                      fn runs() {}\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n";
     let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
     let placed = tabled(linux, "p::runs");
     let unweighed = tabled("#[cfg(feature = \"extra\")]", "u::runs");
@@ -4877,7 +4934,7 @@ fn a_table_of_cases_counts_where_the_build_s_main_passes_it_to_a_call() {
     let table = |case: &str| {
         format!(
             "mod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
-             [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\n"
+             [(\"{case}\", runs)];\n    fn runs() {{}}\n    pub(super) fn run() {{}}\n}}\n"
         )
     };
     let runs = "fn main() {\n    let args = arguments();\n    \
@@ -4915,7 +4972,11 @@ fn a_table_of_cases_counts_where_the_build_s_main_passes_it_to_a_call() {
     let unpassed = "its root declares a `fn main` that passes its table to no call the reader \
                     reads: the body names `CASES` once, and `cases::CASES`, with or without a \
                     `&`, is a whole argument of a call by a plain path that is a statement of \
-                    the body, or of such a call that is a whole argument of one";
+                    the body, or of such a call that is a whole argument of one, in a \
+                    statement that holds no `<`; each other statement of the body is a `let` \
+                    or opens with a plain path and its call or a method call on it, where the \
+                    path opens with no keyword but `crate`, `self` or `super`; and a callee of \
+                    one segment stands once in the body, whose code is ASCII";
     assert_eq!(judged("i::runs"), refused("i::runs", "idle", unpassed));
     assert_eq!(judged("w::runs"), []);
     assert_eq!(judged("s::runs"), refused("s::runs", "swapped", unpassed));
@@ -4948,7 +5009,7 @@ fn a_case_named_by_a_constant_counts_where_its_one_declaration_stands_plain_besi
                    const CASES: [(&str, fn()); 1] = [(NAME, run)];\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n";
     let plain = "mod cases {\n    const NAME: &str = \"plain::case\";\n    \
                  pub(super) const CASES: [(&str, fn()); 1] = [(NAME, run)];\n    \
-                 fn run() {}\n}\nfn main() {\n    run(&cases::CASES);\n}\n";
+                 fn run() {}\n}\nfn run() {}\nfn main() {\n    run(&cases::CASES);\n}\n";
     let sources = [
         ("crates/k/Cargo.toml", manifest),
         (
