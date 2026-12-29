@@ -42,12 +42,14 @@ fn a_case_without_a_recipe_binds_no_bound_and_one_with_a_recipe_binds_its_length
         let case = cases.iter().find(|case| case.fields().name == name);
         instance(case.unwrap_or_else(|| panic!("no case {name}")))
     };
-    let whole = "LAYOUT = \"whole\"";
+    let whole = "LAYOUT = \"whole\", NAMED = \"row\", KEYED = false";
+    let block = "LAYOUT = \"whole\", NAMED = \"block\", KEYED = false";
+    let partial = "LAYOUT = \"partial\", NAMED = \"row\", KEYED = false";
     for (name, bindings, layout) in [
         (
             "payload-small-safety",
             "TENURES = 2, FILLS = 1, BESIDE = false",
-            "LAYOUT = \"partial\"",
+            partial,
         ),
         (
             "payload-safety",
@@ -65,9 +67,19 @@ fn a_case_without_a_recipe_binds_no_bound_and_one_with_a_recipe_binds_its_length
             whole,
         ),
         (
+            "payload-misread-block-safety",
+            "TENURES = 3, FILLS = 1, BESIDE = false",
+            block,
+        ),
+        (
+            "payload-keyed-read-alone",
+            "TENURES = 3, FILLS = 1, BESIDE = false",
+            "LAYOUT = \"whole\", NAMED = \"block\", KEYED = true",
+        ),
+        (
             "payload-replace-safety",
             "TENURES = 2, FILLS = 2, BESIDE = false",
-            "LAYOUT = \"replace\"",
+            "LAYOUT = \"replace\", NAMED = \"row\", KEYED = false",
         ),
         (
             "payload-reach-witnessPassOutlivesUpload",
@@ -77,12 +89,12 @@ fn a_case_without_a_recipe_binds_no_bound_and_one_with_a_recipe_binds_its_length
         (
             "payload-run-beside-first-page-landed-at-a-crash-reached",
             "TENURES = 2, FILLS = 1, BESIDE = true",
-            "LAYOUT = \"partial\"",
+            partial,
         ),
         (
-            "payload-control-reach-ended-by-the-first-Publish-alone",
-            "TENURES = 3, FILLS = 2, BESIDE = false",
-            whole,
+            "payload-control-fill-ahead-of-the-closed-end",
+            "TENURES = 3, FILLS = 1, BESIDE = false",
+            block,
         ),
     ] {
         let bindings = format!("{bindings}, {layout}");

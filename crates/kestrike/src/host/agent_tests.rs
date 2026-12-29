@@ -411,6 +411,14 @@ pub(super) fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
 }
 
 pub(super) fn at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
+    let mut out = asking_at(agent, now, probes);
+    out.probes.retain(|(_, bytes)| bytes[2] != ASK);
+    out
+}
+
+pub(super) const ASK: u8 = 3;
+
+pub(super) fn asking_at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
     agent.turn(
         now,
         Inputs {
@@ -2731,7 +2739,7 @@ fn probing() -> (Agent, Outputs) {
 
 pub(super) fn sent_request(out: &Outputs, to: u64) -> ProbeRequest {
     let (_, bytes) = (out.probes.iter())
-        .find(|(prober, _)| *prober == host(to))
+        .find(|(prober, bytes)| *prober == host(to) && bytes[2] != ASK)
         .unwrap_or_else(|| panic!("no request to {to}"));
     match probe::decode(bytes, host(to), |h| Some(probe_key(h))).unwrap() {
         (from, boot, Message::Request(request)) if (from, boot) == (host(OWN), BOOT) => request,
@@ -4430,7 +4438,8 @@ fn standby_over(
 }
 
 fn asked_by(out: &Outputs) -> Vec<u64> {
-    let mut to: Vec<u64> = out.probes.iter().map(|(prober, _)| prober.get()).collect();
+    let requests = out.probes.iter().filter(|(_, bytes)| bytes[2] != ASK);
+    let mut to: Vec<u64> = requests.map(|(prober, _)| prober.get()).collect();
     to.sort_unstable();
     to
 }
@@ -7635,7 +7644,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         let report = Reader::default()
             .accept(out.report.as_ref().expect(name), reader_key)
             .unwrap();
-        assert_eq!(report.schema, 13, "{name}");
+        assert_eq!(report.schema, 14, "{name}");
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{name}");
         let sealed = VolumeEntry {
@@ -7668,7 +7677,7 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
         );
         let sealed = out.report.as_ref().expect("a report");
         let report = Reader::default().accept(sealed, reader_key).unwrap();
-        assert_eq!(report.schema, 13);
+        assert_eq!(report.schema, 14);
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{count}");
         let carried = VolumeEntry {

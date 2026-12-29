@@ -39,6 +39,25 @@ use crate::sim::round::{Act, Actor, afresh, push_each, round};
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];
 const KEYS: [[u8; 32]; 2] = [[0x6B; 32], [0x6C; 32]];
+pub(crate) const CROWD: [u32; 9] = {
+    let mut crowd = [0; 9];
+    let mut peer = 0;
+    while peer < crowd.len() {
+        crowd[peer] = PRINCIPALS[0] + peer as u32;
+        peer += 1;
+    }
+    crowd
+};
+static CROWD_KEYS: [[u8; 32]; 9] = {
+    let mut keys = [[0; 32]; 9];
+    let mut peer = 0;
+    while peer < keys.len() {
+        keys[peer] = [KEYS[0][0] + peer as u8; 32];
+        peer += 1;
+    }
+    keys
+};
+const _: () = assert!(CROWD[1] == PRINCIPALS[1] && CROWD_KEYS[1][0] == KEYS[1][0]);
 pub(super) const CAPS: Caps = Caps {
     slots: 4,
     window: 4,
@@ -70,6 +89,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     peer_put_reserve: 0,
     maintain_work: 1 << 12,
     caller_maintains: false,
+    maintain_by_marks: false,
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
@@ -84,6 +104,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         copy_bytes: ((BATCH + 1) * super::geometry::FRAGMENT_LEN) as usize,
         publish_tries: 4,
         publish_work: 1 << 12,
+        ahead: 0,
     },
     follow: FollowConfig {
         followers: 4,
@@ -156,7 +177,7 @@ pub(crate) const MEASURED_OWNER: OwnerConfig = OwnerConfig {
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
-        principal: PRINCIPALS[peer],
+        principal: CROWD[peer],
         caps: CAPS,
         fetch: FetchConfig {
             retry_us: 3_000,
@@ -185,6 +206,13 @@ pub(crate) fn entries() -> [KeyEntry<'static>; 2] {
             key: &KEYS[1],
         },
     ]
+}
+
+pub(crate) fn crowd_entries() -> [KeyEntry<'static>; 9] {
+    std::array::from_fn(|peer| KeyEntry {
+        principal: CROWD[peer],
+        key: &CROWD_KEYS[peer],
+    })
 }
 
 pub(super) fn pool() -> PacketPool<'static> {
@@ -607,7 +635,7 @@ pub(crate) fn sourced_client<'m>(
 
 pub(crate) fn sourced_client_of<'m>(
     peer: usize,
-    (slots, window): (u32, u32),
+    (slots, window, attempts): (u32, u32, u32),
     pool: &'m PacketPool<'m>,
     releases: &'m Releases,
     end: LinkEnd<'m>,
@@ -621,6 +649,10 @@ pub(crate) fn sourced_client_of<'m>(
             window,
             boxes: slots * window,
             ..base.fetch
+        },
+        upload: super::upload::UploadConfig {
+            attempts,
+            ..base.upload
         },
         ..base
     };
@@ -648,7 +680,7 @@ pub(crate) fn configured_client<'m>(
         sources,
         routes,
     };
-    let key = [entries()[peer]];
+    let key = [crowd_entries()[peer]];
     Client::initialize_with_nonce(
         config,
         memory,
@@ -2344,6 +2376,34 @@ fn an_unreported_allowance_count_is_read_once_per_control_interval() {
         shutdown.transport.egress_reads
     );
     assert!(shutdown.transport.egress_reads >= 4);
+}
+
+/// While a new shaper stays unshaped and the device's `exceeded` count stays constant, the owner reads the count 50 times in the first second and once per second thereafter.
+#[test]
+fn a_held_allowance_count_is_read_once_a_second() {
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8400, 1, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    owner.transport_mut().exceeded = Some(7);
+    for turn in 0..=3_000 {
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut || control.tick(64)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 1_000)),
+        ]);
+    }
+    assert_eq!(owner.transport_mut().egress_reads, 50 + 2);
+    let _ = owner.close(3_001_000);
+    let mut turn = 3_001;
+    while owner.blockers().is_some() && turn < 3_100 {
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut || control.tick(64)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 1_000)),
+        ]);
+        turn += 1;
+    }
+    assert!(owner.shutdown().is_ok(), "an idle owner shuts down");
 }
 
 /// Runs the drain scenario, ending the ERROR send (0), the read (1) or the device returns (2) last.
@@ -5049,6 +5109,7 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
         peer_put_reserve: 0,
         maintain_work: 1 << 12,
         caller_maintains: false,
+        maintain_by_marks: false,
         put: PutConfig {
             puts: 2,
             peer_puts: 1,
@@ -5063,6 +5124,7 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
             copy_bytes: 73_728,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
         },
         follow: FollowConfig {
             followers: 4,

@@ -1,0 +1,115 @@
+//! The driver submits writes above the transfer limit as consecutive parts under the command's one token.
+//!
+//! - PARTS-ONE-TERMINAL: a long write has one completion, delivered once the last part the device took has posted
+//!   its end. Until then the device may move bytes of the command's memory, so the caller's buffer and every place
+//!   the command names stay with the command.
+//! - PARTS-ALL-WRITTEN: the completion reads success only where the device took every part and every part posted
+//!   success, so a posted success covers each byte of a written range.
+//! - POSTED-OR-UNSENT: [`PartEnd::Posted`] carries the first status other than success that a part posted. The
+//!   device took every part and answered each, so the same bytes may go to the same range again.
+//!   [`PartEnd::Unsent`] says that the device took only a prefix of the parts. The driver withheld the rest, so
+//!   the status covers the prefix alone and the caller ends the write there.
+
+use super::status::DeviceStatus;
+
+/// What the end of one part means for its command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PartEnd {
+    /// The token names a command of one transfer.
+    Single,
+    /// The device still holds a part of the write.
+    Out,
+    /// The last part ended, the device took every part, and each posted success.
+    Whole,
+    /// The last part ended and the device took every part. The status is the first other than success.
+    Posted(DeviceStatus),
+    /// The device took only a prefix of the parts, and every part of that prefix ended.
+    Unsent,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Long {
+    token: u64,
+    out: u32,
+    failed: Option<DeviceStatus>,
+    unsent: bool,
+}
+
+/// The long writes a driver holds at its device, at most the count [`holding`](Self::holding) reserved.
+#[derive(Debug)]
+pub(crate) struct Parts {
+    open: Vec<Long>,
+}
+
+/// The parts a write of `len` bytes takes where one part carries at most `transfer` bytes; `transfer` is positive.
+pub(crate) fn count(len: u32, transfer: u32) -> u32 {
+    len.div_ceil(transfer)
+}
+
+pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
+    let rest = commands.checked_sub(1)?;
+    rest.checked_mul(each)?.checked_add(long.max(each))
+}
+
+impl Parts {
+    /// A ledger for `most` long writes at once.
+    pub(crate) fn holding(most: usize) -> Self {
+        Self {
+            open: Vec::with_capacity(most),
+        }
+    }
+
+    /// Whether the ledger is empty.
+    #[inline(always)]
+    pub(crate) fn idle(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// Whether the ledger has room for one more long write.
+    pub(crate) fn room(&self) -> bool {
+        self.open.len() < self.open.capacity()
+    }
+
+    /// Records the long write `token` with `taken` parts at the device, one or more. `unsent` says that the driver
+    /// withheld a later part of the write. The caller checked [`room`](Self::room).
+    pub(crate) fn open(&mut self, token: u64, taken: u32, unsent: bool) {
+        debug_assert!(taken > 0 && self.room() && !self.holds(token));
+        self.open.push(Long {
+            token,
+            out: taken,
+            failed: None,
+            unsent,
+        });
+    }
+
+    pub(crate) fn holds(&self, token: u64) -> bool {
+        self.open.iter().any(|long| long.token == token)
+    }
+
+    /// Takes the posted end of one part of `token`'s write. `success` says whether `status` classifies as success
+    /// over the part's length. The write leaves the ledger with its last part.
+    pub(crate) fn ended(&mut self, token: u64, status: DeviceStatus, success: bool) -> PartEnd {
+        let Some(at) = self.open.iter().position(|long| long.token == token) else {
+            return PartEnd::Single;
+        };
+        let long = &mut self.open[at];
+        if !success {
+            long.failed.get_or_insert(status);
+        }
+        long.out = long.out.saturating_sub(1);
+        if long.out > 0 {
+            return PartEnd::Out;
+        }
+        let long = self.open.swap_remove(at);
+        match (long.unsent, long.failed) {
+            (true, _) => PartEnd::Unsent,
+            (false, Some(status)) => PartEnd::Posted(status),
+            (false, None) => PartEnd::Whole,
+        }
+    }
+
+    /// Empties the ledger behind a proven stop.
+    pub(crate) fn clear(&mut self) {
+        self.open.clear();
+    }
+}

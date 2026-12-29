@@ -78,6 +78,8 @@ mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
 #[cfg(test)]
+mod stops;
+#[cfg(test)]
 mod warm_cycle;
 
 #[cfg(test)]
@@ -146,10 +148,12 @@ impl Supervisor for Unreachable {
     }
 }
 
+const IO_REPORT_US: u64 = 30_000_000;
+
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 10,
     queue_pairs: 1,
-    timeout_io_us: 30_000_000,
+    timeout_io_us: Some(IO_REPORT_US),
     timeout_admin_us: 30_000_000,
     slice: None,
 };
@@ -1918,13 +1922,12 @@ fn stop_on(
     row
 }
 
-/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `CONFIG.timeout_io_us` and `PATIENCE`.
+/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `IO_REPORT_US` and `PATIENCE`.
 #[cfg(test)]
 const HOLD: Duration = Duration::from_secs(60);
 #[cfg(test)]
-const _: () = assert!(
-    HOLD.as_micros() > CONFIG.timeout_io_us as u128 && HOLD.as_nanos() > PATIENCE.as_nanos()
-);
+const _: () =
+    assert!(HOLD.as_micros() > IO_REPORT_US as u128 && HOLD.as_nanos() > PATIENCE.as_nanos());
 #[cfg(test)]
 const WATCH: Duration = Duration::from_secs(1);
 
@@ -3022,7 +3025,7 @@ fn faulted(
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(patience);
     let config = SpdkConfig {
-        timeout_io_us,
+        timeout_io_us: Some(timeout_io_us),
         ..CONFIG
     };
     let authority = crate::soak::tenure_authority(lock);
@@ -3830,6 +3833,14 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     ));
 }
 
+/// Twelve stops of an owner's volume with its writes at the device, each followed directly by the next attach
+/// ([`stops::stops`]).
+#[test]
+#[ignore = "needs a cell: root, a bound disposable EBS volume whose head is zeroed, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_TRIALS and KESTRIKE_FENCE_DEPTH variables of the stops module's documentation"]
+fn an_owner_s_stops_with_writes_open_each_meet_a_prompt_attach_on_the_volume() {
+    stops::stops();
+}
+
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
 /// outstanding table ends through the shared proven stop. Under its owner lock ([`locked`]) the case takes the
@@ -3891,7 +3902,7 @@ fn stop_released<N: Native>(
     match released {
         Release::Driver(disk) => super::connect::stop(disk, registration, patience),
         Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
-        Release::Unconnected => Err("the fencer never attached".to_owned()),
+        Release::Unconnected | Release::Refused => Err("the fencer never attached".to_owned()),
     }
 }
 

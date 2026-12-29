@@ -264,8 +264,9 @@ fn a_hit_below_the_least_bytes_and_a_command_whose_chunks_lie_in_one_unit_take_n
 fn taker_of(volume: &mut TestVolume<'_, '_>) -> HitTaker {
     let mut budget = crate::storage::EngineBudget::new(1 << 20);
     let taker = volume
-        .check_hits_apart(&mut budget)
-        .expect("the volume's one taker");
+        .check_hits_apart(1, &mut budget)
+        .expect("the volume's one taker")
+        .remove(0);
     assert!(budget.used() > 0, "the ring is charged");
     taker
 }
@@ -532,7 +533,7 @@ fn settled(lent: &Lent<Bytes>, hits: &mut HitChecks) -> Option<Vec<u32>> {
 fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_back_at_its_own_last_count()
  {
     let crc = Crc32c::detect();
-    let (mut hits, mut taker) = HitChecks::start(2, 1, 3, crc).expect("a ring");
+    let (mut hits, mut taker) = HitChecks::one(2, 1, 3, crc).expect("a ring");
     let bytes = |seed: u8| Bytes((0..25u8).map(|at| at.wrapping_mul(7) ^ seed).collect());
     let sums = |lent: &Lent<Bytes>, range: std::ops::Range<usize>| -> Vec<u32> {
         let bytes = &lent.held().0[range];
@@ -579,7 +580,7 @@ fn the_taker_folds_one_chunk_a_call_in_the_order_of_the_hand_overs_and_a_job_is_
 #[test]
 fn a_ring_of_one_place_refuses_a_second_job_and_a_range_outside_the_bytes_and_more_chunks_than_its_row()
  {
-    let (mut hits, _taker) = HitChecks::start(1, 1, 2, Crc32c::detect()).expect("a ring");
+    let (mut hits, _taker) = HitChecks::one(1, 1, 2, Crc32c::detect()).expect("a ring");
     let hold = || -> Lent<Bytes> { Lent::new(Bytes(vec![0; 16])) };
     let (first, second) = (hold(), hold());
     assert!(
@@ -607,7 +608,7 @@ fn the_taker_moves_to_another_thread_and_folds_there() {
         taker
     }
     let crc = Crc32c::detect();
-    let (mut hits, taker) = HitChecks::start(1, 1, 2, crc).expect("a ring");
+    let (mut hits, taker) = HitChecks::one(1, 1, 2, crc).expect("a ring");
     let lent: Lent<Bytes> = Lent::new(Bytes((0..32u8).collect()));
     assert!(lent.hand(&mut hits, 0..32, 16, 16, None));
     let mut taker = sendable(taker);
@@ -643,22 +644,22 @@ fn a_volume_gives_its_taker_once_and_charges_the_ring_to_a_budget_that_holds_it(
     let arena = arena();
     let (mut volume, _control) = attach(&storage, &arena, TICK);
     let mut short = crate::storage::EngineBudget::new(64);
-    let refused = volume.check_hits_apart(&mut short).err();
+    let refused = volume.check_hits_apart(1, &mut short).err();
     assert!(
         matches!(refused, Some(ChecksApartRefusal::Budget(_))),
         "{refused:?}"
     );
     assert_eq!(short.used(), 0, "a refusal charges nothing");
     let mut budget = crate::storage::EngineBudget::new(1 << 20);
-    let taker = volume
-        .check_hits_apart(&mut budget)
+    let takers = volume
+        .check_hits_apart(1, &mut budget)
         .expect("a taker after a refusal");
     let used = budget.used();
     assert!(used >= 2 * 128 + 2 * 4 * 4, "{used} bytes");
-    let again = volume.check_hits_apart(&mut budget).err();
+    let again = volume.check_hits_apart(1, &mut budget).err();
     assert_eq!(again, Some(ChecksApartRefusal::Given));
     assert_eq!(budget.used(), used);
-    drop(taker);
+    drop(takers);
 }
 
 fn two_commands(seed: u64) -> Record {
@@ -751,6 +752,218 @@ fn a_chunk_altered_in_either_command_ends_the_hit_there_and_the_other_command_s_
         );
         assert_eq!(volume.report().chunk_mismatch, 1);
     }
+}
+
+fn takers_of(volume: &mut TestVolume<'_, '_>) -> [HitTaker; 2] {
+    let mut budget = crate::storage::EngineBudget::new(1 << 20);
+    let takers = volume.check_hits_apart(2, &mut budget);
+    let takers = takers.expect("a taker for each thread").try_into();
+    takers.ok().expect("two threads")
+}
+
+#[test]
+fn two_threads_take_a_command_each_of_one_hit_and_no_byte_leaves_ahead_of_its_own_command_s_sums() {
+    for (altered_at, first) in [
+        (None, 0),
+        (None, 1),
+        (Some(0), 0),
+        (Some(0), 1),
+        (Some(3), 0),
+        (Some(3), 1),
+    ] {
+        let case = format!("chunk {altered_at:?} altered, thread {first} ends first");
+        let storage = storage_reading_ahead(2);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let mut takers = takers_of(&mut volume);
+        let record = two_commands(120);
+        let bytes = altered_at.map_or(record.bytes.clone(), |at| altered(&record, at));
+        place_bytes(&storage, &control, &record, &bytes);
+        let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+        let mut out = Vec::with_capacity(8);
+        until_both_handed(&mut volume, &control, op, &mut out);
+        assert_eq!(take_all(&mut takers[first]), 2, "{case}: one command");
+        step(&mut volume, &control, 0, &mut out);
+        let third = record.layout.chunk(2).expect("in range").start as usize;
+        let left: usize = (out.iter())
+            .map(|event| match event {
+                ReadEvent::Chunk { chunk, .. } => chunk.bytes().len(),
+                ReadEvent::Done { .. } => 0,
+            })
+            .sum();
+        let sound = first == 0 && altered_at != Some(0);
+        assert_eq!(left, if sound { third } else { 0 }, "{case}");
+        assert_eq!(take_all(&mut takers[1 - first]), 2, "{case}: the other");
+        let ended = finish(&mut volume, &control, op, 0, &mut out, None);
+        let (status, upto) = match altered_at {
+            None => (ReadStatus::Complete, record.payload.len()),
+            Some(index) => {
+                let start = record.layout.chunk(index).expect("in range").start;
+                (ReadStatus::ChunkMismatch { index }, start as usize)
+            }
+        };
+        assert_eq!(ended.status, Some(status), "{case}");
+        assert_eq!(ended.bytes, record.payload[..upto], "{case}");
+        step(&mut volume, &control, 0, &mut out);
+        assert!(out.is_empty(), "{case}");
+        assert_eq!(
+            (volume.read_drained(op), free(&arena), volume.hit_jobs_out()),
+            (true, BUFFERS, 0),
+            "{case}"
+        );
+        assert_eq!(
+            volume.report().validated_bytes,
+            record.layout.header_bytes() as u64,
+            "{case}: the owner folded the header alone"
+        );
+    }
+}
+
+#[test]
+fn a_thread_that_ends_with_one_of_a_hit_s_two_commands_leaves_that_command_to_the_owner() {
+    for living in [0, 1] {
+        for begun in [0, 1] {
+            let case = format!("thread {living} lives, the other folded {begun} chunks");
+            let storage = storage_reading_ahead(2);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let [one, two] = takers_of(&mut volume);
+            let (mut lives, mut ends) = if living == 0 { (one, two) } else { (two, one) };
+            let record = two_commands(130);
+            place(&storage, &control, &record);
+            let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+            let mut out = Vec::with_capacity(8);
+            until_both_handed(&mut volume, &control, op, &mut out);
+            assert_eq!(take_all(&mut lives), 2, "{case}");
+            assert_eq!((0..begun).filter(|_| ends.take_one()).count(), begun);
+            drop(ends);
+            let ended = finish(&mut volume, &control, op, 0, &mut out, None);
+            assert_eq!(ended.status, Some(ReadStatus::Complete), "{case}");
+            assert_eq!(ended.bytes, record.payload, "{case}");
+            let third = record.layout.chunk(2).expect("in range").start as usize;
+            let alone = [record.payload.len() - third, third][living];
+            let header = record.layout.header_bytes();
+            let folded = volume.report().validated_bytes;
+            assert_eq!(folded, (header + alone) as u64, "{case}");
+            assert_eq!((free(&arena), volume.hit_jobs_out()), (BUFFERS, 0));
+
+            let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+            let ended = finish(&mut volume, &control, op, 0, &mut out, Some(&mut lives));
+            assert_eq!(ended.status, Some(ReadStatus::Complete), "{case}");
+            assert_eq!(ended.bytes, record.payload, "{case}");
+            assert_eq!(
+                volume.report().validated_bytes - folded,
+                header as u64,
+                "{case}: the living thread takes both commands of the next hit"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hit_cancelled_with_one_thread_s_command_back_keeps_the_other_s_bytes_until_that_thread_lets_go()
+ {
+    for first in [0, 1] {
+        let storage = storage_reading_ahead(2);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let mut takers = takers_of(&mut volume);
+        let record = two_commands(140);
+        place(&storage, &control, &record);
+        let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+        let mut out = Vec::with_capacity(8);
+        until_both_handed(&mut volume, &control, op, &mut out);
+        assert_eq!(take_all(&mut takers[first]), 2);
+        assert!(takers[1 - first].take_one(), "one chunk of the other's two");
+        assert_eq!(volume.cancel_read(op), Ok(()));
+        for _ in 0..3 {
+            step(&mut volume, &control, 0, &mut out);
+        }
+        assert_eq!(dones(&mut out), [(op, ReadStatus::Cancelled)]);
+        let held = |volume: &TestVolume<'_, '_>| {
+            (volume.read_drained(op), free(&arena), volume.hit_jobs_out())
+        };
+        assert_eq!(held(&volume), (false, BUFFERS - 1, 1), "thread {first}");
+        assert_eq!(take_all(&mut takers[1 - first]), 1);
+        step(&mut volume, &control, 0, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(held(&volume), (true, BUFFERS, 0), "thread {first}");
+    }
+}
+
+#[test]
+fn a_hit_on_two_threads_ends_with_its_own_bytes_behind_an_invalidation_and_no_eviction_takes_it() {
+    use crate::storage::owner_fixture::{Device, arena, held_units, invalidate};
+    use crate::storage::publish_tests::key;
+    for (evicts, first) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let case = format!("evicts {evicts}, thread {first} ends first");
+        let storage = crate::storage::owner_fixture::storage_reading_ahead(4);
+        let buffers = arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let mut takers = takers_of(&mut dev.volume);
+        let payload = crate::storage::writable_tests::bytes(3 * 8192 + 15, 9);
+        let lease = crate::storage::hit_tests::published(&storage, &mut dev, &key(1), 0, &payload);
+        let id = lease.id();
+        let (idle, units) = (free(&buffers), held_units(&storage, id));
+        let op = dev.volume.read(lease, NEVER).expect("admitted");
+        let mut out = Vec::with_capacity(8);
+        until_both_handed(&mut dev.volume, &dev.control, op, &mut out);
+        assert_eq!(take_all(&mut takers[first]), 2, "{case}");
+        if evicts {
+            let mut budget = crate::storage::WorkBudget::new(1 << 16);
+            let step = storage.evict_step(&mut budget, |_, _| true).unwrap();
+            let passed = step.commit.is_none() && step.blocked_by_readers_or_io;
+            assert!(passed, "{case}: {step:?}");
+        } else {
+            invalidate(&storage, &key(1)).unwrap();
+        }
+        for _ in 0..3 {
+            crate::storage::attempt_tests::service(&storage);
+        }
+        let held = (free(&buffers), dev.volume.hit_jobs_out());
+        assert_eq!(held, (idle - 2, 2), "{case}: no hold ends with its key");
+        assert_eq!(held_units(&storage, id), units, "{case}: nor its place");
+        assert_eq!(take_all(&mut takers[1 - first]), 2, "{case}");
+        let ended = finish(&mut dev.volume, &dev.control, op, 0, &mut out, None);
+        assert_eq!(ended.status, Some(ReadStatus::Complete), "{case}");
+        assert!(ended.bytes == payload, "{case}: the hit's own bytes");
+        let held = (free(&buffers), dev.volume.hit_jobs_out());
+        assert_eq!(held, (idle, 0), "{case}");
+    }
+}
+
+#[test]
+fn a_job_goes_to_the_thread_that_owes_the_fewest_bytes_of_hits_and_uploads_and_past_a_full_or_ended_one()
+ {
+    let started = HitChecks::start(3, 6, 1, 1, Crc32c::detect());
+    let (mut hits, mut takers) = started.expect("three rings of two places");
+    hits.uploads_owe([0, 30, 0].into_iter());
+    let owed = |hits: &HitChecks| hits.owed().collect::<Vec<_>>();
+    let mut lents = Vec::new();
+    for (len, expected) in [
+        (20, [20, 0, 0]),
+        (25, [20, 0, 25]),
+        (4, [24, 0, 25]),
+        (3, [24, 3, 25]),
+        (1, [24, 4, 25]),
+        (2, [24, 4, 27]),
+    ] {
+        let lent = Lent::<_>::new(Bytes(vec![len as u8; len]));
+        assert!(lent.hand(&mut hits, 0..len, len as u32, 1, None));
+        assert_eq!(owed(&hits), expected, "behind {len} bytes");
+        lents.push(lent);
+    }
+    let refused = Lent::<_>::new(Bytes(vec![0; 9]));
+    assert!(!refused.hand(&mut hits, 0..9, 9, 1, None), "six places");
+    let taken: Vec<u32> = takers.iter_mut().map(take_all).collect();
+    assert_eq!(taken, [2, 2, 2]);
+    assert!(lents.iter().all(|lent| settled(lent, &mut hits).is_some()));
+    assert_eq!((owed(&hits), hits.out()), (vec![0; 3], 0));
+    drop(takers.remove(0));
+    assert!(refused.hand(&mut hits, 0..9, 9, 1, None));
+    assert_eq!(owed(&hits), [0, 9, 0], "the first thread ended");
+    assert_eq!(take_all(&mut takers[0]), 1);
+    assert!(settled(&refused, &mut hits).is_some());
 }
 
 #[test]
@@ -1151,7 +1364,7 @@ fn a_command_handed_over_at_its_terminal_carries_the_note_of_the_read_s_last_han
 
 #[test]
 fn a_job_s_result_is_its_own_fold_s_and_a_fold_that_writes_none_leaves_it_empty() {
-    let (mut hits, mut taker) = HitChecks::start(1, 1, 2, Crc32c::detect()).expect("a ring");
+    let (mut hits, mut taker) = HitChecks::one(1, 1, 2, Crc32c::detect()).expect("a ring");
     let noted = |at: u64| Noted {
         note: [9, 8, 7, 6, 5, 4],
         at,

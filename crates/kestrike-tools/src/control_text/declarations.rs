@@ -9,7 +9,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
 
-use super::generated::attributed;
+use super::generated::item_starts_at;
 use super::items::{identifier, lists};
 use super::walk::Walk;
 
@@ -32,8 +32,11 @@ pub(super) fn visibility() -> String {
 /// `ATTRIBUTE` matches an attribute with up to two nested bracket levels inside `#[...]`.
 pub(crate) const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]";
 
+/// The head of a module's header through its keyword. The blanks between a visibility and
+/// the keyword are the lexer's, so the header starts at its visibility in each spelling the
+/// build reads as one and owns the run of attributes above it.
 fn header_prefix() -> String {
-    format!(r"(?:{}{SPACE}+)?mod{SPACE}", visibility())
+    format!(r"(?:{}{}+)?mod{SPACE}", visibility(), blank())
 }
 static INLINE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
@@ -41,11 +44,11 @@ static INLINE: LazyLock<Regex> = LazyLock::new(|| {
         header_prefix()
     ))
 });
-/// [`INLINE`] with the `r#` of a raw identifier ahead of the name, as a strict walk reads an
-/// inline module's header.
-static LISTED_INLINE: LazyLock<Regex> = LazyLock::new(|| {
+/// The head of an inline module's header in masked code, from its line's start through the
+/// blanks behind `mod`: the name stands behind it.
+static MODULE_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*(?:r#)?{WORD}+{SPACE}*\{{",
+        r"(?m)^[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*",
         header_prefix()
     ))
 });
@@ -99,7 +102,8 @@ pub(super) enum Declaration<'a> {
     /// An unrecognized path override supplies an empty scope even with components left. It takes
     /// precedence over an unclosed block and gives the empty scope.
     Unknown,
-    /// An attribute stands ahead of the header, outside the run of attributes the header owns.
+    /// The header starts where no item may: an attribute stands ahead of it, outside the
+    /// run of attributes the header owns, or a qualifier that the header's item starts at.
     Unowned,
     File(Option<&'a str>),
     Inline(&'a str, Option<&'a str>),
@@ -376,12 +380,30 @@ pub(super) fn balanced(code: &str) -> bool {
     depth == 0
 }
 
+/// Each inline module of `code`, a text's masked code, in source order, as a strict walk
+/// reads its header: the offset of the brace that opens the module and the span of its
+/// name. The name is the one identifier behind `mod`, with its `r#` where it is raw and
+/// whatever characters continue it, and the brace follows it behind blanks alone.
+pub(super) fn inline_modules(code: &str) -> Vec<(usize, Range<usize>)> {
+    let mut found = Vec::new();
+    for head in MODULE_HEAD.find_iter(code) {
+        let Some((raw, word)) = identifier(&code[head.end()..]) else {
+            continue;
+        };
+        let named = head.end()..head.end() + 2 * usize::from(raw) + word.len();
+        let brace = code[named.end..].trim_start_matches(spaces);
+        if brace.starts_with('{') {
+            found.push((code.len() - brace.len(), named));
+        }
+    }
+    found
+}
+
 /// The offset of the brace that opens each inline module of `code`, a text's masked code, in
-/// source order: the brace that ends a header a strict walk reads, a raw identifier's among
-/// them.
+/// source order, by [`inline_modules`].
 pub(super) fn module_braces(code: &str) -> Vec<usize> {
-    let headers = LISTED_INLINE.find_iter(code);
-    headers.map(|header| header.end() - 1).collect()
+    let modules = inline_modules(code).into_iter();
+    modules.map(|(brace, _)| brace).collect()
 }
 
 /// The delimiters open at increasing offsets of one masked code, read in one pass. Each
@@ -529,11 +551,13 @@ enum Override<'a> {
 /// one literal that runs to the attribute's own closing bracket in masked code. A raw literal
 /// names its file byte for byte and closes with the marks it opens with; a cooked literal
 /// that holds a backslash is not read, since Rust decodes its escapes. Everything else that
-/// names `path` is [`Override::Unread`]: a run whose head stands ahead of `start`, the word
+/// names `path` is [`Override::Unread`]: the word
 /// inside another attribute's arguments, a second `path` attribute, and a literal the pattern
-/// does not read to the closing bracket.
+/// does not read to the closing bracket. So is a header that starts where no item may
+/// ([`item_starts_at`]): behind an attribute ahead of `start`, which heads the run, or behind
+/// a qualifier, which carries the run above it to the header and leaves this one with none.
 fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) -> Override<'a> {
-    if attributed(&code[..start]) {
+    if !item_starts_at(code, start) {
         return Override::Unread;
     }
     let mut found = Override::Default;
@@ -630,11 +654,10 @@ pub(super) fn declarations<'a>(
                 Override::Default => None,
                 Override::File(path) => Some(path),
                 Override::Unread => {
-                    let ahead = attributed(&code[..header.start()]);
-                    let unread = if ahead {
-                        Declaration::Unowned
-                    } else {
+                    let unread = if item_starts_at(code, header.start()) {
                         Declaration::Unknown
+                    } else {
+                        Declaration::Unowned
                     };
                     result.push((run, header.start(), unread));
                     continue;
@@ -716,6 +739,9 @@ mod tests {
             assert_eq!(opens_inner(&text), opens, "{tail}");
             let read = COMMENT_READ.get() - before;
             assert!(read <= 2 * text.len(), "{read} of {}", text.len());
+            // The read steps from mark to mark and counts each byte it passes, a mark's
+            // first byte among them: a count below the head's marks is another read's.
+            assert!(read >= 2 * levels, "{read} for {} marks", 2 * levels);
         }
     }
 
