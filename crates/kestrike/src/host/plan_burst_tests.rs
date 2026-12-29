@@ -10,13 +10,13 @@ use crate::host::recover::Role;
 use crate::storage::IO_UNIT;
 use crate::storage::seeded::SplitMix64;
 
-const MEMBERS: u64 = 66_502;
-const LAST_RUN: u16 = 23;
+const MEMBERS: u64 = 67_527;
+const LAST_RUN: u16 = 48;
 const WRITE_US: u64 = 1_000;
 const CLAIM_US: u64 = 2_000 + 2 * WRITE_US;
 const FILLS_A_SECOND: u64 = 24_000;
 const BURST: u64 = 650;
-const BURST_US: u64 = 4_300;
+const BURST_US: u64 = 3_900;
 const SPAN_US: u64 = 1_500_000;
 const CUT_US: u64 = 40_000;
 
