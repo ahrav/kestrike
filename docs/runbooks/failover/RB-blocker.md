@@ -3090,13 +3090,16 @@ record the entry and escalate to `{escalation_owner}` with it.
   Take the reads below over the span from the row's baseline report to its firing report, as the two reports'
   `sealed_at_us` give it. The span is taken as established only where the baseline report and every report
   between it and the firing report, both included, carry the writer host's current `writer.boot` and the one
-  `entries.tenure`, and where the two bounding `sealed_at_us` lie no less than `{stall_window}` apart. A late
+  `entries.tenure`, where the two bounding `sealed_at_us` lie no less than `{stall_window}` apart, and where
+  the interval between the two bounding seals is shown to be no shorter than `{stall_window}`, as this Action
+  states below for both of its timing paths. A late
   report of an earlier `writer.boot` at the same tenure counts as one of the row's six records and adds no
   report period to the span, so neither the row's firing, a count of seven reports nor two bounding stamps
   that agree with their writer sequences shows the window by itself. The length of the span rests on that count
   and not on the distance of two stamps: the writer seals no report ahead of the `next_due` it set one full
   period behind the turn it last sealed on, so a baseline and six reports of one `writer.boot` span no less
-  than six report periods of the times its turns sampled on the writer's own elapsed clock. The reports' `sealed_at_us` are
+  than six report periods of the times its turns sampled on the writer's own elapsed clock, which is the
+  distance of those samples and not of the seals, whose own bound this Action states below. The reports' `sealed_at_us` are
   best-effort wall-clock readings of the writer host (`failover/report/contract.json`), and no report places a
   client's read on that clock. So at the first take and at each repeat, record one time
   basis for the reports' stamps, the client-side read and the owner-side read, with its error bound, and hold
@@ -3113,11 +3116,16 @@ record the entry and escalate to `{escalation_owner}` with it.
   sample and its seal and a stamp that was held to an earlier stamp. Seven reports of one `writer.boot` bound
   six report periods between the turns' samples and put no such bound between the seals. An interval timed by
   another source that lies wholly between the two seals serves as well, where its lower bound reaches the
-  window. A span whose stamps read 100 s and 160 s, with its first report sealed at 101 s and its last at
-  160 s, is refused on that path at a window of 60 s: its stamps pass the window and its seals lie 59 s apart. A report's arrival behind the start of an observation does not show
+  window. The same bound stands on the path of one recorded time basis, at the first take and at each repeat:
+  the length of the span that the named read's wait is held against is the interval between its two bounding
+  seals, the earliest moment the last report can have been sealed less the latest moment the first can have
+  been sealed, or an interval timed by another source that lies wholly between the two seals, and the
+  distance of the two `sealed_at_us` proves no span on either path.
+  A span whose stamps read 100 s and 160 s, with its first report sealed at 101 s and its last at
+  160 s, is refused on either path at a window of 60 s: its stamps pass the window and its seals lie 59 s apart. A report's arrival behind the start of an observation does not show
   that it was sealed behind it. The source of the time basis and of its error bound, the event of the
-  writer host that shows both observations begun ahead of the sealing of the window's first report, and the
-  source of the lower bound on the interval between the two seals:
+  writer host that shows both observations begun ahead of the sealing of the window's first report, and,
+  for both paths, the source of the lower bound on the interval between the two seals:
   `TBD - BLOCKS EXECUTION`. Where neither the basis nor the bracket is recorded, the span is unprovable. Confirm from the client's
   side that reads for the shard were outstanding inside
   that span and stayed unanswered: a read sent inside it, or one sent ahead of the baseline report and still
@@ -3175,8 +3183,9 @@ record the entry and escalate to `{escalation_owner}` with it.
   `{stall_window}` earlier recorded; counts that rose earlier in the run then do not hide a stall that starts
   later, and a repeat confirms a stall on no less than the row's own window. That window is taken as established
   as the first span is: only where the latest report, the sixth report before it and every report between them
-  carry the writer host's current `writer.boot` and the one `entries.tenure`, and where the two bounding
-  `sealed_at_us` lie no less than `{stall_window}` apart. Every repeat that confirms no stall
+  carry the writer host's current `writer.boot` and the one `entries.tenure`, where the two bounding
+  `sealed_at_us` lie no less than `{stall_window}` apart, and where the interval between the two bounding
+  seals is shown to be no shorter than `{stall_window}`, on either timing path. Every repeat that confirms no stall
   and meets no branch of the Deviation repeats at the next report of the tenure, among them one that has no such
   earlier take, one whose unanswered reads were not outstanding through that window, and one whose `io` or
   `completions` read higher than that take's with no rise shown inside that window.
@@ -3201,7 +3210,8 @@ record the entry and escalate to `{escalation_owner}` with it.
   the span carry one `sealed_at_us`, as a backward step of the writer host's clock leaves them. It is
   unprovable as well where no one time basis is recorded whose error bound leaves the coverage, the order of the
   reads and the named read's wait standing at its worst case, and the two reads do not causally bracket a fresh
-  window of the same tenure that elapsed in full. On the bracket's path a lower bound on the interval between
+  window of the same tenure that elapsed in full. On either path, that of one recorded time basis and that
+  of the bracket, at the first take as at a repeat, a lower bound on the interval between
   the two bounding seals that is missing leaves the span unprovable, and one shorter than `{stall_window}`
   leaves it short, whatever the two stamps read; the repeats behind either stand under the bound on repeats
   that this Deviation states. On a mixed,
@@ -3281,7 +3291,7 @@ record the entry and escalate to `{escalation_owner}` with it.
   by this tenure's process and to the owner's work it waits on, the moment of that receipt and the length of
   the wait counted from it, and the process's `pending`, `io` and
   `completions`; the time basis that the stamps and the two reads stand on with its error bound, or the order
-  of events that brackets the two reads over the window, and on that path the two bounding reports by writer
+  of events that brackets the two reads over the window; on either path the two bounding reports by writer
   host, `writer.boot` and sequence, the witness of the lower bound on the interval between their seals, and
   that bound; each take's counts with its time; and each repeat of
   the step.
