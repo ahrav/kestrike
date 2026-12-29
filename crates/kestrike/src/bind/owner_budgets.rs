@@ -92,6 +92,12 @@ pub const PROBE_HEAP: u64 = 1_974_208;
 /// Each owner's port uses this many bytes of the native environment's heap.
 pub const PORT_HEAP: u64 = 622_016;
 
+/// The thread that holds the drive of several owners maps this many 2 MiB hugepages for its own arena, on
+/// [`HOLDER_NODE`].
+const HOLDER_PAGES: u64 = 1;
+
+const HOLDER_NODE: u32 = 0;
+
 /// ENTRY-HELD: one owner's entry in the host's table. The entry's lock lasts as long as its open file.
 #[derive(Debug)]
 pub struct OwnerBudgets {
@@ -296,18 +302,21 @@ pub enum Short {
         cores: usize,
         standing: Vec<(String, Option<u32>)>,
     },
-    /// The arenas of the owners seated on `node` map `asked` 2 MiB hugepages. `free` is the node's free
-    /// count, or `None` when the read fails.
+    /// The arenas of the owners seated on `node`, with the `holder` pages of the thread that holds the drive,
+    /// map `asked` 2 MiB hugepages. `free` is the node's free count, or `None` when the read fails.
     Pages {
         node: u32,
         asked: u64,
+        holder: u64,
         free: Option<u64>,
     },
-    /// The owners' arenas map `arenas` 2 MiB hugepages and the native environment's heap takes `heap` bytes.
+    /// The owners' arenas map `arenas` 2 MiB hugepages, the thread that holds the drive maps `holder`, and the
+    /// native environment's heap takes `heap` bytes.
     /// `free` sums the free 2 MiB hugepages reported by nodes, or holds `None` if every node count is
     /// unavailable.
     Pool {
         arenas: u64,
+        holder: u64,
         heap: u64,
         free: Option<u64>,
     },
@@ -438,11 +447,20 @@ impl Display for BudgetsRefusal {
                     }
                     write!(f, " no owner of this start has started")
                 }
-                Short::Pages { node, asked, free } => {
+                Short::Pages {
+                    node,
+                    asked,
+                    holder,
+                    free,
+                } => {
+                    let beside = match holder {
+                        0 => "",
+                        _ => " and the page of the thread that holds the drive",
+                    };
                     write!(
                         f,
-                        "the arenas of this start's {owners} owners ask {asked} free 2 MiB hugepages of node \
-                         {node}, "
+                        "the arenas of this start's {owners} owners{beside} ask {asked} free 2 MiB hugepages \
+                         of node {node}, "
                     )?;
                     match free {
                         Some(free) => write!(
@@ -453,14 +471,23 @@ impl Display for BudgetsRefusal {
                         None => write!(f, "whose count of free 2 MiB hugepages does not read"),
                     }
                 }
-                Short::Pool { arenas, heap, free } => {
+                Short::Pool {
+                    arenas,
+                    holder,
+                    heap,
+                    free,
+                } => {
                     let pages = heap.div_ceil(HUGEPAGE);
-                    let asked = arenas.saturating_add(pages);
+                    let asked = arenas.saturating_add(*holder).saturating_add(pages);
+                    let beside = match holder {
+                        0 => String::new(),
+                        held => format!("{held} for the thread that holds the drive, "),
+                    };
                     write!(
                         f,
                         "this start's {owners} owners ask {asked} free 2 MiB hugepages of the host, {arenas} \
-                         for their arenas and {pages} for the {heap} bytes of the native environment's heap, \
-                         {PROBE_HEAP} for its probe and {PORT_HEAP} for each owner's port, "
+                         for their arenas, {beside}and {pages} for the {heap} bytes of the native \
+                         environment's heap, {PROBE_HEAP} for its probe and {PORT_HEAP} for each owner's port, "
                     )?;
                     match free {
                         Some(free) => write!(f, "and the host's nodes report {free}"),
@@ -566,9 +593,9 @@ impl OwnerBudgets {
     /// - [`BudgetsRefusal::Owners`] with [`Short::Memory`] when `bytes` for each owner plus the standing byte
     ///   counts exceeds `MemTotal`.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pages`] when a node has fewer free 2 MiB hugepages than its
-    ///   owners' arenas map.
+    ///   owners' arenas and the page of the thread that holds the drive map.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pool`] when the reported total of free 2 MiB hugepages is
-    ///   unavailable or falls below `arenas + heap.div_ceil(HUGEPAGE)` (saturating addition).
+    ///   unavailable or falls below `arenas + holder + heap.div_ceil(HUGEPAGE)` (saturating addition).
     pub fn admits(
         host: &Host,
         locks: &Path,
@@ -623,7 +650,8 @@ impl OwnerBudgets {
             }
         }
         let arena = seating.arena.div_ceil(HUGEPAGE);
-        let mut asked: BTreeMap<u32, u64> = BTreeMap::new();
+        let holder = if owners > 1 { HOLDER_PAGES } else { 0 };
+        let mut asked: BTreeMap<u32, u64> = BTreeMap::from([(HOLDER_NODE, holder)]);
         for (index, own) in (0..owners).zip(&shares) {
             let (cores, free) = unnamed(own, &processors);
             let left = |node: u32| {
@@ -641,6 +669,7 @@ impl OwnerBudgets {
                 return Err(short(Short::Pages {
                     node,
                     asked: sum,
+                    holder: if node == HOLDER_NODE { holder } else { 0 },
                     free,
                 }));
             }
@@ -650,10 +679,16 @@ impl OwnerBudgets {
         }
         let arenas = arena.saturating_mul(u64::from(owners));
         let heap = PROBE_HEAP + PORT_HEAP * u64::from(owners);
-        let asked = arenas.saturating_add(heap.div_ceil(HUGEPAGE));
+        let beside = holder.saturating_add(heap.div_ceil(HUGEPAGE));
+        let asked = arenas.saturating_add(beside);
         let free = NodePages::read(host).total();
         if !free.is_some_and(|free| asked <= free) {
-            return Err(short(Short::Pool { arenas, heap, free }));
+            return Err(short(Short::Pool {
+                arenas,
+                holder,
+                heap,
+                free,
+            }));
         }
         Ok(())
     }
