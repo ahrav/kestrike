@@ -2860,12 +2860,19 @@ the check-planned-transfers-recovery change adds.
 
 A pass shows these properties over one shard, three hosts and the roots'
 bounds and nothing beyond them. Of the Rust, the replay below shows the
-fencer's three sequences and the serving authority's admission on its
-committed traces and nothing else: the serving Report's judgment, the
-owner's poll and the reclaim have no tenure trace replayed against them, and
-the handoff has the three traces of
-[Replay of the outgoing transfer](#replay-of-the-outgoing-transfer), which end
-ahead of the target's activation. No tenure invariant requires
+fencer's three sequences, the transfer's job and the serving authority's
+admission on its committed traces and nothing else: the serving Report's
+judgment, the owner's poll and the reclaim have no tenure trace replayed
+against them, and the handoff has two sets. The three traces of
+[Replay of the outgoing transfer](#replay-of-the-outgoing-transfer) run the
+owner's drain and end ahead of the target's activation. Seven traces of
+[Replay against the fencer and the serving authority](#replay-against-the-fencer-and-the-serving-authority)
+start the transfer's job behind the withdrawal and go on to the target's
+activation or to the outgoing owner's later attempt. The seven leave out the
+drain's stages, the roll driver's order of the withdrawal and the submit, and a
+takeover over the target's bumped tenure (`witnessTakeoverOverTargetBump`):
+`takeoverStart` asks `E < EMAX`, the unedited model holds `EMAX = 3`, and the
+target's bump leaves `E = 3`. No tenure invariant requires
 the drain before the
 withdrawal: a planned restart or a transfer issued from the serving phase
 with no `planDrain`, and a command action of a draining attempt, each pass
@@ -2925,9 +2932,10 @@ in the target `failover_unit`, where the tests of `host` build.
 `crates/kestrike/src/failover/tenure_replay_tests.rs` replays committed
 traces of [tenure.qnt](tenure.qnt) against the `Fencer` sequences of a first
 acquisition (`Fresh::run`), a same-host restart (`Restart::run`) and a
-takeover (`Takeover::run`), against `ServingAuthority::admit`, and against
+takeover (`Takeover::run`), against `ServingAuthority::admit`, against
 the takeover fence's two record writes (`Reconciler::end_deposed` and
-`Reconciler::mark_deposed`), through
+`Reconciler::mark_deposed`), and against the planned transfer's job
+(`Job::Transfer`), through
 the shared driver of `failover::reconcile_tests::replay_driver`. Hosts `h1`,
 `h2` and `h3` are the test fixtures' hosts A, C and B. Each model process is
 one attempt: one sequence over a `Fencer` of its own on a thread of its own,
@@ -2973,6 +2981,9 @@ holder.
 | `command`, `observe` | `admit` answers `Ok`; the withdrawal is delivered |
 | `fenceEnd` | `Reconciler::deposition` of the stored record's owner and standby for the host of the entry the step names, the owner or another host of the set, then `Reconciler::end_deposed` with that host's instance as its lookup |
 | `fenceMark` | `Reconciler::deposition` for that host, then `Reconciler::mark_deposed` over two settled listings that omit its instance |
+| `planDrain` | the attempt goes on serving; the replay writes into the stored records what the transfer's job reads and the model has no part for |
+| `transferStart` | the withdrawal for `Cause::Planned` is delivered, and `Job::Transfer` starts on an inline lane over the attempt's proxy; its read of the active volume's record is answered, and its shard write waits as the model's request |
+| `transferReply`, `transferTimeout` | the write's outcome, or `Unknown`, returns to the job, whose completion is the phase `transferred`, `transferRefused` or `transferUnknown` |
 
 After every step, the initial state included: the stored shard record's
 owner, `E` and standby equal `rec` (the owner and `E` on a trace from
@@ -2999,8 +3010,8 @@ stored shard record holds as active; a
 sequence that returned its boundary
 value released its driver with no command outstanding; and `admit`, for a
 device read, a fill and a reply on a serving-clock reading that is the
-trace's `turn`, answers `Ok` for exactly the processes that are `active`
-and in `fb`.
+trace's `turn`, answers `Ok` for exactly the processes that are in `fb` and
+`active` or `draining`.
 
 The model's `restartRegister` and `Restart::run` register under one
 condition: only where the restart's Report #1 listed no registration of the
@@ -3008,7 +3019,7 @@ own key. On `takeover_crash_registered_then_arm`, where the host's stopped
 takeover had registered the key, neither issues a Register, and the
 restart's first fencing command is its preempt.
 
-The code and the model differ in four places the replay states:
+The code and the model differ in seven places the replay states:
 
 - The model's `takeoverReport1` registers, takes Report #1 and checks the
   tenure in one step; `Takeover::run` takes Report #1, rereads the volume
@@ -3036,29 +3047,56 @@ The code and the model differ in four places the replay states:
   recorded pair of another host whose attach is live or whose ended entry has
   the fence's mark behind it, and refuse `refusedUnfenced` and `Unfenced` over
   a holder whose latest entry is ended with no mark. Each committed trace that
-  takes the arm holds the mark behind the former owner's entry.
+  takes the arm behind a takeover holds the mark behind the former owner's
+  entry, and each that takes it behind a transfer holds that entry live.
+- The model disables `command` from `planDrain` on, and the code admits until
+  the withdrawal: the drain's stages are the owner's, outside the replay's
+  world. At a draining state the three admissions agree and are `Ok`; the
+  phase has no other reader in the replay.
+- The model's `transferStart` reads the tenure, `E`, the standby and the
+  volume. The code reads more and refuses more: `flip::transferred` refuses a
+  record that names no checkpoint, and `Job::Transfer` refuses a volume record
+  that is not active, that holds a modification, that enrolls no pair for the
+  target, that holds no preemptable pair of the owner, or whose limits for the
+  target do not cover the owner's. `planDrain` therefore writes a checkpoint of
+  the attempt's session into the shard record and one value of the limits for
+  the two hosts into the volume record. It also takes out the spare the
+  fixture's record names, since the model's root names none, so the job's read
+  of the replacement receipt is not driven. The model conditions the write on
+  the record's fields, the code on its version.
+- Behind a refused or an unknown transfer the model starts the outgoing
+  owner's restart once the record names that host. The product's planned exit
+  picks the restart or the exit from the record of a later view, which the
+  replay does not drive: it starts `Restart::run`, whose step 1 reads the
+  record.
 
 These requests of the code have no model step and are answered where the
 code issues them: the volume-record reread after each Report, the shard
 reads of a takeover's tenure checks and of the arm after Report #2, the
+volume-record read of the transfer's job, the
 fresh path's enrollment write and Confirm, and the reads and writes of the
 coverage pages. The generator admits no recipe in which one of those writes
 changes what a later model step reads: its recipes run one first
 acquisition alone.
 
-[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 23 traces committed
-under `crates/kestrike/src/failover/tenure_replay_fixtures`, 277 steps in
+[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 30 traces committed
+under `crates/kestrike/src/failover/tenure_replay_fixtures`, 375 steps in
 all, each the recipe of one of its `RECIPES` from the root the entry names:
 five from `init` (the first acquisition, its bump's reply lost after the
 commit and before it, and its settled bump with the late copy refused and with
-the late copy committed first) and eighteen from `reclaimInit` (a takeover to its
+the late copy committed first) and twenty-five from `reclaimInit` (a takeover to its
 FB, by an unnamed host, by `h3` after the record names it in `h2`'s place; a
 takeover whose reply was lost or whose successor stopped, and the same
 host's restart through the lineage arm, to its FB and with its Register or
 its preempt failing; a restart to its FB, with its ready wait, its Report #1,
 its preempt or its Report #2 failing, with its bump's reply lost after the
 commit and before it, refused at its Report #1 behind the fence's end, with
-its bump committed ahead of that end, and racing a takeover that wins). Each takeover of a named
+its bump committed ahead of that end, and racing a takeover that wins; and
+seven of the planned handoff, 98 steps: the target's restart behind an
+acknowledged transfer, to its FB, to a command, and refused over its own ended
+entry at its reread and at its Report #2; the outgoing owner's restart to its
+FB behind a lost reply whose write the store refuses later, and to its FB and
+to a command behind a refused transfer). Each takeover of a named
 standby follows the fence of the owner it deposes and of the third host, for
 each `fenceEnd` and then `fenceMark`. A second takeover behind the first
 needs a host that attached again, and the generator's actions hold no attach,
@@ -3075,7 +3113,7 @@ or ahead of it. The fence's end writes the shard record back and so moves the
 version that bump expects, and the model conditions on the record's fields
 and has no versions. No trace holds that order, and
 `a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it` in
-`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 27 names. The
+`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 31 names. The
 replay requires each step's event to be one that the recipe's action for the
 step records: `decideAny` and `decideOf` both record `decide`,
 `restartDeviceFail` records `restartLineagePreemptFailed` where it fails the
@@ -3086,7 +3124,7 @@ is the host of the process the step starts, the host of `nameStandby` is the
 record's standby, the cause of `observe` is the observation the step
 records, and the flag of `restartPreempt` is what the registrants show where
 the preempt's own key was registered and holding before the step. The committed
-recipes name each of the 27 actions, and the traces reach each of the 27
+recipes name each of the 31 actions, and the traces reach each of the 31
 events. A trace records
 the model's SHA-256, its root, its seed and its recipe under `#meta.tenure`,
 and the replay refuses a trace whose digest differs from the model's. The
@@ -3097,8 +3135,9 @@ The evidence is sampled: it covers the committed schedules alone. The link
 leaves out:
 
 - the withdrawals the serving Report's judgment and the owner's poll produce
-  (`reportPoll`, `statusDeposition`, `poll`, `pollEntries`), the reclaim and
-  the handoff, and `restartRetire`: no recipe may name them;
+  (`reportPoll`, `statusDeposition`, `poll`, `pollEntries`), the reclaim,
+  `planResume` and `planRestart` of the handoff, and `restartRetire`: no
+  recipe may name them;
 - a self preempt that unregisters its caller (`restartPreempt(p, true)`): a
   recipe may name it, since the generator refuses a recipe by its action
   names alone, but no committed recipe does;
@@ -3142,9 +3181,10 @@ leaves out:
   answers them by the key each names and requires none, so an arm that issues
   no shard reread replays as conforming; the model's `restartReread` is one
   step with no store key, so the order of the arm's two rereads is
-  `Restart::run`'s alone; no committed trace refuses at an arm's reread, so
-  the traces and the control show which record the arm reads first and
-  nothing of a reread that refuses; and the hosts of the replay share one
+  `Restart::run`'s alone; `handoff_target_reread_refused` is the one committed
+  trace that refuses at an arm's reread, over the volume record's ended own
+  entry, so no trace shows a shard reread that refuses; and the hosts of the
+  replay share one
   volume, so no trace shows a read of another volume refused;
 - record versions, which are the store's where the model conditions on
   fields;
