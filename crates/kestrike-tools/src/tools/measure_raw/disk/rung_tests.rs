@@ -395,6 +395,66 @@ fn a_drawn_side_moves_no_more_and_no_less_than_its_sizes_allow() {
     }
 }
 
+const SPDK_RECORDED: &str = include_str!("rung_spdk_recorded.json");
+
+#[test]
+fn counts_of_two_threads_whose_sum_passes_64_bits_are_refused() {
+    let read = job(Load::Read);
+    let each = 1_u64 << 51;
+    let text = made(&read)
+        .replace("\"total_ios\": 1000", &format!("\"total_ios\": {each}"))
+        .replace("\"io_bytes\": 4096000", "\"io_bytes\": 9223372036854775808")
+        .replace("\"N\": 1000", &format!("\"N\": {each}"))
+        .replace("\"90\": 1000", &format!("\"90\": {each}"));
+    let refusal = taken(&text, &read).expect_err("a sum above 64 bits");
+    let expected = "drive-0-4096: fio states the counts 9223372036854775808 and \
+                    9223372036854775808, whose sum passes 64 bits";
+    assert_eq!(refusal, expected);
+}
+
+#[test]
+fn a_recorded_output_of_spdk_s_engine_reads_to_its_queues_and_fio_s_own_percentiles() {
+    let bound = Job {
+        name: "read".to_owned(),
+        word: "trtype=PCIe traddr=0000.31.00.0 ns=1".to_owned(),
+        depth: 32,
+        region: 8_589_934_592,
+        timed: Some((2, 10)),
+        cpus: vec![2, 3],
+        ..job(Load::Read)
+    };
+    let jobs = std::slice::from_ref(&bound);
+    let ran = Duration::from_secs(13);
+    let engine = Engine::Spdk { memory_mib: 1024 };
+    let read = groups_on(engine, SPDK_RECORDED.as_bytes(), jobs, ran).expect("fio's own output");
+    assert_eq!(read[0].queue_ids, [1, 2]);
+    let figures = [50, 90, 99].map(|percent| read[0].sides[0].percentile_ns(percent));
+    assert_eq!(figures, [102_912, 138_240, 191_488].map(Some));
+    assert_eq!(read[0].sides[0].requests_per_s(), 584_990);
+    let refused = |engine, output: &str| {
+        groups_on(engine, output.as_bytes(), jobs, ran).expect_err("another run's output")
+    };
+    let one = SPDK_RECORDED.split_once('\n').expect("a line").1;
+    assert_eq!(
+        refused(engine, one),
+        "read: the engine names the queues [2] for its 2"
+    );
+    let other = Engine::Spdk { memory_mib: 1025 };
+    assert!(refused(other, SPDK_RECORDED).contains("\"mem_size_mb\""));
+    assert!(refused(Engine::Libaio, SPDK_RECORDED).starts_with("the output: "));
+    for id in [0, 1] {
+        let other = SPDK_RECORDED.replacen(" qid 2\n", &format!(" qid {id}\n"), 1);
+        let expected = format!("read: the engine names the queues [1, {id}] for its 2");
+        assert_eq!(refused(engine, &other), expected);
+    }
+    let above = SPDK_RECORDED.replacen(" qid 2\n", " qid 65536\n", 1);
+    assert!(refused(engine, &above).starts_with("the output: "));
+    let noted = |text: &str| format!("fio: a notice\n{text}");
+    assert!(refused(engine, &noted(SPDK_RECORDED)).starts_with("the output: "));
+    let kernel = groups(noted(RECORDED).as_bytes(), &[job(Load::Mixed)], ran);
+    assert!(kernel.expect_err("a notice").starts_with("the output: "));
+}
+
 #[test]
 fn a_paced_side_completes_no_more_than_its_rate_gives_from_fio_s_start() {
     let paced = |rate: u64| Job {
