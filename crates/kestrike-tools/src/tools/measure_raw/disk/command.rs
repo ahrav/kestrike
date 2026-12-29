@@ -18,7 +18,7 @@ use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
 use super::climb::{Bound, climbed, reaches, rises};
 use super::drive::{Counts, Drive, Host, inherited};
-use super::rung::{Block, Group, Job, Load, Side, groups};
+use super::rung::{Block, Group, Job, Load, Side, groups, moved};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::split::Split;
 use crate::hardware_host;
@@ -32,6 +32,7 @@ const SECTOR_BYTES: u64 = 512;
 const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 /// The limit is 511 segments of 8 jobs each.
 const FIO_JOBS_MAX: u64 = 4_088;
+const FILES_BESIDE: u64 = 32;
 const IMAGE_MAX_BYTES: u64 = 1 << 30;
 const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
@@ -60,6 +61,7 @@ struct Command<'c> {
     asked: &'c Asked,
     drives: Vec<Drive>,
     queues: Vec<Vec<u64>>,
+    placed: [Vec<u32>; 2],
     split: Option<Split>,
     unit: u64,
     end: Instant,
@@ -102,6 +104,7 @@ struct Setting {
     load_ahead_s: u64,
     offered_per_s: u64,
     device_in_flight: u64,
+    device_commands: u64,
     region_bytes: u64,
 }
 
@@ -144,6 +147,17 @@ fn paced(point: Point, share: u64) -> Result<Option<[u64; 3]>, String> {
         )),
         false => Ok(Some(each.map(Option::unwrap_or_default))),
     }
+}
+
+fn placed(host: &Host) -> Result<[Vec<u32>; 2], String> {
+    let status = host.line("proc/self/status")?;
+    let allowed = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"));
+    let allowed = allowed.and_then(|list| processors(list.trim()));
+    let allowed = allowed.ok_or("the command's own processors do not read")?;
+    let online = processors(&host.line("sys/devices/system/cpu/online")?);
+    Ok([allowed, online.ok_or("the processors online do not read")?])
 }
 
 impl Command<'_> {
@@ -250,6 +264,16 @@ impl Command<'_> {
         let drives = self.drives.len() as u64;
         let jobs = each * queues * drives;
         runs(jobs)?;
+        let unread = |error: io::Error| format!("the limit of open files does not read: {error}");
+        let files = (self.host.files)(&self.host.root).map_err(unread)?;
+        let opened = jobs.max(over * drives);
+        if opened.saturating_add(FILES_BESIDE) > files {
+            return Err(format!(
+                "fio opens a drive once for each of its {opened} jobs, and with {FILES_BESIDE} \
+                 descriptors more they pass the limit of {files} open files: a higher `ulimit -n` \
+                 helps"
+            ));
+        }
         let requests = match (&parts, self.asked.point) {
             (Some(parts), Some(point)) => (parts.iter().map(size).sum(), point.depth),
             _ if word == Word::Sweep => (largest.max(MIB), DEPTH_MAX),
@@ -397,6 +421,13 @@ impl Command<'_> {
                 ));
             }
         }
+        if placed(self.host)? != self.placed {
+            return Err(
+                "the processors online or those that the command may run on changed during the \
+                 command"
+                    .to_owned(),
+            );
+        }
         let mut moved = [0_u64; 2];
         let mut each = Vec::new();
         let parted = jobs.chunks(jobs.len() / self.drives.len());
@@ -408,16 +439,15 @@ impl Command<'_> {
                 after.flushes.wrapping_sub(before.flushes),
             ];
             let trims = jobs.iter().filter(|job| job.load == Load::Discard);
-            let asked = trims
-                .filter_map(|job| Some(job.whole()? * job.queues))
-                .sum::<u64>()
-                / SECTOR_BYTES;
-            if trimmed < asked {
+            let asked =
+                trims.filter_map(|job| Some(u128::from(job.whole()?) * u128::from(job.queues)));
+            let asked = asked.sum::<u128>() / u128::from(SECTOR_BYTES);
+            if u128::from(trimmed) < asked {
                 return Err(format!(
                     "the kernel counts {trimmed} discarded sectors of the {asked} asked"
                 ));
             }
-            if trimmed > asked {
+            if u128::from(trimmed) > asked {
                 return foreign(format!(
                     "while fio ran: {trimmed} sectors discarded of {asked}"
                 ));
@@ -450,13 +480,12 @@ impl Command<'_> {
         let parted = read.chunks(read.len() / self.drives.len());
         for ((drive, moved), groups) in self.drives.iter().zip(each).zip(parted) {
             for (what, at) in [("read", 0), ("written", 1)] {
-                let stated: u64 = groups.iter().map(|group| group.sides[at].bytes).sum();
-                if moved[at] < stated / SECTOR_BYTES {
+                let stated = groups.iter().map(|group| u128::from(group.sides[at].bytes));
+                let stated = stated.sum::<u128>() / u128::from(SECTOR_BYTES);
+                if u128::from(moved[at]) < stated {
                     return Err(format!(
-                        "the kernel counts {} sectors {what} on {:?}, and fio states {}",
-                        moved[at],
-                        drive.path,
-                        stated / SECTOR_BYTES
+                        "the kernel counts {} sectors {what} on {:?}, and fio states {stated}",
+                        moved[at], drive.path
                     ));
                 }
             }
@@ -494,10 +523,12 @@ impl Command<'_> {
         let split = self.split.as_ref().filter(|_| point.size.is_none());
         let each = each.map(|(at, (drive, groups))| {
             let own = &jobs[at * parts.len()..(at + 1) * parts.len()];
+            let [device_in_flight, device_commands] = self.device(at, point, &parts);
             let setting = Setting {
                 load_ahead_s: load_s + timed.0,
                 offered_per_s: offered,
-                device_in_flight: self.device_in_flight(at, point, &parts),
+                device_in_flight,
+                device_commands,
                 region_bytes: own
                     .iter()
                     .map(|job| job.whole().unwrap_or(job.region))
@@ -509,7 +540,7 @@ impl Command<'_> {
         Ok(each.collect())
     }
 
-    fn device_in_flight(&self, at: usize, point: Point, parts: &[Part]) -> u64 {
+    fn device(&self, at: usize, point: Point, parts: &[Part]) -> [u64; 2] {
         let facts = &self.drives[at].facts;
         let smallest = self.split.as_ref().map_or(1, Split::smallest);
         let sizes = parts
@@ -521,8 +552,10 @@ impl Command<'_> {
         for queue in self.queues[at].iter().take(point.queues as usize) {
             *asked.entry(*queue).or_default() += point.depth * parts.len() as u64;
         }
-        let held = facts.queue_entries.saturating_sub(1) / commands;
-        asked.values().map(|requests| *requests.min(&held)).sum()
+        let usable = facts.queue_entries.saturating_sub(1);
+        let held = usable / commands;
+        let whole = asked.values().map(|requests| *requests.min(&held)).sum();
+        [whole, usable.saturating_mul(asked.len() as u64)]
     }
 
     fn whole(&self, log: &mut Log, step: Step, ahead: Option<Load>) -> Result<(), String> {
@@ -645,7 +678,7 @@ impl Command<'_> {
             let used = self.queues[0].iter().take(queues as usize);
             used.copied().collect::<BTreeSet<u64>>()
         };
-        let most = self.cpus(0).len() as u64;
+        let most = doubled(self.cpus(0).len() as u64);
         let adds = |from: u64, to: u64| used(to).len() > used(from).len();
         let whole = |from: u64, to: u64| {
             let tried = used(to);
@@ -850,16 +883,11 @@ fn rung(
     };
     let pooled = |at: usize| Side::joined(groups.iter().map(|group| &group.sides[at]));
     let (read, write) = (pooled(0), pooled(1));
-    let bytes_per_s = read.bytes_per_s().saturating_add(write.bytes_per_s());
-    let moved = groups.iter().map(|group| {
-        let [read, write, _] = &group.sides;
-        read.bytes_per_s().saturating_add(write.bytes_per_s())
-    });
-    let moved: Vec<u64> = moved.collect();
+    let ([requests_per_s, bytes_per_s], each) = moved(groups);
     let rates = format!(
-        "\"requests_per_s\": {}, \"bytes_per_s\": {bytes_per_s}, \"payload_bytes_per_s\": {}",
-        read.requests_per_s().saturating_add(write.requests_per_s()),
-        stated(split.map(|split| split.payload(&moved)))
+        "\"requests_per_s\": {requests_per_s}, \"bytes_per_s\": {bytes_per_s}, \
+         \"payload_bytes_per_s\": {}",
+        stated(split.map(|split| split.payload(&each)))
     );
     let pacing = point.rate.map(|rate| {
         format!(
@@ -871,6 +899,7 @@ fn rung(
     let text = format!(
         "{{\"road\": \"kernel\", \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
          \"queues\": {}, \"region_bytes\": {}, \"asked_in_flight\": {}, \"device_in_flight\": {}, \
+         \"device_commands\": {}, \
          \"load_ahead_s\": {}, \"pacing\": {}, \
          {rates}, \"read\": {}, \"write\": {}, \"processor_percent\": {share:.2}, \"parts\": {}}}",
         quoted(&drive.facts.serial),
@@ -882,6 +911,7 @@ fn rung(
         setting.region_bytes,
         point.depth * point.queues * parts.len() as u64,
         setting.device_in_flight,
+        setting.device_commands,
         setting.load_ahead_s,
         stated(pacing),
         side(0, &read),
@@ -902,19 +932,12 @@ fn admitted<'c>(
     asked: &'c Asked,
     end: Instant,
 ) -> Result<Command<'c>, String> {
-    let status = host.line("proc/self/status")?;
-    let allowed = status
-        .lines()
-        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"));
-    let allowed = allowed.and_then(|list| processors(list.trim()));
-    let allowed = allowed.ok_or("the command's own processors do not read")?;
+    let [allowed, online] = placed(host)?;
     if let Some(cpu) = asked.cpus.iter().find(|cpu| !allowed.contains(cpu)) {
         return Err(format!(
             "--cpus names {cpu}, on which the command may not run"
         ));
     }
-    let online = processors(&host.line("sys/devices/system/cpu/online")?);
-    let online = online.ok_or("the processors online do not read")?;
     let most = online.len().min(FIO_MAX_CPUS);
     if let Some(cpu) = asked.cpus.iter().find(|cpu| **cpu as usize >= most) {
         return Err(format!(
@@ -953,6 +976,7 @@ fn admitted<'c>(
         asked,
         drives,
         queues: Vec::new(),
+        placed: [allowed, online],
         split,
         unit: MIB,
         end,

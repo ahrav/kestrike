@@ -30,6 +30,7 @@ pub(super) struct Host {
     pub(super) number: fn(&Path) -> Result<u64, String>,
     pub(super) hold: fn(&Path) -> Result<(DeviceHold, u64), String>,
     pub(super) moved: fn(&Path) -> io::Result<[u64; 2]>,
+    pub(super) files: fn(&Path) -> io::Result<u64>,
     pub(super) program: fn(&Path) -> Result<(), String>,
     pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
     pub(super) overwrites: Limits,
@@ -43,6 +44,7 @@ impl Host {
             number: block_device,
             hold: measure_judge::admitted,
             moved: |_| reaped_sectors(),
+            files: |_| open_files(),
             program: elf,
             read: input::file,
             overwrites: Limits {
@@ -217,6 +219,12 @@ impl Facts {
                 "{path:?} takes blocks of {block} bytes, above the least request of {SIZE_LEAST}"
             ));
         }
+        let zoned = stated("queue/zoned")?;
+        if zoned != "none" {
+            return Err(format!(
+                "{path:?}: its queue/zoned reads {zoned:?} and not \"none\""
+            ));
+        }
         Ok(Facts {
             serial,
             nsid: counted("nsid")?,
@@ -346,9 +354,9 @@ impl Drive {
             let read = read.collect::<Option<Vec<u64>>>();
             read.ok_or_else(|| format!("{:?}: its {name} reads {text:?}", self.path))
         };
-        let flying: u64 = read("inflight", &[0, 1])?.iter().sum();
+        let flying = read("inflight", &[0, 1])?;
         let stat = read("stat", &[8, 2, 6, 13, 15])?;
-        match flying.max(stat[0]) {
+        match flying[0].saturating_add(flying[1]).max(stat[0]) {
             0 => Ok(Counts {
                 read: stat[1],
                 written: stat[2],
@@ -377,4 +385,16 @@ fn reaped_sectors() -> io::Result<[u64; 2]> {
         u64::try_from(count).map_err(|_| io::Error::other("the children's count of blocks is none"))
     };
     Ok([sectors(usage.ru_inblock)?, sectors(usage.ru_oublock)?])
+}
+
+fn open_files() -> io::Result<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `limit`.
+    match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } {
+        0 => Ok(limit.rlim_cur),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
