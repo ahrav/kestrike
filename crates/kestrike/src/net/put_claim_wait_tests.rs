@@ -590,6 +590,7 @@ fn open_log(scene: &Scene<'_, '_>, end: u64) {
         queue_blocks: 8,
         oldest_ns: 1 << 41,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let layout = crate::failover::sim::layout();
     let opened = (scene.storage).with_suffix(|log| log.open(identity, (limits, &layout), own, 0));

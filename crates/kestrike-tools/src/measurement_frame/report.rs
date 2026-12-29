@@ -135,8 +135,9 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// of a campaign file's JSON gives for a failed reservation. It is returned for the target's key
 /// under a policy pin above `LAST_TARGETLESS`, ahead of the id and of every receipt behind it, a
 /// `retained` one included; for the cited cell's key in [`cited`]; and for a judged cell's key in
-/// [`columns`] and in the sizing hand-off. A key that is no JSON fails no reservation and names no
-/// cell. `report` faults
+/// [`columns`] and in the sizing hand-off. A key that is no JSON names no cell, unless its parse
+/// fails a reservation ahead of the syntax error: the failed reservation outranks it, as
+/// `identity_values` states. `report` faults
 /// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in

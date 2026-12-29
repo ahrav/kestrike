@@ -3054,6 +3054,8 @@ impl SlotDecode {
             return None;
         }
         let second = self.take_issued(Reread::Units { first, count });
+        #[cfg(test)]
+        let second = second || super::super::checkpoint::unconfirmed();
         let undecoded: Vec<u32> = lost.iter().chain(&unread).copied().collect();
         if !self.settled && first == 0 {
             let unit = (bytes.get(..UNIT_LEN)).filter(|_| !undecoded.contains(&0));
@@ -3217,6 +3219,10 @@ impl SlotDecode {
                 let repeat =
                     first_read && (waits_for_second_read || self.landed.contains_key(&out.first));
                 self.helper_failed |= out.refused && !repeat;
+                #[cfg(test)]
+                if super::super::checkpoint::unconfirmed() {
+                    out.damage.clear();
+                }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
                 let defers = first_read && failed && !repeat;
                 let alone = self.alone.iter_mut().find(|window| window.0 == out.first);
