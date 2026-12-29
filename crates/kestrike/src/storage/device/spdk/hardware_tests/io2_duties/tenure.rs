@@ -42,6 +42,10 @@
 //!   process can replace the directory, or put a log or a record in it that the open takes for the store's own.
 //! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record, read again there, holds
 //!   the pair that the adapter's driver issues as and the binding of the tenure's records.
+//! - PASSES-ASKED: the duties of a plan that times a span hold no capture policy until the watch asks for the passes
+//!   ([`Turn::passes`]), and take it at the head of the next serving turn, so no pass starts ahead of that. The start commit's storage
+//!   writes a checkpoint slot once in a tenure, and passes under the load of a whole population would spend more slots
+//!   than the volume holds. The duties of any other plan take their policy at the setup.
 //! - PASS-OR-FAULT: a tenure whose duties stand at a bound of the plan's layout, its checkpoint slots spent among them,
 //!   or whose duties' open has stopped, or whose owner has withdrawn, ends as a fault. Without that it would serve on
 //!   with no pass and stop clean. An exit that the owner names in the same turn comes ahead of the fault. A withdrawn
@@ -186,6 +190,9 @@ pub(super) struct Turn<'t, 'l> {
     /// The figures of the owner's report that `RECORD` states, one object that the tree's form names
     /// ([`host_form::reported`]).
     pub(super) reported: &'t dyn Fn() -> serde_json::Value,
+    /// Set by a watch that asks a tenure of a timed plan for its passes, which can start from the next serving turn on. It
+    /// stays set. A tenure of any other plan runs its passes unasked.
+    pub(super) passes: &'t Cell<bool>,
 }
 
 impl Turn<'_, '_> {
@@ -291,7 +298,8 @@ pub(super) fn timed(limits: ReservationLimits) -> Result<(Bounds, Periods), Cut>
     Ok((bounds, periods))
 }
 
-/// The duties of a serving tenure of `plan` over `lane`, with the plan's capture policy counted from `now_us`.
+/// The duties of a serving tenure of `plan` over `lane`, with the plan's capture policy counted from `now_us`. The duties
+/// of a plan that times a span hold none yet (PASSES-ASKED).
 ///
 /// # Errors
 ///
@@ -302,14 +310,24 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
     (holder, periods): (Holder, Periods),
     (plan, now_us): (&Plan, u64),
 ) -> Result<Duties<'l, S, L, TestPlatform>, String> {
-    let policy = plan.policy(now_us)?;
     let records = Records {
         holder,
         instance: &|_| None,
     };
     let gates = (gate, StandbyGate::qualified());
-    Duties::new(gates, lane, records, None, BOUNDS, periods)
-        .capturing(policy, EngineBudget::unlimited())
+    let duties = Duties::new(gates, lane, records, None, BOUNDS, periods);
+    match plan.timed {
+        true => Ok(duties),
+        false => policed(duties, (plan, now_us)),
+    }
+}
+
+/// `duties`, which hold no capture policy, under the one of `plan` counted from `now_us`.
+fn policed<'l, S: Store, L: WatermarkLog>(
+    duties: Duties<'l, S, L, TestPlatform>,
+    (plan, now_us): (&Plan, u64),
+) -> Result<Duties<'l, S, L, TestPlatform>, String> {
+    (duties.capturing(plan.policy(now_us)?, EngineBudget::unlimited()))
         .map_err(|refused| format!("capturing: {:?}", refused.cause))
 }
 
@@ -464,7 +482,7 @@ fn seed<S: Store, L: WatermarkLog>(
 }
 
 /// Runs one tenure of `plan` over `rig` until `stop` is set or an exit of its own ends it, and returns the exit
-/// behind the driver's stop. A refused lane or capture policy ends it at its first turn as an [`Exit::Fault`], and a
+/// behind the driver's stop. A refused lane or capture policy ends it at the next turn as an [`Exit::Fault`], and a
 /// bound of the plan's layout that the duties stand at, an open of theirs that stopped, or a withdrawal of the owner
 /// that names no exit ends it as one too, so a tenure that ran its passes to its stop is one that returns
 /// [`Exit::Stopped`]. The store is the soak's file store, which this call makes under the state directory that `local`'s
@@ -717,6 +735,7 @@ where
         // Set by the hook of each serving turn and cleared by each reading of the loop's clock, so a reading that finds it
         // clear stands behind the last turn, where nothing takes the client's datagrams out of the link any more.
         let turned = Cell::new(true);
+        let (passes, mut asked) = (Cell::new(false), !plan.timed);
         // The owner's last release runs outside the loop's own unwind boundary, with the driver in its hands.
         let served = contain(|| {
             crate::host::serve(
@@ -733,6 +752,10 @@ where
                 },
                 |owner, now| {
                     turned.set(true);
+                    if passes.get() && !std::mem::replace(&mut asked, true) {
+                        let held = std::mem::replace(&mut duties, Err("no duties".to_owned()));
+                        duties = held.and_then(|duties| policed(duties, (plan, now)));
+                    }
                     let duties = match &mut duties {
                         Ok(duties) => duties,
                         Err(why) => return Some(Exit::Fault(why.clone())),
@@ -757,6 +780,7 @@ where
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                             stray: &|| host_form::stray(&storage),
                             reported: &|| host_form::reported(owner),
+                            passes: &passes,
                         });
                         if behind && owed.get() {
                             host_form::owe(duties);

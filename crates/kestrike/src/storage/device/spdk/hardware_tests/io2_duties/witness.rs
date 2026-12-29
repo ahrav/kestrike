@@ -32,6 +32,15 @@
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{CaptureError, Storage};
 
+/// The passes that `storage` started so far, each under the next counter from one on, and none where a try finds the
+/// capture mutex held or the captures ended. It asks once for each, so it is asked where no pass is timed.
+pub(super) fn started(storage: &Storage<TestPlatform>) -> Option<u32> {
+    let answer = |count| storage.capture_side_len(count).map(drop);
+    let current = |count: &u32| answer(*count) != Err(CaptureError::Superseded);
+    let count = (0..).find(current)?;
+    matches!(answer(count), Ok(()) | Err(CaptureError::Idle)).then_some(count)
+}
+
 /// What a witness's answers showed over a span.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Shown {
