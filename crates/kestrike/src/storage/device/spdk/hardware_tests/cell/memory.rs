@@ -355,7 +355,7 @@ impl<'a> Datagrams<'a> for Memory<'a> {
                 break;
             }
             let entry = lane.entry(near.sent);
-            // SAFETY: `sent - reclaimed` is below the ring's length, so `sent` selects a writable slot. The `Release` store of `sent` publishes the entry to the peer.
+            // SAFETY: `sent - reclaimed` is below the ring's length, so `sent` selects a writable slot. The `Release` store of `sent` behind the batch publishes the entry to the peer.
             let (copied, pieces) = unsafe { (&mut *entry.copied.get(), &mut *entry.pieces.get()) };
             let mut end = datagram.header.len();
             copied[..end].copy_from_slice(datagram.header);
@@ -377,8 +377,13 @@ impl<'a> Datagrams<'a> for Memory<'a> {
             }
             near.holds.push_back(holds);
             near.sent += 1;
-            lane.sent.0.store(near.sent, Ordering::Release);
             count += 1;
+        }
+        // One store of `sent` a lane hands the batch over. The peer reads `sent` without pause, so each store costs the owner the line.
+        for (lane, near) in self.rings.lanes.iter().zip(&self.lanes) {
+            if lane.sent.0.load(Ordering::Relaxed) != near.sent {
+                lane.sent.0.store(near.sent, Ordering::Release);
+            }
         }
         if count > 0 {
             self.moved += count as u64;

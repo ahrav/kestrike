@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::memory::{Far, Memory, Rings};
@@ -117,4 +117,42 @@ fn a_stop_waits_for_the_port_inside_and_closes_it_to_the_next_call() {
     });
     assert_eq!(port.enter().map(drop), Err(DatagramError::Closed));
     assert_eq!(pool.report().free, 8);
+}
+
+/// The peer reads the count without pause, so a count raised inside a batch reaches it within 2,000 batches.
+#[test]
+fn a_batch_raises_the_count_of_sent_datagrams_once() {
+    const BATCH: usize = 30;
+    const BATCHES: u64 = 2_000;
+    let rings = Rings::new(2, 64);
+    let mut owner = Memory::over(Arc::clone(&rings));
+    let [mut port, _] = Far::over(rings).ports;
+    let batch = [inline(0, b"head", b"piece"); BATCH];
+    let read = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        let peer = scope.spawn(|| {
+            for batch in 1..=BATCHES {
+                let before = (batch - 1) * BATCH as u64;
+                let seen = loop {
+                    match port.sent() {
+                        sent if sent == before => std::hint::spin_loop(),
+                        sent => break sent,
+                    }
+                };
+                assert_eq!(seen, before + BATCH as u64, "a part of batch {batch}");
+                for _ in 0..BATCH {
+                    let taken = port.enter().expect("open rings").take(|_| ());
+                    assert!(taken.is_some());
+                }
+                read.store(batch, Ordering::Release);
+            }
+        });
+        for sent in 1..=BATCHES {
+            assert_eq!(owner.send(&batch), Ok(BATCH));
+            while read.load(Ordering::Acquire) < sent && !peer.is_finished() {
+                std::hint::spin_loop();
+            }
+            owner.reclaim();
+        }
+    });
 }
