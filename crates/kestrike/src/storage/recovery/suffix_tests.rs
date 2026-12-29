@@ -3117,6 +3117,110 @@ fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_
 }
 
 #[test]
+fn behind_a_failed_long_command_a_shorter_attempt_from_the_same_front_completes_and_the_old_block_that_landed_proves_no_damage_below_a_later_start()
+ {
+    const REGION: u64 = 1 << 10;
+    const BLOCKS: usize = 5;
+    let zeros = || Box::new([0_u8; UNIT_LEN]);
+    let ids =
+        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
+    let lsns = |holes: &[super::delta_replay::Hole]| -> Vec<u64> {
+        holes.iter().map(|hole| hole.lsn).collect()
+    };
+    let base: Vec<CaptureEntry> = (0..BLOCKS)
+        .map(|slot| wide(slot, 8 * slot as u64, 1))
+        .collect();
+    let limits = SuffixLimits {
+        queue_blocks: 144,
+        uncertified: 256,
+        ..LIMITS
+    };
+    let mut log = opened((limits, REGION), (0, 256), 0);
+    log.runs(COMMAND_BLOCKS as usize, 0);
+    for entry in &base {
+        log.append(5, &remove(entry, Cause::Evict)).unwrap();
+        log.seal();
+    }
+    let (lsn, long) = take_run(&mut log, COMMAND_BLOCKS as usize).expect("the long command");
+    assert_eq!((lsn, long.len()), (0, BLOCKS));
+    let old = BLOCKS - 1;
+    assert_eq!(
+        command(old as u64, &long[old][..]),
+        0,
+        "the long command's last block names the command's first LSN"
+    );
+    log.failed(0);
+    let (lsn, short) = take_run(&mut log, 2).expect("a shorter attempt");
+    assert_eq!(lsn, 0, "the shorter attempt starts at the same front");
+    assert_eq!(
+        short[..],
+        long[..2],
+        "and carries the bytes of the long command's first two blocks"
+    );
+    log.written(0);
+    assert_eq!(log.durable(), 2, "blocks 0 and 1 are durable");
+    let (lsn, later) = take_run(&mut log, 1).expect("the next command");
+    assert_eq!((lsn, command(2, &later[0][..])), (2, 2));
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 256,
+    };
+    let read_back = |read: &dyn Fn(usize) -> Box<[u8; UNIT_LEN]>| {
+        replay(
+            (Crc32c::detect(), shard(), SESSION),
+            (&layout(REGION), &super::delta_replay_tests::limits()),
+            base.clone(),
+            0,
+            &[own],
+            |lsn, unit| {
+                *unit = *read(lsn as usize);
+                true
+            },
+        )
+        .unwrap()
+    };
+    let lost = |at: usize| match at {
+        0 => short[0].clone(),
+        at if at == old => long[old].clone(),
+        _ => zeros(),
+    };
+    let torn = |at: usize| match at {
+        0 | 4 => long[at].clone(),
+        _ => zeros(),
+    };
+    assert!(
+        (0..=BLOCKS).all(|at| lost(at) == torn(at)),
+        "the failed command's last block, the shorter attempt's block 0 and its lost block 1 leave the medium of \
+         a failed long command that landed its blocks 0 and 4"
+    );
+    let load = read_back(&lost);
+    assert_eq!(lsns(&load.report.tails), [1]);
+    assert!(
+        load.report.damage.is_empty() && load.installable(),
+        "the old block names LSN 0, which is no start above the hole at 1: the hole reads as the tail"
+    );
+    assert_eq!(load.report.excluded, ids(&base[..1]));
+    assert_eq!(
+        load.entries,
+        base[1..],
+        "the removal of the lost block is gone, and the old block behind the hole removes nothing"
+    );
+    assert_eq!(load.report.behind, [(1, 1)]);
+    let load = read_back(&|at| match at {
+        2 => later[0].clone(),
+        at => lost(at),
+    });
+    assert_eq!(
+        lsns(&load.report.damage),
+        [1],
+        "the next command's block names LSN 2, a start above the hole, so block 1 was durable"
+    );
+    assert!(load.report.tails.is_empty() && !load.installable());
+}
+
+#[test]
 fn a_build_that_reads_run_forms_0_to_1_reads_this_writer_s_command_as_damage_from_its_second_block_and_a_command_of_one_as_before()
  {
     let crc = Crc32c::detect();
