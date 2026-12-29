@@ -1362,7 +1362,7 @@ fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_qu
         Err(Refusal::Device(refusal)),
         "premise: the flush ahead of the header ends the tail's run unwritten"
     );
-    volume.begin_write_turn(1);
+    volume.begin_write_turn(1, 0);
     assert!(
         volume.take_refusal_saved(),
         "the flush that write_at runs marks the refusal it saved, and an owner turn that starts ahead of the take leaves the mark"
@@ -4244,7 +4244,7 @@ fn a_run_past_the_turn_s_write_allowance_waits_sealed_and_goes_out_first_in_the_
     let arena = arena_with(4, 8);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let sets = adjacent(&storage, &mut volume, &[1, 1, 1, 1]);
-    volume.begin_write_turn(1);
+    volume.begin_write_turn(1, 0);
     for index in [0, 2] {
         assert_eq!(
             segment(&mut volume, &arena, sets[index].1, index, 1),
@@ -4288,7 +4288,7 @@ fn a_run_past_the_turn_s_write_allowance_waits_sealed_and_goes_out_first_in_the_
         "the sealed run takes no member: the adjacent segment opens a run of its own"
     );
     held_matches_census(&volume, "the later segment");
-    volume.begin_write_turn(1);
+    volume.begin_write_turn(1, 0);
     volume.flush_writes();
     assert_eq!(
         accepted_writes(&control),
@@ -4296,7 +4296,7 @@ fn a_run_past_the_turn_s_write_allowance_waits_sealed_and_goes_out_first_in_the_
         "the next turn's one command goes to the run that waited, first in line"
     );
     assert_eq!(volume.open_runs.len(), 1, "the later run waits its turn");
-    volume.begin_write_turn(1);
+    volume.begin_write_turn(1, 0);
     volume.flush_writes();
     assert_eq!(
         accepted_writes(&control),

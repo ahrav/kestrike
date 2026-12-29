@@ -3534,6 +3534,7 @@ impl<'m> PutCore<'m> {
         };
         let written = self.report.write_commands;
         let kept = volume.counters().writes_kept_back;
+        let joined = volume.joined_segments();
         let offered = piece.len();
         let result = self.funded(commands, |call| match piece {
             Piece::Copied(bytes, Some(checksum)) => {
@@ -3558,6 +3559,14 @@ impl<'m> PutCore<'m> {
             },
         });
         let kept = volume.counters().writes_kept_back - kept;
+        let joined = volume.joined_segments().saturating_sub(joined) as usize;
+        if joined != 0 {
+            self.turn = WorkBudget::with_io(
+                0,
+                self.turn.operations_remaining().saturating_add(joined),
+                self.turn.bytes_remaining(),
+            );
+        }
         let waits = matches!(
             result,
             Err(ReceiveError::Budget(_) | ReceiveError::PoolExhausted | ReceiveError::TableFull)
