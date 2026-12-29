@@ -103,6 +103,7 @@ pub struct Ending<E> {
     pub last: bool,
     /// When `held` is `true`, the loop suppresses further restarts for the owner.
     pub held: bool,
+    pub lost: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -233,6 +234,7 @@ pub fn run<H: Holding, E: Send>(
             body,
             owners,
             over: None,
+            lost: false,
             asked: false,
         };
         loop {
@@ -258,6 +260,7 @@ struct Turns<'s, 'e, H: Holding, E> {
     body: &'e Body<'e, H::Seat, E>,
     owners: Vec<Owner<'s, E>>,
     over: Option<Over>,
+    lost: bool,
     asked: bool,
 }
 
@@ -315,6 +318,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 owner.entry = ending.entry;
                 owner.ends += 1;
                 owner.held |= ending.held;
+                self.lost |= ending.lost;
                 if ending.last {
                     self.over.get_or_insert(Over::Full);
                 }
@@ -346,14 +350,15 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     State::Idle => first,
                     _ => owner.wake.is_some_and(|at_us| now >= at_us),
                 };
-                (due && !waits && !owner.held)
+                (due && !waits && !owner.held && !self.lost)
                     .then(|| owner.wake.take())
                     .and_then(|_| owner.core.step(Event::Tick { now_us: now }))
             }
         };
         self.carry(at, now, output);
         let owner = &mut self.owners[at];
-        if owner.held && owner.running.is_none() && !owner.exited {
+        let withheld = owner.held || self.lost;
+        if withheld && owner.running.is_none() && !owner.exited {
             let output = owner.core.step(Event::Stop);
             self.carry(at, now, output);
         }

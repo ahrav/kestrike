@@ -1549,6 +1549,7 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
             entry: None,
             last: false,
             held: false,
+            lost: false,
         }
     };
     let terms = Terms {
@@ -2040,6 +2041,46 @@ fn a_later_range_s_next_tenure_and_the_next_holder_carry_the_first_range_s_roots
 }
 
 #[test]
+fn a_later_range_with_whole_roots_of_its_own_is_lent_beside_a_first_range_whose_roots_are_not_read()
+{
+    const OWN: FormatId = FormatId([0x55; 16]);
+    let later = Split::new(2, 1).and_then(|split| split.span(1 << 32));
+    let (base, _) = later.expect("the later range of the scripted drive");
+    let owned = |roots: &[Slot]| {
+        for &slot in roots {
+            let block = root_of_unit(PAGE as u32, OWN, 1, slot);
+            let first = base / 512 + slot.block() * (PAGE / 512) as u64;
+            SCRIPT.with_borrow_mut(|script| {
+                for (at, sector) in block.chunks(512).enumerate() {
+                    script.media.insert(first + at as u64, sector.to_vec());
+                }
+            });
+        }
+    };
+    for (unread, statuses) in [[WRITE_FAULT, 0], [0, WRITE_FAULT]].into_iter().enumerate() {
+        let mut drive = read_drive(&format!("own-{unread}"), || {
+            rooted(FORMAT, Slot::A);
+            rooted(FORMAT, Slot::B);
+            owned(&[Slot::A, Slot::B]);
+            SCRIPT.with_borrow_mut(|script| script.status.extend(statuses));
+        });
+        assert_eq!(drive.head(), HeadSlots::Other, "slot {unread} is unread");
+        let seat = drive
+            .lend(1)
+            .expect("the later range opens by its own roots");
+        assert_eq!((seat.slice().base, seat.head()), (base, HeadSlots::Own));
+        let head = |first| stated(seat.head(), FORMAT, first).map(|head| head.slots);
+        assert_eq!(head(Some(LabelState::Committed)), Some(HeadSlots::Own));
+    }
+    let mut drive = read_drive("own-blank-head", || owned(&[Slot::B]));
+    assert_eq!(drive.head(), HeadSlots::Zeros);
+    assert_eq!(
+        drive.lend(1).map(|seat| seat.head()).ok(),
+        Some(HeadSlots::Own)
+    );
+}
+
+#[test]
 fn a_slot_whose_read_fails_reads_as_no_root_and_a_read_past_its_bound_gives_no_drive() {
     for failed in [0, 1] {
         let mut drive = read_drive(&format!("unread-{failed}"), || {
@@ -2155,6 +2196,7 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
         entry: None,
         last: false,
         held: false,
+        lost: false,
     };
     let body = |start: Start<'_, Seat<Scripted>, ()>| {
         start.pulse.seated();

@@ -147,6 +147,7 @@ impl Ports {
             entry: entry.or(Some(100 + owner as u64)),
             last: false,
             held,
+            lost: held,
         }
     }
 }
@@ -282,6 +283,43 @@ fn an_owner_whose_port_s_stop_is_unproven_starts_no_more_and_is_named_while_the_
         "the port stopped once and was not shown quiet"
     );
     assert_eq!(ports.port(1).stages, [RecoveryStage::Stop]);
+}
+
+#[test]
+fn behind_an_owner_s_lost_port_the_other_owner_ends_and_does_not_start_again() {
+    let (stage, ports) = (Stage::default(), Ports::two());
+    let (mut told, mut asked) = (false, None);
+    let mut script = || {
+        if !told && ports.served(0, false) >= 1 && ports.served(1, false) >= 1 {
+            told = true;
+            ports.unproven.store(true, Ordering::Release);
+            stage.words[0].store(true, Ordering::Release);
+        }
+        let cleaned = |owner: usize| stage.count(|line| *line == Line::Cleaned(owner)) == 1;
+        if cleaned(0) && !cleaned(1) {
+            stage.words[1].store(true, Ordering::Release);
+        }
+        if cleaned(1) && asked.is_none() {
+            asked = Some(stage.now());
+        }
+        if asked.is_some_and(|asked| stage.now() >= asked + 10_000_000) {
+            stage.stop.store(true, Ordering::Release);
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| ports.incarnation(&stage, start);
+    let ended = ran_held(&stage, 2, &mut script, &body);
+    assert_eq!(ended, (Over::Requested, vec![0]));
+    let counts = (stage.count(began(0)), stage.count(began(1)));
+    assert_eq!(
+        counts,
+        (1, 1),
+        "ten backoffs behind its end the other owner has not started"
+    );
+    assert_eq!(
+        ports.port(1).stages,
+        [RecoveryStage::Stop],
+        "its own port was shown quiet"
+    );
 }
 
 const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";

@@ -562,6 +562,7 @@ pub(crate) enum Labeled {
 pub enum HeadSlots {
     Zeros,
     Roots(FormatId, Option<FormatId>),
+    Own,
     Other,
 }
 
@@ -623,6 +624,7 @@ fn displaced(a: &Probed, b: &Probed, under: Under) -> Option<MetadataOutcome> {
         (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Roots(x, y)) => {
             (known(x, y) != Some(true)).then_some(other)
         }
+        (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Own) => Some(other),
         _ => None,
     }
 }

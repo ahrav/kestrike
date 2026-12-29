@@ -1085,6 +1085,34 @@ fn a_failed_function_reset_refuses_the_attach_time_start() {
     assert_eq!(supervisor.requests(), 0);
 }
 
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+fn a_lost_port_of_the_environment_refuses_the_attach_time_start_of_another() {
+    let env = Environment::detached();
+    let arena = super::mock::arena();
+    let mut registration = ready(&env, arena);
+    let dir = Dir::new(0x0402, Some(true));
+    let mut port = restartable(&dir, &mut registration, false, Arc::new(Recorder::new()))
+        .sharing(env.registrations());
+    let device = port.device_lease().unwrap().device();
+    let receive = super::mock::mempool(arena, PoolKind::PacketReceive, device);
+    assert_eq!(
+        port.start(&receive, &registration),
+        Err(PortError::NotReady),
+        "control: a configured port, on a thread with no lcore"
+    );
+    env.registrations().lose("0000:7b:00.0");
+    env.registrations().lose("0000:7a:00.0");
+    assert_eq!(
+        port.start(&receive, &registration),
+        Err(PortError::LostPort("0000:7b:00.0")),
+        "the first lost port is the one named"
+    );
+}
+
 /// A driver re-initialization that fails leaves the reset port needing a fresh stop proof, so the attach-time start refuses it `State` as it refuses the reset port before the re-initialization ran: it would otherwise start a driver whose re-initialization failed, or ran with a placement the low-latency check refused.
 #[test]
 #[cfg_attr(
