@@ -3,12 +3,12 @@ use super::*;
 use crate::failover::report::Ended;
 use crate::net::ownership::ShardGeneration;
 
-type Rise = (u32, Option<Ended>);
+pub(super) type Rise = (u32, Option<Ended>);
 
-const FAULT: Option<Ended> = Some(Ended::Fault);
-const HALTED: (State, Option<Reason>) = (State::Halted, Some(Reason::OwnerEnded));
+pub(super) const FAULT: Option<Ended> = Some(Ended::Fault);
+pub(super) const HALTED: (State, Option<Reason>) = (State::Halted, Some(Reason::OwnerEnded));
 
-fn step(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
+pub(super) fn step(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
     world.later(20);
     tick(gate, world, commands)
 }
@@ -18,7 +18,7 @@ fn pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
     admitted.iter().map(pair).collect()
 }
 
-fn starts_again(world: &mut World, at: u32, ended: Option<Ended>) {
+pub(super) fn starts_again(world: &mut World, at: u32, ended: Option<Ended>) {
     let record = world.records.get_mut(&shard(at)).unwrap();
     record.attempts += 1;
     let entry = VolumeEntry {
@@ -28,11 +28,11 @@ fn starts_again(world: &mut World, at: u32, ended: Option<Ended>) {
     world.entries.insert(shard(at), entry);
 }
 
-fn wave() -> (Gate, World, Vec<Command>) {
+pub(super) fn wave() -> (Gate, World, Vec<Command>) {
     (gate(), World::new(), vec![start(A, release(1, NEW))])
 }
 
-fn restarted(
+pub(super) fn restarted(
     gate: &mut Gate,
     world: &mut World,
     mut commands: Vec<Command>,

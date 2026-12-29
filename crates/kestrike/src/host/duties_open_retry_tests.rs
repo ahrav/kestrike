@@ -329,7 +329,7 @@ fn an_open_left_closed_with_no_lost_try_runs_again_one_view_period_later() {
                         lost,
                     };
                     closed_at = Some(turn);
-                    return exit.or(duties.adopt(owner, closed, now));
+                    return exit.or(duties.adopt(owner, closed, now, &mut || now));
                 }
                 let before = (duties.open, duties.writing);
                 let from = writes(&calls).len();

@@ -33,6 +33,7 @@ use regex::Regex;
 use crate::classes::compiled;
 use crate::ownership::PathError;
 use crate::rust_text::code;
+use crate::rust_tokens::shebang_end;
 
 use super::declarations::{blanks, nested, outermost};
 use super::roots::LIMIT;
@@ -276,6 +277,13 @@ pub(crate) fn starts_item(before: &str) -> bool {
         before = rest.trim_end_matches(blanks);
     }
     before.is_empty() || before.ends_with([';', '}', '{'])
+}
+
+/// Whether an item may start at offset `at` of `code`, a scope text's masked code:
+/// [`starts_item`] for the code ahead of `at`, behind the interpreter line of a text that
+/// opens with one, which the compiler discards.
+pub(crate) fn item_starts_at(code: &str, at: usize) -> bool {
+    starts_item(&code[shebang_end(code).min(at)..at])
 }
 
 impl Generated {

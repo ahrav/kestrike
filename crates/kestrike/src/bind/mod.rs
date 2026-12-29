@@ -126,11 +126,16 @@
 //!   an `ip` of iproute2
 //!   6.2.0 or newer alone: a bind refuses an older one ahead of its first
 //!   other `ip` process and a release ahead of its first driver write. A
+//!   bind that names an ENI also needs an `ip` that prints the kernel's
+//!   message for an absent proxy entry, which the version does not show:
+//!   with another `ip` no next hop is shown absent, and each bind that
+//!   resolves a next hop is refused. A
 //!   release that clears the record of an earlier boot starts no `ip`
 //!   and meets no floor, under its own checks. A
-//!   bind reads its capture's address listing and the two listings of each
+//!   bind reads its capture's address listing, the two listings of each
 //!   neighbor read, the proxy entries
-//!   of every device and the ordinary entries of the ENI's, and
+//!   of every device and the ordinary entries of the ENI's, and the
+//!   entries that such a read's lookups of its next hops print, and
 //!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
@@ -433,6 +438,7 @@ mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+mod mark_guard;
 #[cfg(test)]
 mod marked_directory_tests;
 mod metadata;
@@ -458,6 +464,8 @@ mod owner_budgets;
 mod owner_budgets_tests;
 #[cfg(test)]
 mod peer_station_tests;
+#[cfg(test)]
+mod proxy_lookup_tests;
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
@@ -510,6 +518,8 @@ mod round_trip_tests;
 mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
+#[cfg(test)]
+mod ruled_read_tests;
 #[cfg(test)]
 mod ruled_record_tests;
 #[cfg(test)]
@@ -598,12 +608,15 @@ pub(crate) use held_directory::{
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use held_memory::ScratchStart;
-pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing, apart};
+pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
+#[cfg(test)]
+pub(crate) use held_memory::{KILLED_AT, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
 pub use host::{
-    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
+    Census, Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+    serial_of,
 };
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
@@ -634,6 +647,7 @@ pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
+pub use mark_guard::{Custody, Unguarded, guarded};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
 #[cfg(any(test, feature = "measure"))]

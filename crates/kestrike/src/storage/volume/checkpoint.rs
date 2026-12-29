@@ -1,16 +1,16 @@
 //! The tenure's checkpoint-unit commands: a capture's unit writes and read-backs through the metadata owner's unit
-//! cell, which holds one checkpoint-unit command at a time, each admitted only while the serving table admits the
-//! checkpoint-unit kind, which it does in Serving alone, and a write only of a staged checkpoint's retained unit
-//! bytes to the slot the tenure's possibly-named set reserved for that stage, before its Publish
-//! (`ReservedBeforeWrite`, `SlotNotOverwrittenWhileNamed`). A unit command runs once: a device failure, a refusal or
-//! the volume's end yields `UnitDone::Failed`, and a retry stages the same retained bytes again.
+//! cells, which hold one checkpoint-unit command at a time, or two while the pass pairs them, each admitted only
+//! while the serving table admits the checkpoint-unit kind, which it does in Serving alone, and a write only of a
+//! staged checkpoint's retained unit bytes to the slot the tenure's possibly-named set reserved for that stage, before
+//! its Publish (`ReservedBeforeWrite`, `SlotNotOverwrittenWhileNamed`). A unit command runs once: a device failure, a
+//! refusal or the volume's end yields `UnitDone::Failed`, and a retry stages the same retained bytes again.
 //!
 //! [`Volume::stage_unit_run`] stages one write command for consecutive units in the stage's reserved slot, and
 //! [`Volume::stage_unit_read_run`] stages one read-back command for consecutive units; each carries at most
 //! [`Volume::pass_run`] units. A read-back's staging zeroes its buffer over the whole run, and
-//! [`Volume::take_unit_for`] compares each unit of the run with the stage's unit of that number.
+//! [`Volume::take_unit_at`] compares each unit of the run with the stage's unit of that number.
 //!
-//! The journal cell carries the tenure's suffix blocks beside the unit cell, so a block write and a unit command
+//! The journal cell carries the tenure's suffix blocks beside the unit cells, so a block write and a unit command
 //! can be outstanding together (UNIT-BESIDE-JOURNAL, the `metadata` module). A block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
@@ -45,7 +45,7 @@ use super::super::recovery::io_share::RESERVE;
 use super::attach::Volume;
 pub(crate) use super::helpers::Panicked;
 use super::helpers::{Charge, Helpers, Job, Output};
-use super::metadata::{Command, JOURNAL, Target, UNIT};
+use super::metadata::{Command, JOURNAL, Target, UNITS};
 
 /// A capture pass's whole-cut encode: [`StagedCheckpoint::encode`] of the walk's copy `cut` into the slot
 /// `reservation` holds, which the owner thread reserved in the tenure's possibly-named set before the dispatch. The
@@ -106,11 +106,21 @@ pub(crate) enum UnitDone {
     /// `Written` reports one result for `count` consecutive units starting at `unit`.
     Written { slot: u32, unit: u32, count: u32 },
     /// `Read` reports one result for the read-back of `count` consecutive units starting at `unit`;
-    /// [`take_unit_for`](Volume::take_unit_for) compares each unit's bytes with the stage's.
+    /// [`take_unit_at`](Volume::take_unit_at) compares each unit's bytes with the stage's.
     Read { slot: u32, unit: u32, count: u32 },
     /// The device failed or refused the command, or the volume ended, stopped, closed, was lost or withdrew before
     /// its terminal.
     Failed { slot: u32, unit: u32, count: u32 },
+}
+
+impl UnitDone {
+    fn first(&self) -> u32 {
+        match *self {
+            Self::Written { unit, .. } | Self::Read { unit, .. } | Self::Failed { unit, .. } => {
+                unit
+            }
+        }
+    }
 }
 
 /// Why a checkpoint-unit command was not staged.
@@ -121,7 +131,8 @@ pub(crate) enum UnitRefused {
     /// The volume is not open, is closed or lost, or its readiness stops metadata, or the serving table refuses the
     /// checkpoint-unit kind: no clock sample, no serving token, or a state other than Serving.
     Unadmitted,
-    /// A unit command is staged or outstanding, or a unit result awaits collection.
+    /// The unit cells hold as many commands and results as the pass may keep, or a read-back waits for another
+    /// read-back's result to be taken.
     Busy,
     /// The slot or unit lies outside the layout or the metadata area, or the device profile refuses the unit's
     /// range.
@@ -151,21 +162,31 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.pass_run
     }
 
-    /// `unit_share_holds` checks whether the recovery I/O share covers `units` checkpoint units at the current tick
-    /// and preserves the available share. Waiting for `true` before staging keeps the unit cell's claim off the
-    /// fills' write share while the recovery I/O share is short.
+    /// `unit_share_holds` checks whether the recovery I/O share covers `units` checkpoint units and the unit commands
+    /// that wait for their submit at the current tick, and preserves the available share. Waiting for `true` before
+    /// staging keeps the unit cells' claims off the fills' write share while the recovery I/O share is short.
     ///
     /// RETRY-FIRST: `unit_share_holds` returns `false` while `metadata.delta_retry.1 > 0` and `metadata.delta_shut`
     /// is `false`.
+    /// The room asked is `metadata::unit_room` (JOURNAL-ROOM).
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
-        let bytes = u64::from(units) * UNIT_LEN as u64;
+        let staged = |command: &&Command<'_>| command.buffer.is_some();
+        let waiting = (self.metadata.unit_commands().filter(staged))
+            .map(|command| u64::from(command.recorded.range.byte_len()))
+            .sum::<u64>();
+        let bytes = u64::from(units) * UNIT_LEN as u64 + waiting;
         let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
         let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
-        !retried && (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk)
+        let facts = self.table.attach_facts();
+        let blocks = facts.map_or(0, |facts| {
+            AttachShape::unit_beside(facts.kind, self.journal_run)
+        });
+        let room = super::metadata::unit_room(blocks, &self.recovery_io, bytes);
+        !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
     }
 
-    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
-        self.metadata.unit_price = price;
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
+        (self.metadata.unit_price, self.metadata.paired) = (price, paired);
     }
 
     /// `unit_share_span` returns the ticks the recovery I/O share needs to admit `units` checkpoint units while the
@@ -424,8 +445,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// refuses appends once the stall bound passes.
     pub(super) fn fail_unmapped_unit(&mut self) {
         self.metadata.unit_owed = false;
-        let unwound = std::mem::take(&mut self.metadata.unit_unwound);
-        if unwound {
+        let unwound = self.metadata.unit_unwound.take();
+        if unwound.is_some() {
             self.journal_words.stray();
         }
         // A staged command leaves its cell with its buffer; one whose submit unwound gave its buffer to the driver.
@@ -433,24 +454,41 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let block = self.metadata.commands[JOURNAL].take_if(|command| staged(command));
         self.metadata.staged -= u32::from(block.is_some());
         let unit = |command: &Command<'_>| super::metadata::unit_failed(command.target).is_some();
-        let ended = self.metadata.commands[UNIT]
-            .take_if(|command| unit(command) && (unwound || staged(command)));
-        if let Some(ended) = ended {
-            self.metadata.staged -= u32::from(staged(&ended));
-            self.metadata.unit = super::metadata::unit_failed(ended.target);
+        for cell in UNITS {
+            let ended = self.metadata.commands[cell]
+                .take_if(|command| unit(command) && (unwound == Some(cell) || staged(command)));
+            if let Some(ended) = ended {
+                self.metadata.staged -= u32::from(staged(&ended));
+                self.metadata.unit[cell - UNITS[0]] = super::metadata::unit_failed(ended.target);
+            }
         }
     }
 
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn take_unit(&mut self) -> Option<UnitDone> {
-        self.metadata.unit.take()
+        self.metadata.unit.iter_mut().find_map(Option::take)
     }
 
-    /// `take_unit_for` returns the completed command's result. For a read-back of `staged`'s slot it first records
-    /// whether each unit's bytes match its staged bytes.
+    /// [`take_unit_at`](Self::take_unit_at) for the first result that waits.
+    #[cfg(test)]
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
-        let done = self.metadata.unit.take()?;
-        staged.returned();
+        let first = self.metadata.unit.iter().flatten().next()?.first();
+        self.take_unit_at(staged, first)
+    }
+
+    /// `take_unit_at` returns the result of the command whose first unit is `first`, once it ended. For a read-back of
+    /// `staged`'s slot it first records whether each unit's bytes match its staged bytes.
+    pub(crate) fn take_unit_at(
+        &mut self,
+        staged: &mut StagedCheckpoint,
+        first: u32,
+    ) -> Option<UnitDone> {
+        let at = |done: &mut UnitDone| done.first() == first;
+        let done = (self.metadata.unit.iter_mut()).find_map(|done| done.take_if(at))?;
+        let waiting = self.metadata.unit.iter().any(Option::is_some);
+        if !waiting && self.metadata.unit_commands().next().is_none() {
+            staged.returned();
+        }
         if let UnitDone::Read { slot, unit, count } = done {
             let read = &self.metadata.copies.unit_bytes[..count as usize * UNIT_LEN];
             let (units, _) = read.as_chunks::<UNIT_LEN>();
@@ -485,6 +523,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
+    pub(crate) fn names_runs(&self) {
+        let facts = self.table.attach_facts();
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        self.storage.names_runs(AttachShape::names_runs(kind));
+    }
+
+    /// Seals early, on a device kind whose blocks gather for longer than an upload should wait, the open block that
+    /// `waiting` uploads wait for ([`Storage::hasten_returns`](crate::storage::Storage::hasten_returns)).
+    pub(crate) fn hasten_returns(&self, waiting: u32) {
+        let facts = self.table.attach_facts();
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        if AttachShape::suffix_hastens(kind) {
+            self.storage.hasten_returns(waiting);
+        }
+    }
+
     /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
@@ -517,6 +571,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             most.min(u64::from(self.journal_run)) as usize,
             kind.map_or(0, AttachShape::suffix_wait_ns),
         );
+        log.joins(kind.is_some_and(AttachShape::suffix_joins));
+        let retry_ns = log
+            .flush_ns()
+            .min(kind.map_or(1, AttachShape::suffix_retry_ns));
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
@@ -530,8 +588,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 failures = failures.saturating_add(1);
             }
         }
-        // A failed sample falls back to the wake's, so a retry time set below lies one flush interval past a read time.
-        let now = self.storage.platform.now_ticks().or(woken_at);
+        // The sample that woke the stage serves it: nothing but the capture mutex's try lies between. A stage woken by a delta result takes its own. A retry lies `retry_ns` nanoseconds behind the sample.
+        let now = woken_at.or_else(|| self.storage.platform.now_ticks());
         let mut retry = match now {
             Some(now) => {
                 log.flush_due(now);
@@ -589,7 +647,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         }
                     }
                 }
-                None => retry = now.saturating_add(log.flush_ns()),
+                None => retry = now.saturating_add(retry_ns),
             }
         }
         pool.suffix_wake(log);
@@ -624,9 +682,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Staging::Write(units) => units.len() as u32,
             Staging::Read(count) => count,
         };
-        if self.metadata.commands[UNIT].is_some() || self.metadata.unit.is_some() {
-            return Err(UnitRefused::Busy);
-        }
+        let cell = self.unit_cell(&staging).ok_or(UnitRefused::Busy)?;
         if !self.admits_layout(layout) {
             return Err(UnitRefused::Layout);
         }
@@ -660,8 +716,26 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Target::UnitRead { slot, unit, count }
             }
         };
-        (self.metadata).stage(UNIT, Command::unit(target, prefix, range, buffer));
+        (self.metadata).stage(cell, Command::unit(target, prefix, range, buffer));
         Ok(())
+    }
+
+    fn unit_cell(&self, staging: &Staging<'_>) -> Option<usize> {
+        let metadata = &self.metadata;
+        let done = |cell: usize| metadata.unit[cell - UNITS[0]].as_ref();
+        let idle = |cell: &usize| metadata.commands[*cell].is_none() && done(*cell).is_none();
+        let read = |cell: usize| {
+            matches!(done(cell), Some(UnitDone::Read { .. }))
+                || (metadata.commands[cell].as_ref())
+                    .is_some_and(|command| matches!(command.target, Target::UnitRead { .. }))
+        };
+        let least = match metadata.paired {
+            true => 1,
+            false => UNITS.len(),
+        };
+        let copied = matches!(staging, Staging::Read(_)) && UNITS.into_iter().any(read);
+        let free = UNITS.iter().filter(|cell| idle(cell)).count() >= least && !copied;
+        UNITS.into_iter().find(idle).filter(|_| free)
     }
 }
 
