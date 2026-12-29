@@ -2008,6 +2008,9 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
             (0, 0) => return ending(false),
             (0, _) => {
                 while !go.load(Ordering::Acquire) {
+                    if start.stop.load(Ordering::Acquire) {
+                        return ending(true);
+                    }
                     std::thread::yield_now();
                 }
                 assert!(start.seat.holder.formatted(FORMAT));
