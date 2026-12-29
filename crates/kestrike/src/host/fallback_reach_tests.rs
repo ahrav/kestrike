@@ -689,7 +689,8 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
             owner.open_reason().to_string(),
             format!(
                 "LoadRefusal::Unreadable unread_units=0 first_unread_unit=- unread_blocks=1 \
-                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0"
+                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0 first_unit_read=- \
+                 first_lsn_read=Nvme(4)"
             ),
             "the one block of the suffix fails its read, which the load issues once"
         );

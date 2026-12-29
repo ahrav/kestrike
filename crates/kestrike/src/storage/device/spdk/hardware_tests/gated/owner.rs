@@ -38,7 +38,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -49,7 +49,7 @@ use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
-use super::super::cell::device::{Spdk, no_iommu_allowed, noted, requested};
+use super::super::cell::device::{Spdk, asked_of, granted, no_iommu_allowed, noted, queued};
 use super::super::cell::exercise::{
     CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals, record_name,
 };
@@ -379,7 +379,8 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         held: Restarting<'_>,
         storage: &Stored,
     ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
-        let (limits, config) = (self.limits, requested(rig.depth));
+        let pairs = AttachShape::queue_pairs(held.2.kind);
+        let (limits, config) = (self.limits, asked_of(rig.depth, Some(pairs)));
         let started = connected(rig, RESTART_REFUSED, |host, lock, registration| {
             connect_single_restart(host, lock, registration, config, held, limits)
         });
@@ -393,7 +394,7 @@ pub(crate) fn admitting<'s>(
     depth: u16,
 ) -> Single<'s> {
     let (host, lock, metadata) = (local.host, local.lock, local.metadata);
-    let config = requested(depth);
+    let config = asked_of(depth, Some(AttachShape::queue_pairs(mapped.kind)));
     let admit = Box::new(move |reach| {
         admit_fresh(host, lock, metadata, config, reach)
             .inspect_err(|refusal| noted("admission", refusal))
@@ -755,6 +756,8 @@ struct Scope<'d> {
     offered: OnceLock<(String, String)>,
     read: OnceLock<(u64, u64)>,
     restart_played: AtomicBool,
+    /// Each successful connect replaces `queue`, so subsequent start records report the latest driver's queue grant.
+    queue: Mutex<Value>,
 }
 
 impl Scope<'_> {
@@ -810,6 +813,7 @@ impl Scope<'_> {
     ) -> Result<(), String> {
         let restart = (self.restart_played.load(Ordering::Acquire)).then_some(RESTART_PLAYED);
         let played: Vec<&str> = PLAYED.into_iter().chain(restart).collect();
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let value = json!({
             "form": START_FORM,
             "run": self.run,
@@ -823,7 +827,9 @@ impl Scope<'_> {
             "first_publish": first.map(|turn_us| first_publish(named, turn_us)),
             "seed": self.pattern.0,
             "keys": self.pattern.1,
+            "queue": *queue,
         });
+        drop(queue);
         let name = self.start_name();
         (self.written(&name, format!("{value}\n").as_bytes(), Put::Replacing))
             .map_err(|error| self.failure(&name, &error))
@@ -1172,6 +1178,7 @@ where
         offered: OnceLock::new(),
         read: OnceLock::new(),
         restart_played: AtomicBool::new(false),
+        queue: Mutex::new(Value::Null),
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
@@ -1948,6 +1955,9 @@ where
         };
         match started {
             Ok((capped, attacher)) => {
+                let (stated, _) = queued(json!({}), granted(capped.attach_facts()));
+                *scope.queue.lock().unwrap_or_else(PoisonError::into_inner) =
+                    stated["queue"].clone();
                 let capped = inside.borrow_mut().wrap(capped, pair);
                 Ok((Relayed::tapped(capped, tap), pair, attacher))
             }
@@ -2100,6 +2110,7 @@ where
                 (1, crate::failover::records::UNIT_ENTRIES as u32, 0),
             )),
             roll: None,
+            spaced: false,
             requests: None,
             status_us: Some(STATUS_US),
             next_start: None,

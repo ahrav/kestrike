@@ -435,6 +435,42 @@ fn a_schema_10_account_counts_in_four_bytes_and_reads_the_largest_value_as_unkno
 }
 
 #[test]
+fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_refuses_at_9_and_10()
+{
+    let entry = |failed_units, expired| {
+        let plain = kept(Some(5), Some(3), expired);
+        VolumeEntry {
+            retention: plain.retention.map(|account| Retention {
+                first_damage: Some(Damage::Unread),
+                failed_units,
+                unread_units: 1,
+                ..account
+            }),
+            ..plain
+        }
+    };
+    let (nine, later) = (entry(2, None), entry(2, Some(3)));
+    let eleven = later.encode_as::<ENTRY_11>();
+    let twelve = later.encode_as::<ENTRY_12>();
+    assert_eq!(
+        eleven.and_then(|bytes| VolumeEntry::decode_as(&bytes)),
+        Ok(later)
+    );
+    assert_eq!(
+        twelve.and_then(|bytes| VolumeEntry::decode_as(&bytes)),
+        Ok(later)
+    );
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
+    let report = Reader::default().accept(&sealed, key).unwrap();
+    assert_eq!((report.schema, report.entries), (12, vec![later]));
+    assert_eq!(nine.encode_as::<ENTRY_9>(), Err(ReportError::Field));
+    assert_eq!(later.encode_as::<ENTRY_10>(), Err(ReportError::Field));
+    assert!(entry(0, None).encode_as::<ENTRY_9>().is_ok());
+    assert!(entry(0, Some(3)).encode_as::<ENTRY_10>().is_ok());
+}
+
+#[test]
 fn a_known_expired_count_above_a_known_omitted_count_refuses_at_the_encoder_and_the_decoder() {
     let most = u64::from(u32::MAX - 1);
     let consistent = kept(Some(5), Some(3), Some(3))
