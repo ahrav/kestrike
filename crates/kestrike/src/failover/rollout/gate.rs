@@ -1490,8 +1490,6 @@ impl Started {
 /// Why [`Gate::rebuild`] refused the controller's log. The gate stays unrebuilt and admits nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildError {
-    /// A row or a canary without its admission report, a transfer with its own host as target, or a tenure above
-    /// [`ATTEMPTS_MAX`] attempts.
     Malformed(ExitOperation),
     /// Two rows carry one identity and differ, or the rebuild adds the first retry of a verified or abandoned
     /// parent ([`replaces`]). A rebuild that takes a record also returns `Conflict` for the first log row that
