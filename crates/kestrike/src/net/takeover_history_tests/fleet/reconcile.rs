@@ -1289,8 +1289,7 @@ impl Elapsed for Stopped {
 /// `failover::zone_loop::config::DETACH_SETTLE_FLOOR_US`: as that floor equals the longest listing hold of an owner's
 /// poll (`failover::reconcile::LISTING_HOLD_US`), this one exceeds the longest listing hold of the fleet's duties
 /// ([`super::duty_listing_hold_us`]), so a settle time above it covers every listing a poll judges (RELEASE-SETTLED)
-/// on a tenure that steps every round. The hold is measured on the tenure's clock, which stands still while its host
-/// is paused, so the bound does not reach across a pause.
+/// on a tenure that steps every round.
 pub(crate) const SETTLE_FLOOR_US: u64 = 20 * ROUND_US;
 
 pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {

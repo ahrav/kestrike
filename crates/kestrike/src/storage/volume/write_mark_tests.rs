@@ -9,6 +9,7 @@ use super::super::super::word::{RANGE_DROPPED, WRITE_FAILED, WRITE_MARKS, refs};
 use super::super::volume_tests::last_submitted;
 use super::*;
 use crate::failover::evidence::RESERVATION_CONFLICT;
+use crate::failover::planned::Writes;
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::device::{CommandToken, QuiesceProgress};
 
@@ -75,15 +76,21 @@ fn submit<'a>(
         1,
         "premise: one joined command is at the device"
     );
+    assert_eq!(volume.tenure_writes(), Writes::Open);
     last_submitted(control)
 }
 
 /// Each result reports whether the corresponding one-unit member's slot word holds `WRITE_FAILED` after `end`, and whether a failed range is recorded on its extent.
-fn marks_behind(end: End) -> [(bool, bool); 2] {
+fn marks_behind(end: End) -> ([(bool, bool); 2], Writes) {
     let storage = joined_storage(JOIN);
     let arena = arena_with(4, 8);
     let (mut volume, control, sets) = joined_pair(&storage, &arena);
     let mut out = Vec::with_capacity(8);
+    assert_eq!(
+        volume.tenure_writes(),
+        Writes::Open,
+        "{end:?}: a run that waits for its flush is an open write"
+    );
     match end {
         End::Fault(fault) => {
             let token = submit(&mut volume, &control, &mut out);
@@ -163,32 +170,33 @@ fn marks_behind(end: End) -> [(bool, bool); 2] {
     } else {
         every_member_failed(&storage, &volume, &sets, &format!("premise: {end:?}"));
     }
-    [0, 1].map(|index| {
+    let marks = [0, 1].map(|index| {
         let member = &sets[index].0;
         (marked(&storage, member), recorded(&storage, member))
-    })
+    });
+    (marks, volume.tenure_writes())
 }
 
 #[test]
 fn a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none() {
     let deposed = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
-    for (end, mark) in [
-        (End::Fault(Fault::Status(EIO)), true),
-        (End::Fault(Fault::Short { units: 1 }), true),
-        (End::Fault(Fault::Status(deposed)), false),
-        (End::Written, false),
-        (End::WrittenUnderALaterTenure, false),
-        (End::WrittenOnLostDevice, false),
-        (End::LostAheadOfTheFlush, false),
-        (End::WithdrawnAheadOfTheFlush, false),
-        (End::RefusedAtTheFlush, false),
-        (End::Closed, false),
-        (End::Unwound, false),
-        (End::Quiesced, false),
+    for (end, mark, writes) in [
+        (End::Fault(Fault::Status(EIO)), true, Writes::Strayed),
+        (End::Fault(Fault::Short { units: 1 }), true, Writes::Strayed),
+        (End::Fault(Fault::Status(deposed)), false, Writes::Strayed),
+        (End::Written, false, Writes::Ended),
+        (End::WrittenUnderALaterTenure, false, Writes::Ended),
+        (End::WrittenOnLostDevice, false, Writes::Strayed),
+        (End::LostAheadOfTheFlush, false, Writes::Ended),
+        (End::WithdrawnAheadOfTheFlush, false, Writes::Ended),
+        (End::RefusedAtTheFlush, false, Writes::Ended),
+        (End::Closed, false, Writes::Ended),
+        (End::Unwound, false, Writes::Strayed),
+        (End::Quiesced, false, Writes::Strayed),
     ] {
         assert_eq!(
             marks_behind(end),
-            [(mark, false); 2],
+            ([(mark, false); 2], writes),
             "{end:?}: a member of one extent records no range"
         );
     }

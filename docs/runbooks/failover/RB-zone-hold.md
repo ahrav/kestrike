@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
-| Entry conditions | A zone event in which new attaches or replacements would add risk, a return decided under an installed wave ([RB-rollback](RB-rollback.md) step 2), or its end. |
+| Entry conditions | A zone event in which new attaches or replacements would add risk, a return decided under an installed wave ([RB-rollback](RB-rollback.md) step 2), an installed wave or rollback that can still admit restarts past [RB-wave](RB-wave.md)'s rule on `{wave_hosts}` and the unhealthy hosts, or whose unhealthy hosts cannot be counted, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
 | Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to read the runs' Evidence for the reason and the setter of a hold read under the lock, and to write this run's claim and, at completion or rollback, its end if it relies on an inherited hold, and the abandonment record of such a run as step 1 states it, for which its two persons hold that lock and use that step's searches, with a search under the lock by its execution's name at any `version` ahead of its first claim, and a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); where the operator file does not state the properties that step 1's Action asks of that store and of its search, the search cannot be completed and the hold stays set; `{evidence_store_wait}` for the sum of that step's operations in that store under the lock; `{state_dir}`; the state and `InvocationID` of the unit `kestrike-reconciler` on `{reconciler_host}`, read by the command of step 2's check (steps 1 and 2); `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` and `{approver}` |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
 | Verification | `holds.operator` in `status.json` reads the value set, except for a run stopped at step 1 on a failed read-back of its claim: the inherited hold read true under the lock and the run wrote no flag at that read. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A planned action; step 2 of [RB-rollback](RB-rollback.md), for a return decided under an installed wave; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
+| Entry points | A planned action; step 2 of [RB-rollback](RB-rollback.md), for a return decided under an installed wave; the rule on `{wave_hosts}` in [RB-wave](RB-wave.md), for a wave that still admits; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
 | Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold from that read on and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, giving the time of that read under the lock and naming its execution. For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. The two persons of an abandonment write that record and read it back in one holding of that lock, as step 1 states, and take its `zone` and `version` from the claim or the record of going on that their search returns; a run's record of going on is recorded there as its claim is. |
 
 ## What the code does
@@ -125,7 +125,9 @@ escalate to `{escalation_owner}` with the rows.
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** `{approver}` agrees, with `gate` in the zone's document read ahead of a set and ahead of a
-  clear, for what each does to the gate (What the code does). A null `gate` shows that the loop holds no deploy
+  clear, for what each does to the gate (What the code does). A clear waits on [RB-wave](RB-wave.md)'s rule on
+  `{wave_hosts}` and the unhealthy hosts as well, since behind it the gate admits restarts and delivers those that it
+  had admitted. A null `gate` shows that the loop holds no deploy
   phase. Where no controller serves the loop, as on the reconciler service of this tree, no wave, no queued
   command and no move stands, and the edit goes on. Where one does, a document ahead of the controller's open
   reads null as well while its record holds a wave, an unreleased action or a host's move: ask the wave's

@@ -186,6 +186,7 @@ impl Retention {
             suffix_tails: warm.suffix_tails,
             suffix_dropped: warm.suffix_dropped,
             suffix_unread: warm.suffix_unread,
+            suffix_wide: None,
             slot_superseded: warm.slot_superseded,
             slot_withheld: warm.slot_withheld,
         }
