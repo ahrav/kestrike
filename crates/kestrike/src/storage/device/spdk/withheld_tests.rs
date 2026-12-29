@@ -2744,13 +2744,13 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
 }
 
 #[test]
-fn a_pending_controller_states_the_pairs_it_requested_and_holds_when_the_grant_is_short() {
+fn a_pending_controller_states_the_pairs_and_the_commands_it_requested_beside_the_ones_it_holds() {
     let rows = [
-        (2, Some(1), Some((2, 1)), "0000:bc:11.0"),
-        (2, None, None, "0000:bc:12.0"),
-        (1, None, None, "0000:bc:13.0"),
+        (2, Some(1), (2, 1), "0000:bc:11.0"),
+        (2, None, (2, 2), "0000:bc:12.0"),
+        (1, None, (1, 1), "0000:bc:13.0"),
     ];
-    for (requested, granted, short, bdf) in rows {
+    for (requested, granted, pairs, bdf) in rows {
         let rig = rig(bdf);
         SCRIPT.with_borrow_mut(|script| script.granted_pairs = granted);
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
@@ -2769,8 +2769,8 @@ fn a_pending_controller_states_the_pairs_it_requested_and_holds_when_the_grant_i
         registration.verify().unwrap();
         pending.check(&registration).unwrap();
         assert_eq!(
-            pending.short_pairs(),
-            short,
+            pending.queues(),
+            (pairs, (CONFIG.queue_depth, CONFIG.queue_depth)),
             "{requested} pairs requested, the controller grants {granted:?}"
         );
         released(Handed::Pending(pending), registration);
@@ -2797,13 +2797,15 @@ fn a_controller_that_grants_one_queue_pair_of_two_is_installed_and_takes_a_read_
     registration.map().unwrap();
     registration.verify().unwrap();
     pending.check(&registration).unwrap();
-    assert_eq!(pending.short_pairs(), Some((2, 1)));
+    let stated = pending.queues();
+    assert_eq!(stated, ((2, 1), (CONFIG.queue_depth, CONFIG.queue_depth)));
     let (mut disk, own) = pending.install_restart(&registration, record).unwrap();
     let pairs = disk.attach_facts().and_then(|facts| facts.identify.queue());
     assert_eq!(
         (pairs.map(|queue| queue.pairs), disk.geometry().queue_depth),
-        (Some(1), CONFIG.queue_depth),
-        "one pair of 256 entries holds the 8 commands the attach asked"
+        (Some(stated.0.1), stated.1.1),
+        "one pair of 256 entries holds the 8 commands the attach asked, and the installed driver holds \
+         what the handle stated"
     );
     let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
     let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
@@ -2840,11 +2842,11 @@ fn owner_run(name: &str) -> String {
 fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once() {
     let (stage, tenure) = (owner_run("stage.rs"), owner_run("tenure.rs"));
     assert!(
-        !stage.contains("short_pairs"),
+        !stage.contains("short_pairs") && !stage.contains(".queues()"),
         "the stage's check reads no grant of queue pairs, so it refuses none"
     );
     let taken = "        let Some(pending) = stage.take() else {\n";
-    let said = "        if let Some((asked, granted)) = pending.short_pairs() {\n            said(\n                err,\n";
+    let said = "        let ((pairs, granted), (depth, kept)) = pending.queues();\n        said(\n            err,\n";
     let installed = "            None => pending.install_fresh(metadata, registration),\n";
     let at = |text: &str| {
         assert_eq!(tenure.matches(text).count(), 1, "{text}");
@@ -2852,10 +2854,12 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
     };
     assert!(
         at(taken) < at(said) && at(said) < at(installed),
-        "the connect takes the stage's handle once, and says a short grant behind the take and ahead of the \
-         install"
+        "the connect takes the stage's handle once, and says the grant of pairs and of commands behind the \
+         take and ahead of the install"
     );
-    assert_eq!(tenure.matches("short_pairs").count(), 1);
+    assert_eq!(tenure.matches(".queues()").count(), 1);
+    let line = "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \\\n                 keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}";
+    assert_eq!(tenure.matches(line).count(), 1, "the one line of the grant");
     let part = "        if let Some((part, commands)) = pending.part_grant() {\n            said(\n                err,\n";
     assert!(
         at(said) < at(part) && at(part) < at(installed),

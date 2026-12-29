@@ -160,12 +160,16 @@ impl<'l, N: Native> Pending<'l, N> {
         self.disk.acceptance()
     }
 
-    /// `short_pairs` returns `Some((requested, granted))` when the granted queue-pair count is below the
-    /// requested count.
-    pub fn short_pairs(&self) -> Option<(u32, u32)> {
+    /// `queues` returns `((requested, granted), (requested, kept))`: the queue-pair counts, then the queue
+    /// depths of the attach's configuration and of the driver's geometry.
+    pub fn queues(&self) -> ((u32, u32), (u32, u32)) {
         let queue = Disk::attach_facts(&self.disk).and_then(|facts| facts.identify.queue());
         let granted = queue.map_or(0, |queue| queue.pairs);
-        (granted < self.config.queue_pairs).then_some((self.config.queue_pairs, granted))
+        let kept = Disk::geometry(&self.disk).queue_depth;
+        (
+            (self.config.queue_pairs, granted),
+            (self.config.queue_depth, kept),
+        )
     }
 
     pub fn part_grant(&self) -> Option<(u32, u32)> {
