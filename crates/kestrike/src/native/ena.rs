@@ -201,6 +201,8 @@ pub enum PortError {
     Native(&'static str, i32),
     /// The call does not fit the port's state.
     State,
+    /// An unproven stop at this PCI address blocks subsequent port starts throughout the environment.
+    LostPort(&'static str),
 }
 
 /// How [`EnaPort::close`] fails: a refusal hands the port back, and a failed driver close has consumed it.
@@ -696,7 +698,9 @@ impl<'e> EnaPort<'e> {
     /// opening or reading `config` or opening `reset`.
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
-    /// [`PortError::State`] before any native call.
+    /// [`PortError::State`] before any native call. Once
+    /// [`Registrations::lost_port`] names a port, `attach` returns
+    /// [`PortError::LostPort`] with that port's address.
     ///
     /// `read` takes what the attach's own reading of the port at `bdf`
     /// shows, where the attach made it, whatever the attach then answers;
@@ -744,6 +748,9 @@ impl<'e> EnaPort<'e> {
         supervisor: Arc<dyn Supervisor>,
         read: &mut PortReading,
     ) -> Result<Self, PortError> {
+        if let Some(lost) = shared.lost_port() {
+            return Err(PortError::LostPort(lost));
+        }
         let address = PortClaim::take(bdf).ok_or(PortError::State)?;
         let at = port_at(bdf);
         *read = PortReading::of(&at);
@@ -854,6 +861,13 @@ impl<'e> EnaPort<'e> {
         Ok(())
     }
 
+    fn none_lost(&self) -> Result<(), PortError> {
+        match self.shared.and_then(Registrations::lost_port) {
+            Some(lost) => Err(PortError::LostPort(lost)),
+            None => Ok(()),
+        }
+    }
+
     /// Sets up both queues, the receive queue over `receive`, then starts the
     /// port on the calling thread, where the driver's watchdog timer runs.
     ///
@@ -867,6 +881,7 @@ impl<'e> EnaPort<'e> {
         receive: &PacketMempool<'_>,
         registration: &ArenaRegistration<'_>,
     ) -> Result<(), PortError> {
+        self.none_lost()?;
         // The pool and the registration must be the leased device's own: another lease's registration may undo while this port's queues still name its arena.
         let Some(lease) = &self.lease else {
             return Err(PortError::State);
@@ -1391,6 +1406,7 @@ impl EnaPort<'_> {
     /// is not ready: a restart step may let the device reach memory, which
     /// the registration vouches for only while it is ready.
     fn leased_ready(&self) -> Result<(), PortError> {
+        self.none_lost()?;
         match &self.lease {
             None => Err(PortError::State),
             Some(lease) if !lease.ready() => Err(PortError::NotReady),
@@ -1424,9 +1440,12 @@ impl EnaPort<'_> {
         }
     }
 
-    /// Marks the stop unproven and, when the port's queues may name arena memory, asks the supervisor to contain.
+    /// Marks the stop as unproven and records the port with [`Registrations::lose`]. If the port's queues may reference arena memory, requests supervisor containment.
     fn lost(&mut self, why: &str) {
         self.state = State::Lost;
+        if let Some(shared) = self.shared {
+            shared.lose(self.bdf());
+        }
         if let Some(lines) = self.lines {
             unstopped(lines, &format!("the function at {}: {why}", self.bdf()));
         }

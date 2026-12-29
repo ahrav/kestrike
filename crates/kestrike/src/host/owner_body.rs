@@ -86,6 +86,7 @@ pub struct End {
     /// error; if the watchdog refuses startup, the thread sets it when `registration.devices() > 0` after
     /// processing any stop proof.
     pub unproven: bool,
+    pub lost: bool,
     /// `note` holds the tenure's first panic.
     pub note: Option<PanicNote>,
     /// `unwound` is `true` when the tenure unwound or the drop of a value it returned unwound.
@@ -306,6 +307,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
         (label, planned) = (Some(Ended::Rerun), false);
     }
     let (kept, held) = (carried.with(end.kept), end.unproven);
+    let lost = end.lost;
     owner.ended(at, end);
     Ending {
         label,
@@ -314,6 +316,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
         entry: Some(Entry { kept }),
         last,
         held,
+        lost,
     }
 }
 
@@ -391,6 +394,9 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                         undone,
                     } = clean_up(&mut storage, registration, proof, &watchdog, &mut closing);
                     ran.end.kept.storage = left as u64;
+                    ran.end.lost = undone
+                        .as_ref()
+                        .is_err_and(|retained| retained.port_counted());
                     ran.end.undo = undone.err().map(|retained| retained.error);
                     let live =
                         |error: RegistrationError| error.step == RegistrationStep::DeviceStop;
@@ -401,6 +407,7 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                     ran.end.kept.storage = closed(&mut storage);
                     let _ = proof.map(|proof| registration.device_stopped(proof));
                     ran.end.unproven = registration.devices() > 0;
+                    ran.end.lost = registration.port_counted();
                     drop(registration);
                 }
             }

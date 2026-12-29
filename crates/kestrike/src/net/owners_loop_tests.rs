@@ -96,6 +96,7 @@ fn two_owners_under_the_loop_each_serve_fills_and_hits_and_one_starts_again_besi
             entry: entry.or(Some(100 + owner as u64)),
             last: false,
             held: false,
+            lost: false,
         }
     };
     let over = ran(&stage, 2, &mut script, &body);

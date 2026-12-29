@@ -46,7 +46,7 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
-    fn now(&self) -> u64 {
+    pub(crate) fn now(&self) -> u64 {
         self.clock.load(Ordering::Acquire)
     }
 
@@ -303,6 +303,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         entry: entry.or(Some(100 + owner as u64)),
         last: false,
         held: false,
+        lost: false,
     }
 }
 
