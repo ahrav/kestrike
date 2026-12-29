@@ -302,7 +302,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         wake: None,
         spaced: false,
         forward: false,
-        signaled: false,
+        faulted: false,
         last: None,
     };
     shell.run(stop)
@@ -341,7 +341,7 @@ struct Shell<'s> {
     spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
-    signaled: bool,
+    faulted: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
 }
@@ -459,7 +459,10 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let shown = ended.or(self.signaled.then_some(Ended::Fault));
+        let shown = match ended {
+            None | Some(Ended::Rerun) if self.faulted => Some(Ended::Fault),
+            ended => ended,
+        };
         let words = |status: RawFd| (self.program.words)(incarnation, shown, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
@@ -682,10 +685,10 @@ impl Shell<'_> {
         let (waited, ended, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
-                let kept = (self.program.exited)(code, Some(Ended::Fault))
-                    .label
-                    .is_some();
-                self.signaled &= kept;
+                let served = matches!(self.core.state(), State::Running { served: true, .. });
+                let unplanned = exited.label == Some(Ended::Rerun) && !exited.planned && served;
+                let kept = (self.program.exited)(code, Some(Ended::Fault)).label;
+                self.faulted = unplanned || self.faulted && kept == Some(Ended::Fault);
                 if exited.last {
                     self.last = Some(code);
                 }
@@ -695,7 +698,7 @@ impl Shell<'_> {
             }
             None => {
                 let signal = status.signal().unwrap_or_default();
-                self.signaled = true;
+                self.faulted = true;
                 (Waited::Signal(signal), (None, false), None)
             }
         };
