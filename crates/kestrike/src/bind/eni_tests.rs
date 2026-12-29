@@ -7,6 +7,8 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
+use super::binder::{BindError, mappings_path};
+use super::binder_tests::{bind_eni, new_binder, untouched};
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
 use super::eni_classes_tests::{ROOT6, set};
 use super::fake_links::{self, Address};
@@ -3842,6 +3844,52 @@ fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() 
             watch.opened(),
             opened,
             "an open of the census behind a mount at {over}"
+        );
+    }
+}
+
+/// A mount that comes to cover the route census during a bind's capture and stays refuses the bind with
+/// `ipv6_route`. The mount is placed as in the case above, while the capture's IPv6 program runs, so the capture
+/// fails with `ip`. Behind its capture the bind checks the device's IPv6 routes, whose listings the same census
+/// settles, finds the census covered, and reports that check ahead of the capture's answer: a bind that reported
+/// its capture first would refuse with `ip`. The refused bind makes no driver write and leaves no record. With the
+/// mount at another path the same bind succeeds, so the refusal is that of the covered census.
+#[test]
+fn a_mount_over_the_route_census_that_stays_refuses_the_bind_with_ipv6_route() {
+    const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let addresses = format!(
+        "00000000000000000000000000000001 01 80 10 80       lo\n\
+         fe80{}5 03 40 20 80     ens6\n",
+        "0".repeat(27)
+    );
+    let refusal = format!("{:?}", BindError::Eni(EniError::Unverifiable("ipv6_route")));
+    for (over, answer) in [
+        ("/proc/self/net/rt6_stats", Err(refusal)),
+        ("/proc/self/net/other", Ok(())),
+    ] {
+        let fixture = Fixture::new(4096);
+        fixture.mounts(MOUNTS);
+        fixture.file("proc/thread-self/net/if_inet6", &addresses);
+        let binder = new_binder(&fixture);
+        let table = fixture.root.join("proc/thread-self/mountinfo");
+        let mounted = mountinfo(&format!("{MOUNTS}tmpfs {over} tmpfs rw 0 0\n"), "/");
+        let mount = Box::new(move || fs::write(table, mounted).unwrap());
+        (binder.kernel.during_run).replace(Some((READ6[1].into(), mount)));
+        let bound = bind_eni(&binder, None, &FakeMetadata::new());
+        let bound = bound.map(drop).map_err(|error| format!("{error:?}"));
+        assert!(
+            binder.kernel.during_run.borrow().is_none(),
+            "premise: the mount at {over} was placed"
+        );
+        let refused = answer.is_err();
+        assert_eq!(
+            (
+                bound,
+                untouched(&binder),
+                mappings_path(&fixture.state_dir()).exists()
+            ),
+            (answer, refused, !refused),
+            "(the bind's answer, no driver write, a record) beside a mount at {over} that stays"
         );
     }
 }
