@@ -11,7 +11,7 @@
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use super::config::Config;
 use super::owner_body::{Owner, body};
@@ -229,6 +229,13 @@ pub fn stays(owner: usize) -> String {
          gives the kernel memory that the device may still write; the boot's mark stands"
     )
 }
+pub fn unstarted(owner: usize, by: usize) -> String {
+    format!(
+        "owner {owner} ended and starts no more: the port of owner {by} is not proven stopped, its driver gave \
+         its rings back to the memory every port of this process takes its own from, and no owner of this \
+         process starts again"
+    )
+}
 
 pub fn unwound(owner: usize) -> String {
     format!(
@@ -299,6 +306,7 @@ where
         park,
     } = owners;
     let running: Vec<AtomicBool> = ranges.iter().map(|_| AtomicBool::new(false)).collect();
+    let lost = OnceLock::new();
     let (closing, read) = (Cell::new(false), Cell::new(0_u64));
     let mut clock = || {
         read.set(now_us());
@@ -343,6 +351,12 @@ where
                 if ending.held {
                     said(stays(at));
                 }
+                if ending.lost {
+                    let _ = lost.set(at);
+                }
+                if let Some(by) = lost.get() {
+                    said(unstarted(at, *by));
+                }
                 ending
             }
             Err(_) => {
@@ -354,6 +368,7 @@ where
                     entry: None,
                     last: false,
                     held: true,
+                    lost: false,
                 }
             }
         }
