@@ -441,19 +441,28 @@ pub enum BindError {
     },
 }
 
-impl fmt::Display for BindError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl BindError {
+    /// The refusal alone. A step's error holds the device state read as the step failed, which a restore behind
+    /// it changes, so a line that names the refusal behind a later failure takes this form.
+    fn refusal(&self) -> String {
         match self {
             Self::Step {
                 step,
                 error: Some(error),
-                state,
-            } => write!(f, "{step} failed: {error}; device now {state:?}"),
+                ..
+            } => format!("{step} failed: {error}"),
             Self::Step {
-                step,
-                error: None,
-                state,
-            } => write!(f, "{step} did not take effect; device now {state:?}"),
+                step, error: None, ..
+            } => format!("{step} did not take effect"),
+            other => other.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for BindError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Step { state, .. } => write!(f, "{}; device now {state:?}", self.refusal()),
             Self::EarlierKept { error, state } => {
                 write!(f, "mappings failed: {error}; device now {state:?}")
             }
@@ -1996,7 +2005,7 @@ impl<K: Kernel> Binder<K> {
             .and_then(|()| exchanged())
         {
             let error = match (self.restore_moved(&mappings, &moved), &earlier) {
-                (Ok(()), Some(earlier)) => match earlier_again(earlier, &error) {
+                (Ok(()), Some(earlier)) => match earlier_again(earlier, &error.refusal()) {
                     Ok(()) => error,
                     Err(both) => unkept(both),
                 },
@@ -2006,7 +2015,8 @@ impl<K: Kernel> Binder<K> {
                     Err(discard) if moved.is_empty() => unkept(discard),
                     Err(discard) => {
                         let text = format!(
-                            "{discard}, in the removal of the bind's record behind: {error}"
+                            "{discard}, in the removal of the bind's record behind: {}",
+                            error.refusal()
                         );
                         unkept(io::Error::new(discard.kind(), text))
                     }

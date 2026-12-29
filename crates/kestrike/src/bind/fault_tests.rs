@@ -1280,8 +1280,10 @@ fn rollback_discard_failed() {
         let removal = io::Error::from_raw_os_error(code).to_string();
         assert!(
             text.starts_with(&removal)
-                && text.contains("in the removal of the bind's record behind: unbind failed"),
-            "the answer holds the removal's failure and the refusal behind it: {text}"
+                && text.contains("in the removal of the bind's record behind: unbind failed")
+                && !text.contains("device now"),
+            "the answer holds the removal's failure and the refusal behind it, and no device state \
+             read ahead of the restore: {text}"
         );
         assert!(reached.contains(&(at, Some(Scripted::Errno(code)))));
         assert!(drivers_restored(&fixture.host));
