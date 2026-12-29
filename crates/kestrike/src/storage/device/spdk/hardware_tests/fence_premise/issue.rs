@@ -66,7 +66,8 @@ impl Fence {
 
 impl Inputs {
     /// The seeded wait of `trial`, 1.0 to 3.0 seconds: from the first Report that shows the holder holding to
-    /// the issuer's Register, and from the earlier incarnation's first completed write to its disable.
+    /// the issuer's Register, from the earlier incarnation's first completed write to its disable, and from the
+    /// own key's first completed write to the closing of its writer ahead of its fence.
     pub(super) fn wait(&self, trial: u32) -> u64 {
         let mut seeded = crate::storage::seeded::SplitMix64::new(self.seed ^ u64::from(trial));
         1_000_000_000 + seeded.below(2_000_000_001)
@@ -153,19 +154,74 @@ fn preempt<D: Disk>(
         sole_registrant: None,
     });
     ended?;
+    confirmed(side, table, trial, "the issuer")
+}
+
+/// The confirming Report behind a fence that ended with success: taken on `table` and kept in `trial`. Where
+/// it shows the side's own pair as the one holder, the trial's fence takes whether it shows that pair as the
+/// sole registrant too. `who` names the side's pair in the refusal's words.
+///
+/// Returns the gate value of the side's own pair.
+///
+/// # Errors
+///
+/// In words: the Report that failed, or that it does not show `who` as the one holder.
+pub(super) fn confirmed<D: Disk>(
+    side: &mut Side<'_>,
+    table: &mut CommandTable<'_, D>,
+    trial: &mut Trial,
+    who: &str,
+) -> Result<Fenced, String> {
+    let (own, bounds) = (side.steps.own, side.steps.bounds);
     let confirming = side.report(table, trial, "confirming")?;
     let fenced = confirming.fenced(own, &bounds);
     if let (Some(fence), Some(_)) = (&mut trial.fence, &fenced) {
         fence.sole_registrant = Some(confirming.others(own).is_empty());
     }
-    fenced.ok_or_else(|| {
-        "the confirming Report does not show the issuer as the one holder".to_owned()
-    })
+    fenced.ok_or_else(|| format!("the confirming Report does not show {who} as the one holder"))
+}
+
+/// The end of a trial's steps on `table`, whose side `whose` names. Behind a fence that `fenced` holds as
+/// confirmed and the idle table's release, the scans of the trial's region run through the driver. A trial
+/// whose steps failed takes their fault and no scan. A table that still owns a command is closed and handed
+/// back with no scan, and a trial whose steps left no fault then takes one that names the table.
+///
+/// Returns the driver, or the table where it still owns a command, for the caller's proven stop.
+///
+/// # Safety
+///
+/// As for [`watch`].
+pub(super) unsafe fn released<'a, D: Disk>(
+    side: &Side<'_>,
+    table: CommandTable<'a, D>,
+    arena: &'a BufferArena<TestPlatform>,
+    trial: &mut Trial,
+    (fenced, whose): (Result<Fenced, String>, &str),
+) -> Release<'a, D> {
+    match (table.release_idle(), fenced) {
+        (Ok(mut disk), Ok(fenced)) => {
+            // SAFETY: the caller's contract is this function's; the released table left the driver no command.
+            unsafe { watch(side, &mut disk, arena, trial, &fenced) };
+            Release::Driver(disk)
+        }
+        (Ok(disk), Err(fault)) => {
+            trial.fault = Some(fault);
+            Release::Driver(disk)
+        }
+        (Err(mut table), fenced) => {
+            table.close();
+            let owned = || format!("{whose} table still owns a command");
+            trial.fault = Some(fenced.err().unwrap_or_else(owned));
+            Release::Outstanding(table)
+        }
+    }
 }
 
 /// One trial of the issuer over `disk`: its fence through a table of its own, then, behind a completed fence and
-/// the idle table's release, the scans of the trial's region through the driver. Returns the driver, or the table
-/// where it still owns a command, for the caller's proven stop.
+/// the idle table's release, the scans of the trial's region through the driver. A run whose regions do not lie
+/// whole on the volume takes no step: its trial reads `failure` with neither the reservation nor the medium
+/// touched, where a scan's refused read behind the preempt would else be the first thing to meet such a region.
+/// Returns the driver, or the table where it still owns a command, for the caller's proven stop.
 ///
 /// # Safety
 ///
@@ -192,24 +248,13 @@ pub(super) unsafe fn fence<'a, D: Disk>(
             return (Release::Driver(disk), trial);
         }
     };
-    let fenced = preempt(side, &mut table, &mut trial, holder);
-    let released = match (table.release_idle(), fenced) {
-        (Ok(mut disk), Ok(fenced)) => {
-            // SAFETY: the caller's contract is this function's; the released table left the driver no command.
-            unsafe { watch(side, &mut disk, arena, &mut trial, &fenced) };
-            Release::Driver(disk)
-        }
-        (Ok(disk), Err(fault)) => {
-            trial.fault = Some(fault);
-            Release::Driver(disk)
-        }
-        (Err(mut table), fenced) => {
-            table.close();
-            let owned = || "the issuer's table still owns a command".to_owned();
-            trial.fault = Some(fenced.err().unwrap_or_else(owned));
-            Release::Outstanding(table)
-        }
+    let fenced = if side.inputs.fits(number, table.geometry().capacity()) {
+        preempt(side, &mut table, &mut trial, holder)
+    } else {
+        Err("the trials' regions do not lie whole on the volume".to_owned())
     };
+    // SAFETY: the caller's contract is this function's.
+    let released = unsafe { released(side, table, arena, &mut trial, (fenced, "the issuer's")) };
     (released, trial)
 }
 

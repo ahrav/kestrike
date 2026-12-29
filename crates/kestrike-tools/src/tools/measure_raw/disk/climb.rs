@@ -113,7 +113,7 @@ pub(super) fn climbed<E>(
     }
 }
 
-pub(super) fn holds(ceiling: u64, rate: u64) -> bool {
+pub(super) fn reaches(ceiling: u64, rate: u64) -> bool {
     u128::from(rate) * 100 >= u128::from(ceiling) * PLATEAU_PERCENT
 }
 
@@ -135,7 +135,7 @@ pub(super) fn better(roads: &[Reached]) -> Option<usize> {
     let near = roads
         .iter()
         .enumerate()
-        .filter(|(_, road)| road.bound == Bound::Drive && holds(most, road.bytes_per_s));
+        .filter(|(_, road)| road.bound == Bound::Drive && reaches(most, road.bytes_per_s));
     near.min_by_key(|(_, road)| road.p99_ns).map(|(at, _)| at)
 }
 

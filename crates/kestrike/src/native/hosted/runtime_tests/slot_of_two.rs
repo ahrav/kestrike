@@ -3,9 +3,10 @@
 //! The cases in simulation run the runtime's body on the case's own thread over one simulated link for each endpoint, beside the owners of [`linked_owners`], and script the runtime's timer through the lock's script of it, so the turn's time, the request driver's and each caller's instant are one simulated clock. A turn of the body is one round of 100 microseconds: behind it the case's step runs, the owners' side takes its turn, and the clock moves one round on. No thread and no clock of the host decide such a case, so its rounds are the same in every run. The other cases start the runtime over the bring-up's scripted stages, or call the body with a budget of their own.
 
 use std::mem::size_of;
+use std::sync::atomic::Ordering;
 
 use super::super::super::bringup_tests;
-use super::super::config::Config;
+use super::super::config::{Config, ConfigError};
 use super::super::handle::{Completion, Handle, PeerRow, Shell, Taken, Ticket};
 use super::super::lock::SIMULATED_US;
 use super::super::runtime::{Failure, OnLoan, Parts, Polling, Stage, StartError, serve};
@@ -274,7 +275,7 @@ fn the_rows_of_a_slot_of_two_read_each_endpoint_s_session_and_count_no_stranger(
     assert_eq!(free, 1, "each client took 4 of the pool's 9 buffers");
 }
 
-/// The scripted stages' configuration as a slot of an owner and its standby whose standby's client holds `boxes` fetch boxes and `slots` request slots, beside the owner's 4 boxes and 2 request slots, over 10 data buffers of the receive pool.
+/// The scripted stages' configuration as a slot of an owner and its standby whose standby's client holds `boxes` fetch boxes and `slots` request slots, beside the owner's 4 boxes and 2 request slots, over 20 data buffers of the receive pool.
 fn scripted_pair(boxes: u32, slots: u32) -> Config {
     let mut config = config_tests::config();
     config_tests::paired_at_one_address(&mut config);
@@ -307,23 +308,102 @@ fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at the start's driver stage. The receive pool of the scripted pair holds 12 buffers of which the reserve keeps 2, so 10 serve data. With the owner's 4 boxes, a standby of 6 boxes starts; a standby of 7 passes the load, since each client's boxes are within the 10, and is refused by the request driver's build as `Boxes`, at the driver's stage, behind the bring-up's stages. The load reads no client's fetch boxes, so a pool sized for one endpoint is refused there for two.
+/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at the start's driver stage. The receive pool of the scripted pair holds 22 buffers of which the reserve keeps 2, so 20 serve data. With the owner's 4 boxes, a standby of 16 boxes starts; a standby of 17 passes the load, since each client's boxes are within the 20, and is refused by the request driver's build as `Boxes`, at the driver's stage, behind the bring-up's stages. The load reads no client's fetch boxes, so a pool sized for one endpoint is refused there for two.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn the_fetch_boxes_of_both_clients_are_held_to_the_receive_pool_at_the_driver_s_stage() {
-    let fitting = Scripted::new().start(scripted_pair(6, 2), None, None);
-    let runtime = fitting.expect("10 boxes over 10 data buffers start");
+    let fitting = Scripted::new().start(scripted_pair(16, 2), None, None);
+    let runtime = fitting.expect("20 boxes over 20 data buffers start");
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
     let scene = Scripted::new();
-    let refused = scene.start(scripted_pair(7, 2), None, None).err();
+    let refused = scene.start(scripted_pair(17, 2), None, None).err();
     let Some(StartError::Stage(refusal)) = refused else {
-        panic!("11 boxes over 10 data buffers are refused at a stage: {refused:?}");
+        panic!("21 boxes over 20 data buffers are refused at a stage: {refused:?}");
     };
     assert_eq!(refusal.stage, Stage::Driver);
     assert_eq!(refusal.cause, Failure::Driver(DriverError::Boxes));
+}
+
+/// The scripted pair whose clients differ: the standby's request-slot cap, 3, is above the owner's 2, so the kept shape is the standby's, and its batch, 1, is below the owner's 2.
+fn differing_pair() -> Config {
+    let mut config = scripted_pair(4, 3);
+    config.clients[1].batch = 1;
+    config
+}
+
+/// EQUALITY, FOR A SLOT OF TWO: a start of an owner and its standby whose `dataplane.engine_bytes` equals the public sum comes up over the scripted stages, and its budget reads that sum as used where the start returns. The start builds a release board, source slots, a request table and the client's own tables for each of the two clients, and the budget's own count, which each of those constructors debits, is the reference. A sum that counted the first client's parts once, or sized a client's parts by the other's values, misses the count: the clients differ in their batch and their request slots.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_of_a_slot_of_two_at_its_public_sum_comes_up_with_its_budget_s_use_at_the_sum() {
+    let pair = differing_pair();
+    let one = config_tests::whole(&config_tests::config());
+    assert!(config_tests::whole(&pair) > one, "a second client charges");
+    super::started_at_its_sum(pair);
+}
+
+/// ONE BYTE SHORT, FOR A SLOT OF TWO: the same slot with one byte less than its public sum is refused at load as the configuration's, naming `dataplane.engine_bytes` with the bytes needed, the limit and the upload core, the last of the parts, and no polling thread reaches a stage. The same process then starts with the sum, and the start's budget reads the sum as used.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_slot_of_two_one_byte_short_of_its_whole_is_refused_at_load_and_the_whole_then_starts() {
+    let whole = config_tests::whole(&differing_pair());
+    let scene = Scripted::new();
+    let mut short = differing_pair();
+    short.dataplane.engine_bytes = whole - 1;
+    let refused = scene.start(short, None, None).err();
+    let Some(StartError::Config(ConfigError::EngineBytes { exceeded, part })) = refused else {
+        panic!("one byte short of the whole is refused at load: {refused:?}");
+    };
+    assert_eq!(
+        (exceeded.used + exceeded.requested, exceeded.limit),
+        (whole, whole - 1),
+        "the bytes needed and the limit"
+    );
+    assert_eq!(part, "upload core", "the first part past the limit");
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 0, "no stage ran");
+    let mut exact = differing_pair();
+    exact.dataplane.engine_bytes = whole;
+    let runtime = scene.start(exact, None, None);
+    let runtime = runtime.expect("the same process starts with the whole as its limit");
+    assert_eq!(runtime.charged(), whole, "the budget's use at the start");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// The scripted pair whose clients differ in the two windows that size a client's own tables, under the owner's two request slots and its batch of two for both: the owner's session window is 4 fragments and its fetch window 2, the standby's session window is 65 fragments and its fetch window 4. The standby's values are the larger of each pair, so its sessions and its fetch core charge more than the owner's.
+fn pair_of_other_windows() -> Config {
+    let mut config = scripted_pair(4, 2);
+    config.clients[0].fetch.window = 2;
+    config.clients[1].caps.window = 65;
+    config
+}
+
+/// EQUALITY, FOR A SLOT OF TWO WHOSE WINDOWS DIFFER: a start of an owner and its standby that differ in their session window and their fetch window comes up over the scripted stages with `dataplane.engine_bytes` at the public sum, and its budget reads that sum as used where the start returns. The budget's own count, which each client's sessions and fetch core debit by that client's values, is the reference. A sum that sized each client's sessions by the first client's session window, or each client's fetch core by the first client's fetch window, states less than this start charges, and the start at that sum is refused at the stage whose charge passes it; the pair that differs in its batch and its request slots passes such a sum, since its clients share both windows.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_of_a_slot_of_two_whose_windows_differ_comes_up_with_its_budget_s_use_at_the_sum() {
+    let pair = pair_of_other_windows();
+    let (owner, standby) = (pair.clients[0], pair.clients[1]);
+    assert!(
+        owner.caps.window < standby.caps.window && owner.fetch.window < standby.fetch.window,
+        "premise: the standby's two windows are above the owner's"
+    );
+    assert_eq!(
+        (owner.caps.slots, owner.batch),
+        (standby.caps.slots, standby.batch),
+        "premise: the clients share their request slots and their batch"
+    );
+    super::started_at_its_sum(pair);
 }
 
 /// Each client's source slots debit the start's one budget. Over two links, the body debits the polling side's storage and then, for each client in turn, the records of its 4 source slots. A budget one byte short of the second client's slots refuses the body at its memory stage with the budget's own refusal of that share, behind the first client's debit, and the first client's buffers go back to the pool. A budget of exactly both shares passes them, and the next charge, the shard routes', refuses. A start that charges the first client's slots alone, or that keeps a refused start's earlier shares out of the pool, fails here.

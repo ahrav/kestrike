@@ -288,8 +288,8 @@ fn a_double_raises_the_rate_from_two_percent_on() {
 
 #[test]
 fn a_rate_holds_a_ceiling_from_two_percent_below_it_on() {
-    assert!(holds(1000, 980) && holds(1000, 1090));
-    assert!(!holds(1000, 979));
+    assert!(reaches(1000, 980) && reaches(1000, 1090));
+    assert!(!reaches(1000, 979));
 }
 
 #[test]

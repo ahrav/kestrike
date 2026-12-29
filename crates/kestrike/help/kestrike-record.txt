@@ -153,7 +153,11 @@ Compound values can share a line. Collections print a count and item lines:
 - a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
   `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
   line for each recorded pair (its host, EXHID, key and the number of the
-  attach entry it pins) and `events` with one `event` line for each
+  attach entry it pins; a pair whose limits a format 5 record states
+  prints them behind that number, behind the word limits: slots,
+  payload_units, reserve_units, chunk_len in bytes, encoding, atomic or
+  sealed, largest_units and admitted, true or false) and `events` with
+  one `event` line for each
   attachment event (its number, kind, host, era and instance).
 - a coverage page: `fence`, `saturated` and `entries`, the count of entry
   bytes, with up to 32 bytes in hexadecimal on each `bytes` line.
@@ -232,6 +236,7 @@ command reads, `family=<name> reads=<low>-<high>`, and exits 0. `<low>` and
 and `<revision>` is the commit the build recorded, with `-dirty` behind it
 where a tracked file of the built tree differed from that commit. A build whose command gave no
 `KESTRIKE_SOURCE_REVISION` prints `kestrike-record unrecorded` with the same
-format lines, names the variable on standard error and exits 1, as it does
-where standard output refuses the text. The help of `kestrike-bind` gives
+format lines, names the variable on standard error and exits 1. Where
+standard output refuses the text, every build names that error alone on
+standard error and exits 1. The help of `kestrike-bind` gives
 the build command that records the revision.

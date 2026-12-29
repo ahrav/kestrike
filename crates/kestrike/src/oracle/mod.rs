@@ -90,4 +90,4 @@ pub(crate) use self::recorder::Recorder;
 pub(crate) use self::retention::used_drops;
 pub(crate) use self::row::{ReportKind, ReportState, Row};
 pub(crate) use self::script::Script;
-pub(crate) use self::verdict::{Inconclusive, Verdict, Violation};
+pub(crate) use self::verdict::{Inconclusive, RuleText, Verdict, Violation};

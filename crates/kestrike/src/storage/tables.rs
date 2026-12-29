@@ -751,6 +751,12 @@ impl Tables<'_> {
         self.extents().placeable()
     }
 
+    #[inline(always)]
+    pub(crate) fn payload_and_charge(&mut self) -> (u64, u64) {
+        let extents = self.extents();
+        (extents.payload_units(), extents.charge())
+    }
+
     /// Marks `slot`, whose state the caller just moved to `Retired`.
     #[inline(always)]
     pub(crate) fn mark_retired(&mut self, slot: usize) {
@@ -846,6 +852,12 @@ impl Tables<'_> {
             self.state.waiting = 0;
         }
         self.state.waiting_under = prefix;
+    }
+
+    /// The allocator root preserves the initializing configuration's [`TableImage::places`] value across restores.
+    #[inline(always)]
+    pub(crate) fn places(&self) -> u64 {
+        self.extent_root.places()
     }
 
     /// The volume's policy domain, over the records and the `next` table.
@@ -1033,9 +1045,18 @@ impl TableImage {
         }
     }
 
+    /// `places` selects the allocation policy: 1 enables address-ordered placement, for a volume whose
+    /// `write_join` is nonzero. Such a volume joins adjacent payload writes into one
+    /// device command, so the allocator places extents in address order. Plain eviction selects members in queue order,
+    /// and a warm load links the members by extent start.
+    pub(crate) fn places(config: &ValidatedConfig) -> u64 {
+        u64::from(config.volume().write_join > 0)
+    }
+
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
-    /// with one free run covering the volume.
+    /// with one free run covering the volume, address-ordered when
+    /// [`places`](Self::places) is nonzero.
     ///
     /// # Safety
     ///
@@ -1082,10 +1103,14 @@ impl TableImage {
                 &mut *self.extent_space.slice_ptr(control).as_ptr(),
                 &mut *self.extent_index.slice_ptr(control).as_ptr(),
             );
-            if initialized.is_err() {
+            let Ok(mut extents) = initialized else {
                 unreachable!(
                     "validation admitted the volume's units and slot count, the layout sized both tables from them, and the largest object's first extent charges at least one unit"
                 );
+            };
+            let places = Self::places(config);
+            if places != 0 {
+                extents.place_in_order(places);
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);

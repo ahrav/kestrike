@@ -187,10 +187,11 @@ fn program(name: &str) -> PathBuf {
 
 /// `first`, the text of the first program, with its engine's budget at zero
 /// and the budget's start error as the number it prints beside its start's
-/// answer. The budget's debit of the entries is the last check a start
-/// makes ahead of a native step, behind the path's form and every other
-/// check of the record, so the copy's start answers the budget's number
-/// only where the record passed each of those.
+/// answer. The budget's check, which holds the whole of the start's charges
+/// against it, is the last check a start makes ahead of a native step,
+/// behind the path's form and every other check of the record, so the
+/// copy's start answers the budget's number only where the record passed
+/// each of those.
 fn unbudgeted(first: &str) -> String {
     let budget = "config.engine_bytes = 64 * 1024 * 1024;";
     let expected = "answer, KESTRIKE_START_CONFIG_MAPPINGS);";
@@ -204,8 +205,7 @@ fn unbudgeted(first: &str) -> String {
 /// `first`, the text of the first program, as a caller writes a slot of an
 /// owner and its standby: a second peer at the next address, a second
 /// client as the first, both endpoints in the record's one slot, a second
-/// buffer for a put's fragments, so that each client has one to send from,
-/// and fetch boxes that both clients' share of the receive buffers holds.
+/// buffer for a put's fragments, so that each client has one to send from.
 /// Each change replaces one statement of the program, which the copy must
 /// hold, so the copy differs from the first program by its two endpoints
 /// alone.
@@ -231,7 +231,6 @@ fn paired(first: &str) -> String {
             "\tkestrike_client client;\n",
             "\tkestrike_client client;\n\tkestrike_client both[2];\n",
         ),
-        ("client.fetch_boxes = 256;", "client.fetch_boxes = 128;"),
         ("config.peers_count = 1;", "config.peers_count = 2;"),
         (
             "config.clients = &client;",

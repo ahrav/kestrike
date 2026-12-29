@@ -876,6 +876,7 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
     let early = planted.release_attach(
         &gate,
         &cell.shard(1),
+        cell.shard(1).standby,
         &witness,
         &one,
         timing,
@@ -899,6 +900,7 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         .release_attach(
             &gate,
             &cell.shard(1),
+            cell.shard(1).standby,
             &witness,
             &two,
             timing,
@@ -4726,6 +4728,7 @@ fn a_slot_host_whose_entry_key_a_recorded_pair_holds_takes_no_attach_and_is_ende
             host: host(9),
             attach: other,
             pair,
+            limits: None,
         });
     });
     let calls = cell.attach_calls().len();
@@ -5430,6 +5433,7 @@ fn release_through_others(cell: &mut Cell, host: Host) {
         .release_attach(
             &gate,
             &cell.shard(1),
+            cell.shard(1).standby,
             &witness,
             &two,
             timing,
@@ -6374,6 +6378,7 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
         .release_attach(
             &gate,
             &cell.shard(number),
+            cell.shard(number).standby,
             &witness,
             &two,
             timing,
@@ -6715,6 +6720,7 @@ fn a_lost_slot_host_whose_pair_key_refuses_its_end_keeps_its_attach_and_is_repla
             host: lost,
             attach,
             pair,
+            limits: None,
         });
     });
     cell.now_us += 10 * S;
@@ -7107,6 +7113,7 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
         .release_attach(
             &gate,
             &cell.shard(1),
+            cell.shard(1).standby,
             &witness,
             &two,
             timing,
@@ -7659,6 +7666,7 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
         .release_attach(
             &gate,
             &cell.shard(1),
+            cell.shard(1).standby,
             &witness,
             &two,
             timing,
@@ -7865,6 +7873,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                         .release_attach(
                             &gate,
                             &cell.shard(1),
+                            cell.shard(1).standby,
                             &witness,
                             &two,
                             timing,

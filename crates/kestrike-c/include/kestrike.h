@@ -239,7 +239,11 @@ extern "C" {
  * The polling thread: the operating system refused it, or refused it the
  * block of its three write signals, its core is unreadable, or it is
  * allowed a CPU at or above the native environment's limit on a core's
- * number and none below it.
+ * number and none below it. Also a host whose posture `no_iommu` does not
+ * admit, as the start reads it ahead of its arena: a start admits a guest
+ * IOMMU with VFIO out of no-IOMMU mode and, under
+ * KESTRIKE_NO_IOMMU_ALLOWED, no guest IOMMU with VFIO in no-IOMMU mode. The
+ * number does not tell that refusal from the thread's own.
  */
 #define KESTRIKE_START_STAGE_THREAD 200
 /* The sixteen stages of the dataplane's bring-up, in the start's order. */
@@ -1335,10 +1339,17 @@ int32_t kestrike_take(kestrike_handle_token handle, kestrike_ticket ticket,
  * then answers as kestrike_take does; it never writes
  * KESTRIKE_TAKEN_PENDING. A stop that gave its outcome and a cancel of the
  * request wake it; behind a stop whose report holds no outcome, and while a
- * stop does not return, a pending wait lasts to its request's deadline. A
- * caller held to the product's latency polls kestrike_take up to the
- * request's deadline, where the take writes the terminal: a get that ends
- * there is one its own wait ended, which kestrike_cancel tells from a
+ * stop does not return, a pending wait lasts to its request's deadline. The
+ * runtime's polling thread makes the wake of a caller that slept for its
+ * completion, at the end of the turn that published it, and every other
+ * request of the runtime waits for that wake. A caller that polls
+ * kestrike_take spares itself its own wake and not another caller's. A
+ * program held to the product's latency has every caller of the runtime
+ * poll kestrike_take, on every thread that uses the runtime's handle. A
+ * caller that must sleep polls kestrike_take up to a bound of its own and
+ * then calls kestrike_wait. A caller that polls and never waits polls up to
+ * the request's deadline, where the take writes the terminal: a get that
+ * ends there is one its own wait ended, which kestrike_cancel tells from a
  * cancelled one.
  */
 int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,

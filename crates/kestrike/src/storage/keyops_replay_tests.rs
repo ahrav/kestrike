@@ -82,21 +82,21 @@ fn object() -> Key {
     key(1)
 }
 
-/// The trace with every ITF integer as a number, every set as an array and every map as an object keyed by its
-/// keys' decimal text.
+/// The trace with every ITF integer as a number, every set and tuple as an array and every map as an object keyed by
+/// its keys' decimal text.
 ///
 /// # Errors
 ///
 /// `fixture` and the tag, for a tag that stands beside another member or whose payload has another form: an integer
-/// that is no `i64` text, a set that is no array or repeats a member, and a map that is no array of pairs or repeats
-/// a key.
+/// that is no `i64` text, a set that is no array or repeats a member, a tuple that is no array, and a map that is no
+/// array of pairs or repeats a key.
 pub(super) fn plain(v: &mut Value) -> Result<(), String> {
     let map = match v {
         Value::Object(map) => map,
         Value::Array(list) => return list.iter_mut().try_for_each(plain),
         _ => return Ok(()),
     };
-    let mut tags = ["#bigint", "#set", "#map"].into_iter();
+    let mut tags = ["#bigint", "#set", "#tup", "#map"].into_iter();
     let Some(tag) = tags.find(|tag| map.contains_key(*tag)) else {
         return map.values_mut().try_for_each(plain);
     };
@@ -113,6 +113,7 @@ pub(super) fn plain(v: &mut Value) -> Result<(), String> {
             }
             members.into()
         }
+        ("#tup", Value::Array(members)) => members.into(),
         ("#map", Value::Array(pairs)) => {
             let mut held = serde_json::Map::new();
             for pair in pairs {

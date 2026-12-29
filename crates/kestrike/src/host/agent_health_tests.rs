@@ -1,11 +1,13 @@
 use super::tests::{
-    OWN, agent, directory, fired, nominated, placement, planted, reader_key, record, status,
+    OWN, agent, agent_reporting_each, directory, fired, nominated, placement, planted, reader_key,
+    record, status,
 };
-use super::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced};
+use super::{Agent, HostSample, Inputs, RESTART_GRACE_US, STALE_US, Synced};
+use crate::failover::detect::host::WatchRefusal;
 use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::{
-    Ended, Members, Phase, Reader, RecordedRole, VolumeEntry, Withdrawal,
+    Ended, Gauge, Members, Metadata, Phase, Reader, RecordedRole, VolumeEntry, Withdrawal,
 };
 use crate::failover::serving::State;
 use crate::host::link::{Incarnation, Status, StatusCell};
@@ -425,13 +427,17 @@ fn a_replay_a_refused_sync_and_a_bumped_attempt_count_leave_a_turned_clock_turne
     let unplaced = Inputs {
         sync: Some(Synced {
             records: &[record(1, 11, Some(14))],
-            directory: &directory(1, &[]),
+            directory: &directory(2, &[]),
         }),
         clock: clock(110 * S),
         ..Inputs::NONE
     };
     let out = agent.turn(110 * S, unplaced);
-    assert!(!out.refused.is_empty(), "the detector refuses the sync");
+    assert_eq!(
+        out.refused,
+        [WatchRefusal::Placement],
+        "the detector refuses the sync"
+    );
     let bumped = [ShardRecord {
         attempts: 3,
         ..record(1, OWN, Some(11))
@@ -1261,17 +1267,27 @@ fn a_second_unserved_start_and_a_start_behind_a_held_end_seal_their_phase_and_la
     assert!(read.0.is_empty(), "a role this host does not own");
 }
 
-fn held_short(withdrawal: Option<Withdrawal>) -> Status {
+fn ended_short(
+    number: u64,
+    phase: Phase,
+    metadata: Option<Metadata>,
+    withdrawal: Option<Withdrawal>,
+) -> Status {
     let entry = VolumeEntry {
         role: Some(RecordedRole::Owner),
+        metadata,
         serving: withdrawal.map(|_| State::Withdrawn),
         withdrawal,
-        ..short(Phase::Withdrawn, Ended::Held)
+        ..short(phase, Ended::Held)
     };
     Status {
         entry: Some(entry),
-        ..start(1, Phase::Withdrawn, Some(Ended::Held))
+        ..start(number, phase, Some(Ended::Held))
     }
+}
+
+fn held_short(withdrawal: Option<Withdrawal>) -> Status {
+    ended_short(1, Phase::Withdrawn, None, withdrawal)
 }
 
 #[test]
@@ -1306,4 +1322,216 @@ fn a_final_status_whose_entry_names_a_suspend_turns_no_bit_and_the_next_start_s_
         !control.healthy(10 * S),
         "control: the same end with no withdrawal label holds at its take"
     );
+
+    let serving = start(1, Phase::Serving, Some(Ended::Held));
+    let withdrawn = |withdrawal: Option<Withdrawal>| Status {
+        phase: Phase::Withdrawn,
+        entry: Some(VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            tenure: serving.tenure,
+            serving: Some(State::Withdrawn),
+            withdrawal,
+            ..VolumeEntry::unobserved(serving.volume, serving.shard)
+        }),
+        ..serving
+    };
+    for (withdrawal, bit) in [(Some(Withdrawal::Suspend), true), (None, false)] {
+        let mut served = self::agent();
+        turn(&mut served, 0, Some(&named()), &[serving]);
+        assert!(
+            served.healthy(0),
+            "premise: a tenure that serves behind a held start"
+        );
+        turn(&mut served, 10 * S, None, &[withdrawn(withdrawal)]);
+        assert_eq!(
+            served.healthy(10 * S),
+            bit,
+            "a serving tenure behind a held start, withdrawn under {withdrawal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_suspended_end_behind_a_start_that_declared_leaves_the_bit_false_until_a_start_serves() {
+    let mut agent = agent();
+    let first = start(1, Phase::Starting, Some(Ended::Rerun));
+    turn(&mut agent, 0, Some(&named()), &[first]);
+    assert!(agent.healthy(0), "premise");
+    let second = start(2, Phase::Starting, Some(Ended::Held));
+    turn(&mut agent, 10 * S, None, &[second]);
+    assert!(
+        !agent.healthy(10 * S),
+        "premise: a start behind a held end declares"
+    );
+    let suspended = ended_short(2, Phase::Withdrawn, None, Some(Withdrawal::Suspend));
+    turn(&mut agent, 12 * S, None, &[suspended]);
+    assert!(
+        !agent.healthy(12 * S),
+        "the suspended end of a start that declared leaves the declaration standing"
+    );
+    let third = start(3, Phase::Starting, Some(Ended::Held));
+    turn(&mut agent, 13 * S, None, &[third]);
+    assert!(!agent.healthy(13 * S), "the start behind it");
+    let serving = start(3, Phase::Serving, Some(Ended::Held));
+    turn(&mut agent, 20 * S, None, &[serving]);
+    assert!(agent.healthy(20 * S), "a start that serves ends it");
+}
+
+const PERIOD: u64 = 10 * S;
+
+#[derive(Debug, PartialEq)]
+enum Seal {
+    Early,
+    Refused,
+    Carried(Vec<VolumeEntry>),
+}
+
+fn reported(agent: &mut Agent, now: u64, statuses: &[Status], over: bool) -> Seal {
+    let recovery_io = match over {
+        true => Gauge::Known {
+            used: 2,
+            limit: std::num::NonZeroU64::MIN,
+        },
+        false => Gauge::Unavailable,
+    };
+    let inputs = Inputs {
+        statuses,
+        clock: clock(now),
+        host: HostSample {
+            recovery_io,
+            ..HostSample::UNAVAILABLE
+        },
+        ..Inputs::NONE
+    };
+    let out = agent.turn(now, inputs);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    match (out.report, out.seal_refused) {
+        (None, None) => Seal::Early,
+        (None, Some(_)) => Seal::Refused,
+        (Some(report), _) => {
+            let mut reader = Reader::default();
+            let read = reader.accept(&report, reader_key).unwrap();
+            Seal::Carried(read.entries.clone())
+        }
+    }
+}
+
+fn first_start_reported() -> Agent {
+    let mut agent = agent_reporting_each(PERIOD);
+    let first = start(1, Phase::Starting, Some(Ended::Rerun));
+    let read = sealed(&mut agent, 0, Some(&named()), &[first]);
+    assert_eq!(read, (Vec::new(), MISSING), "premise: the first start");
+    agent
+}
+
+fn held_at_4_s_with_the_next_start_at_5_s(last: Status) -> Agent {
+    let mut agent = first_start_reported();
+    let next = start(2, Phase::Starting, Some(Ended::Held));
+    assert_eq!(reported(&mut agent, 4 * S, &[last], false), Seal::Early);
+    assert_eq!(reported(&mut agent, 5 * S, &[next], false), Seal::Early);
+    agent
+}
+
+#[test]
+fn a_final_entry_of_a_start_held_short_of_service_is_carried_by_one_report_behind_the_next_start() {
+    let finals = [
+        (
+            "a detected suspend",
+            ended_short(1, Phase::Withdrawn, None, Some(Withdrawal::Suspend)),
+        ),
+        (
+            "a first format held back",
+            ended_short(1, Phase::Recovering, Some(Metadata::Unformatted), None),
+        ),
+        (
+            "a root of an unsupported version",
+            ended_short(1, Phase::Recovering, Some(Metadata::Unsupported), None),
+        ),
+    ];
+    let next = start(2, Phase::Starting, Some(Ended::Held));
+    let own = || Seal::Carried(vec![short(Phase::Starting, Ended::Held)]);
+    for (name, last) in finals {
+        let carried = || Seal::Carried(vec![last.entry.unwrap()]);
+        let mut agent = held_at_4_s_with_the_next_start_at_5_s(last);
+        assert_eq!(
+            reported(&mut agent, 10 * S, &[], false),
+            carried(),
+            "{name}: the report 6 s behind the end and 5 s behind the next start's status"
+        );
+        assert_eq!(
+            reported(&mut agent, 20 * S, &[], false),
+            own(),
+            "{name}: the next start's own entry in the report behind it"
+        );
+        assert_eq!(
+            reported(&mut agent, 30 * S, &[], false),
+            own(),
+            "{name}: carried once"
+        );
+
+        let mut agent = first_start_reported();
+        assert_eq!(reported(&mut agent, 9 * S, &[last], false), Seal::Early);
+        assert_eq!(
+            reported(&mut agent, 10 * S, &[], false),
+            carried(),
+            "{name}: the end's own row, 1 s old at the report"
+        );
+        assert_eq!(reported(&mut agent, 11 * S, &[next], false), Seal::Early);
+        assert_eq!(
+            reported(&mut agent, 20 * S, &[], false),
+            own(),
+            "{name}: carried once where its own row carried it"
+        );
+    }
+}
+
+#[test]
+fn a_kept_final_entry_ends_at_a_sealed_report_at_a_later_tenure_and_one_grace_behind_its_receipt() {
+    let last = ended_short(1, Phase::Withdrawn, None, Some(Withdrawal::Suspend));
+    let carried = || Seal::Carried(vec![last.entry.unwrap()]);
+    let own = || Seal::Carried(vec![short(Phase::Starting, Ended::Held)]);
+
+    let mut agent = held_at_4_s_with_the_next_start_at_5_s(last);
+    assert_eq!(reported(&mut agent, 10 * S, &[], true), Seal::Refused);
+    assert_eq!(
+        reported(&mut agent, 10 * S + 1, &[], false),
+        carried(),
+        "a refused seal carried nothing: the retry carries the entry"
+    );
+    assert_eq!(reported(&mut agent, 20 * S + 1, &[], false), own());
+
+    let mut agent = first_start_reported();
+    let serving = start(2, Phase::Serving, Some(Ended::Held));
+    assert_eq!(reported(&mut agent, 4 * S, &[last], false), Seal::Early);
+    assert_eq!(reported(&mut agent, 6 * S, &[serving], false), Seal::Early);
+    assert_eq!(
+        reported(&mut agent, 10 * S, &[], false),
+        Seal::Carried(Vec::new()),
+        "a later incarnation's status that names a tenure ends the keeping"
+    );
+
+    for (clean_at, read) in [(64 * S, carried()), (64 * S + 1, own())] {
+        let mut agent = held_at_4_s_with_the_next_start_at_5_s(last);
+        for refused_at in (10..=60).step_by(10) {
+            let seal = reported(&mut agent, refused_at * S, &[], true);
+            assert_eq!(seal, Seal::Refused, "at {refused_at} s");
+        }
+        assert_eq!(
+            reported(&mut agent, clean_at, &[], false),
+            read,
+            "the first sealed report, {clean_at} us behind the start and one grace behind 4 s at 64 s"
+        );
+    }
+
+    let mut agent = held_at_4_s_with_the_next_start_at_5_s(last);
+    let second = ended_short(2, Phase::Recovering, Some(Metadata::Unformatted), None);
+    let third = start(3, Phase::Starting, Some(Ended::Held));
+    assert_eq!(reported(&mut agent, 6 * S, &[second], false), Seal::Early);
+    assert_eq!(reported(&mut agent, 8 * S, &[third], false), Seal::Early);
+    assert_eq!(
+        reported(&mut agent, 10 * S, &[], false),
+        Seal::Carried(vec![second.entry.unwrap()]),
+        "a later start's final entry takes the place of an earlier one that no report carried"
+    );
+    assert_eq!(reported(&mut agent, 20 * S, &[], false), own());
 }

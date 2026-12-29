@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::failover::assignment::{self, AssignmentError};
 use crate::failover::evidence::{NotSole, Pair};
 use crate::failover::records::{Ancestry, EventKind, RecordedPair, Suffix};
@@ -23,6 +24,14 @@ const SEALED: u64 = 1_750_000_000_000_000;
 const WRITER_HOST: u64 = 0x0102_0304_0506_0708;
 const STATED: &str = "i-0123456789abcdef0";
 const CONTRACT: &str = include_str!("contract.json");
+const FLIPS: [&str; 6] = [
+    "report",
+    "force-detach",
+    "attachment",
+    "modification",
+    "restart-check",
+    "exhausted",
+];
 
 fn volume(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
@@ -833,17 +842,22 @@ fn label_of(report: &HostReport, field: &str) -> Option<String> {
 /// Every label byte of the owner-serving fixture decodes to the label at its position in the contract's list,
 /// offset by the contract's first code, code 0 naming an absent value for a table whose first code is 1, and every
 /// other byte refuses with `Flag`.
-fn assert_labels_match(contract: &Value) {
-    let base = unhex(
-        contract["cases"]["owner-serving"]["bytes"]
-            .as_str()
-            .unwrap(),
-    );
+fn assert_labels_match(
+    contract: &Value,
+    base: &[u8],
+    held: &dyn Fn(&str) -> Option<usize>,
+    read: &dyn Fn(Vec<u8>) -> Result<HostReport, ReportError>,
+) {
+    let schema = u16::from_be_bytes([base[4], base[5]]);
     for (field, labels) in contract["labels"].as_object().unwrap() {
+        let Some(held) = held(field) else {
+            continue;
+        };
         let labels: Vec<&str> = labels
             .as_array()
             .unwrap()
             .iter()
+            .take(held)
             .map(|label| label.as_str().unwrap())
             .collect();
         let first = contract["label_first_code"][field].as_u64().unwrap() as usize;
@@ -857,7 +871,7 @@ fn assert_labels_match(contract: &Value) {
             let listed = usize::from(code)
                 .checked_sub(first)
                 .and_then(|at| labels.get(at).copied());
-            let mut bytes = base.clone();
+            let mut bytes = base.to_vec();
             if field == "load_cause" {
                 // The cause's codes 0 to 3 stand in bits 3 and 4 of the flags byte with bit 7 clear; code 3 reads the
                 // cause `clock` with its first class.
@@ -881,7 +895,7 @@ fn assert_labels_match(contract: &Value) {
             } else {
                 bytes[label_offset(field)] = code;
             }
-            if field == "exit" && code == 0 {
+            if field == "exit" && listed.is_none() {
                 bytes[label_offset(field) + 1..][..16].fill(0);
             }
             if field == "serving" && code == 0 {
@@ -901,13 +915,11 @@ fn assert_labels_match(contract: &Value) {
                 bytes[ENTRY + 196] = 24;
             }
             if field == "withdrawal"
-                && listed.is_some_and(|label| {
-                    ["unverified", "holder-volume", "suspend"].contains(&label)
-                })
+                && let Some(label) = listed
             {
-                // An unverified withdrawal stands under a withdrawn serving state with no flip request.
                 bytes[label_offset("serving")] = code_of("serving", "withdrawn");
-                bytes[label_offset("serving") + 1] &= !4;
+                let flags = &mut bytes[label_offset("serving") + 1];
+                *flags = *flags & !4 | u8::from(FLIPS.contains(&label)) << 2;
             }
             if field == "withdrawal" && listed == Some("holder-volume") {
                 // The fixture models the owner's reservation state during a record-basis tenure.
@@ -921,13 +933,13 @@ fn assert_labels_match(contract: &Value) {
                 bytes[ENTRY + 287..ENTRY + 295].fill(0);
                 bytes[ENTRY + 294] = u8::from(code == 5);
             }
-            let decoded = Reader::default().accept(&retagged(bytes), key_of);
+            let decoded = read(bytes);
             match (decoded, listed) {
                 (Ok(report), Some(label)) => {
                     assert_eq!(
                         label_of(&report, field).as_deref(),
                         Some(label),
-                        "{field} {code}"
+                        "schema {schema}: {field} {code}"
                     );
                     let entry = report.entries[0];
                     if label == "holder-volume" {
@@ -936,7 +948,9 @@ fn assert_labels_match(contract: &Value) {
                 }
                 (Ok(report), None) if code == 0 => assert_eq!(label_of(&report, field), None),
                 (Err(ReportError::Flag), None) if code != 0 => {}
-                (result, listed) => panic!("{field} {code}: {result:?} against {listed:?}"),
+                (result, listed) => {
+                    panic!("schema {schema}: {field} {code}: {result:?} against {listed:?}")
+                }
             }
         }
     }
@@ -1568,7 +1582,13 @@ fn fields_and_fixtures() {
         assert!(!debug.contains(&prefix[1..prefix.len() - 1]), "{debug}");
     }
     assert!(!debug.contains("key"));
-    assert_labels_match(&contract);
+    let fixture = unhex(
+        contract["cases"]["owner-serving"]["bytes"]
+            .as_str()
+            .unwrap(),
+    );
+    let accept = |bytes| Reader::default().accept(&retagged(bytes), key_of);
+    assert_labels_match(&contract, &fixture, &|_| Some(usize::MAX), &accept);
     let (state, entries) = owner_serving();
     let base = entries[0];
     let labelled = STATES
@@ -1592,24 +1612,17 @@ fn fields_and_fixtures() {
             role: Some(v),
             ..base
         }))
-        .chain(WITHDRAWALS.iter().map(|&v| match v {
-            // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified | Withdrawal::Suspend => VolumeEntry {
+        .chain(WITHDRAWALS.iter().map(|&v| {
+            let withdrawn = VolumeEntry {
                 withdrawal: Some(v),
                 serving: Some(serving::State::Withdrawn),
-                flip: false,
+                flip: FLIPS.contains(&withdrawal_label(v)),
                 ..base
-            },
-            Withdrawal::HolderVolume => VolumeEntry {
-                withdrawal: Some(v),
-                serving: Some(serving::State::Withdrawn),
-                flip: false,
-                ..record_basis(base)
-            },
-            v => VolumeEntry {
-                withdrawal: Some(v),
-                ..base
-            },
+            };
+            match v {
+                Withdrawal::HolderVolume => record_basis(withdrawn),
+                _ => withdrawn,
+            }
         }))
         .chain(REFUSALS.iter().map(|&v| VolumeEntry {
             refusal: Some(v),
@@ -1993,6 +2006,7 @@ fn fields_and_fixtures() {
                 key: token.key,
             },
             attach,
+            limits: None,
         });
         let unlisted = volume_record("vol-0a", VolumeState::Fresh);
         // The local host's attach ended in place with its pair still recorded (ENDED-GRANTS-NOTHING keeps the pair).
@@ -2363,11 +2377,10 @@ mod field_by_field {
             serving,
             Some(serving::State::Withdrawn | serving::State::Closed)
         );
-        let no_flip = matches!(
-            withdrawal,
-            Some(Withdrawal::Unverified | Withdrawal::HolderVolume | Withdrawal::Suspend)
-        );
-        if no_flip && !(withdrawn && flags & 4 == 0) {
+        let paired = withdrawal.is_none_or(|label| {
+            withdrawn && FLIPS.contains(&withdrawal_label(label)) == (flags & 4 != 0)
+        });
+        if !paired {
             return Err(ReportError::Field);
         }
         let refusal = optional(r, REFUSALS)?;
@@ -3145,6 +3158,7 @@ fn report_grants_no_authority() {
             let flipped = VolumeEntry {
                 volume: volume("vol-0b"),
                 role: Some(RecordedRole::Standby),
+                serving: Some(serving::State::Withdrawn),
                 withdrawal: Some(Withdrawal::Flipped),
                 named: Some(true),
                 ..claimed
@@ -3338,8 +3352,10 @@ fn test_source(path: &str) -> bool {
 /// `VolumeEntry` as a token, so a new source that names a report type joins the list in review, and every listed
 /// source names one, so the list holds exactly the sources that do. A comment and a longer identifier name no type,
 /// a planted source that names `VolumeEntry` outside the list fails the check, and a listed source that is absent
-/// or names a type only in a comment reads as stale. The check reads type names, so a source that holds an accepted
-/// report through an inferred type passes it.
+/// or names a type only in a comment reads as stale. A file that a binary takes from outside the `src` trees by a
+/// followed `path` attribute (`clients_closed_tests::reached`) is read as a source outside the list, under its path
+/// from the workspace's root. The check reads type names, so a source that holds an accepted report through an
+/// inferred type passes it.
 #[test]
 fn report_types_appear_only_in_the_allowed_readers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -3352,7 +3368,21 @@ fn report_types_appear_only_in_the_allowed_readers() {
             .iter()
             .any(|(path, _)| path == "failover/report/tests.rs")
     );
-    assert_eq!(unlisted_readers(&sources), Vec::<String>::new());
+    // The unlisted readers among the crate's sources and `outside`, the files that a binary takes from outside
+    // the `src` trees.
+    let unlisted = |outside: &[(String, String)]| {
+        let outside = outside.iter().filter(|(path, _)| !test_source(path));
+        let outside: Vec<_> = outside.cloned().collect();
+        [unlisted_readers(&sources), unlisted_readers(&outside)].concat()
+    };
+    assert_eq!(unlisted(reached()), Vec::<String>::new());
+    assert_eq!(
+        unlisted(&reached_outside(&reaching(
+            "fn plan(entry: &VolumeEntry) {}"
+        ))),
+        [REACHED],
+        "control: a reader that a binary takes from outside `src`, which a check of the crate's `src` alone passes"
+    );
     assert_eq!(stale_readers(&sources), Vec::<&str>::new());
     let plant = |text: &str| ("failover/zone_loop/unlisted.rs".to_owned(), text.to_owned());
     for named in [
@@ -3483,8 +3513,9 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// REPORTS-CONFER-NO-AUTHORITY at the status's readers: outside the status module's files, no non-test source names
 /// `StatusReader` or `ReconcilerStatus` as a token, so production code accepts no status and holds no decoded one.
 /// A comment and a longer identifier name neither type, a planted source that accepts a status fails the check, and
-/// the status module's own files are outside it. The check reads type names, so a source that holds a decoded
-/// status through an inferred type passes it.
+/// the status module's own files are outside it. A file that a binary takes from outside the `src` trees by a
+/// followed `path` attribute (`clients_closed_tests::reached`) is read as a source outside the status module. The
+/// check reads type names, so a source that holds a decoded status through an inferred type passes it.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
     let sources = crate::oracle::guard_tests::workspace();
@@ -3502,7 +3533,6 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
             "the scan reads {fleet}"
         );
     }
-    assert_eq!(status_readers(sources), Vec::<String>::new());
     let stamp_readers: Vec<&str> = sources
         .iter()
         .filter(|(path, text)| {
@@ -3518,6 +3548,11 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         "the reconciler's read of the last seal stamp in its state directory is the one production call of \
          StatusKey::sealed_at"
     );
+    // The status readers among the workspace's sources and `outside`, the files that a binary takes from outside
+    // the `src` trees.
+    let scan =
+        |outside: &[(String, String)]| [status_readers(sources), status_readers(outside)].concat();
+    assert_eq!(scan(reached()), Vec::<String>::new());
     let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",
@@ -3539,6 +3574,11 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
             status_readers(&[(elsewhere.to_owned(), reader.to_owned())]),
             [elsewhere],
             "control: {reader} under the status module's path in another crate"
+        );
+        assert_eq!(
+            scan(&reached_outside(&reaching(reader))),
+            [REACHED],
+            "control: {reader} in a file that a binary takes from outside `src`, which a scan of the `src` trees alone passes"
         );
     }
 }
@@ -4127,7 +4167,7 @@ fn largest(at: usize) -> VolumeEntry {
         quarantine: true,
         flip: true,
         spent: true,
-        withdrawal: Some(Withdrawal::Regression),
+        withdrawal: Some(Withdrawal::Exhausted),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),
@@ -4296,6 +4336,11 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         admitted.map(|at| &WITHDRAWALS[at + 1..]),
         Some(
             &[
+                Withdrawal::Planned,
+                Withdrawal::Flipped,
+                Withdrawal::NewerFence,
+                Withdrawal::LaterTenure,
+                Withdrawal::Regression,
                 Withdrawal::Unverified,
                 Withdrawal::HolderVolume,
                 Withdrawal::Suspend
@@ -4319,70 +4364,104 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
     assert_eq!(report, expected);
 }
 
-/// CLOSED-LABELS: a lapsed deferral's withdrawal reads `unverified` with no flip request, under the serving state
-/// `Withdrawn` or `Closed`. An entry that carries the label beside a flip request under either of those states, or
-/// beside each other serving state, an absent one included, refuses at `VolumeEntry::encode`, at the decoder and at
-/// `Writer::seal` with `Field`.
 #[test]
-fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
+fn a_withdrawal_label_decodes_only_withdrawn_or_closed_beside_the_flip_bit_its_cause_requests() {
+    use serving::State::{Closed, PreBoundary, Recovering, Serving, Withdrawn};
+    let rows = [
+        (
+            Cause::Report(ReportTrigger::new(NotSole::Excess).unwrap()),
+            Withdrawal::Report,
+            true,
+        ),
+        (Cause::RecordedHolder, Withdrawal::RecordedHolder, false),
+        (Cause::Unheld, Withdrawal::Unheld, false),
+        (
+            Cause::Status(Deposing::Conflict),
+            Withdrawal::Conflict,
+            false,
+        ),
+        (
+            Cause::Status(Deposing::PreemptAborted),
+            Withdrawal::PreemptAborted,
+            false,
+        ),
+        (Cause::ForceDetach, Withdrawal::ForceDetach, true),
+        (Cause::Attachment, Withdrawal::Attachment, true),
+        (Cause::Modification, Withdrawal::Modification, true),
+        (Cause::RestartCheck, Withdrawal::RestartCheck, true),
+        (Cause::ActivationRecord, Withdrawal::ActivationRecord, false),
+        (Cause::Exhausted, Withdrawal::Exhausted, true),
+        (Cause::Planned, Withdrawal::Planned, false),
+        (Cause::Flipped, Withdrawal::Flipped, false),
+        (
+            Cause::NewerFence { page: 3, fence: 9 },
+            Withdrawal::NewerFence,
+            false,
+        ),
+        (Cause::LaterTenure, Withdrawal::LaterTenure, false),
+        (Cause::Regression, Withdrawal::Regression, false),
+        (Cause::Unverified, Withdrawal::Unverified, false),
+        (Cause::HolderVolume, Withdrawal::HolderVolume, false),
+        (Cause::Suspend, Withdrawal::Suspend, false),
+    ];
+    let listed: Vec<Withdrawal> = rows.iter().map(|&(_, label, _)| label).collect();
+    assert_eq!(listed, WITHDRAWALS, "the rows hold every label once");
     let (state, entries) = owner_serving();
-    for label in [
-        Withdrawal::Unverified,
-        Withdrawal::HolderVolume,
-        Withdrawal::Suspend,
-    ] {
+    let mut failed = Vec::new();
+    for (cause, label, flip) in rows {
+        let name = withdrawal_label(label);
+        let mut hold = |held: bool, row: String| {
+            if !held {
+                failed.push(format!("{name}: {row}"));
+            }
+        };
+        hold(Withdrawal::from(cause) == label, "the cause's label".into());
+        hold(cause.requests_flip() == flip, "the cause's request".into());
+        hold(FLIPS.contains(&name) == flip, "the list of flips".into());
         let base = match label {
             Withdrawal::HolderVolume => record_basis(entries[0]),
             _ => entries[0],
         };
-        let unverified = VolumeEntry {
+        let entry = |serving, flip| VolumeEntry {
+            serving,
+            flip,
             withdrawal: Some(label),
             ..base
         };
-        for serving in [serving::State::Withdrawn, serving::State::Closed] {
-            let entry = VolumeEntry {
-                serving: Some(serving),
-                ..unverified
-            };
-            let bytes = entry.encode().unwrap();
-            assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
+        let mut invalid = Vec::new();
+        for serving in [Withdrawn, Closed] {
+            let valid = entry(Some(serving), flip);
+            let read = valid.encode().map(|bytes| VolumeEntry::decode(&bytes));
+            hold(read == Ok(Ok(valid)), format!("{serving:?} decodes"));
+            let read = (writer(1).seal(&state, &[valid], 0, 0))
+                .map(|bytes| Reader::default().accept(&bytes, key_of));
+            let read = read.map(|report| report.map(|report| report.entries));
+            hold(read == Ok(Ok(vec![valid])), format!("{serving:?} seals"));
+            invalid.push(entry(Some(serving), !flip));
         }
-        let flipped =
-            [serving::State::Withdrawn, serving::State::Closed].map(|serving| VolumeEntry {
-                serving: Some(serving),
-                flip: true,
-                ..unverified
-            });
-        let elsewhere = [
-            None,
-            Some(serving::State::PreBoundary),
-            Some(serving::State::Recovering),
-            Some(serving::State::Serving),
-        ]
-        .map(|serving| VolumeEntry {
-            serving,
-            ..unverified
-        });
-        for invalid in flipped.into_iter().chain(elsewhere) {
-            // The entry encodes under another label, so the rule of `unverified` is the one that refuses it.
-            let labelled = VolumeEntry {
-                withdrawal: Some(Withdrawal::Unheld),
+        // A set flag under no serving state refuses with `Flag`, so that row carries a clear flip bit.
+        for serving in [None, Some(PreBoundary), Some(Recovering), Some(Serving)] {
+            invalid.push(entry(serving, flip && serving.is_some()));
+        }
+        for invalid in invalid {
+            let row = format!("{:?} flip {}", invalid.serving, invalid.flip);
+            let twin = VolumeEntry {
+                withdrawal: None,
                 ..invalid
             };
-            assert_eq!(
-                labelled.encode().map(|bytes| VolumeEntry::decode(&bytes)),
-                Ok(Ok(labelled)),
-                "{labelled:?}"
-            );
-            assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
-            assert_eq!(
-                VolumeEntry::decode(&entry_bytes(&invalid)),
-                Err(ReportError::Field)
-            );
-            let refused = writer(1).seal(&state, &[invalid], 0, 0);
-            assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+            let read = twin.encode().map(|bytes| VolumeEntry::decode(&bytes));
+            hold(read == Ok(Ok(twin)), format!("{row}: the twin decodes"));
+            let refused = Err(ReportError::Field);
+            hold(invalid.encode() == refused, format!("{row}: encode"));
+            let decoded = VolumeEntry::decode(&entry_bytes(&invalid));
+            hold(decoded == Err(ReportError::Field), format!("{row}: decode"));
+            let sealed = writer(1).seal(&state, &[invalid], 0, 0);
+            let refused = Err(SealError::Field(ReportError::Field));
+            hold(sealed == refused, format!("{row}: seal"));
         }
     }
+    let (checks, lines) = (failed.len(), failed.join("\n"));
+    assert!(failed.is_empty(), "{checks} checks failed:\n{lines}");
 }
 
 #[test]
@@ -6795,19 +6874,20 @@ fn answers() -> (String, [usize; 3]) {
 const ANSWERS: (u16, u16, &str) = (
     11,
     12,
-    "1010a8ac9d7b9ae744487e79d9b6ed6942b83d01d0f0deec7f9d2b02881da9c6",
+    "22bf60e46042114f89ca747bdbd2afbd10e9d551c5a9c832e1a5165aabf8ea9c",
 );
 
 #[test]
-fn the_reader_s_answer_to_each_one_bit_edit_of_the_base_entries_moves_only_with_the_schema_and_the_link_version()
+fn the_reader_s_answer_to_each_one_bit_edit_of_the_base_entries_is_pinned_beside_the_schema_and_the_link_version()
  {
     let (digest, counts) = answers();
     assert!(counts.iter().all(|count| *count != 0), "{counts:?}");
     assert_eq!(
         (SCHEMA, crate::host::link::VERSION, digest.as_str()),
         ANSWERS,
-        "the reader answers an encoded entry otherwise than it did ({counts:?}): the report's schema and the \
-         link's version move with such a change, and this pin moves with them"
+        "the reader answers an encoded entry otherwise than it did ({counts:?}): this pin moves with the report's \
+         schema and the link's version, or alone while no production build has sealed a report, where the \
+         decoder newly refuses encodings that no entry builder writes and accepts none that it refused before"
     );
 }
 
@@ -6892,5 +6972,239 @@ fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
         tables_digest(&widened),
         digest,
         "two wire rows in another order"
+    );
+}
+
+/// `HELD` pins each label table of the contract at schemas 9, 10 and 11, one column a schema.
+/// A pin holds the table's label count and the first eight bytes of the SHA-256 of its label names in code order.
+/// In the SHA-256 input, one line feed follows each name.
+/// The status reader uses schema columns 9, 10 and 11 for link versions 10, 11 and 12, respectively, to decode
+/// entry, phase and end labels.
+#[rustfmt::skip]
+const HELD: [(&str, [(usize, &str); 3]); 25] = [
+    ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
+    ("volume_state", [(5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6")]),
+    ("serving", [(5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947")]),
+    ("withdrawal", [(18, "c520ec7fd1287cad"), (18, "c520ec7fd1287cad"), (19, "982c94f2389d701c")]),
+    ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005")]),
+    ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
+    ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
+    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3")]),
+    ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
+    ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
+    ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317")]),
+    ("metadata", [(16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067")]),
+    ("load_refusal", [(12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b")]),
+    ("load_cause", [(3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799")]),
+    ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
+    ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
+    ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
+    ("recovery.check", [(48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3")]),
+    ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
+    ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
+    ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
+    ("ended", [(8, "968a224afc16ccd7"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea")]),
+    ("retention.first_damage", [(5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d")]),
+    ("health", [(2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9")]),
+    ("clock", [(2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4")]),
+];
+
+/// `label_digest` returns the digest that [`HELD`] pins for `names`.
+fn label_digest(names: &[&str]) -> String {
+    let mut hash = Sha256::new();
+    for name in names {
+        hash.update(name.as_bytes());
+        hash.update(b"\n");
+    }
+    hex(&hash.finalize()[..8])
+}
+
+/// `held_labels` returns the prefix of `table` whose length [`HELD`] pins in `column`.
+fn held_labels<'a>(contract: &'a Value, table: &str, column: usize) -> Vec<&'a str> {
+    let (_, pins) = HELD.iter().find(|(name, _)| *name == table).unwrap();
+    let listed = contract["labels"][table].as_array().unwrap().iter();
+    (listed.take(pins[column].0))
+        .map(|label| label.as_str().unwrap())
+        .collect()
+}
+
+/// `pinned` compares each label list of `contract` with [`HELD`]: the whole list with the written schema's pin, and
+/// its prefix with each earlier schema's.
+///
+/// # Errors
+///
+/// `pinned` names the first table and schema that differ, and the schema and link version that a new label takes.
+fn pinned(contract: &Value) -> Result<(), String> {
+    let next = format!(
+        "a label joins a table under a new number alone: the report takes schema {} and the link version {}, and \
+         `Tables::at` and `HELD` state each table at that schema",
+        SCHEMA + 1,
+        crate::host::link::VERSION + 1
+    );
+    for (table, pins) in HELD {
+        let listed = contract["labels"][table].as_array().unwrap().iter();
+        let names: Vec<&str> = listed.map(|label| label.as_str().unwrap()).collect();
+        for (schema, (len, digest)) in (READS.0..).zip(pins) {
+            if schema == SCHEMA && names.len() != len {
+                let found = names.len();
+                return Err(format!(
+                    "`{table}` lists {found} labels where schema {schema} holds {len}; {next}"
+                ));
+            }
+            if names.get(..len).map(label_digest).as_deref() != Some(digest) {
+                return Err(format!(
+                    "the first {len} labels of `{table}` are not the labels that schema {schema} holds; {next}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The reader of each schema decodes each label [`HELD`] pins for it at its code and refuses every other code, so
+/// an entry of schema 9 refuses a label that schema 10 added. A status of the link version beside each schema reads
+/// its phase and its end label the same way, and refuses its entry one code past each table. A label appended to
+/// any one table under the written numbers fails [`pinned`] with the two numbers to raise, and two labels in
+/// another order fail it at schema 9.
+#[test]
+fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this_build_reads() {
+    use super::form_tests::sealed_as;
+    use crate::host::link::{self, LinkError, Message, Status};
+    let contract = contract();
+    assert_eq!(
+        (READS, SCHEMA, link::READS, link::VERSION),
+        ((9, 11), 11, (10, 12), 12),
+        "HELD states schemas 9, 10 and 11, which statuses of link versions 10, 11 and 12 carry"
+    );
+    let listed = contract["labels"].as_object().unwrap().keys();
+    assert_eq!(
+        listed.map(String::as_str).collect::<BTreeSet<_>>(),
+        HELD.iter().map(|(table, _)| *table).collect(),
+        "HELD states every label table of the contract"
+    );
+    assert_eq!(pinned(&contract), Ok(()));
+    let fixture = unhex(
+        contract["cases"]["owner-serving"]["bytes"]
+            .as_str()
+            .unwrap(),
+    );
+    let report = Reader::default().accept(&fixture, key_of).unwrap();
+    let counted = |kept: Retention| Retention {
+        expired: None,
+        disputed_units: None,
+        disputed_blocks: None,
+        ..kept
+    };
+    let plain = VolumeEntry {
+        ended_exit: None,
+        witness: None,
+        retention: report.entries[0].retention.map(counted),
+        ..report.entries[0]
+    };
+    let entries = [plain];
+    let forms = (READS.0..=READS.1).zip(link::READS.0..=link::READS.1);
+    for (column, (schema, version)) in forms.enumerate() {
+        let held = |table: &str| held_labels(&contract, table, column);
+        let form = (
+            schema,
+            (report.writer.host, &KEY, report.writer.boot),
+            &report.host,
+            &entries[..],
+            (report.sequence, report.sealed_at_us),
+        );
+        let sealed = match schema {
+            9 => sealed_as::<ENTRY_9>(form.0, form.1, form.2, form.3, form.4),
+            10 => sealed_as::<ENTRY_10>(form.0, form.1, form.2, form.3, form.4),
+            _ => sealed_as::<ENTRY_11>(form.0, form.1, form.2, form.3, form.4),
+        };
+        let first = HEADER_LEN + host_len(schema).unwrap();
+        let pad = vec![0; ENTRY - first];
+        let sealed = [&sealed[..first], &pad[..], &sealed[first..]].concat();
+        let accept = |bytes: Vec<u8>| {
+            let report = [&bytes[..first], &bytes[ENTRY..]].concat();
+            Reader::default().accept(&retagged(report), key_of)
+        };
+        let whole = match schema {
+            SCHEMA => &fixture,
+            _ => &sealed,
+        };
+        assert_labels_match(&contract, whole, &|table| Some(held(table).len()), &accept);
+        let run = (1, link::Incarnation::new(1).unwrap());
+        let status = Status {
+            entry: Some(plain),
+            ..Status::idle(plain.shard, plain.volume, run, Phase::Serving)
+        };
+        let mut carried = vec![0; link::STATUS_LEN];
+        link::encode_status(&status, &mut carried).unwrap();
+        let entry_at = link::STATUS_LEN - ENTRY_11 - 8;
+        let last = match version {
+            link::VERSION => carried.split_off(entry_at + ENTRY_11),
+            _ => Vec::new(),
+        };
+        carried.truncate(entry_at);
+        carried[..2].copy_from_slice(&version.to_be_bytes());
+        carried.extend(&sealed[ENTRY..sealed.len() - TAG_LEN]);
+        carried.extend(&last);
+        let through = |bytes: Vec<u8>| {
+            let entry = &bytes[ENTRY..bytes.len() - TAG_LEN];
+            match link::decode(&[&carried[..entry_at], entry, &last[..]].concat()) {
+                Ok(Message::Status(status)) => Ok(HostReport {
+                    entries: vec![status.entry.expect("the status carries its entry")],
+                    ..report.clone()
+                }),
+                Err(LinkError::Entry(refusal)) => Err(refusal),
+                other => panic!("link version {version}: {other:?}"),
+            }
+        };
+        let carries = |table: &str| !matches!(table, "health" | "clock");
+        let in_entry = |table: &str| carries(table).then(|| held(table).len());
+        assert_labels_match(&contract, &sealed, &in_entry, &through);
+        let changed = |at: usize, code: usize| {
+            let mut bytes = carried.clone();
+            bytes[at] = u8::try_from(code).unwrap();
+            link::decode(&bytes)
+        };
+        for (table, at) in [("phase", 3), ("ended", 5)] {
+            let names = held(table);
+            for code in 0..=255 {
+                let read = changed(at, code).map(|message| match message {
+                    Message::Status(status) if table == "phase" => Some(kebab(status.phase)),
+                    Message::Status(status) => status.ended.map(kebab),
+                    Message::Inbound(inbound) => panic!("{inbound:?}"),
+                });
+                let named = code.checked_sub(1).and_then(|at| names.get(at));
+                let expected = match named {
+                    Some(name) => Ok(Some((*name).to_owned())),
+                    None if (table, code) == ("ended", 0) => Ok(None),
+                    None => Err(LinkError::Field),
+                };
+                assert_eq!(read, expected, "link version {version}: {table} {code}");
+            }
+        }
+        let mut packed = carried.clone();
+        packed[entry_at + label_offset("load_cause") - ENTRY] |= 0x98;
+        packed[entry_at + label_offset("load_refusal") - ENTRY] = 1;
+        let refused = Err(LinkError::Entry(ReportError::Flag));
+        assert_eq!(link::decode(&packed), refused, "link version {version}");
+    }
+    for (table, pins) in HELD {
+        let mut planted = contract.clone();
+        let labels = planted["labels"][table].as_array_mut().unwrap();
+        labels.push("a-later-label".into());
+        let (held, found) = (pins[2].0, pins[2].0 + 1);
+        let refusal = format!(
+            "`{table}` lists {found} labels where schema 11 holds {held}; a label joins a table under a new number \
+             alone: the report takes schema 12 and the link version 13, and `Tables::at` and `HELD` state each \
+             table at that schema"
+        );
+        assert_eq!(pinned(&planted), Err(refusal));
+    }
+    let mut reordered = contract.clone();
+    let exits = reordered["labels"]["exit"].as_array_mut().unwrap();
+    exits.swap(0, 1);
+    let refusal = pinned(&reordered).unwrap_err();
+    assert!(
+        refusal.starts_with("the first 15 labels of `exit` are not the labels that schema 9 holds"),
+        "{refusal}"
     );
 }

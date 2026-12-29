@@ -469,7 +469,11 @@ pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: 
         });
         assert_eq!(
             done,
-            Some(UnitDone::Read { slot, unit }),
+            Some(UnitDone::Read {
+                slot,
+                unit,
+                count: 1
+            }),
             "premise: the unit reads back"
         );
     }

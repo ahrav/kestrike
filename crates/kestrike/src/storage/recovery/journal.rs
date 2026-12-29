@@ -47,6 +47,8 @@ pub(crate) struct JournalWords {
     pub(crate) halted: AtomicBool,
     /// Set by the claim of the words' one publication ([`JournalWords::claim`]) and never cleared.
     claimed: AtomicBool,
+    /// `strayed` stays true after the first metadata-area write whose terminal result differs from `Written`.
+    strayed: AtomicBool,
     /// The block-write verdict word: `ATOMIC` and `SEALED` encode the `BlockWrite` variants, and readers read every other value, zero included, as `None`.
     block_write: std::sync::atomic::AtomicU8,
     /// The shard of the attached authority; zero reads as absent.
@@ -96,6 +98,14 @@ impl JournalWords {
     #[cfg(test)]
     pub(crate) fn set_block_write(&self, write: BlockWrite) {
         self.store_block_write(write);
+    }
+
+    pub(crate) fn stray(&self) {
+        self.strayed.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn strayed(&self) -> bool {
+        self.strayed.load(Ordering::Relaxed)
     }
 
     pub(crate) fn block_write(&self) -> Option<BlockWrite> {

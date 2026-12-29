@@ -373,14 +373,16 @@ A drive bound to a user-space driver has no path and is refused as absent.
   --cpus LIST    processors, as 0-3,8; each queue is one fio job on a processor of its own. Several
                  drives take equal parts of LIST in the order of --drive. N queues run on the first
                  N of a part, the overwrites of sustained too, and each other step of a condition on
-                 its first; the rest stays unused. fio
-                 takes no processor whose number is above the count of those online
+                 its first; the rest stays unused. fio takes a processor that is online and whose
+                 number is below the count of those online and below 1024
   --limit-s N    seconds of CLOCK_MONOTONIC from the command's start, 1 to 604800, for its waits and
-                 its runs of fio. The write of the record stands outside them
+                 its runs of fio. The write of the record stands outside them, and so does the
+                 wait for a killed fio to end: a drive that stops answering holds that wait for as
+                 long as the kernel's own timeouts take
   --fio PATH     fio 3.32 with its libaio engine, an absolute path to fio itself and to no script or
                  launcher: a stop ends the one process that the command started. The command asks it
-                 for its release ahead of the first write and starts it by its path for each run: do
-                 not replace or update it while the command runs
+                 for its release ahead of the first write. It holds that program open, so a name that
+                 another program takes meanwhile starts no other.
   --record FILE  a new file, made ahead of the first write and written whole at the end, in a
                  directory that the command may read
 Conditions, made by the command:
@@ -394,9 +396,10 @@ Conditions, made by the command:
 ",
             $after,
             "On the kernel's road each run of fio has its own seconds and 30 more, then a kill and no second
-try. A run that writes the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM,
-SIGHUP, the limit and a refused run end fio, and the command writes its record with exit 1 and the
-cause as refusal. The steps of the condition hold no refused or cut step, which can have changed the drive all the same; a
+try. A run that writes the drive or the span once is bounded by --limit-s alone. Behind a kill the
+command waits until fio has ended, however long that takes. SIGINT, SIGTERM, SIGHUP, the limit and a
+refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
+steps of the condition hold no refused or cut step, which can have changed the drive all the same; a
 step of overwrites that was cut holds its finished runs. A line of another form, a refusal of the
 drive or the shape and a record that cannot be made leave no record. A SIGKILL of the command leaves
 fio to its own end. The outcome is decided once behind the last run of fio: a stop up to there
@@ -404,15 +407,19 @@ leaves the finished point or climbs in a record of exit 1, and a later one chang
 record nor the exit. An empty record is that of a command that was killed or could not write it.
 The command refuses a shape for which fio's data buffers would take more than half of the memory
 that is available. That is an estimate of the buffers and no promise against an end by the kernel.
-The record names each processor with the device queue that the kernel gives it, the entries of a
-queue and the most bytes that one device command carries. A drive that gives a processor several
-queues, as for reads and writes apart or for polling, is refused. On the kernel's road N queues run
-on the first N processors of the list. device_in_flight is a bound worked out from these and no reading: at most so
-many of asked_in_flight are at the device, since a queue holds one command fewer than its entries
-and each request takes as many commands as the smallest size asked needs. The rest waits in the
-kernel, but for neighbouring writes that it merges into one command. load_ahead_s counts the seconds
-ahead of a rung's count for which the rungs of its own climb had asked for as much in flight or
-more, its warm-up included; a point has its warm-up alone.
+It refuses one too for which the kernel has too few events of asynchronous I/O left, which each run
+on the kernel's road takes, and a point of more jobs than fio runs. The record names each processor
+with the device queue that the kernel gives it, the entries of a queue and the most bytes that one
+device command carries. A drive that gives a processor several queues, as for reads and writes apart
+or for polling, is refused. On the kernel's road N queues run on the first N processors of the list,
+and the command reads the map again behind each run of fio and refuses a run behind which a processor
+has another queue; a map that changes and returns inside one run is not seen.
+device_in_flight is a bound worked out from these and no reading: at most so many of asked_in_flight
+are at the device, since a queue holds one command fewer than its entries and each request takes as
+many commands as the smallest size asked needs. The rest waits in the kernel, but for neighbouring
+writes that it merges into one command. load_ahead_s is 12 s for each rung of the same climb right
+ahead of this one that asked for as much in flight or more, back to the first that asked for less,
+and this one's warm-up; a point has its warm-up alone.
 A rung or a point is taken where each queue ran its 10 s and all ran at least half of them together.
 requests and ran_ms hold the requests that completed behind the warm-up and the milliseconds of the
 longest queue, and the rates are their quotient. processor_percent is one queue's mean share of its
@@ -435,14 +442,14 @@ pub(super) fn usage(word: Word) -> &'static str {
                          [--workload FILE] [--road kernel]
                          [--road spdk|both --kind ebs|nvme|hdd --plugin FILE --bind PROGRAM
                          --wc-manifest FILE [--allow-no-iommu]]",
-            "Drives one raw disk to the plateau of each load and size, and records each plateau with the
-drive's condition and what bound it. The loads are random reads, sequential writes and a mix of 95
-percent random reads and 5 percent sequential writes. The sizes are the powers of two from 4 KiB
-to 1 MiB. With --workload each load has one climb more, of size \"workload\": the object sizes of
-that workload file, drawn as measure-raw's standing job file splits them. Its rungs give payload
-bytes a second beside the drive's, an estimate by the mix asked. fio draws a size again where it does
-not fit ahead of the end of a queue's part, so a part too short to keep such draws near 1 in 100 is
-refused.",
+            "Drives one raw disk to the plateau of each load and size, and records each plateau with the drive's
+condition and what bound it. The loads are random reads, sequential writes and a mix of 95 percent
+random reads and 5 percent sequential writes. The sizes are the powers of two from 4 KiB to 1 MiB.
+With --workload each load has one climb more, of size \"workload\": requests of that workload file's
+object sizes, rounded and split as measure-raw's standing job file has them. Its rungs give payload
+bytes a second beside the drive's, an estimate by the mix asked. fio draws a size again where it
+does not fit ahead of the end of a queue's part, so a part too short to keep such draws near 1 in
+100 is refused.",
             concat!(
                 "  sustained       those passes, then random 4 KiB overwrites of the span in runs of 75 s, back to
                   back, on four queues of depth 32, or on two or one where the drive has fewer than
@@ -490,7 +497,8 @@ where the command ended. A count of processors that is no power of two leaves th
 least_in_flight is the least depth times queues within 2 percent of the ceiling, or of the best rung
 where there is none. A rung that read as much ahead of the ceiling's repeat can have read a burst, so
 it runs once more behind that repeat, the fewest in flight first, until one reads within 2 percent of
-the ceiling.
+the ceiling. A leaner rung that then reads 2 percent or more above the ceiling stays in the record as
+it was read, and the ceiling does not move: it is a reason to sweep again.
 ",
                 roads!(
                     "  both    the kernel's climbs of a load, then those through SPDK. A condition, preconditioned

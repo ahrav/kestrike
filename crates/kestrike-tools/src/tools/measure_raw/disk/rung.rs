@@ -166,6 +166,13 @@ impl Job {
         options.map(|(key, value)| format!("--{key}={value}"))
     }
 
+    fn most(&self, side: usize, ran_ms: u64) -> Option<u64> {
+        let (warm, _) = self.timed?;
+        let ms = u128::from(warm) * 1000 + u128::from(ran_ms);
+        let paced = u128::from(self.rates?[side]) * ms / 1000;
+        u64::try_from(paced).ok()?.checked_add(self.depth)
+    }
+
     pub(super) fn whole(&self) -> Option<u64> {
         self.block.one().map(|block| self.region / block * block)
     }
@@ -180,17 +187,22 @@ pub(super) struct Side {
     bins: BTreeMap<u64, u64>,
 }
 
+fn summed(one: u64, other: u64) -> Result<u64, String> {
+    let sum = one.checked_add(other);
+    sum.ok_or_else(|| format!("fio states the counts {one} and {other}, whose sum passes 64 bits"))
+}
+
 impl Side {
-    pub(super) fn joined<'s>(sides: impl Iterator<Item = &'s Side>) -> Side {
-        sides.fold(Side::default(), |mut whole, side| {
-            whole.requests = whole.requests.saturating_add(side.requests);
-            whole.bytes = whole.bytes.saturating_add(side.bytes);
+    pub(super) fn joined<'s>(mut sides: impl Iterator<Item = &'s Side>) -> Result<Side, String> {
+        sides.try_fold(Side::default(), |mut whole, side| {
+            whole.requests = summed(whole.requests, side.requests)?;
+            whole.bytes = summed(whole.bytes, side.bytes)?;
             whole.ran_ms = whole.ran_ms.max(side.ran_ms);
             for (bin, count) in &side.bins {
                 let held = whole.bins.entry(*bin).or_default();
-                *held = held.saturating_add(*count);
+                *held = summed(*held, *count)?;
             }
-            whole
+            Ok(whole)
         })
     }
 
@@ -341,32 +353,32 @@ pub(super) fn groups_on(
             read.map_err(|why| format!("{}, queue {queue}: {why}", job.name))
         });
         let threads = own.collect::<Result<Vec<Thread>, String>>()?;
-        Ok(Group {
-            queue_ids,
-            ..joined(threads)
-        })
+        let group = joined(threads).map_err(|why| format!("{}: {why}", job.name))?;
+        Ok(Group { queue_ids, ..group })
     });
     let read = read.collect::<Result<Vec<Group>, String>>()?;
     shared(jobs, &read, elapsed).map(|()| read)
 }
 
-fn joined(threads: Vec<Thread>) -> Group {
+fn joined(threads: Vec<Thread>) -> Result<Group, String> {
     let side = |at: usize| Side::joined(threads.iter().map(|thread| &thread.sides[at]));
+    let [read, write, trim] = [0, 1, 2].map(side);
     let ran = |thread: &Thread| thread.sides.iter().map(|side| side.ran_ms).max();
-    let issued: u64 = threads.iter().map(|thread| thread.issued).sum();
+    let mut each = threads.iter().map(|thread| thread.issued);
+    let issued = each.try_fold(0, summed)?;
     let level = |at: usize| {
         let each = threads.iter();
         let each = each.map(|thread| thread.depth_levels[at] * thread.issued as f64);
         each.sum::<f64>() / issued.max(1) as f64
     };
     let spent: f64 = threads.iter().map(|thread| thread.processor_percent).sum();
-    Group {
+    Ok(Group {
         queue_ids: Vec::new(),
-        sides: [0, 1, 2].map(side),
+        sides: [read?, write?, trim?],
         processor_percent: spent / threads.len() as f64,
         depth_levels: std::array::from_fn(level),
         shortest_ms: threads.iter().filter_map(ran).min().unwrap_or(0),
-    }
+    })
 }
 
 /// fio resets its counts at the end of the warm-up while requests are in flight, so its count at
@@ -404,7 +416,8 @@ fn served(job: &Job, entry: &Value) -> Result<Thread, String> {
         return Err("it synced, and no sync was asked".to_owned());
     }
     let (mut sides, mut all, mut beyond) = (<[Side; 3]>::default(), 0_u64, 0);
-    for ((name, share), kept) in SIDES.into_iter().zip(job.load.percents()).zip(&mut sides) {
+    let asked_sides = SIDES.into_iter().zip(job.load.percents());
+    for (at, ((name, share), kept)) in asked_sides.zip(&mut sides).enumerate() {
         let read = child(entry, name)?;
         let (issued, bytes) = (whole(read, "total_ios")?, whole(read, "io_bytes")?);
         if share == 0 {
@@ -420,10 +433,18 @@ fn served(job: &Job, entry: &Value) -> Result<Thread, String> {
                 _ => return Err(format!("its {name} side served requests and was not asked")),
             }
         }
-        all = all.saturating_add(issued);
+        all = summed(all, issued)?;
         (*kept, beyond) = side(job, read, (issued, bytes))
             .map(|(side, over)| (side, over.saturating_add(beyond)))
             .map_err(|why| format!("its {name} side {why}"))?;
+        if let Some(most) = job.most(at, kept.ran_ms)
+            && kept.requests > most
+        {
+            return Err(format!(
+                "its {name} side completed {} requests, above the {most} of its rate",
+                kept.requests
+            ));
+        }
     }
     let slack = job.timed.map_or(0, |_| job.depth);
     if beyond > slack {
@@ -455,10 +476,18 @@ fn served(job: &Job, entry: &Value) -> Result<Thread, String> {
 
 fn shared(jobs: &[Job], groups: &[Group], elapsed: Duration) -> Result<(), String> {
     let sides = groups.iter().flat_map(|group| &group.sides);
-    let longest = sides.map(|side| side.ran_ms).max().unwrap_or(0);
+    let longest = sides.clone().map(|side| side.ran_ms).max().unwrap_or(0);
     if u128::from(longest) > elapsed.as_millis() {
         return Err(format!(
             "fio states a run of {longest} ms, and the command saw {}",
+            elapsed.as_millis()
+        ));
+    }
+    let bins = sides.filter_map(|side| side.bins.keys().next_back());
+    let latest = bins.max().copied().unwrap_or(0);
+    if u128::from(latest) > elapsed.as_nanos() + elapsed.as_nanos() / 64 {
+        return Err(format!(
+            "fio states a latency of {latest} ns in a run of {} ms",
             elapsed.as_millis()
         ));
     }
@@ -512,12 +541,13 @@ fn side(job: &Job, read: &Value, (issued, bytes): (u64, u64)) -> Result<(Side, u
             "moved {bytes} bytes in {completed} requests of {block}"
         ));
     }
+    let wide = u128::from;
     if let Block::Drawn {
         sizes: (least, most),
         ..
     } = job.block
-        && (bytes < completed.saturating_sub(job.depth).saturating_mul(least)
-            || bytes > completed.saturating_add(job.depth).saturating_mul(most))
+        && (wide(bytes) < wide(completed.saturating_sub(job.depth)) * wide(least)
+            || wide(bytes) > (wide(completed) + wide(job.depth)) * wide(most))
     {
         return Err(format!(
             "moved {bytes} bytes in {completed} requests of {least} to {most}"
