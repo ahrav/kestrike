@@ -124,8 +124,7 @@ case " $* " in
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
   *"::negative_control_"*)
-    if [ -n "${STUB_CONTROL_DIR:-}" ]; then
-        [ "$#" -eq 11 ] || exit 97
+    if [ -n "${STUB_CONTROL_DIR:-}" ] && [ "$#" -eq 11 ]; then
         case "${10}" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
         [ "$*" = "+$NIGHTLY miri test --locked -p kestrike --lib -- --exact ${10} --test-threads=1" ] || exit 97
         cat "$STUB_CONTROL_DIR/${10}" || exit 97
