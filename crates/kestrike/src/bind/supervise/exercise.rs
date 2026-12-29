@@ -133,7 +133,8 @@ impl fmt::Display for Killed {
 /// Why a kill sent no signal.
 #[derive(Debug)]
 pub enum Unkilled {
-    /// The state directory does not open, or the supervisor's record in it does not read.
+    /// The state directory does not open, or the supervisor's record in it does not read, or is a record
+    /// that another user than root and the directory's owner owns or that its group or others can write.
     Record(io::Error),
     /// The record holds no child, its newest child has ended, or its last `start` line reads as no child.
     /// It speaks for the record's last 16 MiB, which the reader takes: a child whose `start` line stands
@@ -205,8 +206,9 @@ impl std::error::Error for Unkilled {}
 ///
 /// Each [`Unkilled`], with no signal sent.
 pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
-    let state = HeldDirectory::open(state).map_err(Unkilled::Record)?;
-    let newest = newest_run(&state).map_err(Unkilled::Record)?;
+    let named = state;
+    let state = HeldDirectory::open(named).map_err(Unkilled::Record)?;
+    let newest = newest_run(&state, named).map_err(Unkilled::Record)?;
     let Some(run) = newest.filter(|run| run.end.is_none()) else {
         return Err(Unkilled::NoChild);
     };

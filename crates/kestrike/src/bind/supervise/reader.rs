@@ -53,8 +53,10 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use super::super::binder::{Trusted, Unruled, owned};
 use super::super::held_directory::HeldDirectory;
 use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
@@ -550,7 +552,8 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
     tail(state, bound).map(|tail| read(&tail))
 }
 
-/// The newest child of the record in `state`, a hold of the state directory. `None` for a record with no
+/// The newest child of the record in `state`, a hold of the state directory that `named` names. `None` for
+/// a record with no
 /// child ([`runs`]), and for one whose last whole `start` line reads as no child: the children ahead of
 /// such a line are older than the process it started, and none of them is the newest. The record is the
 /// directory's entry of the record's name, whatever the directory's path names by then, opened and read
@@ -558,11 +561,24 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
 /// [`TAIL_BYTES`] at the most, from behind the first line of a tail that begins behind the record's first
 /// byte.
 ///
+/// Behind the open and ahead of any byte read from it, the opened file is held to the rule of a state
+/// directory's record ([`owned`], under the [`Trusted`] of the held directory): root or the directory's
+/// owner owns it, and neither its group nor others can write it. The caller signals the process this
+/// record names, so it reads no record that another user could have written. [`recorded`] and [`newest`]
+/// hold no such rule: they read by the path and act on nothing.
+///
 /// # Errors
 ///
-/// As [`newest`].
-pub(super) fn newest_run(state: &HeldDirectory) -> io::Result<Option<Run>> {
+/// As [`newest`]; and `InvalidData` that carries [`Unruled`], with the record's path under `named`, its
+/// owner and its mode, for a record that fails the rule.
+pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Option<Run>> {
     let record = state.regular(OsStr::new(RECORD_NAME), false)?;
+    let entry = record.metadata()?;
+    if !owned(&entry, Trusted::of_held(state)?) {
+        let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
+        let path = named.join(RECORD_NAME);
+        return Err(Unruled { path, owner, mode }.into());
+    }
     let (mut runs, newest) = children(&last(record, TAIL_BYTES)?);
     Ok(runs.pop().filter(|_| newest))
 }

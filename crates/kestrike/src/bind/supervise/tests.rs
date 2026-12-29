@@ -36,6 +36,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::super::binder::Unruled;
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::held_directory::PINNED;
@@ -3461,7 +3462,14 @@ fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data
 /// record's newest child is another process, and a kill that took the newest child with no end, in the
 /// place of the newest child, would end it under the seventh; under the last, a reader that took a
 /// command of no bytes for a child's would answer that the process could not be held to the record, and
-/// not that the record shows none. The first child has started a process that
+/// not that the record shows none. Two further kills are refused over the first child's own `start`
+/// line, which names a process that runs with its tick and its command line. Where the record is one
+/// that its group can write, the kill refuses the record by the state directory's rule, with the
+/// record's path, owner and mode, and an earlier kill's note stands as it stood: a kill that read such
+/// a record would send its signal. Where the record passes that rule and a directory stands at the kill
+/// file's name, the kill is refused at its removal of the earlier kill file and the directory stands: a
+/// kill that sent its signal ahead of that removal would end the child. The child runs behind both.
+/// The first child has started a process that
 /// sleeps, a child of its shell and no child of the case's process: behind the open of a descriptor of
 /// it the case reads by hand that its parent is the first child, then its start tick, then that the
 /// descriptor shows it as not ended. A kill over a record that names that
@@ -3495,6 +3503,8 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
         "bind::supervise::tests::the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_child",
         CHILD_DEADLINE,
         || {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
             let stage = Stage::new("supervise-exercise-kill");
             let other = stage.dir.join("other");
             DirBuilder::new().mode(0o700).create(&other).unwrap();
@@ -3565,6 +3575,44 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the refused kills left the first child running");
+                // Behind each of the two refusals below the child is read for a tenth of a second: a signal
+                // that was sent ends it inside that span.
+                let still_runs = |refusal: &str| {
+                    let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
+                    let [gone] = descriptor::poll(ready, Duration::from_millis(100)).unwrap();
+                    assert!(!gone, "{refusal}: the first child has ended");
+                };
+                // The first child's own line in a record that its group can write is refused unread, and an
+                // earlier kill's note stands as it stood.
+                let earlier = "an earlier kill's note\n";
+                fs::write(other.join(RECORD_NAME), format!("{line}\n")).unwrap();
+                fs::write(other.join(KILL_NAME), earlier).unwrap();
+                let shared = fs::Permissions::from_mode(0o660);
+                fs::set_permissions(other.join(RECORD_NAME), shared).unwrap();
+                let refused = super::kill(&other).expect_err("a record that its group can write");
+                let Unkilled::Record(unruled) = &refused else {
+                    panic!("{refused}");
+                };
+                let unruled = Unruled::of(unruled).expect("the rule's refusal");
+                let record = other.join(RECORD_NAME);
+                let owner = fs::metadata(&other).unwrap().uid();
+                assert_eq!(
+                    (unruled.path.as_path(), unruled.owner, unruled.mode),
+                    (record.as_path(), owner, 0o660)
+                );
+                assert_eq!(fs::read_to_string(other.join(KILL_NAME)).unwrap(), earlier);
+                still_runs("a record that its group can write");
+                fs::remove_file(other.join(RECORD_NAME)).unwrap();
+                fs::remove_file(other.join(KILL_NAME)).unwrap();
+                // The same line in a record of the directory's rule, with a directory at the kill file's
+                // name: the kill is refused at its removal of the earlier kill file, ahead of its signal.
+                fs::write(other.join(RECORD_NAME), format!("{line}\n")).unwrap();
+                DirBuilder::new().create(other.join(KILL_NAME)).unwrap();
+                let refused = super::kill(&other).expect_err("a kill file that does not unlink");
+                assert!(matches!(refused, Unkilled::Earlier(_)), "{refused}");
+                assert!(other.join(KILL_NAME).is_dir(), "the entry stands");
+                still_runs("a kill file that does not unlink");
+                fs::remove_dir(other.join(KILL_NAME)).unwrap();
                 let runs = recorded(&stage.state).unwrap();
                 assert_eq!(runs.last().map(super::running), Some(true));
                 // The keeper is a child of the first child's shell and no child of this process.
