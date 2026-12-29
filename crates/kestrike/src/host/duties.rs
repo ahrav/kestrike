@@ -306,6 +306,10 @@ fn throttle_hold(view_us: u64, row: u32) -> u64 {
     (view_us >> halvings).max(1)
 }
 
+fn again_holds(view_us: u64) -> (u64, u64) {
+    (throttle_hold(view_us, 1), throttle_hold(view_us, 3))
+}
+
 const VIEW_RETRY_US: u64 = 1_000;
 
 /// The assumed attachment-listing period.
@@ -1888,6 +1892,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.page_next = requests.split_off(AT_ONCE - 1);
         }
         let (possible, own, bounds) = (self.take_set(), owner.tenure().target(), self.bounds);
+        let holds = again_holds(self.periods.view_us);
         self.paging = !requests.is_empty();
         let job = match self.paging {
             true => Job::PageStep {
@@ -1896,12 +1901,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 read,
                 own,
                 bounds,
+                holds,
             },
             false => Job::Step {
                 possible,
                 read,
                 own,
                 bounds,
+                holds,
             },
         };
         (self.writing, self.stepping) = (true, true);

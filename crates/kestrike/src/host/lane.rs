@@ -107,6 +107,7 @@ pub enum Job {
         read: Read<ShardRecord>,
         own: Target,
         bounds: SuffixBounds,
+        holds: (u64, u64),
     },
     PageStep {
         requests: Vec<PageRequest>,
@@ -114,6 +115,7 @@ pub enum Job {
         read: Read<ShardRecord>,
         own: Target,
         bounds: SuffixBounds,
+        holds: (u64, u64),
     },
     /// Publishes `staged` over `read`, which shows `own`, under the proof `cut` and the capture epoch `epoch` the owner
     /// thread read directly before the submit. The tenure knows `read`'s checkpoint when its set holds that slot.
@@ -343,16 +345,19 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             read,
             own,
             bounds,
+            holds,
         } => {
             let mut lost = LostTries::default();
-            let (stepped, due) = checkpoint::suffix_step(
-                client,
-                &mut possible,
-                (read, own),
-                storage,
-                bounds,
-                &mut lost,
-            );
+            let (stepped, due) = client.again(holds, |client| {
+                checkpoint::suffix_step(
+                    client,
+                    &mut possible,
+                    (read, own),
+                    storage,
+                    bounds,
+                    &mut lost,
+                )
+            });
             Done::Step {
                 possible,
                 stepped,
@@ -366,17 +371,20 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             read,
             own,
             bounds,
+            holds,
         } => {
             let mut lost = LostTries::default();
             let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
-                checkpoint::suffix_step(
-                    client,
-                    &mut possible,
-                    (read, own),
-                    storage,
-                    bounds,
-                    &mut lost,
-                )
+                client.again(holds, |client| {
+                    checkpoint::suffix_step(
+                        client,
+                        &mut possible,
+                        (read, own),
+                        storage,
+                        bounds,
+                        &mut lost,
+                    )
+                })
             });
             Done::PageStep {
                 replies,
