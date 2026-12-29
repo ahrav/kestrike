@@ -3306,8 +3306,9 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   pair is the measure: the host ID of the state directory's `authority` record and the key of its assignment. So
   a clean end also takes away the registration that an earlier run from the same state directory left, and it
   ends no registration under another host ID or another key, whatever that key's value. A run from a new state
-  directory registers under a new host ID: it removes the old pair in no end, and the old pair stays until the
-  steps below remove it. The run holds the state directory's lock from ahead of its Register until behind that
+  directory registers under a new host ID: it removes the old pair in no end, and the old pair stays until a
+  clean end of a run from its own state directory removes it; where that directory is gone, the steps below
+  end in an escalation. The run holds the state directory's lock from ahead of its Register until behind that
   second Report. A volume of single reach takes none of these commands.
   A run that recorded a failure ahead of the release sends no unregister: a signal that ended the run and a
   last write with no answer are such failures. A run that ended on an error ahead of its close sends none
@@ -3437,7 +3438,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   line, where the receipt takes it, reads `concluded: error` and the run exits 2; a stop that is refused behind
   a failure the run recorded prints one line, the stop's error with
   `ahead of this stop the run recorded the failure` and that failure behind it, and no cause line and no act,
-  and a stop that is refused behind an error of the run prints the stop's error alone: each takes the rule of
+  and a stop that is refused behind an error of the run prints one line as well, the stop's error with
+  `ahead of this stop the run ended with:` and that error behind it: each takes the rule of
   an abrupt end; a refused stop of the first controller, where a start attaches twice, writes no line, since it comes ahead of the run line; a build that writes no
   `concluded` line ends its receipt at the lifecycle
   line. A request that stands when the run comes to an attach ends the run there, with that attach not made: the
@@ -3454,10 +3456,11 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   with its cause, or that it recorded none, and then the park's own act: send the process no signal, start no
   run, release, bind or zeroing on the host, keep the receipt as it stands, and escalate with the lines and the
   receipt. That print stands at the volume's two
-  parks, where its stop stayed unproven or the quiesced volume kept its driver, and at the driver's parks: a
+  parks, where its stop stayed unproven or the quiesced volume kept its driver, at the release's two parks,
+  where its command table stayed unquiesced or still owned a command, and at the driver's parks: a
   controller whose stop stays unproven or gives no proof, a refused attach that keeps its controller, and a
-  teardown that outlasts its watchdog, where a run that ended on an error names that error in the failure's
-  place. The notice is two lines, `kestrike: <reason>; custody stays held until the host is contained`
+  teardown that outlasts its watchdog. At the release's parks and the driver's, a run that ended on an error
+  names that error in the failure's place, and the line of the release is such an error. The notice is two lines, `kestrike: <reason>; custody stays held until the host is contained`
   and `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`;
   the notice is attempted again 60 seconds behind the return of each attempt.
   Where the host refuses the thread's timed wait, the thread keeps its custody and makes no later attempt
