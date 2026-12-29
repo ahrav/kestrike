@@ -33542,8 +33542,8 @@
     {
       "id": "tenure-no-epoch-reuse-model",
       "property": "T7; NoEpochReuse",
-      "transition": "attempt-counter bumps, takeover compare-and-swaps, timeouts in both commit arms and flips of one shard record in the tenure model, under the cross-host schedules, the restart schedules and the takeover schedules",
-      "invariant": "no two activated tenures of a shard share (g, a); the variant that re-reads the shard record after a timed-out bump and proceeds activates a reused epoch on the fresh path, the variant in which only a restart process re-reads activates a reused epoch on a restart whose bump timed out, and the variant in which only a takeover process re-reads activates a reused epoch on a successor whose takeover CAS timed out; a fresh start whose first bump's reply is lost may send a second bump over a record that still holds its tenure at E = 0 (settle, under the restart schedules) and activates on that bump's acknowledged commit alone; a settling read that shows attempt 1 of the start's tenure ends the start with no activation (settle), and the host's restart then activates on its own bump; the variant whose settling read adopts its own tenure at E = 1 activates a reused epoch",
+      "transition": "attempt-counter bumps, further asks of a throttled bump, takeover compare-and-swaps, timeouts in both commit arms and flips of one shard record in the tenure model, under the cross-host schedules, the restart schedules and the takeover schedules",
+      "invariant": "no two activated tenures of a shard share (g, a); the variant that re-reads the shard record after a timed-out bump and proceeds activates a reused epoch on the fresh path, the variant in which only a restart process re-reads activates a reused epoch on a restart whose bump timed out, and the variant in which only a takeover process re-reads activates a reused epoch on a successor whose takeover CAS timed out; a fresh start whose first bump's reply is lost may send a second bump over a record that still holds its tenure at E = 0 (settle, under the restart schedules) and activates on that bump's acknowledged commit alone; a settling read that shows attempt 1 of the start's tenure ends the start with no activation (settle), and the host's restart then activates on its own bump; the variant whose settling read adopts its own tenure at E = 1 activates a reused epoch; a restart whose bump the store answered with a throttle may send the same request again with no read between the two (again, under the restart schedules) and activates on the acknowledged commit of the later ask alone; where the throttled ask committed, the store refuses the later one and the restart ends with no activation; the variant that reads the record between the two asks and goes on at an E one above its own read activates a reused epoch beside a twin of its host",
       "job": "quint",
       "tests": [
         "tenure-NoEpochReuse",
@@ -33553,7 +33553,10 @@
         "tenure-run-settleRefusesBehindTheLateCopy",
         "tenure-run-settleRefusesBesideAPausedTwin",
         "tenure-run-settleEndsForTheResumeOfALandedBump",
-        "tenure-run-settleRefusesBehindASecondHostsBoundary"
+        "tenure-run-settleRefusesBehindASecondHostsBoundary",
+        "tenure-run-againCommitsAheadOfTheFirstAsk",
+        "tenure-run-againRefusesBehindItsOwnFirstAsk",
+        "tenure-run-againRefusesBesideAPausedTwin"
       ],
       "controls": [
         {
@@ -33570,6 +33573,10 @@
         },
         {
           "test": "tenure-mutant-settle-adopts-record",
+          "violation": "violation NoEpochReuse"
+        },
+        {
+          "test": "tenure-run-againRefusesBesideAPausedTwin-goes-on-by-a-read",
           "violation": "violation NoEpochReuse"
         }
       ],
