@@ -369,6 +369,7 @@ where
                     last: false,
                     held: true,
                     lost: false,
+                    done: false,
                 }
             }
         }
