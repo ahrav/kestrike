@@ -147,6 +147,19 @@ fn a_list_of_both_halves_ends_no_climb_on_one_of_them() {
 }
 
 #[test]
+fn a_list_of_both_halves_ends_no_climb_with_a_further_queue_out_of_reach() {
+    let mut rungs = Vec::new();
+    let pair = |depth: u64, queues: u64| 9_500 * depth.min(2) * queues.min(2);
+    let ninth = |from: u64, to: u64| (from < 2 && to >= 2) || to > 8;
+    let bound = climbed(9, ninth, ninth, |depth, queues| {
+        rungs.push((depth, queues));
+        Ok::<_, ()>(pair(depth, queues))
+    });
+    assert_eq!(bound, Ok(Bound::Unsettled("processors")));
+    assert_eq!(rungs[3..], [(2, 2), (4, 2), (2, 4), (2, 8)]);
+}
+
+#[test]
 fn a_list_of_one_half_tries_its_further_queue_ahead_of_its_end() {
     let mut rungs = Vec::new();
     let queue = |depth: u64, queues: u64| 9_500 * depth.min(2) * if queues > 4 { 2 } else { 1 };

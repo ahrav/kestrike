@@ -1761,6 +1761,32 @@ fn a_further_queue_that_no_doubled_count_reaches_leaves_the_climb_its_end() {
 }
 
 #[test]
+fn a_half_that_no_doubled_count_reaches_leaves_the_climb_unsettled() {
+    let cell = Cell::new("measure-raw-other-half");
+    cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
+    cell.mapped([0, 0, 0, 0, 1, 1, 1, 1]);
+    cell.write("behavior", "[ \"$count\" -gt 9 ] && error=5\n");
+    let line = format!(
+        "{} --condition fresh --cpus 0-4 --limit-s 600",
+        cell.drive(0)
+    );
+    cell.run(Word::Sweep, &line)
+        .expect_err("the second climb's end");
+    let record = cell.record();
+    let climb = of(&record, "climbs.0");
+    assert_eq!(*of(climb, "bound"), text("unsettled"));
+    assert_eq!(*of(climb, "ran_out"), text("processors"));
+    assert_eq!(*of(climb, "ceiling"), Value::Null);
+    let rungs = items(of(climb, "rungs")).iter();
+    let shapes: Vec<_> = rungs
+        .map(|rung| (of(rung, "depth").clone(), of(rung, "queues").clone()))
+        .collect();
+    let walked = [(1, 1), (2, 1), (4, 1), (8, 1), (4, 2), (4, 4)];
+    let walked = walked.map(|(depth, queues)| (Value::Integer(depth), Value::Integer(queues)));
+    assert_eq!(shapes, walked);
+}
+
+#[test]
 fn a_climb_that_stands_on_every_device_queue_ends_behind_two_flat_doublings() {
     let cell = Cell::new("measure-raw-every-queue");
     cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");

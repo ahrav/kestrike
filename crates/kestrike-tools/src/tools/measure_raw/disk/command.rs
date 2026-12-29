@@ -17,7 +17,7 @@ use super::super::bounded::{unfinished, within};
 use super::super::image::IMAGE_MAX_BYTES;
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
-use super::climb::{Bound, climbed, reaches, rises};
+use super::climb::{Bound, climbed, doubled, reaches, rises};
 use super::drive::{Counts, Drive, Host, inherited};
 use super::rung::{Block, Group, Job, Load, Side, groups, moved};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
@@ -118,10 +118,6 @@ fn stated<T: ToString>(value: Option<T>) -> String {
 
 fn sized(size: Option<u64>) -> String {
     size.map_or_else(|| quoted("workload"), |size| size.to_string())
-}
-
-fn doubled(most: u64) -> u64 {
-    most.checked_ilog2().map_or(0, |power| 1 << power)
 }
 
 fn runs(jobs: u64) -> Result<(), String> {
@@ -691,14 +687,14 @@ impl Command<'_> {
             let used = self.queues[0].iter().take(queues as usize);
             used.copied().collect::<BTreeSet<u64>>()
         };
-        let most = doubled(self.cpus(0).len() as u64);
+        let listed = self.cpus(0).len() as u64;
         let adds = |from: u64, to: u64| used(to).len() > used(from).len();
         let whole = |from: u64, to: u64| {
             let tried = used(to);
             let both = [0, 1].map(|half| tried.iter().any(|queue| queue % 2 == half));
             both == [true; 2] && adds(from, to)
         };
-        let bound = climbed(most, whole, adds, |depth, queues| {
+        let bound = climbed(listed, whole, adds, |depth, queues| {
             self.again(climb, (depth, queues))
         })?;
         if bound == Bound::Drive {
