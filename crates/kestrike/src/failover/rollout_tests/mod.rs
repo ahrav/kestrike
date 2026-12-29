@@ -27,6 +27,7 @@ mod abandoned;
 mod bad_build;
 mod baseline;
 mod changed;
+mod comes_and_goes;
 mod complete;
 mod debt;
 mod detail;
