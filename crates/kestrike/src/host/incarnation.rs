@@ -1170,6 +1170,9 @@ where
     }
 }
 
+/// The four numbers of a serving tenure's capture passes, in the order [`Serving::capture`] states.
+pub(crate) type PassTerms = (u32, u32, u64, u64);
+
 /// What a serving tenure's duties are built from. Each builder's inputs are an option: the duties take a builder
 /// exactly where the caller gave its inputs.
 pub struct Serving {
@@ -1183,7 +1186,7 @@ pub struct Serving {
     /// rates carry, 0 for a volume that states none. The policy's side
     /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
     /// clock's reading behind the lane's start.
-    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32, u64, u64))>,
+    pub capture: Option<(CaptureConfig, EngineBudget, PassTerms)>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
