@@ -168,9 +168,13 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
             turn,
             6_000_000,
             |clients| {
-                std::thread::yield_now();
+                let had = bytes.len();
                 collect(clients[0], id, &mut bytes);
-                clients[0].outcome(id).is_some()
+                let ended = clients[0].outcome(id).is_some();
+                if !ended && bytes.len() == had {
+                    rest();
+                }
+                ended
             },
         );
         assert_eq!(client.outcome(id), Some(Outcome::Complete));
@@ -195,7 +199,12 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
 const PEER: usize = 1;
 const OTHER: usize = 0;
 
+/// An upload's own 30 s end it after 300,000 rounds of the scene's clock.
 const ROUNDS: u64 = 400_000;
+
+fn rest() {
+    std::thread::sleep(std::time::Duration::from_micros(50));
+}
 
 fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
     let mut header: [u8; HEADER_LEN] = *frame.first_chunk().expect("a whole header");
@@ -268,16 +277,22 @@ impl<'o> Fill<'o> {
 
 fn run(scene: &mut Scene<'_, '_>, fills: &mut [Fill<'_>]) {
     for _ in 0..ROUNDS {
+        let sent: u32 = fills.iter().map(|fill| fill.sent).sum();
         fills.iter_mut().for_each(|fill| fill.offer(scene));
+        let offered: u32 = fills.iter().map(|fill| fill.sent).sum();
+        let mut idle = sent == offered;
         scene.turns(1);
         for peer in [OTHER, PEER] {
             let replies = scene.replies(peer);
+            idle &= replies.is_empty();
             fills.iter_mut().for_each(|fill| fill.hear(peer, &replies));
         }
         if fills.iter().all(Fill::ended) {
             return;
         }
-        std::thread::yield_now();
+        if idle {
+            rest();
+        }
     }
     let left: Vec<_> = (fills.iter())
         .map(|fill| (fill.sent, fill.grant, fill.count, fill.results))
@@ -292,13 +307,16 @@ fn hit(scene: &mut Scene<'_, '_>, name: u8) -> (Option<Outcome>, Vec<u8>, usize)
         .expect("the client admits the GET");
     let (mut bytes, mut outcome) = (Vec::new(), None);
     for _ in 0..ROUNDS {
+        let had = bytes.len();
         scene.read_round(OTHER);
         collect(&mut scene.clients[OTHER], id, &mut bytes);
         outcome = scene.clients[OTHER].outcome(id);
         if outcome.is_some() {
             break;
         }
-        std::thread::yield_now();
+        if bytes.len() == had {
+            rest();
+        }
     }
     assert!(scene.clients[OTHER].retire(id), "the ended GET retires");
     for _ in 0..RECEIPT_TURNS {
