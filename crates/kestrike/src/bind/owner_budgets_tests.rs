@@ -1899,3 +1899,38 @@ fn a_locked_check_file_reads_by_its_first_line_and_one_of_another_first_line_ref
         );
     }
 }
+
+/// A volume of 4,194,304,000 stated bytes a second asks one body-check thread whatever operations it states,
+/// so two owners of ordinary such volumes can stand under one permitted set.
+#[test]
+fn two_owners_of_fast_ebs_volumes_under_one_permitted_set_check_on_processors_apart_or_the_second_runs_no_thread()
+ {
+    let asked =
+        crate::storage::AttachShape::body_checkers(super::DeviceKind::Ebs, Some(4_194_304_000));
+    assert_eq!(asked, 1);
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let six = [0, 1, 2, 3, 4, 5];
+    let a = asking(host, &locks, A, (&six, AWAY), asked).expect("the first of six");
+    let b = asking(host, &locks, B, (&six, AWAY), asked).expect("four free processors");
+    assert_eq!(seats(&a), (5, vec![4], vec![0, 1, 2, 3]));
+    assert_eq!(
+        seats(&b),
+        (3, vec![2], vec![0, 1]),
+        "a second owner that polls on 4 or checks on 4 shares the first owner's check processor"
+    );
+    drop((a, b));
+    let four = [0, 1, 2, 3];
+    let c = asking(host, &locks, C, (&four, AWAY), asked).expect("the first of four");
+    let d = asking(host, &locks, D, (&four, AWAY), asked).expect("two free processors");
+    assert_eq!(seats(&c), (3, vec![2], vec![0, 1]));
+    assert_eq!(seats(&d), (1, vec![], vec![0]));
+    assert_eq!(d.seat().shares(), None);
+    assert_eq!(
+        d.seat().said()[1..],
+        [
+            "body checks: 0 of 1 threads: no processor is free for one beside the owner's and the one of \
+          its recovery helpers"
+        ]
+    );
+}
