@@ -1490,9 +1490,17 @@ of each color. At a `tick_us` of 10 s, a window of 10 s and two colors:
 | 96 hosts, 384 owners | 2.7 to 2.8 hours | 8.6 hours |
 
 A `{wave_hosts}` of `c` divides the restarts' part by up to `c`, down to one
-tick an owner: 96 hosts took 69 minutes with 3 hosts at a time and owners dark
-for 5 s, 71 minutes with 8 and 60 s, and no less with 48. A window or a spacing
-above those times takes their place: a window of 300 s makes it 32 hours.
+tick an owner: with 2 hosts at a time 96 hosts took 1.5 hours with owners dark
+for 5 s and 4.4 hours with 60 s. A window or a spacing above those times takes
+their place: a window of 300 s makes it 32 hours.
+
+**Keep `{wave_hosts}` at 2 or under, and at 1 while a host of the zone reports
+itself unhealthy.** Three hosts that report themselves unhealthy at once stop
+every takeover that rests on such a report (`SELF_SUSPECT` in
+`crates/kestrike/src/host/agent.rs`). A build that fails behind its first
+restart at 3 hosts a time then leaves each shard it reached with no owner until
+a person acts, and at 2 each such shard moves to its standby in about 12
+minutes. More hosts at a time took 69 minutes at the best.
 
 What a bad day adds:
 
