@@ -1431,10 +1431,14 @@
       {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn drop_checkpoint("}
     ], "note": "One acknowledged conditional write gives the caller its next record. The phase selects enrollment, bump, confirmation, label, name or drop. A bump at the cap still consumes the model's current version, even though the displayed epoch stays at its cap."},
     {"model": "tla/Recovery.tla", "kind": "action", "name": "StaleWrite", "anchors": [
-      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn exact_one<R: Tracked>("}
+      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn exact_one<R: Tracked>("},
+      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn asked_again("}
     ], "note": "A late successful write voids a saved basis. The store's exact-version condition refuses a write on that basis. The caller of a first ask is told that the record moved; behind an uncertain ask the attempt ends as unknown. The model retains equality with the basis, not store versions or client watermark logging."},
     {"model": "tla/Recovery.tla", "kind": "action", "name": "LoseReply", "abstraction": "The store call ends uncertain, before or after commit.", "note": "The write can leave the old value, commit without a reply, or leave a copy of the conditional write to settle later beside at most one earlier copy of the same basis. Fresh confirmation enters a diagnostic reread; the other modeled calls end the attempt."},
-    {"model": "tla/Recovery.tla", "kind": "action", "name": "ThrottleWrite", "abstraction": "The store answers an ask of a conditional write with a throttle, and the attempt sends the same write again.", "note": "The throttled ask can leave the old value, commit, or settle later. The attempt reads nothing between two asks and sends the first ask's bytes. The model sets no bound on the asks, so a caller that asks once and ends as unknown takes LoseReply in its place."},
+    {"model": "tla/Recovery.tla", "kind": "action", "name": "ThrottleWrite", "anchors": [
+      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn again<T>("},
+      {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn asked_again("}
+    ], "note": "Inside the scope the client sends the `Write` it holds once more behind each throttled reply, and reads nothing between two asks. The throttled ask can leave the old value, commit, or settle later. The model sets no bound on the asks, where the client ends them behind the longest hold, at the first ask's deadline and at its own withdrawal, each as unknown. Those ends are LoseReply."},
     {"model": "tla/Recovery.tla", "kind": "action", "name": "SilentWrite", "anchors": [
       {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "fn judge_asked("}
     ], "note": "A short ask ends silent and the client sends the same write once more. The model lets the first ask of every write end so, where the client sends a short ask inside its asking scope alone. The one ask behind it ends the attempt on every reply but its own acknowledged commit."},
