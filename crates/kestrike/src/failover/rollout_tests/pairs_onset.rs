@@ -80,7 +80,7 @@ impl Shape {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layout {
+pub(super) enum Layout {
     Paired,
     /// Host 2 takes the canary's standby assignment; all other `Paired` assignments stay the same.
     BareCanary,
@@ -89,7 +89,7 @@ enum Layout {
 }
 
 impl Layout {
-    fn zone(self, hosts: u64) -> World {
+    pub(super) fn zone(self, hosts: u64) -> World {
         let mut world = zone(hosts);
         let half = hosts / 2;
         for record in world.records.values_mut() {

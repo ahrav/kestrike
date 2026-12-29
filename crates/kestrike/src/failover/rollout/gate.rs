@@ -191,9 +191,11 @@ use crate::net::ownership::{Shard, ShardGeneration};
 
 mod reading;
 mod spells;
+mod way_back;
 
 pub use reading::{ABANDONED_MAX, Abandoned, GateReading, Installed, published};
 use spells::Spells;
+use way_back::WayBack;
 
 const ENDS_MAX: usize = 2;
 
@@ -1152,6 +1154,7 @@ struct Admitted {
     latched: Latched,
     rebooted: bool,
     owes: bool,
+    own: bool,
     /// UNSENT: this gate admitted the restart and the phase has attempted no copy of it.
     unsent: bool,
     ended: Option<InstanceId>,
@@ -1203,7 +1206,7 @@ impl Latched {
         bounds: &Bounds,
         open: bool,
     ) -> Grade {
-        let (grade, lineage) = graded(action, observation, bounds, open);
+        let (grade, lineage) = graded(action, observation, bounds, open, &|_| false);
         if self.against(action, observation, (grade, lineage)) {
             return grade;
         }
@@ -1361,7 +1364,7 @@ impl Admitted {
     fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
         match target(&self.action) {
             Some(_) => {
-                let read = graded(&self.action, observation, bounds, false);
+                let read = graded(&self.action, observation, bounds, false, &|_| false);
                 (self.latched).against(&self.action, observation, read);
             }
             None => {
@@ -1399,6 +1402,7 @@ impl Admitted {
         bounds: &Bounds,
         backed: bool,
         open: bool,
+        back: Option<WayBack<'_>>,
     ) -> Self {
         let mut row = self.clone();
         row.spend(observation);
@@ -1413,7 +1417,12 @@ impl Admitted {
         }
         row.rebooted |= rebooted(&row.action, observation);
         let graded = match restart {
-            true => grade(&row.action, observation, bounds),
+            true => {
+                let passed = |record: &ShardRecord| {
+                    back.is_some_and(|back| back.passes(&row, record, observation))
+                };
+                graded(&row.action, observation, bounds, false, &passed).0
+            }
             false => (row.latched).read(&row.action, observation, bounds, open),
         };
         if restart && graded == Grade::Unhealthy(Reason::Takeover) {
@@ -2075,6 +2084,7 @@ impl Gate {
             admitted.action.admitted_us = now_us;
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
             admitted.unsent = false;
+            admitted.own = false;
         }
         if let Some(started) = self.wave.as_mut() {
             started.lapsed = true;
@@ -2348,6 +2358,7 @@ impl Gate {
                 latched: Latched::default(),
                 rebooted: false,
                 owes: self.seeded.is_some(),
+                own: false,
                 unsent: false,
                 ended: None,
                 tenure_read: None,
@@ -3198,6 +3209,7 @@ impl Gate {
             .collect();
         let mut verified = Vec::new();
         let mut against = false;
+        let back = WayBack::of(self.wave.as_ref(), &self.spells);
         let rows = self.actions.iter_mut().zip(backed).zip(owned).zip(sent);
         for (((admitted, backed), owned), sent) in rows {
             if !admitted.action.saved && named_ahead(&admitted.action, observation) {
@@ -3218,8 +3230,8 @@ impl Gate {
                     progress: Progress::Unverified,
                     ..admitted.clone()
                 }
-                .read(observation, &self.bounds, backed, true),
-                false => admitted.read(observation, &self.bounds, backed, false),
+                .read(observation, &self.bounds, backed, true, back),
+                false => admitted.read(observation, &self.bounds, backed, false, back),
             };
             let released = unverified && matches!(read.progress, Progress::Verified { .. });
             if released && transfer {
@@ -3743,8 +3755,12 @@ impl Gate {
         let restarted: BTreeSet<Host> = (self.actions.iter().filter(live))
             .map(|row| row.action.host)
             .collect();
-        let beside = pairs_among(&|host| restarted.contains(&host), observation);
+        let beside = pairs_among(&|host| restarted.contains(&host), &|_| false, observation);
         matches!(beside, Pairs::Withdrawn(_)).then_some(Reason::Withdrawal)
+    }
+
+    fn way_back(&self) -> Option<WayBack<'_>> {
+        WayBack::of(self.wave.as_ref(), &self.spells)
     }
 
     fn pair_hold(&self, observation: &Observation<'_>) -> Option<Reason> {
@@ -3765,9 +3781,8 @@ impl Gate {
                     _ => false,
                 }
         };
-        let restarted: BTreeSet<Host> = (self.actions.iter().filter(made))
-            .map(|row| row.action.host)
-            .collect();
+        let made: Vec<&Admitted> = self.actions.iter().filter(made).collect();
+        let restarted: BTreeSet<Host> = made.iter().map(|row| row.action.host).collect();
         if restarted.is_empty() {
             return None;
         }
@@ -3779,7 +3794,16 @@ impl Gate {
             let stands = |standby: Host| standby != record.owner && restarted.contains(&standby);
             record.standby.is_some_and(stands) && !flying.contains(&record.owner)
         };
-        let pairs = || observation.records().filter(paired);
+        let back = self.way_back();
+        let passed = |record: &ShardRecord| {
+            back.is_some_and(|back| {
+                (made.iter())
+                    .filter(|row| record.standby == Some(row.action.host))
+                    .all(|row| back.passes(row, record, observation))
+            })
+        };
+        let counted = |record: &&ShardRecord| paired(record) && !passed(record);
+        let pairs = || observation.records().filter(counted);
         let landed = |record: &&ShardRecord| {
             let stands = |host: Host| !flying.contains(&host) && observation.host(host).is_some();
             record.standby.is_some_and(stands)
@@ -4616,7 +4640,7 @@ impl Gate {
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
         let read = |row: &Admitted| {
             let backed = self.backs(row, observation);
-            row.read(observation, &self.bounds, backed, false) == *row
+            row.read(observation, &self.bounds, backed, false, self.way_back()) == *row
         };
         if self.omitted.is_empty() && self.actions.iter().all(read) {
             return Cow::Borrowed(self);
@@ -4821,7 +4845,16 @@ impl Gate {
         #[cfg(test)]
         let barred = barred && !super::tests::planted(super::tests::Plant::NamesByCheck);
         let mut first = None;
+        let mut awaits = false;
+        let serves = |at: Shard| {
+            let record = observation.shard(at).and_then(|fact| fact.record);
+            record.is_some_and(|record| owner_serving(record, observation).is_ok())
+        };
         for action in self.candidates(observation) {
+            let leaves = self.leaves(action.host, observation);
+            if awaits && !leaves {
+                break;
+            }
             let names = self.tick_names(observation);
             match self.check(&action, observation, &flight, &pairs, names) {
                 Ok(()) => {
@@ -4830,6 +4863,7 @@ impl Gate {
                 }
                 Err(reason) => {
                     first.get_or_insert(reason);
+                    awaits |= leaves && reason == Reason::OwnerNotServing && serves(action.shard.0);
                     if unpaired || barred {
                         break;
                     }
@@ -4959,6 +4993,7 @@ impl Gate {
             latched: Latched::default(),
             rebooted: false,
             owes: false,
+            own: true,
             unsent: target(&action).is_none(),
             ended: None,
             tenure_read: Some((action.shard.1, action.shard.2)),
@@ -4969,7 +5004,8 @@ impl Gate {
 
     /// One candidate per host of the wave's color that owns a shard for which no evidence of the release counts
     /// ([`Gate::verified`]): its lowest such shard with no action of the release at the record's tenure. Hosts that
-    /// already hold an action of the release come first. A replaced row marks no host: its retry, on the same host,
+    /// already hold an action of the release come first.
+    /// A replaced row marks no host: its retry, on the same host,
     /// marks it while the retry is an action of the release.
     fn candidates(&self, observation: &Observation<'_>) -> Vec<Action> {
         let Some(started) = &self.wave else {
@@ -5009,8 +5045,15 @@ impl Gate {
             .filter(|admitted| admitted.of(release.id) && admitted.progress != Progress::Replaced)
             .map(|admitted| admitted.action.host)
             .collect();
-        out.sort_by_key(|action| !begun.contains(&action.host));
+        out.sort_by_key(|action| {
+            let leaves = self.leaves(action.host, observation);
+            (!begun.contains(&action.host), !leaves)
+        });
         out
+    }
+
+    fn leaves(&self, host: Host, observation: &Observation<'_>) -> bool {
+        (self.way_back()).is_some_and(|back| back.leaves(host, observation))
     }
 
     /// For each verified action matching `(release, host, shard)`, the pair gives the action's admission generation
@@ -5422,13 +5465,18 @@ impl Gate {
             return Err(Reason::Incompatible);
         }
         let running = report.host.build.digest;
+        let back = self.way_back().filter(|_| target(action).is_none());
         for fact in &observation.shards {
             let Some(record) = fact.record else { continue };
             if record.owner == host {
                 let compared = action.compared(fact.shard, running);
                 standby_ready(fact, record, own, (observation, self.commanded()), compared)?;
             }
-            if record.standby == Some(host) {
+            let passed = || {
+                let progress_us = self.bounds.progress_us;
+                back.is_some_and(|back| back.admits(host, fact, record, observation, progress_us))
+            };
+            if record.standby == Some(host) && !passed() {
                 owner_ready(record, observation)?;
             }
         }
