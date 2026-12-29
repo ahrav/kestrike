@@ -228,15 +228,18 @@ pub(super) fn scene_roomy_over(
     });
 }
 
-/// [`scene_roomy_over`] whose client 0 opens its session with the owner's window.
-pub(super) fn scene_roomy_windowed(
+/// Client 0 uses the owner's `caps` when opening its session.
+pub(super) fn scene_roomy_capped(
     storage: Storage<TestPlatform>,
     config: OwnerConfig,
+    drawn: Option<Drawn<'_>>,
     put: &[u32],
     body: impl FnOnce(Scene<'_, '_>),
 ) {
-    let mut client = client_config(0);
-    client.caps.window = config.caps.window;
+    let client = ClientConfig {
+        caps: config.caps,
+        ..client_config(0)
+    };
     ROOMY.set(true);
     scene_built(
         storage,
@@ -244,7 +247,7 @@ pub(super) fn scene_roomy_windowed(
         client,
         SOURCES,
         put,
-        None,
+        drawn,
         |scene| {
             ROOMY.set(false);
             body(scene);
