@@ -879,8 +879,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
         shaped.gets, shaped.puts, caps.request_slots, caps.peer_requests, caps.caps.slots
     ));
     page.states(&format!(
-        "At most {} writes stand open at the device at once, one for each put.",
-        shaped.open_writes
+        "At most {} writes stand open at the device at once: the {} write slots and the metadata slot.",
+        shaped.open_writes, shaped.write_commands
+    ));
+    let whole = Plan::of(
+        &configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap(),
+        CpuSet::empty(),
+        None,
+    );
+    page.states(&format!(
+        "a record of more than {} bytes leaves in write commands of {} bytes on this volume, each once its \
+         own fragments are in and checked, and the one with the record's header leaves last.",
+        grouped(u64::from(shape.write_join / 2)),
+        grouped(raised.storage.volume().write_cut.into())
+    ));
+    page.states(&format!(
+        "a turn of the owner submits at most {} of them where one command carries a whole record and a turn \
+         submits {}.",
+        caps.put.commands,
+        whole.expect("a plan of no rate").owner.put.commands
     ));
     let threads = |bytes: u64| {
         let stated = Config {
