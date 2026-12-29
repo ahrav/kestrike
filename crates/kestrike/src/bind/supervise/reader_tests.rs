@@ -292,7 +292,8 @@ fn the_reader_returns_the_newest_start_s_kept_lines_alone_and_sixteen_at_the_mos
 }
 
 #[test]
-fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_the_next_start() {
+fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_its_end_or_the_next_start()
+ {
     let first = |record: &str| read(record.as_bytes()).to_string();
     let phase = |record: &str| {
         let text = first(record);
@@ -313,6 +314,11 @@ fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_t
     );
     let quoted = format!("{started}line volume=vol-0a incarnation=7 at_us=110 text=no {said}\n");
     assert_eq!(phase(&format!("{quoted}{}", status("Serving"))), "Serving");
+    let ended = |incarnation| {
+        format!("end volume=vol-0a incarnation={incarnation} at_us=120 signal=9 label=none\n")
+    };
+    assert_eq!(phase(&format!("{kept}{}", ended(6))), "KeepsCustody");
+    assert_eq!(phase(&format!("{kept}{}", ended(7))), "none");
     let next = "start volume=vol-0a incarnation=8 at_us=130 pid=43 started=11 command=run\n";
     assert_eq!(phase(&format!("{kept}{next}")), "none");
 }

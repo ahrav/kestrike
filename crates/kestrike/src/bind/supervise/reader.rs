@@ -116,7 +116,7 @@ pub struct Reading {
     pub start: Option<Started>,
     /// The phase of the newest start's last `status` line, and `None` for a start with none.
     pub phase: Option<Phase>,
-    /// Whether the newest start printed a line under [`CUSTODY`].
+    /// Whether the newest start printed a line under [`CUSTODY`] and no `end` line names that start.
     pub custody: bool,
     /// The kept lines of the newest start, oldest first (KEPT-LINES-OF-THE-NEWEST-START).
     pub lines: Vec<Kept>,
@@ -228,6 +228,7 @@ pub fn read(record: &[u8]) -> Reading {
             }
             Some(b"end") => {
                 if let Some(end) = finished(&head, own) {
+                    reading.custody &= !names_start;
                     reading.end = Some(end);
                     reading.withdrawal = withdrew;
                     (reading.served, restarted) = (false, false);
