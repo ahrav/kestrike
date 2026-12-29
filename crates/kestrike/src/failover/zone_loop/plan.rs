@@ -931,15 +931,13 @@ fn holds_at_device(entry: &VolumeEntry) -> bool {
     device_hold(entry) && !store_step()
 }
 
-/// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the
-/// hold of that entry ([`entry_hold`]). [`owner_hold`] and `Zone::host_side` both name the hold here, so the
-/// survey row and the gate view use `owner_side`'s result; [`owner_hold`] adds `ShardRecords::unsent` to the gate view only.
 #[inline]
 fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
     if records.held {
         return Some(Blocker::RestartHeld);
     }
-    owner.and_then(entry_hold)
+    (owner.and_then(entry_hold))
+        .or_else(|| (records.unformatted).then_some(Blocker::DeviceFailureHold))
 }
 
 /// `owner_hold` returns `RestartHeld` for `ShardRecords::unsent`, else [`owner_side`]'s result for the owner's entry.
@@ -2000,9 +1998,7 @@ impl<'a> Zone<'a> {
     }
 
     fn host_side(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
-        owner_side(records, owner)
-            .or_else(|| (records.unformatted).then_some(Blocker::DeviceFailureHold))
-            .or_else(|| self.standby_side(records))
+        owner_side(records, owner).or_else(|| self.standby_side(records))
     }
 
     /// The named standby's host-side blocker: `SelfSuspect` while its fresh report shows a self-suspicion dwell and
@@ -3896,6 +3892,15 @@ impl<'a> Zone<'a> {
             let shard = record.shard;
             let exchange = exchanges.contains(&shard);
             let standby = charged > 0 && start.need == Need::Standby;
+            let slot = self.census.slot(shard);
+            if slot.is_none() && self.census.len() + tally.added >= self.cap() {
+                let plan = &mut shards[at];
+                (plan.state, plan.blocker) = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+                if start.need == Need::Fresh {
+                    waiting.push(start);
+                }
+                continue;
+            }
             if reserved >= config.enroll_inflight_max as usize && !exchange {
                 // A hold or the full window that would stop this start's new attach with a unit free judges
                 // it: a start under a hold enters neither list, and one the window stops is the window's.
@@ -3921,14 +3926,6 @@ impl<'a> Zone<'a> {
                 continue;
             }
             let plan = &mut shards[at];
-            let slot = self.census.slot(shard);
-            if slot.is_none() && self.census.len() + tally.added >= self.cap() {
-                (plan.state, plan.blocker) = (ShardState::NoCandidate, Some(Blocker::CensusFull));
-                if start.need == Need::Fresh {
-                    waiting.push(start);
-                }
-                continue;
-            }
             let shared = shares(&start, held);
             let chosen = chooses(&start, &tally, shared, opened);
             let (host, attach) = match chosen {

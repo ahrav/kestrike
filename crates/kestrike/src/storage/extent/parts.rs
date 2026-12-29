@@ -1,6 +1,6 @@
 //! Every part but the last spans one stride: the least length at or above `1 / count` of the payload that is an odd number of steps past whole periods, where a period is 2 GiB of device addresses and a step is `1 / count` of a period. The first units of the `count` parts therefore stand at `count` different steps of the period, and parts of one length take new records at one pace.
 //!
-//! Part `b >= 1` starts at `b * stride - shift`, where `shift` is the device address of the payload's first unit modulo one step, so the device address of each such start is a whole number of steps. Part 0 starts at payload unit 0 and is `shift` units shorter. The last part holds the remaining units: more than one period, and fewer than `count` units more than a stride.
+//! Part `b >= 1` starts at `b * stride - shift`, where `shift` is the device address of the payload's first unit modulo one step, so the device address of each such start is a whole number of steps. Part 0 starts at payload unit 0 and is `shift` units shorter. The last part holds the remaining units: more than one period, and fewer than `count + shift` units more than a stride.
 //!
 //! `count` is [`PARTS`], eight, where the configuration asks for it and an eighth of the payload holds three periods. A smaller payload takes one part.
 //!

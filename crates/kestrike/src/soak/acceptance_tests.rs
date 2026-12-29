@@ -200,6 +200,7 @@ fn reserving(
         instance,
         boot,
         nvme,
+        ..
     } = recorded(setup.host(), &setup.lock).unwrap();
     let provenance = Provenance {
         instance: &instance,
@@ -1108,6 +1109,7 @@ fn a_record_of_another_boot_or_instance_behind_the_checked_read_prints_nothing_a
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let mut other = setup.lock.mappings().unwrap();
                 match part {
@@ -1150,6 +1152,7 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -1390,6 +1393,7 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                 );
                 let line = match line {
                     "mappings: Boot" => super::bound_tests::another_boot(&setup.state),
+                    "mappings: Instance" => super::bound_tests::another_instance(&setup.state),
                     line => line.to_owned(),
                 };
                 assert_eq!(
@@ -1452,6 +1456,7 @@ fn the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_c
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 assert_eq!(nvme.volume, CHECKED, "{verdict}: the checked read");
                 let provenance = Provenance {
@@ -1816,7 +1821,7 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
             };
             assert_eq!(
                 other(|mappings| mappings.instance.push('1')),
-                Err("mappings: Instance".to_owned())
+                Err(super::bound_tests::another_instance(&setup.state))
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
@@ -2183,6 +2188,7 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2287,6 +2293,7 @@ fn a_checked_binding_that_differs_from_the_connect_s_read_in_one_field_prints_no
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2326,6 +2333,7 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_and_ends_wi
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2361,6 +2369,7 @@ fn a_mappings_file_without_its_nvme_section_at_the_connect_s_read_prints_nothing
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -2395,6 +2404,7 @@ fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_wha
                     instance,
                     boot,
                     nvme,
+                    ..
                 } = recorded(setup.host(), &setup.lock).unwrap();
                 let provenance = Provenance {
                     instance: &instance,
@@ -2438,6 +2448,7 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -4682,6 +4693,7 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 instance,
                 boot,
                 nvme,
+                ..
             } = recorded(setup.host(), &setup.lock).unwrap();
             let provenance = Provenance {
                 instance: &instance,
@@ -4728,6 +4740,34 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 "the refusal whose print failed released the device lock"
             );
             stamp(nvme.pci.1);
+            let shows = |mark: &str| {
+                let file = setup.host().pci(BDF).join(crate::bind::INSTANCE_MARK);
+                std::fs::write(file, mark).unwrap();
+            };
+            let marked = device.marked(Some(crate::bind::InstanceMark::of(41)));
+            shows("7\n");
+            let mut out = Watched::default();
+            let ended = claimed(setup.host(), provenance, marked, &mut out).err();
+            assert_eq!(ended, Some(Ok(Judged::Refused)));
+            let (text, at_flush) = out.flushed.expect("the refusal was printed and flushed");
+            assert!(
+                text.ends_with("verdict=refused reason=SpdkAttachError::Identity part=instance\n"),
+                "{text}"
+            );
+            assert!(
+                at_flush.is_empty() && calls().is_empty(),
+                "the refusal of another mark precedes every native call: {:?}",
+                calls()
+            );
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal of another mark released the device lock"
+            );
+            shows("41\n");
+            let own = claimed(setup.host(), provenance, marked, &mut Watched::default());
+            assert!(own.is_ok(), "the function of the recorded mark is claimed");
+            drop(own);
+            shows("7\n");
             let mut out = Watched::default();
             let claim = claimed(setup.host(), provenance, device, &mut out);
             assert!(claim.is_ok(), "the recorded pair is claimed");
@@ -4739,6 +4779,71 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
                 ),
                 "the step holds the device lock for its attach"
             );
+        },
+    );
+}
+
+#[test]
+fn the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_took_the_address() {
+    use super::acceptance::claimed;
+    const BDF: &str = "0000:5c:1f.6";
+    child(
+        "the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_took_the_address",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let recorded = Some(crate::bind::InstanceMark::of(41));
+            let mut file = setup.lock.mappings().unwrap();
+            file.marks.nvme = recorded;
+            file.write(&setup.state.join("mappings")).unwrap();
+            let shows = |mark: &str| {
+                let file = setup.host().pci(BDF).join(crate::bind::INSTANCE_MARK);
+                std::fs::write(file, mark).unwrap();
+            };
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-mark", 0o700);
+            let report = std::fs::File::create(dir.join("out")).unwrap();
+            shows("7\n");
+            let ended = on_standard_output(&report, || {
+                ordered(
+                    setup.host(),
+                    OFF,
+                    || Ok::<_, String>(&setup.lock),
+                    |lock, provenance, device, out| {
+                        let host = setup.host();
+                        super::acceptance::opened(host, lock, provenance, device, OFF.value, out)
+                    },
+                )
+            });
+            assert_eq!(ended, Ok(Judged::Refused), "the mode ends at its claim");
+            let printed = std::fs::read_to_string(dir.join("out")).unwrap();
+            assert!(
+                printed
+                    .ends_with("verdict=refused reason=SpdkAttachError::Identity part=instance\n")
+                    && calls().is_empty(),
+                "the refusal of another mark is printed with no native call: {printed} {:?}",
+                calls()
+            );
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal released the device lock"
+            );
+            shows("41\n");
+            let own = ordered(
+                setup.host(),
+                OFF,
+                || Ok::<_, String>(&setup.lock),
+                |_, provenance, device, out| {
+                    assert_eq!(device.mark(), recorded, "the open's device");
+                    let claim = claimed(setup.host(), provenance, device, out);
+                    assert!(
+                        claim.is_ok(),
+                        "the function of the recorded mark is claimed"
+                    );
+                    Ok(Judged::Accepted)
+                },
+            );
+            assert_eq!(own, Ok(Judged::Accepted));
+            std::fs::remove_dir_all(&dir).unwrap();
         },
     );
 }
