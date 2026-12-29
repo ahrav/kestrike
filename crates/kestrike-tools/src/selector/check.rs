@@ -3764,16 +3764,17 @@ impl Dropped {
 }
 
 /// `wraps_in` gives each declaration that a call of [`WRAPPER`] holds in `file` of `source`, in an inline
-/// module as at the top: its name, with each file at which its module can stand and the module's path. A file
-/// not named `mod.rs` loads from the directory of its stem where its name mounts it, and from its own where
-/// `own` is true: where a `#[path]` can mount it, or where it can be a crate's root. A `#[path]` on an inline
-/// module at the top of a file counts from the file's own directory in each case.
+/// module as at the top: its name, whether it stands at the top, and each file at which its module can stand
+/// with the module's path. A file not named `mod.rs` loads from the directory of its stem where its name
+/// mounts it, and from its own where `own` is true: where a `#[path]` can mount it, or where it can be a
+/// crate's root. A `#[path]` on an inline module at the top of a file counts from the file's own directory in
+/// each case.
 fn wraps_in(
     source: &Path,
     file: &str,
     own: bool,
     parents: &mut Parents,
-) -> Result<Vec<(String, Starts)>, Error> {
+) -> Result<Vec<(String, bool, Starts)>, Error> {
     let items = cached(source, Path::new(file), parents)?;
     let module = Path::new(file).file_name() == Some("mod.rs".as_ref());
     let bases = [
@@ -3782,28 +3783,35 @@ fn wraps_in(
     ];
     let scopes = bases.into_iter().flatten();
     let mut scopes: Vec<_> = scopes
-        .map(|base| (&items.lines[..], beside(file).to_owned(), base.to_owned()))
+        .map(|base| {
+            (
+                true,
+                &items.lines[..],
+                beside(file).to_owned(),
+                base.to_owned(),
+            )
+        })
         .collect();
-    let mut found: BTreeMap<(usize, String), Starts> = BTreeMap::new();
-    while let Some((lines, joins, base)) = scopes.pop() {
+    let mut found: BTreeMap<(usize, String, bool), Starts> = BTreeMap::new();
+    while let Some((top, lines, joins, base)) = scopes.pop() {
         for line in lines {
             let name = unraw(&line.name);
             let below = resolved(&base, name).unwrap_or_default();
             if line.wrapped {
                 let files = default_files(&below).map(|file| (file, below.clone()));
-                let held = found.entry((line.start, name.to_owned())).or_default();
+                let held = found.entry((line.start, name.to_owned(), top)).or_default();
                 held.extend(files);
             } else if !line.file {
                 let paths = line.paths.iter().flatten();
                 let moved = paths.filter_map(|path| resolved(&joins, path));
                 let bases = moved.chain((!line.moved).then_some(below));
-                scopes.extend(bases.map(|base| (&line.inner[..], base.clone(), base)));
+                scopes.extend(bases.map(|base| (false, &line.inner[..], base.clone(), base)));
             }
         }
     }
     Ok(found
         .into_iter()
-        .map(|((_, name), files)| (name, files))
+        .map(|((_, name, top), files)| (name, top, files))
         .collect())
 }
 
@@ -3896,7 +3904,7 @@ impl Loaded<'_> {
                 .rsplit('/')
                 .next()
                 .is_some_and(|name| name == file || mounted.contains(name));
-            for (name, starts) in wraps_in(&source, &file, own, &mut parents)? {
+            for (name, top, starts) in wraps_in(&source, &file, own, &mut parents)? {
                 let below = loads(&source, starts, &mut parents)?;
                 let mut keepers = Vec::new();
                 for (walked, _) in &below.walked {
@@ -3930,7 +3938,8 @@ impl Loaded<'_> {
                     (true, None) => continue,
                 };
                 let file = file.clone();
-                let link = file == "mod.rs" && CENSUSED.contains(&&*name);
+                // [`root_link`] reads the top level of the crate's `mod.rs` alone.
+                let link = top && file == "mod.rs" && CENSUSED.contains(&&*name);
                 found.push(Dropped {
                     file,
                     link,

@@ -11344,6 +11344,8 @@ fn a_keeper_of_net_mounted_again_below_a_wrap_is_a_problem() {
 /// The crate's `mod.rs` holds the link above every chain of a tree. A test-only wrap of it beside a plain
 /// twin for the other builds leaves each target but one without the tree's keepers, so the rule of each of
 /// the four trees refuses it. The plain forms that the crate has there stay lawful, each under its own `cfg`.
+/// In an inline module of that file the same wrap is a second mount of the whole tree beside its link, and the
+/// rule on the files beside the trees refuses it, also where the module stands in no ordinary build.
 #[test]
 fn a_wrap_of_a_tree_s_own_link_in_the_crate_s_root_is_a_problem() {
     const LINUX: &str = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
@@ -11384,6 +11386,16 @@ fn a_wrap_of_a_tree_s_own_link_in_the_crate_s_root_is_a_problem() {
         }
         let unread = format!("{shown}{}", super::UNREAD_LINE);
         assert_eq!(found(&twin), [unread], "{tree}");
+        for gate in ["cfg(test)", "cfg(all(test, loom))"] {
+            let beside = |link: &str| {
+                let held = format!("mod held {{\n    #[cfg(test)]\n    {link}\n}}\n");
+                let own = found(&format!("{plain}#[{gate}]\n#[path = \".\"]\n{held}"));
+                [own, rule(scratch, super::outside_keepers)].concat()
+            };
+            assert_eq!(beside(&format!("pub mod {tree};")), [""; 0], "{tree}");
+            let wrap = format!("test_module! {{ pub mod {tree}; }}");
+            assert_eq!(beside(&wrap), [&*wrapped], "{tree} under {gate}");
+        }
     }
 }
 
