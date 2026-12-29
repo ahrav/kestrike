@@ -93,12 +93,19 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
 
 /// A whole record and a seed return success, and keep the file they wrote for in-place raises, only where the
 /// log's name links that file behind the directory's sync: a file the name does not link holds marks that no
-/// load of the name reads. Each row changes the name once, at the write's directory open, behind the writer's
-/// own look at the name: another log's file is renamed over it, it is unlinked, or the written file is renamed
-/// aside, which leaves that file one link. Each of the three writes refuses `NotFound`, and the path then holds
-/// the other log's file, by inode and bytes, or names nothing. The log keeps no open file behind the refusal,
-/// so the raise that follows records whole and a load of the path reads its marks. The control changes
-/// nothing: its write returns, and the path holds the written file.
+/// load of the name reads. Each row changes the name once, behind the writer's own look at the name. Three
+/// change it at the write's directory open: another log's file is renamed over it, it is unlinked, or the
+/// written file is renamed aside, which leaves that file one link. A fourth renames the other log's file over
+/// it at the step of the directory's sync, which the script reaches behind the directory's open and ahead of
+/// the sync's call: a look made ahead of that step reads the written file at the name and refuses nothing.
+/// The script has no step behind the sync's return, so no row tells a look made inside that step from one
+/// made behind it. Each of the four writes refuses `NotFound`, and the path then holds the other log's file,
+/// by inode and bytes, or names nothing. The log keeps no open file behind the refusal, so the raise that
+/// follows records whole and a load of the path reads its marks. The control changes nothing: its write
+/// returns, and the path holds the written file, which a load ahead of the raise reads. The control's raise
+/// fits in place, so the path links the same file behind it: the case holds that file open across the raise,
+/// which keeps a new file from its inode number, and a log that kept no open file behind a write that
+/// returned would record whole and link another file.
 #[test]
 fn a_record_and_a_seed_refuse_a_file_that_lost_the_log_s_name_ahead_of_the_directory_s_sync_and_keep_no_open_file()
  {
@@ -114,9 +121,17 @@ fn a_record_and_a_seed_refuse_a_file_that_lost_the_log_s_name_ahead_of_the_direc
     let key = Key::Page(Shard::new(1).unwrap(), 0);
     let theirs = marked(Key::Page(Shard::new(2).unwrap(), 0), 5);
     let (first, raised) = (marked(key, 1), marked(key, 2));
+    let open = RecordStep::DirectoryOpen;
+    let changes = [
+        ("renamed over", open),
+        ("unlinked", open),
+        ("renamed aside", open),
+        ("renamed over at the sync", RecordStep::DirectorySync),
+        ("control", open),
+    ];
     let mut seen = Vec::new();
     for write in ["record", "seed"] {
-        for change in ["renamed over", "unlinked", "renamed aside", "control"] {
+        for (change, at) in changes {
             for name in [&path, &aside] {
                 std::fs::remove_file(name).ok();
             }
@@ -135,11 +150,13 @@ fn a_record_and_a_seed_refuse_a_file_that_lost_the_log_s_name_ahead_of_the_direc
                 outcomes: Vec::new(),
                 reached: Vec::new(),
                 observe: Box::new(move |step| {
-                    if step != RecordStep::DirectoryOpen || flag.replace(true) {
+                    if step != at || flag.replace(true) {
                         return;
                     }
                     match change {
-                        "renamed over" => std::fs::rename(&from, &name).unwrap(),
+                        "renamed over" | "renamed over at the sync" => {
+                            std::fs::rename(&from, &name).unwrap()
+                        }
                         "unlinked" => std::fs::remove_file(&name).unwrap(),
                         "renamed aside" => std::fs::rename(&name, &to).unwrap(),
                         _ => {}
@@ -154,39 +171,62 @@ fn a_record_and_a_seed_refuse_a_file_that_lost_the_log_s_name_ahead_of_the_direc
             SCRIPT.set(None);
             assert!(
                 changed.get(),
-                "{write}, {change}: the write reached its directory open"
+                "{write}, {change}: the write reached the step of its change"
             );
             let named = std::fs::symlink_metadata(&path)
                 .map(|meta| (meta.ino(), std::fs::read(&path).unwrap()) == held)
                 .map_err(|error| error.kind());
+            let kept = (change == "control").then(|| {
+                let ahead = FileLog::new(path.clone()).unwrap().load();
+                let file = std::fs::File::open(&path).unwrap();
+                (ahead.map_err(|error| error.kind()), file)
+            });
             let raise = log.raise(&raised, &[key]).map_err(|error| error.kind());
+            let kept = kept.map(|(ahead, file)| {
+                let (own, linked) = (
+                    file.metadata().unwrap(),
+                    std::fs::symlink_metadata(&path).unwrap(),
+                );
+                let same = (own.dev(), own.ino()) == (linked.dev(), linked.ino());
+                (ahead, same)
+            });
             let loaded = FileLog::new(path.clone()).unwrap().load();
             seen.push((
                 write,
                 change,
                 written.map_err(|error| error.kind()),
                 named,
+                kept,
                 raise,
                 loaded.map_err(|error| error.kind()),
             ));
         }
     }
     std::fs::remove_dir_all(&directory).unwrap();
-    let rows = |write| {
+    let rows = |write, written: Watermark| {
         [
-            ("renamed over", Err(NotFound), Ok(true)),
-            ("unlinked", Err(NotFound), Err(NotFound)),
-            ("renamed aside", Err(NotFound), Err(NotFound)),
-            ("control", Ok(()), Ok(false)),
+            ("renamed over", Err(NotFound), Ok(true), None),
+            ("unlinked", Err(NotFound), Err(NotFound), None),
+            ("renamed aside", Err(NotFound), Err(NotFound), None),
+            ("renamed over at the sync", Err(NotFound), Ok(true), None),
+            ("control", Ok(()), Ok(false), Some((Ok(written), true))),
         ]
-        .map(|(change, written, named)| (write, change, written, named, Ok(()), Ok(raised.clone())))
+        .map(|(change, answer, named, kept)| {
+            let (raise, loaded) = (Ok(()), Ok(raised.clone()));
+            (write, change, answer, named, kept, raise, loaded)
+        })
     };
     assert_eq!(
         seen,
-        [rows("record"), rows("seed")].concat(),
-        "each row: the write, the change of the name at its directory open, the write's answer, whether the path \
-         holds the other log's file or the error of its lookup, the raise behind the write, and a later load \
-         of the path"
+        [
+            rows("record", first.clone()),
+            rows("seed", Watermark::default())
+        ]
+        .concat(),
+        "each row: the write, the change of the name at the step it is made at, the write's answer, whether the \
+         path holds the other log's file or the error of its lookup, for the control the load of the path ahead \
+         of the raise and whether the path links the same file behind it, the raise behind the write, and a \
+         later load of the path"
     );
 }
 
