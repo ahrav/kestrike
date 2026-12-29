@@ -401,6 +401,57 @@ fn the_rule_judges_the_file_the_read_opened_and_no_look_at_its_name() {
     );
 }
 
+/// The consult decides from the bytes of the file its read pinned. Another owner's inventory at 0600
+/// records the ENI when the read pins it, and behind the pin an inventory at 0600 that records no ENI
+/// takes the name. Both files pass the rule, so the bytes alone decide: the consult refuses with the
+/// other owner, for a bind and for a release. A consult that judged the pinned file and decoded a second
+/// open of the name would read the inventory without the ENI and go on.
+#[test]
+fn a_consult_decides_from_the_bytes_of_the_inventory_its_read_pinned() {
+    for call in ["a bind", "a release"] {
+        let fixture = fixture();
+        let first = bound(&fixture);
+        let record = fs::read(mappings_path(&fixture.state_dir())).unwrap();
+        let peer = fixture.root.join("owner-2");
+        owner_dir(&peer, Some(&record));
+        let quiet = mappings_path(&other_owner(&fixture, "quiet"));
+        set_mode(&quiet, 0o600);
+        let unclaimed = fs::read(&quiet).unwrap();
+        let binder = match call {
+            "a bind" => {
+                first.release(&[]).expect("premise: the ENI back on ena");
+                binder(&fixture)
+            }
+            _ => first,
+        };
+        let inventory = mappings_path(&peer);
+        let name = inventory.clone();
+        let ahead = replay_control::ahead_of("consultRead", move || {
+            let replace = Box::new(move || fs::rename(&quiet, &name).unwrap());
+            super::held_directory::PINNED.set(Some(replace));
+        });
+        let others = [peer.clone()];
+        let (tried, nothing) = match call {
+            "a bind" => tried_bind(&fixture, &binder, &others),
+            _ => tried_release(&fixture, &binder, &others),
+        };
+        drop(ahead);
+        assert_eq!(
+            (fs::read(&inventory).unwrap(), mode_of(&inventory)),
+            (unclaimed, 0o600),
+            "premise, {call}: the inventory without the ENI took the name behind the pin"
+        );
+        assert!(
+            matches!(
+                &tried,
+                Err(BindError::OtherOwner { bdf, state_dir }) if bdf == ENI_BDF && *state_dir == peer
+            ),
+            "{call}: {tried:?}"
+        );
+        assert!(nothing, "{call} recorded, wrote or moved");
+    }
+}
+
 /// A release reads the overflow user ID for its rule behind the owner lock, which read the same file
 /// first. A read that fails there ends the release as the lock's own read does, with `Lock` and the
 /// file's refusal, ahead of the record's read. Returned as an unreadable record it would send an
