@@ -715,11 +715,9 @@ pub(super) const GETS: usize = 0;
 pub(super) const LARGE: usize = 1;
 pub(super) const SMALL: usize = 2;
 
-fn wire_status(status: crate::net::Status) -> End {
-    match status {
-        crate::net::Status::TimedOut => End::Unanswered,
-        status => End::Refused(status as u16 as u8),
-    }
+/// How a send ends that the owner answered with `status`. `End::Unanswered` is left for a send that heard nothing.
+pub(super) fn wire_status(status: crate::net::Status) -> End {
+    End::Refused(status as u16 as u8)
 }
 
 fn stream<'e>(bodies: &'e [u8], planned: &Planned) -> Result<&'e [u8], String> {
