@@ -215,8 +215,8 @@
 //!   that commit names.
 //! - `revision`, `{commit, patch_sha256}`: the 40-hex commit and the SHA-256 of the out-of-tree
 //!   patch, which for an unpatched build is the SHA-256 of no bytes. `report` reads a record at the
-//!   commit only where Git resolves the id to itself as a commit, in the repository Git finds for
-//!   the checkout `report` runs in, in the process's environment. Forty digits spell every SHA-1
+//!   commit only where Git, in the checkout `report` runs in, resolves the id to itself as a
+//!   commit. Forty digits spell every SHA-1
 //!   object id. For an id that Git resolves to another commit, as it peels the id of an annotated
 //!   tag that ends at a commit, the receipt's reason opens `revision '<id>' is the id of no commit:
 //!   it resolves to commit <commit>`; for an id that Git resolves to no commit, as in a clone that
@@ -319,7 +319,7 @@
 //!   calibration and a safety manifest belong to a campaign with a contrast alone.
 //! - `baseline`, `{commit, patch_sha256}` of a revision contrast's arm A, and only of one. For a
 //!   campaign that names a policy, `report` makes one read at the baseline: it asks Git, in the
-//!   repository `revision` above names, to resolve `commit` to itself as a commit. An id that Git
+//!   checkout `report` runs in, to resolve `commit` to itself as a commit. An id that Git
 //!   resolves to another commit and one it resolves to none each draw a reason that opens with the
 //!   sentence `revision` above states for it and ends `, so the
 //!   campaign's baseline is unestablished`: under an earlier policy the campaign then reads
@@ -505,8 +505,7 @@
 //! campaign again under the records and the manifest it reads, as `report` does, and refuses a
 //! receipt file whose bytes differ from the text of the receipt it derives. That text depends on
 //! the frame judge's build-time digest, the hit gate judge's where the gate judges the campaign's
-//! `hit_gate` file, the manifest, the records with their policy, the commits of the repository Git
-//! finds for the checkout,
+//! `hit_gate` file, the manifest, the records with their policy, the commits the checkout holds,
 //! since a revision or a baseline that does not resolve to itself as a commit there is a reason of
 //! the receipt, the file of the registered target
 //! at the commit of a campaign above version 6 that names a target, and the evidence files the

@@ -112,8 +112,8 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// names a version at or below `LAST_TARGETLESS`, reads no such record.
 ///
 /// A campaign's `revision.commit` and, for a revision contrast, its `baseline.commit` are each held
-/// to a commit's own id, in the repository Git finds for the checkout in the environment of
-/// `sources`. What the check gates: the credit of a record at the revision, `retained`, a decided
+/// to a commit's own id, in the checkout of `sources`. What the check gates: the credit of a
+/// record at the revision, `retained`, a decided
 /// ticket, the hit gate's samples and the naming of one build as both arms. Under the records'
 /// policy the comparison's bounds and member verdicts are still computed from the two arms as the
 /// campaign writes them, also behind a refusal. The campaign's shape admits each id by its
@@ -135,7 +135,7 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// as the campaign writes them, and it names one build run as both arms only where two equal
 /// arms are a commit's own id. A clone that lacks the baseline's commit, as a shallow clone of
 /// the candidate does, gives the baseline's reason, so a report of a revision contrast needs both
-/// commits in its clone. An id that passes is the id of a commit of that repository and no more:
+/// commits in its clone. An id that passes is the id of a commit of that checkout and no more:
 /// nothing states when the commit was made, and the build of each arm is the campaign's
 /// declaration, which no check ties to a block.
 ///
@@ -541,7 +541,7 @@ fn report_with(
     };
     // The baseline's commit is held to a commit's own id before the campaign id is derived from
     // it and before two equal arms are named one build. This lookup is the report's one read at
-    // the baseline, and it shows that the repository holds the commit.
+    // the baseline, and it shows that the checkout holds the commit.
     let unestablished = match baseline {
         None => None,
         Some([id, _]) => match own(sources, id) {

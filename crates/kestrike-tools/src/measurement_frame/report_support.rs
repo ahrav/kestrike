@@ -182,7 +182,7 @@ pub(crate) fn only(receipt: &Value) -> &Value {
 /// the fixture's registered target at every commit, a check that passes every commit id as a
 /// commit's own, the binding's own [`hit_gate`] under the report's manifest, or [`per_request`].
 /// The fixture's commit ids name no object of a campaign's tree, so the two unset reads together
-/// stand for a repository that holds both commits; [`Campaign::published`] asks Git.
+/// stand for a checkout that holds both commits; [`Campaign::published`] asks Git.
 #[derive(Default)]
 pub(crate) struct Seams<'s> {
     held: Option<Box<Held<'s>>>,

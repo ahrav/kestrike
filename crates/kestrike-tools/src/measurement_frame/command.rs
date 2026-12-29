@@ -164,9 +164,10 @@ fn usage(help: &str) -> &str {
 /// the lister and Git's listing of the tracked files there, each child under the
 /// limit of the `Sources`, and [`report`] and [`prior_log`] start Git there with no time limit, for
 /// each record `report` reads at a campaign's commit, for its check that the commit of a campaign's
-/// baseline resolves to itself, and for the log at `check`'s `--base`. Git reads the repository it
-/// finds for that checkout in the process's environment. `report` and `ticket`
-/// therefore judge a revision contrast against the commits that repository holds: in a clone that
+/// baseline resolves to itself, and for the log at `check`'s `--base`. Each Git child starts
+/// without the variables that point Git at another repository, work tree, index or object store,
+/// so it reads the repository Git finds from that checkout. `report` and `ticket`
+/// therefore judge a revision contrast against the commits that checkout holds: in a clone that
 /// lacks the baseline's commit, as a shallow clone of the candidate does, `report` gives the
 /// receipt of a contrast judged under the records' policy the baseline's reason and the bound
 /// verdict `INCONCLUSIVE`, and `ticket` prints that verdict's block, with exit 1, for a receipt

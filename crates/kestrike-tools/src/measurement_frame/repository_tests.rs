@@ -495,7 +495,10 @@ fn git_show_starts_five_reads_in_order_and_reads_no_blob_past_its_limit() {
         .trim()
         .to_owned();
     let resolved = answer(&scratch.0, &["rev-parse", "HEAD"]);
-    let prefix = format!("--no-replace-objects -C {}", scratch.0.display());
+    let prefix = format!(
+        "--no-replace-objects -c core.useReplaceRefs=false -C {}",
+        scratch.0.display()
+    );
     assert_eq!(
         logged(&log),
         [
@@ -1382,7 +1385,10 @@ impl Tagged {
 
     /// The common arguments of each start, ahead of the command's own.
     fn prefix(&self) -> String {
-        format!("--no-replace-objects -C {}", self.scratch.0.display())
+        format!(
+            "--no-replace-objects -c core.useReplaceRefs=false -C {}",
+            self.scratch.0.display()
+        )
     }
 
     /// The one start of the lookup that resolves `name` to a commit.
@@ -1643,4 +1649,111 @@ fn a_lookup_reads_git_s_answer_and_any_other_end_is_a_fault() {
     assert_eq!(git_show(&reader, &second, &path), Ok(None));
     assert_eq!(prior_log(&reader, &second), Ok(None));
     assert_eq!(held_show(&reader, &second, &path), Ok(None));
+}
+
+/// Each Git child of the frame reads the repository Git finds from the root of its `Sources`,
+/// whatever a variable of `REPOSITORY_VARIABLES` names. Two repositories each hold one commit and
+/// one file that the other lacks. The environment of the first's `Sources` names the second's Git
+/// directory, index and object store by absolute paths, and the fixture's own Git, started at the
+/// first's root in that environment, reads the second's `HEAD`. The frame's reads there pass the
+/// first's commit, refuse the second's as naming no commit, read the first's file and list the
+/// first's index; and the same holds with the two repositories exchanged. That rejects a reader
+/// whose Git children keep the variables, which passes the commit of the repository a variable
+/// names and refuses the root's own, and one that drops `GIT_DIR` alone, which reads the root's
+/// refs against the other object store.
+#[test]
+fn the_git_reads_keep_to_the_root_s_repository_under_variables_that_name_another() {
+    let one = repository("own-root-one", &[("one.rs", b"one\n")]);
+    let other = repository("own-root-other", &[("other.rs", b"other\n")]);
+    let roots = [one.0.clone(), other.0.clone()];
+    let held = [
+        commit(&roots[0], "Hold one file"),
+        commit(&roots[1], "Hold another file"),
+    ];
+    assert_ne!(held[0], held[1]);
+    let files: [(&str, &[u8]); 2] = [("one.rs", b"one\n"), ("other.rs", b"other\n")];
+    for (here, there) in [(0, 1), (1, 0)] {
+        let elsewhere = roots[there].join(".git");
+        assert!(elsewhere.is_absolute(), "{}", elsewhere.display());
+        let mut environ = environ();
+        crate::environ::set(&mut environ, "GIT_DIR", elsewhere.clone().into());
+        crate::environ::set(
+            &mut environ,
+            "GIT_INDEX_FILE",
+            elsewhere.join("index").into(),
+        );
+        crate::environ::set(
+            &mut environ,
+            "GIT_OBJECT_DIRECTORY",
+            elsewhere.join("objects").into(),
+        );
+        let redirected = output(&roots[here], &environ, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            String::from_utf8_lossy(&redirected.stdout).trim(),
+            held[there],
+            "a Git that keeps the variables reads the repository they name"
+        );
+        let mut reader = Sources::new(roots[here].clone(), roots[here].clone(), environ);
+        let own = Text::from(held[here].as_str());
+        let foreign = Text::from(held[there].as_str());
+        assert_eq!(own_commit(&reader, &own), Ok(()), "{here}");
+        assert_eq!(
+            refused(own_commit(&reader, &foreign)),
+            (
+                Kind::Refused,
+                format!("revision '{foreign}' names no commit of this repository")
+            ),
+            "{here}"
+        );
+        let (kept, bytes) = files[here];
+        let lacked = Text::from(files[there].0);
+        let head = Text::from("HEAD");
+        assert_eq!(
+            held_show(&reader, &own, &Text::from(kept)),
+            Ok(Some(bytes.to_vec())),
+            "{here}"
+        );
+        assert_eq!(
+            git_show(&reader, &head, &Text::from(kept)),
+            Ok(Some(bytes.to_vec())),
+            "{here}"
+        );
+        assert_eq!(git_show(&reader, &head, &lacked), Ok(None), "{here}");
+        let listed = tracked(&mut reader).expect("the root's index is listed");
+        assert_eq!(
+            names(&listed, ""),
+            BTreeSet::from([Text::from(kept)]),
+            "{here}"
+        );
+    }
+}
+
+/// The reads of a blob give the stored object where a replace ref stands and the repository's own
+/// configuration sets `core.useReplaceRefs=true`. The second commit of the repository is replaced
+/// by the first, whose file holds other bytes: a Git that follows the replace ref reads the first's
+/// bytes at the second commit, and `own_commit`, `held_show` and `git_show` read the second's own.
+/// From Git 2.42 on the flag `--no-replace-objects` already reads the stored object under that
+/// setting, so on such a Git this case shows the reads under the setting and does not tell the
+/// option `-c core.useReplaceRefs=false` from the flag. The option is what holds the read on an
+/// earlier Git, which this case shows only where it runs with one; the cases of the starts assert
+/// the option's place in each start.
+#[test]
+fn a_replace_ref_under_the_repository_s_own_setting_changes_no_read_of_a_blob() {
+    let scratch = repository("replaced-blob", &[("kept.rs", b"one\n")]);
+    let root = &scratch.0;
+    let first = commit(root, "Hold the first bytes");
+    written(root, "kept.rs", b"two\n");
+    let second = commit(root, "Hold the second bytes");
+    git(root, &["replace", &second, &first]);
+    git(root, &["config", "core.useReplaceRefs", "true"]);
+    let followed = git(root, &["cat-file", "blob", &format!("{second}:kept.rs")]);
+    assert_eq!(
+        followed.stdout, b"one\n",
+        "a Git that follows the replace ref reads the first commit's bytes"
+    );
+    let reader = sources(root);
+    let (id, path) = (Text::from(second.as_str()), Text::from("kept.rs"));
+    assert_eq!(own_commit(&reader, &id), Ok(()));
+    assert_eq!(held_show(&reader, &id, &path), Ok(Some(b"two\n".to_vec())));
+    assert_eq!(git_show(&reader, &id, &path), Ok(Some(b"two\n".to_vec())));
 }

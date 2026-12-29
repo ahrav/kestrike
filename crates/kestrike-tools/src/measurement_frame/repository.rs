@@ -20,6 +20,7 @@ use crate::hit_gate::{self, READ_LIMIT, Refusal};
 use crate::json::{Integer, Value};
 use crate::python::{int, returncode};
 use crate::text::{Text, text};
+use crate::tools::no_python::STORED;
 
 /// `Tracked` groups tracked file names by directory.
 pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
@@ -28,7 +29,10 @@ const LIMIT: Duration = Duration::from_secs(600);
 
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
-/// that `with_limit` sets and the limit of a blob. [`tracked`] and
+/// that `with_limit` sets and the limit of a blob. Each Git child starts in that environment
+/// without the variables of [`git::REPOSITORY_VARIABLES`], so Git reads the repository it finds
+/// from the root whatever those variables name; the Cargo and lister children start in it as it
+/// stands. [`tracked`] and
 /// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
 /// and the rows of each distinct source.
 pub struct Sources {
@@ -152,7 +156,7 @@ pub fn git_show(
 /// `own_commit` passes where `id` resolves to itself as a commit: Git's lookup of `<id>^{commit}`
 /// exits 0 and prints `id`, byte for byte once the white space at both ends of the print is
 /// dropped. It makes that one lookup, with `--end-of-options` ahead of the name, in the repository
-/// Git finds for the root of `sources`, in the environment of `sources`.
+/// Git finds from the root of `sources`.
 ///
 /// Git peels the id of an annotated tag that ends at a commit, also through a tag of a tag, to
 /// that commit, and resolves a unique abbreviation and a branch to a commit: each prints another
@@ -345,7 +349,9 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 
 /// Each `Sources` caches the first successful listing of its root's Git index, and `tracked` returns
 /// it on every later call. The listing is `git --no-optional-locks -C <root> ls-files -z`, run by
-/// [`command_within`] under the limit of `sources`, in the caller's working directory. Until
+/// [`command_within`] under the limit of `sources`, in the caller's working directory and in the
+/// environment of `sources` without the variables of [`git::REPOSITORY_VARIABLES`], so it lists
+/// the index of the repository Git finds from the root. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
 /// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler, with
 /// `SA_NOCLDWAIT` clear in both cases.
@@ -378,7 +384,7 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
     startable(OsStr::new("git"))?;
     let limit = sources.limit;
-    let done = match command_within(&sources.environ, &args, limit)? {
+    let done = match command_within(&unredirected(sources), &args, limit)? {
         Ended::Exited(done) => done,
         Ended::Unstarted(error) => return Err(unlisted(Text::from(error.to_string()))),
         Ended::Passed(_) => {
@@ -455,17 +461,32 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
     Text::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
+/// `unredirected` is the environment of each Git child of the frame: that of `sources` without the
+/// variables of [`git::REPOSITORY_VARIABLES`]. A Git child that keeps one of them reads the
+/// repository, work tree, index or object store the variable names in place of the one it finds
+/// from its `-C` directory.
+fn unredirected(sources: &Sources) -> Environ {
+    let mut own = sources.environ.clone();
+    for name in git::REPOSITORY_VARIABLES {
+        environ::remove(&mut own, name);
+    }
+    own
+}
+
+/// `shown` starts `git --no-replace-objects -c core.useReplaceRefs=false -C <root> <args> <last>`
+/// in the environment of [`unredirected`], to which [`git::output`] adds
+/// `GIT_NO_REPLACE_OBJECTS=1`, so Git reads each object as the repository stores it. From Git 2.42
+/// on the flag holds that whatever the configuration sets; [`STORED`] overrides a repository's
+/// `core.useReplaceRefs=true` on an earlier Git as well.
 fn shown(sources: &Sources, args: &[&str], last: &OsStr) -> Result<Output, Refusal> {
-    let mut full = vec![
-        OsStr::new("--no-replace-objects"),
-        OsStr::new("-C"),
-        sources.root.as_os_str(),
-    ];
+    let mut full = vec![OsStr::new("--no-replace-objects")];
+    full.extend(STORED.iter().map(OsStr::new));
+    full.extend([OsStr::new("-C"), sources.root.as_os_str()]);
     full.extend(args.iter().map(OsStr::new));
     full.push(last);
     environ::check(&sources.environ)
         .map_err(|error| Refusal::fault(text!("git: ", error.to_string())))?;
-    git::output(&sources.environ, &full)
+    git::output(&unredirected(sources), &full)
         .map_err(|error| Refusal::fault(Text::from(error.to_string())))
 }
 
