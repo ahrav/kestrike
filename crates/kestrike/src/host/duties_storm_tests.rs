@@ -146,7 +146,7 @@ fn duties_over<'w>(
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let bounds = SuffixBounds {
         limits: SuffixLimits {
-            flush_ns: tenure.flush_ns,
+            flush_ns: u32::try_from(tenure.flush_ns).expect("the interval fits 32 bits"),
             ..wide().limits
         },
         ..wide()

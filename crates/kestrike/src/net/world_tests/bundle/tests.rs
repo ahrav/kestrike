@@ -1783,7 +1783,7 @@ fn collections_encode_as_declared_and_a_second_is_multiple() {
             assert_eq!(twice, then);
         }
     }
-    assert!(Status::from_wire(29).is_none() && Status::from_wire(0).is_none());
+    assert!(Status::from_wire(31).is_none() && Status::from_wire(0).is_none());
     let mut multiple = Collected::Multiple;
     multiple.add(Collected::Absent);
     assert_eq!(multiple, Collected::Multiple);
