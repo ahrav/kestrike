@@ -1684,6 +1684,8 @@ mod tests {
         },
     }
 
+    /// Marking one retired slot as waiting preserves the word's summary bit if another retired slot in the word
+    /// remains outside the waiting set.
     #[test]
     fn the_retired_summary_marks_each_word_that_holds_a_retired_slot_outside_the_waiting_set() {
         const SLOTS: usize = 4096 + 192;
