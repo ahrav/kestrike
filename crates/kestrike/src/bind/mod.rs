@@ -511,6 +511,8 @@ mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
+mod ruled_read_tests;
+#[cfg(test)]
 mod ruled_record_tests;
 #[cfg(test)]
 mod shown_ids_tests;
