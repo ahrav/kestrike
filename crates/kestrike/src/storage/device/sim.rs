@@ -750,11 +750,9 @@ struct Core {
     parts: Parts,
     long: Vec<Long>,
     part_ordinal: u64,
-    /// `refuse_part` holds a scripted refusal for the part at the stored index of the next long write.
     refuse_part: Option<(u32, SubmitRefusal)>,
 }
 
-/// One long write the device holds: its token, its length in bytes and the tokens of the parts the device took.
 #[derive(Debug)]
 struct Long {
     parent: CommandToken,
@@ -1634,8 +1632,6 @@ impl Core {
         }
     }
 
-    /// `submit_long` submits a write above one transfer as consecutive parts of at most one transfer each, each
-    /// under a part token (PARTS-ONE-TERMINAL of `parts`).
     fn submit_long(
         &mut self,
         op: Operation,
@@ -3284,20 +3280,17 @@ impl SimControl {
         core.part = bytes.min(core.config.max_transfer);
     }
 
-    /// `parts` returns the part tokens the device holds for the long write `token`, in address order.
     pub(crate) fn parts(&self, token: CommandToken) -> Vec<CommandToken> {
         let core = self.0.borrow();
         let held = core.long.iter().find(|long| long.parent == token);
         held.map_or_else(Vec::new, |long| long.parts.clone())
     }
 
-    /// `long_parts` returns the part tokens of each long write the device holds, oldest write first.
     pub(crate) fn long_parts(&self) -> Vec<Vec<CommandToken>> {
         let core = self.0.borrow();
         core.long.iter().map(|long| long.parts.clone()).collect()
     }
 
-    /// `refuse_part` scripts `refusal` for the part at index `nth` of the next long write.
     pub(crate) fn refuse_part(&self, nth: u32, refusal: SubmitRefusal) {
         self.0.borrow_mut().refuse_part = Some((nth, refusal));
     }
