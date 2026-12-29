@@ -37,9 +37,11 @@ fn a_reset_through_the_port_s_registers_ends_every_address_ahead_of_the_close() 
 
 #[cfg(spdk_sys_ena_start_marked)]
 #[test]
-fn a_stop_whose_deletes_the_device_refused_keeps_each_ring_until_the_close() {
+fn a_stop_whose_deletes_the_device_refused_or_left_unanswered_keeps_each_ring_until_the_close() {
     let lines = "start: 0\nstop: 0\nrings-behind-the-stop: 4\nrings-freed-behind-the-stop: 0\nrings-given-to-a-neighbour: 0\n\
                  event-queue-ahead-of-the-close: 0\n\
                  close: 0\nheld-behind-the-close: 0\nfreed-behind-the-close: 0\n";
-    assert_eq!(printed("start-stop-refused-deletes"), lines);
+    for word in ["start-stop-refused-deletes", "start-stop-silent-deletes"] {
+        assert_eq!(printed(word), lines, "{word}");
+    }
 }

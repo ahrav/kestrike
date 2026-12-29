@@ -51,6 +51,8 @@
  * program prints the addresses that the device holds behind the close and
  * how many of them name no reserved zone. `start-stop-refused-deletes`
  * resets as the second does, and its stand-in refuses the stop's deletes.
+ * `start-stop-silent-deletes` leaves the first of them without a completion,
+ * and the driver sends no command behind it.
  *
  * The register offsets and the admin entries' layouts are the device's
  * interface. The exit status is 2 where the program could not start the
@@ -648,6 +650,7 @@ static const struct {
 	{"start-stop-close", 0, 0, false},
 	{"start-stop-reset-close", 0, 0, false},
 	{"start-stop-refused-deletes", 0, 0, true},
+	{"start-stop-silent-deletes", 0, 5, false},
 };
 
 struct started {
