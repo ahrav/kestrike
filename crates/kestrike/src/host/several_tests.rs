@@ -233,6 +233,7 @@ pub(crate) fn admitted(owners: u8) -> super::Admitted {
         standing: 64,
         controller: None,
         arena: 0,
+        checks: 0,
         bind: &unbound,
     };
     several.admitted(setup.host(), &locks, &seating).unwrap()
@@ -271,6 +272,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         standing: 64,
         controller: None,
         arena: 0,
+        checks: 0,
         bind: &unbound,
     };
     let own = crate::bind::OWNER_PROCESSORS;
@@ -326,7 +328,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
 fn lines(locks: &Path) -> Vec<String> {
     let mut lines: Vec<String> = entries(locks)
         .iter()
-        .filter(|name| !name.ends_with(".held"))
+        .filter(|name| !name.ends_with(".held") && !name.ends_with(".checks"))
         .map(|name| std::fs::read_to_string(locks.join(name)).unwrap())
         .collect();
     lines.sort();
@@ -349,6 +351,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         standing: 64,
         controller: None,
         arena: 1,
+        checks: 0,
         bind: &bind,
     };
     let four = seating(&[0, 1, 2, 3]);
@@ -1107,25 +1110,33 @@ fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_proce
             standing: u32::MAX,
             controller: None,
             arena: 1,
+            checks: 3,
             bind: &unbound,
         };
         let name = PathBuf::from(format!("/var/lib/kestrike/owner.{owner}"));
         let seated = places.seat(owner, &name, 1_000, &seating);
-        let processor = seated
-            .expect("each owner enters on its share")
-            .0
-            .processor();
+        let (seat, _) = seated.expect("each owner enters on its share");
+        let taken: Vec<u32> = (seat.checks().iter().copied())
+            .chain([seat.processor()])
+            .collect();
+        assert_eq!(taken.len(), 4, "owner {owner} polls and runs three checks");
         assert!(
-            share.contains(&processor),
+            taken.iter().all(|processor| share.contains(processor)),
             "owner {owner} stands on its own share"
         );
-        seats.push(processor);
+        let checks = locks.join(format!("budgets.{owner}.checks"));
+        let named: Vec<String> = seat.checks().iter().map(u32::to_string).collect();
+        assert_eq!(
+            std::fs::read_to_string(checks).unwrap(),
+            format!("{}\n", named.join(" "))
+        );
+        seats.extend(taken);
     }
     seats.sort_unstable();
     seats.dedup();
     assert_eq!(
         (seats.len(), lines(&locks).len()),
-        (OWNERS, OWNERS),
-        "eight owners hold eight processors and eight entries of the host's table"
+        (4 * OWNERS, OWNERS),
+        "eight owners hold four processors each and eight entries of the host's table"
     );
 }

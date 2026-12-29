@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
 use super::counted::{late_ns, logged, played, unattended};
+use super::inputs::Workload;
 use super::loads::{Ask, Load, Pace, Stated, Tenure};
 use super::loads_tape::{Plays, Round, Sections, samples};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
@@ -187,6 +188,7 @@ fn facts(capacity: u64) -> Option<AttachFacts> {
         entries: 1024,
         commands: 1023,
         pairs: AttachShape::queue_pairs(kind),
+        part: 262_144,
     });
     Some(facts)
 }
@@ -267,6 +269,7 @@ fn lived(
             config: plan.product().spdk(),
             platform: &storage.platform,
             connects: 0,
+            turns: Vec::new(),
         },
         volume: Volume {
             stalls: stalls.to_vec(),
@@ -669,12 +672,15 @@ fn full_tape(keys: u64) -> Tape {
 }
 
 fn filled(keys: u64) -> (Lived, Vec<(String, Vec<String>)>) {
-    let tape = full_tape(keys);
+    filled_by(&full_tape(keys), keys)
+}
+
+fn filled_by(tape: &Tape, above: u64) -> (Lived, Vec<(String, Vec<String>)>) {
     let plays = Plays {
         ceiling: 4,
         flood: false,
     };
-    let sections = Sections::of(&tape, 2, plays, true).expect("the sections");
+    let sections = Sections::of(tape, 2, plays, true).expect("the sections");
     let named = sections.asks();
     let asks: Vec<Ask<'_>> = named.iter().map(|&(_, ask)| ask).collect();
     let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
@@ -687,7 +693,7 @@ fn filled(keys: u64) -> (Lived, Vec<(String, Vec<String>)>) {
         Compare::Whole,
         late_ns(KIND),
     );
-    let mut load = load.expect("a load").filling(keys);
+    let mut load = load.expect("a load").filling(above);
     let lived = lived(&mut ground(NARROW), &mut load, &asks, (&[], false));
     assert!(timely(lived.cut.as_deref()), "{:?}", lived.cut);
     let to = (tape.header(), "one", FILE_LIMIT);
@@ -789,4 +795,78 @@ fn a_full_volume_s_lay_goes_on_past_a_tape_that_fits_until_the_owner_evicts() {
         .filter(|row| row.ends_with("acked"))
         .count() as u64;
     assert_eq!(acked, 600 + lay.topped);
+}
+
+const FILLS: &str = r#"{
+  "kind": "hdd",
+  "inputs": [],
+  "sizes": {
+    "object_bytes": [16000, 253824],
+    "metadata_bytes": [64, 64],
+    "weights": [1, 1],
+    "large_object_bytes": 253824,
+    "volume_gib": 1,
+    "population_objects": 600,
+    "keys": "uniform"
+  },
+  "rates": {
+    "concurrency": 8,
+    "requests_per_second": 300,
+    "miss_share": 0.999999999,
+    "raw_flush": false
+  },
+  "durations": {
+    "steady_s": 4,
+    "saturation_s": 1,
+    "restart_span_s": 1,
+    "refill_cap_s": 60
+  },
+  "seeds": [7]
+}"#;
+
+#[test]
+fn a_tape_whose_fills_pass_the_whole_payload_is_refused_for_a_fresh_volume_and_plays_whole_on_a_full_one()
+ {
+    const LAID: u64 = 600;
+    const NEW: u64 = 1_200;
+    const ABOVE: u64 = 424;
+    let head = TAPE.lines().next().expect("the tape's head");
+    let load: String = (0..LAID)
+        .map(|key| format!("[null,\"fill\",{key},1,1]\n"))
+        .collect();
+    let open: String = (0..NEW)
+        .map(|at| format!("[{},\"get\",{},1,1]\n", at * 1_000_000 / 300, LAID + at))
+        .collect();
+    let gets: String = (0..LAID)
+        .map(|key| format!("[null,\"get\",{key},1,1]\n"))
+        .collect();
+    let text = format!(
+        "{head}\n{{\"section\":\"load\",\"rows\":{LAID}}}\n{load}{{\"section\":\"open\",\"rows\":{NEW},\"rate\":300}}\n{open}{{\"section\":\"saturation\",\"rows\":{LAID}}}\n{gets}"
+    );
+    let tape = Tape::parse(&text).expect("the tape");
+
+    let workload = Workload::parse(FILLS.as_bytes()).expect("the workload");
+    let fresh = workload.plan("one", NARROW.volume_bytes, u64::MAX);
+    let refused = workload.sized(&fresh, &tape).expect_err("no room");
+    assert!(refused.contains("a tenure's payload offers"), "{refused}");
+    let full = super::phases::Plan {
+        full: true,
+        ..fresh
+    };
+    let sized = workload.sized(&full, &tape).expect("a full volume's plan");
+    assert_eq!(sized.shape.keys + ABOVE, NARROW.keys_max);
+
+    let (lived, listed) = filled_by(&tape, LAID + NEW);
+    let mut fills: Vec<String> = (LAID..LAID + NEW)
+        .map(|key| format!("fill {key} 253824 acked"))
+        .collect();
+    fills.sort();
+    assert_eq!(
+        (listed[1].0.as_str(), &listed[1].1),
+        ("steady", &fills),
+        "{:?}",
+        lived.cut
+    );
+    let rests = (NARROW.volume_bytes / 4096).div_ceil(63);
+    assert!(lived.evicted >= LAID + NEW - rests, "{}", lived.evicted);
 }

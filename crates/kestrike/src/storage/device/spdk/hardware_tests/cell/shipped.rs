@@ -7,7 +7,7 @@
 //!   states [`START_ORDER`].
 
 use std::cell::{Cell, RefCell};
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use super::super::super::disk::SpdkDisk;
 use super::super::super::native::{Native, Spdk};
+use super::super::super::statistics::{EbsStatistics, StatisticsHandle, StatisticsReceipt};
 #[cfg(any(test, kestrike_lab))]
 use super::super::super::{BoundClaim, withheld};
 use super::super::{PATIENCE, Unreachable};
@@ -25,6 +26,7 @@ use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
 use super::peer::{Form, Watch, Wire};
+use super::seconds::SECOND_US;
 use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -41,7 +43,9 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
 use crate::host::config::{Client as Peer, Config};
-use crate::host::duties::{Open, PassAt, Passes, Periods, STATUS_US};
+use crate::host::duties::{
+    LISTING_DEADLINE_US, LISTING_US, Open, PassAt, Passes, Periods, STATUS_US,
+};
 use crate::host::fencer::{Admit, Admitted, Connect, Connected, Kept};
 use crate::host::incarnation::{
     Announce, Composition, Device as Fenced, Ending, Held, Opening, Serving, Single, Stopped,
@@ -77,7 +81,7 @@ pub(super) use super::record::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 const START_ORDER: &str = "the cell's, not the owner program's";
 pub(super) const STORE_MS: u64 = 20;
-const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, a verdict of a check was taken, an upkeep call ran, a Report was given or ended, or the journal's pass or its store step moved on";
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, a verdict of a check was taken, an upkeep call ran, a Report was given or ended, a statistics page was asked for or owed, or the journal's pass or its store step moved on";
 /// The `retry_max` and the `report_period_us` that `docs/sizing.md` states for an owner of a shared volume.
 const REPORTED: (u32, u64) = (2, 1_000_000);
 const SHARD: u32 = 1;
@@ -89,6 +93,8 @@ const LINES: usize = 64;
 const TIMES: usize = 1 << 16;
 const TAKEN: Duration = Duration::from_secs(1);
 const LOOK_US: u64 = 1_000;
+const VIEW_US: u64 = 150_000;
+const LISTED_US: u64 = 1_000_000;
 pub(super) const KILLED: &str = "the cell ends this life with a fault";
 
 #[derive(Clone)]
@@ -170,15 +176,27 @@ impl Marks {
     }
 }
 
+/// The calls of the lane's listing: their count, and the monotonic begin and end of each of the first [`LINES`].
+type Calls = Arc<Mutex<(u64, Vec<[u64; 2]>)>>;
+
 pub(super) struct Listing {
     volume: VolumeId,
     attachment: InstanceId,
+    ms: u64,
+    calls: Calls,
 }
 
 impl ControlPlane for Listing {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
         if *volume != self.volume {
             return Err(Unlisted);
+        }
+        let began = monotonic_ns();
+        std::thread::sleep(Duration::from_millis(self.ms));
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.0 += 1;
+        if calls.1.len() < LINES {
+            calls.1.push([began, monotonic_ns()]);
         }
         Ok(vec![self.attachment.as_str().to_owned()])
     }
@@ -231,6 +249,8 @@ pub(super) struct Plan {
     seats: Seats,
     store_ms: u64,
     shard: u32,
+    /// What each listing waits, in milliseconds, and the listing period in microseconds.
+    listing: (u64, u64),
 }
 
 impl Plan {
@@ -265,7 +285,7 @@ impl Plan {
         let bounds = Bounds::new(8, retries, 10_000_000, 100_000, report_period_us, 1_000)
             .map_err(|refusal| format!("bounds: {refusal:?}"))?;
         let call = store_ms.saturating_mul(1_000).saturating_add(5_000);
-        let periods = Periods::new(&bounds, 150_000, 1_000_000, (call, call))
+        let periods = Periods::new(&bounds, VIEW_US, LISTED_US, (call, call))
             .map_err(|refusal| format!("periods: {refusal:?}"))?;
         let address = |last: u8| {
             std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(10, 0, 0, last), PORTS.1)
@@ -304,7 +324,10 @@ impl Plan {
         let product = Product::of_owner(&config, seats.recovery, Some(drive), index)
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
-            Some(_) => product.seated(seats.recovery, seats.node)?,
+            Some(_) => {
+                let checks = product.body_check_cpus().to_vec();
+                product.seated(seats.recovery, (&checks, None), seats.node)?
+            }
             None => product,
         };
         let mut seats = seats;
@@ -326,7 +349,28 @@ impl Plan {
             seats,
             store_ms,
             shard: SHARD + u32::from(index),
+            listing: (0, LISTED_US),
         })
+    }
+
+    /// The plan of an owner whose lane waits `ms` for each listing of the volume's attachments and lists at the
+    /// product's period. With 0 the listing answers at once, and the plan keeps its shorter period.
+    ///
+    /// The view period grows where the listing's deadline asks it, and the suffix steps keep theirs.
+    pub(super) fn listing(mut self, ms: u64) -> Result<Self, String> {
+        let Some(step) = NonZeroU64::new(VIEW_US).filter(|_| ms > 0) else {
+            return Ok(self);
+        };
+        let store = self.config.periods.store_deadline_us();
+        let deadline = ms.saturating_mul(1_000).saturating_add(5_000);
+        let deadline = deadline.min(LISTING_DEADLINE_US);
+        let least = store.saturating_mul(2).saturating_add(deadline.max(store));
+        let view = VIEW_US.max(least.saturating_add(1));
+        let periods = Periods::new(&self.config.bounds, view, LISTING_US, (store, deadline));
+        let periods = periods.map_err(|refusal| format!("the listing's periods: {refusal:?}"))?;
+        self.config.periods = periods.with_step(step);
+        self.listing = (ms, LISTING_US);
+        Ok(self)
     }
 
     pub(super) fn product(&self) -> &Product {
@@ -469,6 +513,11 @@ pub(super) trait Device<'a, P: Platform> {
         Ok(())
     }
 
+    /// The handle that asks `disk` for its volume's statistics page.
+    fn statistics(&self, _disk: &Self::Disk) -> Option<StatisticsHandle> {
+        None
+    }
+
     fn turn(&mut self, _ticks_ns: u64) {}
 
     fn stop(&mut self, disk: Self::Disk) -> Result<(), Cut>;
@@ -501,6 +550,8 @@ pub(super) struct Report {
     pub network: &'static str,
     pub store_ms: u64,
     pub store: serde_json::Value,
+    pub listing_ms: u64,
+    pub listings: serde_json::Value,
     pub clock: &'static str,
     pub start_order: &'static str,
     pub start: &'static str,
@@ -532,6 +583,7 @@ pub(super) struct Report {
     pub depth: u16,
     pub volume_rates: serde_json::Value,
     pub reservation_reports: serde_json::Value,
+    pub held_back: serde_json::Value,
     pub drive_seconds: Vec<serde_json::Value>,
     pub journal_from: &'static str,
     pub journal: Vec<serde_json::Value>,
@@ -837,11 +889,135 @@ impl Reports {
     }
 }
 
-/// What the vetting step leaves for the connect, and the connect for the report.
+/// The four counters of a statistics page that say for how many microseconds a limit held commands back: the volume's
+/// operations and bytes, then the instance's.
+type Limited = [u64; 4];
+
+fn limited(page: &EbsStatistics) -> Limited {
+    [
+        page.volume_exceeded_iops_us,
+        page.volume_exceeded_throughput_us,
+        page.instance_exceeded_iops_us,
+        page.instance_exceeded_throughput_us,
+    ]
+}
+
+/// An EBS volume holds a page that is asked for within 990 ms of the last one's end until those 990 ms are over (read on
+/// a gp3 volume). So the next page is asked for this long behind the last one's end at the earliest.
+const REST_US: u64 = 995_000;
+
+/// The time that a turn gives the driver behind a page for its own read of the changed namespaces.
+const LIST_US: u64 = 2_000;
+
+/// The time for which its limits held a volume's commands back, second by second of each phase.
+///
+/// Two readings of one phase that stand next to each other bound a second. A reading that failed, or that was owed for
+/// a whole second, bounds none with the one before it. One ask is out at a time, so an ask that the volume holds back
+/// delays the next one. The rest of a phase behind its last reading is not stated.
+pub(super) struct HeldBack {
+    page: StatisticsHandle,
+    phase: u32,
+    due_us: u64,
+    /// The page that the driver owes, and the instant from which it counts as late.
+    open: Option<(StatisticsReceipt, u64)>,
+    /// Until this instant the driver may still wait for the list that it reads behind a page.
+    lists_us: u64,
+    last: Option<(u64, Limited)>,
+    asked: u64,
+    failed: u64,
+    turns: u64,
+    seconds: Vec<(u32, u64, u64, Limited)>,
+}
+
+impl HeldBack {
+    pub(super) fn over(page: StatisticsHandle) -> Self {
+        Self {
+            page,
+            phase: 0,
+            due_us: 0,
+            open: None,
+            lists_us: 0,
+            last: None,
+            asked: 0,
+            failed: 0,
+            turns: 0,
+            seconds: Vec::new(),
+        }
+    }
+
+    /// Begins `phase`, whose first reading falls due at once. Phase 0 asks for none. A page that is still owed from the
+    /// phase before becomes the first reading of this one.
+    pub(super) fn begins(&mut self, phase: u32, now: u64) {
+        (self.phase, self.due_us, self.last) = (phase, now, None);
+        self.open = self.open.map(|(asked, _)| (asked, now + SECOND_US));
+    }
+
+    /// Whether the driver owes a page, or the list behind one. The driver sends both commands and takes their ends
+    /// inside its housekeeping alone, which the product's turn does not run, so the turn that asks runs it.
+    pub(super) fn owed(&self, now: u64) -> bool {
+        self.open.is_some() || now < self.lists_us
+    }
+
+    /// Takes a reading that has ended, and asks for the next one when it is due. True for a turn that asked and for
+    /// each turn under which the driver owed a reading.
+    pub(super) fn look(&mut self, now: u64) -> bool {
+        let mut works = self.owed(now);
+        let page = &self.page;
+        if let Some((_, late_us)) = self.open.take_if(|(asked, _)| page.ended(*asked)) {
+            let read = page.latest().and_then(|read| read.outcome.ok());
+            let read = read.map(|page| (now, limited(&page)));
+            self.failed += u64::from(read.is_none());
+            if let Some(((from, before), (at, counts))) = self.last.zip(read) {
+                let held = std::array::from_fn(|of| counts[of].saturating_sub(before[of]));
+                self.seconds.push((self.phase, at, at - from, held));
+            }
+            self.last = read;
+            self.lists_us = now + LIST_US;
+            self.due_us = late_us.max(now + REST_US);
+        } else if let Some((_, late_us)) = self.open.as_mut().filter(|(_, late_us)| now >= *late_us)
+        {
+            *late_us += SECOND_US;
+            self.failed += 1;
+            self.last = None;
+        }
+        if self.phase != 0 && self.open.is_none() && now >= self.due_us {
+            self.open = Some((self.page.request(), now + SECOND_US));
+            self.asked += 1;
+            works = true;
+        }
+        self.turns += u64::from(works);
+        works
+    }
+
+    /// Each second names its phase by the index alone.
+    pub(super) fn stated(self) -> serde_json::Value {
+        let second = |(phase, at_us, span_us, held): (u32, u64, u64, Limited)| {
+            serde_json::json!({
+                "index": phase,
+                "at_us": at_us,
+                "span_us": span_us,
+                "volume_iops_us": held[0],
+                "volume_bytes_us": held[1],
+                "instance_iops_us": held[2],
+                "instance_bytes_us": held[3],
+            })
+        };
+        serde_json::json!({
+            "every_ms": SECOND_US / 1_000,
+            "asked": self.asked,
+            "failed": self.failed,
+            "turns": self.turns,
+            "seconds": self.seconds.into_iter().map(second).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// What the vetting step leaves for the connect, and the connect for the turns and the report.
 #[derive(Default)]
 struct Joined {
     role: Cell<Option<Role>>,
     ran: Cell<Option<(Shaped, u32)>>,
+    page: Cell<Option<StatisticsHandle>>,
 }
 
 pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
@@ -960,7 +1136,8 @@ impl Drop for Polled {
     }
 }
 
-/// The build that made a record: its executable, the commit its operator states and its two switches.
+/// The build that made a record: its executable, that file's digest, the commit its operator states and its two
+/// switches. A digest that does not read is null.
 pub(super) fn build(commit: Option<&str>) -> serde_json::Value {
     let executable = match (cfg!(test), cfg!(debug_assertions)) {
         (true, _) => "test",
@@ -969,6 +1146,7 @@ pub(super) fn build(commit: Option<&str>) -> serde_json::Value {
     };
     serde_json::json!({
         "executable": executable,
+        "program_sha256": super::tools::built().ok(),
         "commit": commit,
         "measure": cfg!(feature = "measure"),
         "kestrike_lab": cfg!(kestrike_lab),
@@ -1058,6 +1236,9 @@ where
         let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
         let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
         joined.ran.set(ran.zip(pairs));
+        let limited = plan.mapped().kind == DeviceKind::Ebs;
+        let page = limited.then(|| device.borrow().statistics(disk));
+        joined.page.set(page.flatten());
     };
     if plan.reach() == Reach::Shared {
         let connect = || {
@@ -1135,11 +1316,14 @@ where
         .collect();
     let link = Link::default();
     let unbound = |_: Host| None::<InstanceId>;
-    let listed = || Listing {
+    let listed = |ms: u64, calls: &Calls| Listing {
         volume,
         attachment: holder.instance,
+        ms,
+        calls: Arc::clone(calls),
     };
-    let (mut listing, mut refusals_of_fresh) = (listed(), Refusals::default());
+    let calls = Calls::default();
+    let (mut listing, mut refusals_of_fresh) = (listed(0, &Calls::default()), Refusals::default());
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     let mut boot = BootClock::default();
     let last = Cell::new(0_u64);
@@ -1236,7 +1420,11 @@ where
         budget,
         serving: Serving {
             status_us: Some(STATUS_US),
-            ..product.serving(Plane(Box::new(listed())), plan.config.periods, hosted)
+            ..product.serving(
+                Plane(Box::new(listed(plan.listing.0, &calls))),
+                plan.config.periods,
+                hosted,
+            )
         },
         stop: &control.stop,
         witness_us: &mut witness_us,
@@ -1282,6 +1470,7 @@ where
     let lefts = RefCell::new(Vec::new());
     let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
     let reports = RefCell::new(Reports::default());
+    let held_back = RefCell::new(None::<HeldBack>);
     let stopped = Cell::new(None::<Result<(), String>>);
     let returned = RefCell::new(None::<T>);
     let ending = std::thread::scope(|threads| {
@@ -1309,6 +1498,7 @@ where
                 if counted.turns == 0 {
                     live_us.set(Some(done.saturating_sub(began) / 1_000));
                     checkers.set(owner.body_check_threads());
+                    held_back.replace(joined.page.take().map(HeldBack::over));
                     control.live.store(true, Ordering::Release);
                 }
                 let roots = owner.volume_format_id().zip(owner.volume_disk());
@@ -1323,6 +1513,12 @@ where
                     let read = (owner.authority_report_counts(), owner.serving_window().0);
                     reports.seen(read, now, || owner.authority_refusal());
                     works |= before != (reports.counts.submitted, reports.ended());
+                }
+                if let Some(held_back) = held_back.borrow_mut().as_mut() {
+                    if held_back.owed(now) {
+                        owner.service_disk();
+                    }
+                    works |= held_back.look(now);
                 }
                 let turn_ns = done.saturating_sub(mark).saturating_sub(made);
                 counted.turns += 1;
@@ -1387,6 +1583,9 @@ where
                     }
                     if asked != 0 {
                         super::seconds::begin();
+                    }
+                    if let Some(held_back) = held_back.borrow_mut().as_mut() {
+                        held_back.begins(asked, now);
                     }
                     (phase, before, journal_began) = (asked, after, logged);
                     control.taken.store(asked, Ordering::Release);
@@ -1523,6 +1722,7 @@ where
     let mut lines = opens.0;
     lines.extend(record.0);
     lines.extend(sink.0);
+    let listings = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let seats = &plan.seats;
     let (backing, page) = (
         product.backing()?,
@@ -1544,6 +1744,12 @@ where
             "calls": timed.map_or(0, |(calls, ..)| calls),
             "p50_us": timed.map_or(0, |(_, p50, _)| p50),
             "least_us": timed.map_or(0, |(.., least)| least),
+        }),
+        listing_ms: plan.listing.0,
+        listings: serde_json::json!({
+            "every_ms": plan.listing.1 / 1_000,
+            "calls": listings.0,
+            "spans_ns": listings.1,
         }),
         clock: "the caller's",
         start_order: START_ORDER,
@@ -1587,6 +1793,7 @@ where
             Reach::Shared => reports.take().stated(&plan.config.bounds),
             Reach::Instance | Reach::Attached => serde_json::Value::Null,
         },
+        held_back: serde_json::json!(held_back.take().map(HeldBack::stated)),
         drive_seconds: seconds.take(),
         journal_from: "the owner",
         journal: journals.take(),
@@ -1765,6 +1972,10 @@ impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
 
 impl<'a, 'l, N: Native> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l, N> {
     type Disk = Capped<SpdkDisk<'l, N>>;
+
+    fn statistics(&self, disk: &Self::Disk) -> Option<StatisticsHandle> {
+        Some(disk.inner().statistics())
+    }
 
     fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError> {
         admit_fresh(self.host, self.lock, self.metadata, self.config, reach)

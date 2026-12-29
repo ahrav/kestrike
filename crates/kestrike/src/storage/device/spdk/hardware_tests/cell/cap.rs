@@ -56,13 +56,12 @@ impl<D: Disk> Capped<D> {
         Err(SubmitRefusal { reason, code: None })
     }
 
-    pub(crate) fn into_inner(self) -> D {
-        self.disk
-    }
-
-    #[cfg(any(test, kestrike_lab))]
     pub(crate) fn inner(&self) -> &D {
         &self.disk
+    }
+
+    pub(crate) fn into_inner(self) -> D {
+        self.disk
     }
 }
 

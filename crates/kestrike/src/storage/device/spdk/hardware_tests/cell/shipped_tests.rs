@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::super::super::statistics::StatisticsHandle;
 use super::cap::Capped;
 use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
 use super::loads::{Ask, Load, Pace, Tenure};
@@ -14,8 +16,8 @@ use super::peer::Form;
 use super::phases::Ran;
 use super::record::{Attached, Provenance, Shipped, cell_ended};
 use super::shipped::{
-    Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, Seats,
-    Sign, Sizes, counts, life,
+    Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, STORE_MS,
+    Seats, Sign, Sizes, counts, life,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -76,6 +78,7 @@ fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
         entries: 1024,
         commands: 1023,
         pairs: AttachShape::queue_pairs(kind),
+        part: 262_144,
     });
     Some(facts)
 }
@@ -97,6 +100,8 @@ pub(super) struct Simulated<'a> {
     pub(super) config: SpdkConfig,
     pub(super) platform: &'a TestPlatform,
     pub(super) connects: u32,
+    /// The monotonic instant of each turn of the owner's clock.
+    pub(super) turns: Vec<u64>,
 }
 
 impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
@@ -136,7 +141,12 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
         Ok((capped, pair, Compared::assumed()))
     }
 
+    fn statistics(&self, _: &Capped<SimDisk>) -> Option<StatisticsHandle> {
+        Some(StatisticsHandle(Arc::default()))
+    }
+
     fn turn(&mut self, ticks_ns: u64) {
+        self.turns.extend(monotonic_ns());
         self.sim.service();
         self.platform.ticks(&[Some(ticks_ns)]);
     }
@@ -153,6 +163,11 @@ struct Ground {
     store: Behind,
     marks: Marks,
     media: Option<Media>,
+    turns: Vec<u64>,
+}
+
+fn monotonic_ns() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
 fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
@@ -181,6 +196,7 @@ fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
         store: Behind::new(store_ms),
         marks: Marks::laid(&state).expect("the watermark file"),
         media: None,
+        turns: Vec::new(),
     }
 }
 
@@ -212,6 +228,7 @@ fn lived(
         config: ground.plan.product().spdk(),
         platform: &storage.platform,
         connects: 0,
+        turns: Vec::new(),
     });
     let (card, far, wires) = Card::laid(&ground.plan);
     let control = Control::default();
@@ -249,6 +266,7 @@ fn lived(
     );
     let tenure = tenure.expect("the load's thread returns");
     assert_eq!(device.borrow().connects, 1, "{:?}", tenure.report);
+    ground.turns = device.into_inner().turns;
     tenure
 }
 
@@ -371,9 +389,11 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
                 "{phase}"
             );
         }
-        let (passed, record) = said(&turned, (incarnation as usize, Some(7)), tenure);
+        let (passed, record) = said(&turned, (incarnation as usize, Some(7), BOOT), tenure);
         assert!(passed, "{record}");
         assert_eq!(record["compare"], "edges", "{start}");
+        let held_back = record.get("held_back");
+        assert_eq!(held_back, Some(&serde_json::Value::Null), "an nvme device");
         records.push(record);
     }
 
@@ -479,7 +499,7 @@ fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_
                 assert_eq!((counts.0, counts.1), ("kept", answered), "{kind:?}");
                 assert_eq!(report.start, "warm", "{kind:?}");
             }
-            let (passed, record) = said(&turned, (incarnation as usize, None), tenure);
+            let (passed, record) = said(&turned, (incarnation as usize, None, BOOT), tenure);
             assert!(passed, "{kind:?}: {record}");
         }
     }
@@ -535,6 +555,55 @@ fn a_send_is_late_past_a_millisecond_on_hdd_10_microseconds_on_nvme_and_5_on_ebs
     assert_eq!(bounds, [1_000_000, 10_000, 5_000]);
 }
 
+#[test]
+fn a_listing_of_50_ms_holds_the_store_s_lane_and_no_turn_of_the_owner() {
+    let kind = DeviceKind::Nvme;
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let mut ground = ground(kind, 0);
+    ground.plan = ground.plan.listing(50).expect("the periods hold");
+    let hits = Ask::Hits {
+        pace: Pace::Half(200),
+        sends: 40,
+    };
+    let tenure = lived(&mut ground, 1, &mut load(), (&[Ask::Standing, hits], false));
+    let report = tenure.report.expect("the owner's report");
+    assert!(report.closed_cleanly, "{report:?}");
+    let listings = &report.listings;
+    assert_eq!(
+        (report.listing_ms, &listings["every_ms"]),
+        (50, &60_000.into())
+    );
+    assert_eq!(listings["calls"], 1, "one call ahead of the first minute");
+    let ends = |at: usize| listings["spans_ns"][0][at].as_u64().expect("an instant");
+    let (began, ended) = (ends(0), ends(1));
+    assert!(ended - began >= 50_000_000, "{listings}");
+    let beside = ground.turns.iter().filter(|&&at| began < at && at < ended);
+    assert!(beside.count() > 1, "the owner turns while the lane waits");
+}
+
+#[test]
+fn a_listing_above_a_second_is_refused_by_name() {
+    let said = |word: &str| {
+        let [owner, trimmed] = product();
+        let pairs = [owner, trimmed, ("LISTING_MS", word.to_owned())];
+        asked(&words(&pairs)).err()
+    };
+    assert_eq!((said("0"), said("1000")), (None, None));
+    let refused = "KESTRIKE_CELL_LISTING_MS: a count of 0 to 1000";
+    assert_eq!(said("1001").as_deref(), Some(refused));
+}
+
+/// Each word of the range gives periods that the owner's rules admit.
+#[test]
+fn a_plan_takes_a_listing_of_each_length_up_to_a_second() {
+    let kind = DeviceKind::Nvme;
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    for ms in [0, 1, 70, 181, 1_000] {
+        let plan = ground(kind, STORE_MS).plan.listing(ms);
+        assert!(plan.is_ok(), "{ms}: {:?}", plan.err());
+    }
+}
+
 /// The plan admits several fills of a session at once, so a fill takes the place of one that ended while others are
 /// under way. What the peer noted for the ended fill then meets a fill whose serial the owner has not named.
 #[test]
@@ -574,6 +643,8 @@ fn seats_keep_the_owner_s_core_and_each_peer_s_core_to_themselves_on_the_owner_s
         "the far node and the owner's core seat no peer"
     );
 }
+
+pub(super) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
 pub(super) fn words<'w>(
     pairs: &'w [(&'w str, String)],
@@ -622,7 +693,7 @@ fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
 }
 
 #[test]
-fn the_record_of_each_life_names_its_build_its_commit_and_both_switches() {
+fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let pairs = [
         ("OWNER", "product".to_owned()),
@@ -636,13 +707,18 @@ fn the_record_of_each_life_names_its_build_its_commit_and_both_switches() {
         phases: Vec::new(),
         cut: None,
     };
-    let (passed, record) = said(&turned, (1, None), unmade);
+    let (passed, record) = said(&turned, (1, None, BOOT), unmade);
     let build = record["build"].as_object().expect("the build is an object");
     let of = |name: &str| build.get(name).cloned().unwrap_or_default();
     assert_eq!(of("executable"), "test");
     assert_eq!(of("commit"), commit);
     assert_eq!(of("measure"), cfg!(feature = "measure"));
-    assert!(!passed && build.len() == 4, "{record}");
+    let program = std::fs::read("/proc/self/exe").expect("the executable reads");
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(&program);
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(of("program_sha256"), digest);
+    assert!(!passed && build.len() == 5, "{record}");
+    assert_eq!(record["boot_id"], BOOT);
 }
 
 #[test]
@@ -736,7 +812,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 42] = [
+const REACHES: [(&str, &str, &str); 43] = [
     (
         "shipped.rs",
         "owner.volume_disk",
@@ -862,6 +938,11 @@ const REACHES: [(&str, &str, &str); 42] = [
         "shipped.rs",
         "owner.serving_window",
         "reads the window's start",
+    ),
+    (
+        "shipped.rs",
+        "owner.service_disk",
+        "runs the driver's housekeeping while it owes a statistics page: the product's turn has no such call, so this is work of the reading alone, and each such turn counts as work",
     ),
     ("shipped.rs", "owner.storage", "reads the journal's log"),
     ("shipped.rs", "owner.volume_report", "reads counters"),

@@ -6450,6 +6450,8 @@ mod long_ticks {
 mod unread_shards {
     use std::cell::Cell;
 
+    use kestrike::failover::attachments::InstanceId;
+    use kestrike::failover::records::{AttachmentEvent, ERA, EventKind, VolumeState};
     use kestrike::failover::report::status::ZonePart;
     use kestrike::failover::zone_loop::evidence::{
         ListedVolumeState, VolumeCondition, VolumeStatus,
@@ -6475,6 +6477,7 @@ mod unread_shards {
         ticks: usize,
         losses: Vec<(u32, usize, Option<usize>)>,
         unread: (u32, usize, usize),
+        bound: Option<u64>,
     }
 
     fn volume_of(shard: u32) -> String {
@@ -6582,7 +6585,17 @@ mod unread_shards {
                 ..shard_record()
             };
             items.insert(format!("shard#{shard}"), item(record.encode()));
-            let record = volume_record(&volume, shard);
+            let mut record = volume_record(&volume, shard);
+            if let Some(number) = history.bound {
+                (record.state, record.next) = (VolumeState::Active, 1);
+                record.events.push(AttachmentEvent {
+                    seq: 0,
+                    kind: EventKind::Attach,
+                    host: Host::new(10 + u64::from(shard.min(2))).unwrap(),
+                    era: ERA,
+                    instance: InstanceId::new(&format!("i-{number:017x}")),
+                });
+            }
             items.insert(format!("volume#{volume}"), item(record.encode()));
         }
         let reads = Rc::new(Cell::new(0));
@@ -6613,6 +6626,11 @@ mod unread_shards {
 
     fn sealed(name: &str, history: &History) -> Vec<ZonePart> {
         let scratch = Scratch::new(name);
+        ran(&scratch, name, history);
+        runs::sealed_parts(&scratch, history.ticks)
+    }
+
+    fn ran(scratch: &Scratch, name: &str, history: &History) -> String {
         let config = scratch.config(|config| config["tick_us"] = json!(TICK_US));
         let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
         scratch.directory(|directory| {
@@ -6639,7 +6657,7 @@ mod unread_shards {
         let code = exit_code(&mut child);
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         assert_eq!(code, Some(0), "{name}: {log}");
-        runs::sealed_parts(&scratch, history.ticks)
+        log
     }
 
     fn pages(id: &str, parts: &[ZonePart]) -> Vec<u64> {
@@ -6696,6 +6714,7 @@ mod unread_shards {
             ticks: 110,
             losses: vec![(1, 21, Some(60)), (2, 71, None)],
             unread: (3, 1, 110),
+            bound: None,
         };
         let parts = sealed("second-loss", &second);
         assert!(
@@ -6708,12 +6727,38 @@ mod unread_shards {
             ticks: 110,
             losses: vec![(1, 21, None)],
             unread: (1, 40, 49),
+            bound: None,
         };
         let parts = sealed("own-shard-unread", &own);
         let unread = parts.iter().filter(|part| !part.flags.store);
         let unread: Vec<u64> = unread.map(|part| part.tick).collect();
         assert_eq!(unread, (40..=49).collect::<Vec<u64>>());
         assert_eq!(pages("volume-lost", &parts), [22]);
+    }
+
+    #[test]
+    fn a_run_over_a_table_that_binds_no_instance_of_the_directory_names_both_once() {
+        for (name, bound, named) in [("bound-elsewhere", 0x900, 1), ("bound-here", 11, 0)] {
+            let scratch = Scratch::new(name);
+            let history = History {
+                ticks: 4,
+                losses: Vec::new(),
+                unread: (0, 0, 0),
+                bound: Some(bound),
+            };
+            let log = ran(&scratch, name, &history);
+            let line = format!(
+                "kestrike-reconciler: tick 1: no live attach entry in store table \"kestrike-store\" names an instance \
+                 of directory file {}, so the loop holds every step\n",
+                scratch.path().join("directory.json").display()
+            );
+            assert_eq!(log.matches(&line).count(), named, "{name}: {log}");
+            assert_eq!(
+                log.matches("holds every step").count(),
+                named,
+                "{name}: {log}"
+            );
+        }
     }
 }
 

@@ -137,6 +137,12 @@ unit holds, and 134217728 holds it. A client that keeps `--slots 2` under
 such an owner holds 2 requests in flight, whatever the owner's table. Over a
 volume of 98,304 slots the session holds 88, 24 of them a client's puts.
 
+Those 80 are the slots of an owner with one client or two. An owner with more
+divides its gets and its puts among them: five clients get 31 slots each, 25
+of them for gets ([What a client reaches](sizing.md#what-a-client-reaches)).
+A client that asks more slots than the owner gives holds the owner's count in
+flight, and its receive buffers stay sized by what it asked.
+
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
 

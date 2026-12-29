@@ -179,6 +179,10 @@ impl Several {
         let cost = self.cost()?;
         let seating = Seating {
             arena: cost.arena,
+            checks: (self.owners.iter())
+                .map(|planned| planned.plan.body_checkers())
+                .max()
+                .unwrap_or(0),
             ..*seating
         };
         OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)

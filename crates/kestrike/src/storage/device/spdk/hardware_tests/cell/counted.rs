@@ -34,6 +34,7 @@ pub(crate) const OWNER: &str = "OWNER";
 pub(crate) const PRODUCT: &str = "product";
 pub(crate) const STORE: &str = "STORE_MS";
 pub(crate) const SENDS: &str = "SENDS";
+const LISTING: &str = "LISTING_MS";
 const TURN_CPU: &str = "TURN_CPU";
 const WAIT_NS: u64 = 600_000_000_000;
 const LAY: &str = "lay";
@@ -43,6 +44,7 @@ const BESIDE_A_PEER: usize = 2;
 /// The words of a run of the shipped owner beside those of the measure command.
 pub(crate) struct Turned {
     store_ms: u64,
+    listing_ms: u64,
     sends: u64,
     asks: Vec<Ask<'static>>,
     young_keys: Option<u64>,
@@ -369,6 +371,10 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     };
     Ok(Some(Turned {
         store_ms: count(STORE)?.unwrap_or(STORE_MS),
+        listing_ms: match count(LISTING)?.unwrap_or(0) {
+            ms @ 0..=1_000 => ms,
+            _ => return Err(refused(LISTING, "a count of 0 to 1000")),
+        },
         sends: count(SENDS)?.unwrap_or(20_000),
         asks: Ask::named(var)?,
         young_keys: count(YOUNG)?,
@@ -719,6 +725,7 @@ struct Lives {
     asked: usize,
     samples: Option<Samples>,
     left_out: Option<u64>,
+    boot: String,
 }
 
 type Asked<'g> = (&'g Phases, &'g Tape, Option<&'g mut Step>);
@@ -746,6 +753,7 @@ fn turn(
     let mappings = lock
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
+    let boot = mappings.boot;
     let mapped = turned.called.held(mappings.nvme, &tape.header().kind)?;
     let record = LocalSource::local(lock).map_err(|error| {
         format!(
@@ -772,6 +780,7 @@ fn turn(
     };
     let state = lock.directory().anchored();
     let plan = Plan::of(&sizes, &mapped, (&state, instance), seats, turned.store_ms)?;
+    let plan = plan.listing(turned.listing_ms)?;
     let store = Behind::new(turned.store_ms);
     let clock = Provider::named(var)?;
     let marks = Marks::laid(&state).map_err(|error| format!("the watermark's file: {error}"))?;
@@ -883,6 +892,7 @@ fn turn(
         asked,
         samples: sampled,
         left_out: sections.as_ref().map(Sections::left_out),
+        boot,
     })
 }
 
@@ -1035,7 +1045,7 @@ fn owned(
         }
         let failed = tenure.phases.iter().any(|phase| phase.failed.is_some());
         let whole = tenure.cut.is_none() && !failed;
-        let (passed, mut stated) = said(turned, (1, None), tenure);
+        let (passed, mut stated) = said(turned, (1, None, &mappings.boot), tenure);
         stated["owner"] = at.into();
         records.push(stated.clone());
         (whole && passed, stated)
@@ -1090,7 +1100,7 @@ pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
 /// The record of one life. A life with no report, or with one that the record refuses, states why.
 pub(super) fn said(
     turned: &Turned,
-    (life, left_out): (usize, Option<u64>),
+    (life, left_out, boot): (usize, Option<u64>, &str),
     tenure: Tenure<Report>,
 ) -> (bool, serde_json::Value) {
     let Tenure {
@@ -1110,6 +1120,7 @@ pub(super) fn said(
         ("attached_hosts", hosts),
         ("life", life.into()),
         ("build", build),
+        ("boot_id", boot.into()),
         ("zeroed_prefix_bytes", zeroed),
         ("compare", turned.compare.word().into()),
         ("turn", "plan".into()),
@@ -1175,7 +1186,7 @@ pub(crate) fn ran(
             let left_out = lives.left_out;
             let mut whole = lives.lived.len() == lives.asked;
             for (at, (tenure, clean)) in lives.lived.into_iter().enumerate() {
-                let (passed, stated) = said(&turned, (at + 1, left_out), tenure);
+                let (passed, stated) = said(&turned, (at + 1, left_out, &lives.boot), tenure);
                 whole &= clean && passed;
                 let line = stated.to_string();
                 let _ = super::measure::tagged(&mut super::tools::Printed, SHIPPED, &line);

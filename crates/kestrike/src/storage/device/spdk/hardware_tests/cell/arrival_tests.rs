@@ -1144,6 +1144,7 @@ fn under_the_plan_of_each_kind_each_fill_of_a_run_in_fragments_lends_and_the_res
             entries: 128,
             commands: 96,
             pairs: crate::storage::AttachShape::queue_pairs(kind),
+            part: 262_144,
         });
         Some(facts)
     }

@@ -387,7 +387,7 @@ fn a_segment_at_the_end_of_a_sealed_run_or_of_a_run_in_a_short_buffer_opens_its_
         let sets = adjacent(&storage, &mut volume, &units);
         if sealed {
             assert_eq!(offer(&mut volume, &arena, sets[0].1, 3, 0x10), Ok(()));
-            volume.begin_write_turn(0);
+            volume.begin_write_turn(0, 0);
             volume.flush_writes();
         } else {
             let mut short = arena.acquire(PoolKind::Maintenance).expect("a free buffer");

@@ -758,7 +758,7 @@ impl AttachShape {
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
-                small_join: Some(65_536),
+                small_join: Some(262_144),
                 lends_large: true,
                 whole_unit: false,
                 classes: true,
@@ -814,6 +814,10 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn follows_stated_rate(kind: DeviceKind) -> bool {
+        matches!(Self::facts(kind).follows, Follows::Stated)
+    }
+
     /// When `facts.bodies_out` is `Some`, `asked` requests `facts.queue` slots per driver queue pair.
     pub(crate) const fn asked(kind: DeviceKind) -> u32 {
         let facts = Self::facts(kind);
@@ -835,22 +839,13 @@ impl AttachShape {
         }
     }
 
-    /// `operations` and `bytes` give the configured volume rates per second.
-    pub(crate) const fn body_checkers(
-        kind: DeviceKind,
-        operations: Option<u64>,
-        bytes: Option<u64>,
-    ) -> usize {
+    /// `bytes` gives the configured volume throughput in bytes per second.
+    pub(crate) const fn body_checkers(kind: DeviceKind, bytes: Option<u64>) -> usize {
         const CARRIED_ALONE: u64 = 2_980_000_000;
-        const LEAST_OPERATIONS: u64 = 100_000;
-        match (kind, operations, bytes) {
-            (DeviceKind::Nvme, _, _) => 3,
-            (DeviceKind::Ebs, Some(operations), Some(bytes))
-                if operations >= LEAST_OPERATIONS && bytes > CARRIED_ALONE =>
-            {
-                1
-            }
-            (DeviceKind::Ebs | DeviceKind::Hdd, _, _) => 0,
+        match (kind, bytes) {
+            (DeviceKind::Nvme, _) => 3,
+            (DeviceKind::Ebs, Some(bytes)) if bytes > CARRIED_ALONE => 1,
+            (DeviceKind::Ebs | DeviceKind::Hdd, _) => 0,
         }
     }
 
@@ -865,6 +860,13 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme => 8,
             DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
+    pub(crate) const fn part_bytes(kind: DeviceKind) -> Option<u32> {
+        match kind {
+            DeviceKind::Hdd => Some(65_536),
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
         }
     }
 
@@ -1161,9 +1163,8 @@ impl AttachShape {
                 // Large PUTs have priority. Small PUTs use the free slots above both the spare slots and the
                 // large PUTs' slots.
                 let large = HostGrant::SPARE_SLOTS.max(shaped.puts.saturating_mul(SLOTS_A_PUT));
-                // A client holds half the class, so a class of one place would admit no small PUT.
                 match room.min(free.saturating_sub(large) / SLOTS_A_PUT) {
-                    1 => 0,
+                    places if places < u32::from(host.clients).max(2) => 0,
                     places => places,
                 }
             }

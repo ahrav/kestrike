@@ -1477,6 +1477,13 @@ pub(super) fn record(
         stands: stands[at],
         index: at + 1,
     });
+    let mut held_back = stated.get("held_back").cloned().unwrap_or_default();
+    let held = held_back.get_mut("seconds").and_then(Value::as_array_mut);
+    for second in held.into_iter().flatten() {
+        let index = count(second, "index").and_then(|index| usize::try_from(index).ok());
+        let phase = index.and_then(|index| phases.get(index.checked_sub(1)?));
+        second["phase"] = json!(phase.map(|phase| phase.name));
+    }
     let phases: Vec<Value> = (phases.iter_mut().zip(told))
         .map(|(phase, told)| phase.json(told))
         .collect();
@@ -1487,6 +1494,7 @@ pub(super) fn record(
         ("volume_full", json!(evicted_so_far > 0)),
         ("phases", json!(phases)),
         ("drive_seconds", json!(drive_seconds)),
+        ("held_back", held_back),
         ("generator", super::record::Shipped::generator()),
         ("conditioned", json!(CONDITIONED)),
         ("since_trim_bytes", json!(said.since_trim_bytes)),
@@ -1503,6 +1511,7 @@ pub(super) fn record(
                 name.as_str(),
                 "selected"
                     | "drive_seconds"
+                    | "held_back"
                     | "owner_refused"
                     | "hits_hashed"
                     | "phase_work"

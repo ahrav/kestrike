@@ -644,6 +644,8 @@ pub use packet::{
 };
 pub use parked::{FollowConfig, ParkedReport};
 pub(crate) use permit::PutPermits;
+#[cfg(test)]
+pub(crate) use put::{OFFERS, Offers};
 pub use put::{PutConfig, PutReport, SMALL_FRAGMENTS};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,

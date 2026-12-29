@@ -1324,6 +1324,7 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         standing: 64,
         controller: None,
         arena: 0,
+        checks: 0,
         bind: &bind,
     };
     let admitted = several.admitted(host, &locks, &seating);

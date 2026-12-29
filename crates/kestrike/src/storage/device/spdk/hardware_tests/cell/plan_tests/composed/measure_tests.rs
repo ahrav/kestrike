@@ -578,6 +578,7 @@ super::cell::binding::head_form! {
                 entries: 128,
                 commands: 96,
                 pairs: crate::storage::AttachShape::queue_pairs(kind),
+                part: 262_144,
             });
             Some(facts)
         }

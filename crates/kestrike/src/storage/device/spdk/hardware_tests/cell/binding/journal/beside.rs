@@ -112,7 +112,7 @@ impl Journal {
         if self.policy.unit_due(now, 0) && self.presses(volume.storage()) {
             self.policy.press(now);
         }
-        volume.price_units(self.policy.unit_price());
+        volume.price_units(self.policy.unit_price(), self.policy.pairs());
         #[cfg(test)]
         let (place, freed) = (
             pass.place().0 as usize,
@@ -189,7 +189,7 @@ impl Journal {
                 self.bounds.margin,
                 pass_us,
                 seen,
-                (moving, half),
+                (moving, half, None),
             );
         let asked = self.pace.due || ahead;
         let ceiling = self.policy.due(now, false, false);
@@ -267,7 +267,7 @@ mod pace_tests {
         };
         let pass_us = u128::from((64 * pace.turn_us).max(pace.pass_us));
         assert!(
-            !publish_ahead_due(&log, (true, Some(0)), 128, pass_us, seen, (moving, false)),
+            !publish_ahead_due(&log, (true, Some(0)), 128, pass_us, seen, (moving, false, None)),
             "12 blocks and the margin of 128 fit the room of 300, so the reading asks for no pass"
         );
     }

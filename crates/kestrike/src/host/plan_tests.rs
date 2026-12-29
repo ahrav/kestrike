@@ -38,7 +38,7 @@ use crate::host::config::{Client as Peer, Config, ENGINE_BYTES, RESERVATION_COMM
 use crate::host::duties::{Duties, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
 use crate::host::fencer_tests::{Driving, connected, shared_table};
-use crate::host::incarnation::Serving;
+use crate::host::incarnation::{PassShape, Serving};
 use crate::host::lane::tests::{SharedLog, landed};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover::{Role, Sources, Tenure, recover};
@@ -53,7 +53,9 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
 use crate::net::link::{Faults, LinkEnd, Net, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
+use crate::net::owner_tests::{
+    CROWD, Mux, OWNER, crowd_entries, sourced_client, sourced_client_of,
+};
 use crate::net::{
     Client, FRAGMENT_LEN, FragmentGeometry, Keys, Outcome as Fetched, Owner, PacketPool,
     PrepareRefused, Releases, RequestId, Status, UploadOutcome,
@@ -63,8 +65,8 @@ use crate::storage::device::identify_fixture::{
     Fields, HDD_8061, HDD_CD02, NVME_CD01, facts_sized,
 };
 use crate::storage::device::sim::{
-    Captured, Fault, Media, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, Stage,
-    StatusForm, media, sim_attached,
+    Captured, Event, Fault, Media, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk,
+    Stage, StatusForm, media, sim_attached,
 };
 use crate::storage::device::{
     DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
@@ -734,7 +736,7 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     assert_eq!((checks, left), (vec![5, 9], vec![3]));
     assert_eq!(
         lacks.expect("two threads of three"),
-        "body checks: 2 of 3 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers \
+        "body checks: 2 of 3 threads: the CPUs free for them beside the owner's own and one for its recovery helpers \
          number 2, so a fill's last verdict comes later"
     );
     let (checks, left, lacks) = planned(&[3, 5], nvme);
@@ -752,9 +754,9 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
             "{other:?}"
         );
     }
-    let stated_at = |recovery: &[usize], operations: u64, bytes: u64| {
+    let stated = |recovery: &[usize], bytes: u64| {
         let rated = Config {
-            volume_iops: Some(operations),
+            volume_iops: Some(256_000),
             volume_bytes_per_sec: Some(bytes),
             ..configured()
         };
@@ -764,22 +766,7 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
         let lacks = plan.body_check_shortfall();
         (plan.body_check_cpus().to_vec(), left, lacks)
     };
-    let stated = |recovery: &[usize], bytes: u64| stated_at(recovery, 256_000, bytes);
     let most = 4_194_304_000;
-    for (operations, checks) in [
-        (16_000, vec![]),
-        (64_000, vec![]),
-        (99_999, vec![]),
-        (100_000, vec![9]),
-        (256_000, vec![9]),
-    ] {
-        let (asked, _, lacks) = stated_at(&[3, 5, 9], operations, most);
-        assert_eq!(
-            (asked, lacks),
-            (checks, None),
-            "{operations} operations a second"
-        );
-    }
     assert_eq!(stated(&[3, 5, 9], most), (vec![9], vec![3, 5], None));
     assert_eq!(stated(&[3, 5], most), (vec![5], vec![3], None));
     assert_eq!(
@@ -795,6 +782,26 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     assert_eq!((checks, left), (vec![], vec![3]));
     let lacks = lacks.expect("no thread of one");
     assert!(lacks.starts_with("body checks: 0 of 1 threads"), "{lacks}");
+    let ordinary = Config {
+        volume_iops: Some(16_000),
+        volume_bytes_per_sec: Some(most),
+        ..configured()
+    };
+    let entry = mapped(DeviceKind::Ebs);
+    let plan = Plan::starting(&ordinary, set(&[3, 5, 9]), Some(&entry)).expect("the rates plan");
+    assert_eq!(
+        plan.body_checkers(),
+        1,
+        "a volume of 16,000 stated operations asks its thread by its bytes"
+    );
+    let unseated = plan.seated(set(&[3, 5, 9]), (&[], None), None);
+    let unseated = unseated.expect("a seat with no check CPU");
+    assert!(unseated.body_check_cpus().is_empty());
+    let lacks = unseated.body_check_shortfall().expect("no thread of one");
+    assert!(
+        lacks.starts_with("body checks: 0 of 1 threads: "),
+        "{lacks}"
+    );
     let two = |recovery: &[usize]| {
         let (left, checks) = checking(set(recovery), 2);
         (checks.cpus, left.cpus().collect::<Vec<usize>>())
@@ -804,6 +811,43 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     assert_eq!(two(&[3, 5]), (vec![5], vec![3]));
     assert_eq!(two(&[3]), (vec![], vec![3]));
     assert_eq!(two(&[]), (vec![], vec![]));
+    let seated = |checks: &[usize], shares: Option<&str>| {
+        let entry = mapped(DeviceKind::Nvme);
+        let plan = Plan::of(&configured(), set(&[3, 5, 9, 11]), Some(&entry));
+        let plan = plan.expect("the lab configuration plans");
+        let plan = plan.seated(set(&[3, 5, 9, 11]), (checks, shares), None)?;
+        let left: Vec<usize> = plan.storage.volume().recovery.cpus.cpus().collect();
+        let lacks = plan.body_check_shortfall();
+        Ok::<_, String>((plan.body_check_cpus().to_vec(), left, lacks))
+    };
+    assert_eq!(
+        seated(&[5, 9, 11], None),
+        Ok((vec![5, 9, 11], vec![3], None)),
+        "a seated plan that chooses its own check CPUs names 5, 9 and 11 as well"
+    );
+    let few = "body checks: 1 of 3 threads: the CPUs free for them beside the owner's own and one for \
+               its recovery helpers number 1, so a fill's last verdict comes later";
+    assert_eq!(
+        seated(&[9], None),
+        Ok((vec![9], vec![3, 5, 11], Some(few.to_owned())))
+    );
+    let shared = "body checks: 0 of 3 threads on CPUs of their own: one thread runs on CPU 9, which the \
+                  check file of /etc/kestrike-owner/a.conf names as well";
+    assert_eq!(
+        seated(&[9], Some("/etc/kestrike-owner/a.conf")),
+        Ok((vec![9], vec![3, 5, 11], Some(shared.to_owned())))
+    );
+    let (checks, left, lacks) = seated(&[], None).expect("a seat with no check CPU");
+    assert_eq!((checks, left), (vec![], vec![3, 5, 9, 11]));
+    let lacks = lacks.expect("no thread of three");
+    assert!(
+        lacks.starts_with("body checks: 0 of 3 threads: "),
+        "{lacks}"
+    );
+    assert_eq!(
+        seated(&[3, 5, 9, 11], None),
+        Err("the seat names 4 body-check CPUs and the plan asks 3".to_owned())
+    );
     let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the lab configuration plans");
     assert_eq!(
         plan.body_checks(),
@@ -962,7 +1006,8 @@ fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other
         let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the configuration plans");
         let plane = Plane(Box::new(fresh_tests::plane()));
         let serving = plan.serving(plane, config.periods, hosted(&plan, &Rc::default()));
-        let (_, _, (_, walk_slots, _)) = serving.capture.expect("the plan gives a capture policy");
+        let (_, _, PassShape { walk_slots, .. }) =
+            serving.capture.expect("the plan gives a capture policy");
         walk_slots
     };
     assert_eq!(walk(Some(mapped(DeviceKind::Nvme))), 410);
@@ -1816,20 +1861,6 @@ fn a_port_the_wire_refuses_is_refused_with_the_wires_keys() {
     );
 }
 
-/// The wire admits overlapping port ranges at distinct IP addresses, so the third client reaches the endpoint constructor's request-slot check.
-#[test]
-fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
-    let mut crowded = configured();
-    crowded.clients.push(Peer {
-        principal: 13,
-        address: "10.0.0.13:4102".parse().unwrap(),
-    });
-    let words = "endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table \
-        of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the \
-        configuration sets them";
-    assert_eq!(refusal(&crowded), (vec!["client"], words.to_owned()));
-}
-
 /// The dataplane's DMA policy admits a host without an IOMMU exactly where the configuration lists its host:
 /// with `no_iommu` unset the plan's policy is closed, and with it set the policy is open, each read from the
 /// plan with no second look at the configuration. A listed host plans as an unlisted one does, with the same
@@ -1931,15 +1962,6 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
     }
 }
 
-/// A client count that the write share does not cover is refused with the clients' key, behind the endpoint's
-/// constructor. The owner's start asks a write command of the attached volume for each of its peers, and the
-/// write share is what the table's depth of 16 leaves beside its eight read commands, its metadata command
-/// and the reservation commands. Six reservation commands leave one: one client plans, and the lab's two are
-/// refused in the plan's words, which name the share and say that no key sets the reservation commands'
-/// count. Five leave two, and the two clients plan. A plan that held the count to the attach's rule alone
-/// admits six commands beside two clients, and the owner's start then refuses its PUT slots. Three clients
-/// beside six commands pass the write share too, and are refused by the endpoint's constructor, whose check
-/// stands ahead: a plan that judged the write share first would answer in its own words.
 #[test]
 fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
     let sized = |commands, clients: usize| {
@@ -1947,10 +1969,12 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
             limits: ReservationLimits::new(8, commands, 100_000, 200_000).unwrap(),
             ..configured()
         };
-        config.clients.push(Peer {
-            principal: 13,
-            address: "10.0.0.13:4102".parse().unwrap(),
-        });
+        for principal in 13..16 {
+            config.clients.push(Peer {
+                principal,
+                address: format!("10.0.0.{principal}:4102").parse().unwrap(),
+            });
+        }
         config.clients.truncate(clients);
         config.put.truncate(clients);
         config
@@ -1963,15 +1987,26 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
         .expect("the arena validates")
         .pool(PoolKind::Reservation);
     assert_eq!(reports.count, 6);
-    assert!(planned(&sized(5, 2)).is_ok());
+    assert!(
+        planned(&sized(5, 2)).is_ok(),
+        "five reservation commands leave two write commands of the table's 16"
+    );
     let words = "2 clients pass the write share of 1 that the command table of 16 slots leaves beside its 8 \
         read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
         commands' count is the command reserve, which no key of the configuration sets";
-    assert_eq!(refusal(&sized(6, 2)), (vec!["client"], words.to_owned()));
-    let words = "endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table \
-        of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the \
-        configuration sets them";
-    assert_eq!(refusal(&sized(6, 3)), (vec!["client"], words.to_owned()));
+    assert_eq!(
+        refusal(&sized(6, 2)),
+        (vec!["client"], words.to_owned()),
+        "a plan that held the count to the attach's rule alone admits six commands beside two clients, and \
+         the owner's start then refuses its PUT slots"
+    );
+    let (keys, words) = refusal(&sized(6, 5));
+    assert_eq!(keys, ["client"]);
+    assert!(
+        words.starts_with("5 clients pass the 4 large PUTs "),
+        "the plan divides the large PUTs ahead of the write share, so a plan that judged the share first \
+         answers in the share's words: {words}"
+    );
 }
 
 #[test]
@@ -2548,6 +2583,7 @@ thread_local! {
     static MAINTAIN_TIMES: Cell<usize> = const { Cell::new(1) };
     /// The turns whose work the owner does in one turn of a round, for a load that an owner of shorter turns carries.
     static TURNS: Cell<u32> = const { Cell::new(1) };
+    static UPLOAD_RESENDS: Cell<u32> = const { Cell::new(20) };
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -3156,7 +3192,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let kept = KEPT.get().unwrap_or(batch);
     let receive = PacketPool::new(arena, PoolKind::PacketReceive, kept);
     let receive = receive.expect("a view of the plan's receive pool");
-    let entries = entries();
+    let entries = crowd_entries();
     let slots = SLOTS.get();
     let window = WINDOW.get();
     let board = slots.unwrap_or(4);
@@ -3182,7 +3218,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         clients.push(match (slots, window) {
             (None, None) => sourced_client(peer, pool, releases, client_end, sources, nonce),
             _ => {
-                let caps = (board, window.unwrap_or(4));
+                let caps = (board, window.unwrap_or(4), UPLOAD_RESENDS.get());
                 sourced_client_of(peer, caps, pool, releases, client_end, sources, nonce)
             }
         });
@@ -3203,10 +3239,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let endpoint = Endpoint {
         config: caps,
         keys: Keys {
-            principals: &PRINCIPALS[..peers],
+            principals: &CROWD[..peers],
             entries: &entries[..peers],
             epoch: 1,
-            put: &PRINCIPALS[..peers],
+            put: &CROWD[..peers],
         },
         transport: Mux::new(owner_ends),
         receive: &receive,
@@ -3321,14 +3357,15 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 duties.inline_lane().defer();
                 duties.inline_lane().hold();
             }
-            if let Some((config, headroom, (run_units, walk_slots, defer_blocks))) = capture {
+            if let Some((config, headroom, shape)) = capture {
                 let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
                 let policy = policy.expect("the start's budget holds the policy's side list");
-                let run_units = stepping.pass_run.unwrap_or(run_units);
-                let policy = policy.in_runs(run_units).expect("the plan's run");
-                let walk_slots = stepping.walk_slots.unwrap_or(walk_slots);
-                let policy = policy.walking(walk_slots).expect("the plan's walk");
-                let policy = policy.deferring(defer_blocks);
+                let shape = PassShape {
+                    run_units: stepping.pass_run.unwrap_or(shape.run_units),
+                    walk_slots: stepping.walk_slots.unwrap_or(shape.walk_slots),
+                    ..shape
+                };
+                let policy = shape.shapes(policy).expect("the plan's run and walk");
                 let spare = Cut::provided(storage.most_members(config.n_max), &headroom);
                 (duties.set_capturing(policy, headroom, spare))
                     .expect("the duties take the plan's policy");
@@ -3830,6 +3867,131 @@ fn on_an_nvme_plan_a_fill_of_two_fragments_lends_both_and_a_fill_of_one_fragment
     assert_eq!(lent_on_an_nvme_plan(8_076), (8_076, 0));
 }
 
+/// In one receive batch, the 4,096-byte upload follows the first sixteen fragments of the 253,888-byte upload. The helper returns that turn's offers, its write lengths in submission order, and the rounds from that turn to the longer upload's outcome.
+fn short_fill_behind_sixteen_fragments() -> (Vec<(u16, u64)>, u32, u64) {
+    let config = Config {
+        volume_bytes: 1 << 25,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let object = |len: u32| -> Vec<u8> { (0..len).map(|at| (at % 251) as u8).collect() };
+    let objects = [object(253_888), object(4_096)];
+    let (mut ids, mut firsts) = ([None; 2], [None; 2]);
+    let (mut supplied, mut outcomes) = ([0_u32; 2], [None; 2]);
+    let (mut fetches, mut fetched) = ([None, None], [false; 2]);
+    let (mut mark, mut sent, mut held, mut rounds) = (0, 0, None, 0);
+    let mut open = false;
+    SLOTS.set(Some(4));
+    WINDOW.set(Some(16));
+    SOURCES.set(Some(33));
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            assert!(rounds < CEILING_ROUNDS, "the journal opens");
+            return;
+        }
+        if firsts.iter().any(Option::is_none) {
+            for (peer, client) in round.clients.iter_mut().enumerate() {
+                let Some(id) = ids[peer] else {
+                    let named = (object_key(peer as u8 + 1), CacheVersion(0));
+                    ids[peer] = client.put(named.0, named.1, round.now, 2_000_000).ok();
+                    continue;
+                };
+                let _ = client.prepare(id, 0, objects[peer].len() as u32, 60_000);
+                firsts[peer] = client.put_first(id);
+            }
+            return;
+        }
+        if sent == rounds - 1 && held.is_none() {
+            let events = round.control.events();
+            let evicted = round.control.logged() - events.len() as u64;
+            let lens = (events.iter().skip((mark - evicted) as usize))
+                .filter_map(|event| match *event {
+                    Event::Submitted(token, Operation::Write) => {
+                        round.control.submitted_write_len(token)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<u32>>();
+            held = crate::net::OFFERS
+                .take()
+                .map(|offers| (offers.offered, lens));
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            let (id, first) = (ids[peer].expect("granted"), firsts[peer].expect("granted"));
+            let total = objects[peer].len() as u64;
+            if outcomes[peer].is_none() {
+                while supplied[peer] < FragmentGeometry::cut_fragments(first, total) as u32 {
+                    let range = FragmentGeometry::cut_fragment(first, supplied[peer], total);
+                    let piece = &objects[peer][range.start as usize..range.end as usize];
+                    if client.supply(id, supplied[peer], piece).is_err() {
+                        break;
+                    }
+                    supplied[peer] += 1;
+                }
+                while client.poll(round.now).sent > 0 {}
+                outcomes[peer] = client.put_outcome(id).map(|outcome| (outcome, rounds));
+                if let Some((outcome, _)) = outcomes[peer] {
+                    assert_eq!(outcome, UploadOutcome::Published, "upload {peer}");
+                    assert!(client.retire(id), "an ended upload retires");
+                }
+            } else if !fetched[peer] {
+                let key = object_key(peer as u8 + 1);
+                if let Some((outcome, bytes)) = get(client, &mut fetches[peer], key, round.now) {
+                    assert_eq!((outcome, bytes == objects[peer]), (Fetched::Complete, true));
+                    fetched[peer] = true;
+                }
+            }
+        }
+        if sent == 0 {
+            (sent, mark) = (rounds, round.control.logged());
+            crate::net::OFFERS.set(Some(crate::net::Offers::default()));
+        }
+        if fetched == [true; 2] {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held_volume = (config.volume_bytes, &volume);
+    let exit = single_reach_serving(device, &plan, held_volume, (2, Some(LAB)), script);
+    SLOTS.set(None);
+    WINDOW.set(None);
+    SOURCES.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    let ended = outcomes.map(|ended| ended.expect("the upload ended"));
+    assert_eq!(
+        ended.map(|(outcome, _)| outcome),
+        [UploadOutcome::Published; 2]
+    );
+    let (mut offers, lens) = held.expect("the turn's record");
+    let mut seen = [false; 2];
+    offers.retain(|(peer, _)| !std::mem::replace(&mut seen[usize::from(*peer)], true));
+    (offers, lens[0], ended[0].1 - sent)
+}
+
+#[test]
+fn on_an_nvme_plan_a_fill_of_4_096_bytes_behind_a_batch_of_sixteen_fragments_is_offered_behind_four_claims()
+ {
+    assert_eq!(
+        short_fill_behind_sixteen_fragments(),
+        (vec![(1, 4), (0, 17)], 8_192, 3),
+        "each upload's first offer with the fragments claimed ahead of it, the turn's first write, and \
+         the rounds from the batch to the longer upload's outcome"
+    );
+}
+
 #[test]
 fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put_of_each_client() {
     assert_eq!(
@@ -4268,7 +4430,7 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         wide.periods,
         hosted(&plan, &Rc::default()),
     );
-    let (policy, headroom, (_, _, defer_blocks)) =
+    let (policy, headroom, PassShape { defer_blocks, .. }) =
         serving.capture.expect("the plan gives a capture policy");
     assert_eq!(
         defer_blocks, 2_049,
@@ -4721,6 +4883,9 @@ mod small_first;
 #[path = "plan_get_window_tests.rs"]
 mod get_window;
 
+#[path = "plan_clients_tests.rs"]
+mod clients;
+
 #[path = "plan_life_tests.rs"]
 mod life;
 
@@ -4729,6 +4894,9 @@ mod places;
 
 #[path = "plan_parts_tests.rs"]
 mod parts;
+
+#[path = "plan_offers_tests.rs"]
+mod offers;
 
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
@@ -6208,6 +6376,53 @@ fn classed_serving(
     SOURCES.set(None);
     assert_eq!(exit, Exit::Stopped);
     PUTS.take().expect("the tenure's owner reported its PUTs")
+}
+
+#[test]
+fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_join_past_its_eight_commands()
+ {
+    let classed = classed(Classed::EbsRated, CLASSED_KEYS);
+    let planned = classed.2.owner.put;
+    assert_eq!(
+        (planned.commands, classed.2.owner.batch),
+        (8, 16),
+        "premise: a turn's eight commands and its receive batch of sixteen datagrams"
+    );
+    let each = planned.peer_small_puts as usize;
+    let object = vec![0x5A_u8; 1_000];
+    let mut uploads = vec![vec![None; each]; 2];
+    let mut ended = vec![vec![false; each]; 2];
+    let (mut published, mut failed) = (0_usize, Vec::new());
+    let (mut written, mut most) = (0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = PUTS.get().map_or(0, |puts| puts.write_commands);
+        most = most.max(now - written);
+        written = now;
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                if ended[peer][place] {
+                    continue;
+                }
+                let named = (turning_key((peer as u32) << 20 | place as u32), 0);
+                match put(client, upload, named, &object, round.now).0 {
+                    None => continue,
+                    Some(UploadOutcome::Published) => published += 1,
+                    Some(other) => failed.push((peer, place, other)),
+                }
+                ended[peer][place] = true;
+            }
+        }
+        if published + failed.len() == 2 * each {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let report = classed_tenure(&classed, script);
+    assert_eq!(failed, [], "{report:?}");
+    assert_eq!(published, 2 * each, "{report:?}");
+    assert_eq!(
+        most, 16,
+        "the bodies one turn wrote at the most: a body of 1,000 bytes is one datagram, so a batch holds sixteen"
+    );
 }
 
 #[test]
@@ -10861,6 +11076,9 @@ fn alone_at_a_gigabyte() -> std::sync::MutexGuard<'static, ()> {
 #[path = "outside_used_media_tests.rs"]
 mod outside_used_media;
 
+#[path = "plan_lay_tests.rs"]
+mod lay;
+
 #[path = "plan_pace_tests.rs"]
 mod pace;
 
@@ -10878,7 +11096,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     const RESIDENTS: u64 = 5_200;
     const MARGIN: u64 = 1_024;
     const CHANGES: u64 = 16_387 - MARGIN;
-    const SLOW: u64 = 34_000;
+    const SLOW: u64 = 51_000;
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: 5_400,
@@ -10893,7 +11111,7 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     );
     let cap_us = serving.roll.map(|(cap, _)| cap.cap_us());
     assert_eq!(cap_us, Some(10_000_000));
-    assert_eq!(3 * SLOW * ROUND_US, 10_200_000);
+    assert_eq!(2 * SLOW * ROUND_US, 10_200_000);
     assert_eq!(plan.suffix.margin, MARGIN);
     assert_eq!(delta_blocks(&plan.layout()) - MARGIN, CHANGES);
     let volume = Volume::fresh(&plan, config.volume_bytes);
@@ -12092,7 +12310,10 @@ fn a_seated_plan_places_its_storage_and_its_arena_on_the_seat_s_node_and_recover
     };
     assert_eq!((arena(&plan), homes(&plan, 0)), (vec![0], Ok(vec![0])));
     let recovery = CpuSet::from_cpus(&[5, 9]).expect("two CPUs inside the set's width");
-    let seated = plan.clone().seated(recovery, Some(1)).expect("node 1");
+    let seated = plan
+        .clone()
+        .seated(recovery, (&[], None), Some(1))
+        .expect("node 1");
     assert_eq!(
         (arena(&seated), homes(&seated, 1)),
         (vec![1], Ok(vec![1])),
@@ -12103,19 +12324,25 @@ fn a_seated_plan_places_its_storage_and_its_arena_on_the_seat_s_node_and_recover
     let volume = seated.storage.volume();
     assert_eq!(volume.nodes.nodes().collect::<Vec<usize>>(), [1]);
     assert_eq!(volume.recovery.cpus, recovery);
-    let unstated = plan.clone().seated(recovery, None).expect("no stated node");
+    let unstated = plan
+        .clone()
+        .seated(recovery, (&[], None), None)
+        .expect("no stated node");
     assert_eq!(
         (arena(&unstated), homes(&unstated, 0)),
         (vec![0], Ok(vec![0]))
     );
     assert_eq!(unstated.storage.volume().recovery.cpus, recovery);
-    let home = plan.clone().seated(cpus(), Some(0)).expect("node 0");
+    let home = plan
+        .clone()
+        .seated(cpus(), (&[], None), Some(0))
+        .expect("node 0");
     assert_eq!(
         format!("{home:?}"),
         format!("{plan:?}"),
         "a plan seated on node 0 with its own recovery CPUs is the plan that names no seat, member for member"
     );
-    let beyond = plan.seated(recovery, Some(1024));
+    let beyond = plan.seated(recovery, (&[], None), Some(1024));
     assert_eq!(
         beyond.expect_err("a node beyond the mask"),
         "node 1024 lies beyond the node mask"
@@ -12467,8 +12694,9 @@ fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_b
 /// What [`full_owner_turns`] met.
 #[derive(Debug)]
 struct Turned {
-    /// The most turns in a row in which a waiting fill found no room.
-    stopped: u64,
+    /// The most turns a fill waited for its room, first come first served; one that has none at the end counts its
+    /// turns so far.
+    waited: u64,
     evicted: u64,
     /// The calls funded with more than the storage's least.
     over_least: u64,
@@ -12476,35 +12704,67 @@ struct Turned {
     free_slots: (usize, usize),
 }
 
-/// A full owner of 1,000,000 residents on `nvme`, through `TURNS` turns of 20 microseconds that each take 7
-/// fills in 4 turns, 87,500 a second, and make one maintenance call. With `read`, each resident was read once
-/// since the hand last passed it. `fund` states a call's steps from the storage's least and from whether the
+/// A full owner whose plan admits `keys` keys and keeps `mark` slots free. `fills.0` fills of 4,096 bytes, two
+/// units each with their header, arrive in `fills.1` turns, and each turn makes one maintenance call. With `read`,
+/// each resident was read once since the hand last passed it.
+#[derive(Clone, Copy)]
+struct FullOwner {
+    kind: DeviceKind,
+    keys: u64,
+    mark: usize,
+    read: bool,
+    fills: (u64, u64),
+}
+
+impl FullOwner {
+    /// 1,000,000 read residents on `nvme` under 4 fills a turn, 87,000 a second at a turn of `READ_TURN_US`. The
+    /// mark is one slot in 256 and the removals of 80 ms at 87,700 a second.
+    const NVME: Self = Self {
+        kind: DeviceKind::Nvme,
+        keys: 1_000_000,
+        mark: 3_906 + 7_016,
+        read: true,
+        fills: (4, 1),
+    };
+
+    fn plan(&self) -> Plan {
+        let sized = |volume_bytes| Config {
+            keys_max: self.keys,
+            volume_bytes,
+            ..configured()
+        };
+        let prefix = planned_on(&sized(1 << 30), self.kind)
+            .expect("the keys plan")
+            .layout()
+            .units;
+        let config = sized((prefix + 2 * self.keys + 200_000) * IO_UNIT as u64);
+        planned_on(&config, self.kind).expect("the sizing plans")
+    }
+}
+
+/// The microseconds of a turn whose call passes some 440 read residents, at the 45 to 55 ns that one was read to
+/// cost on a drive, beside the turn's other work.
+const READ_TURN_US: u64 = 46;
+
+/// The turns of `READ_TURN_US` that a put waits for its room.
+const PUT_WAIT_TURNS: u64 = 60_000 / READ_TURN_US;
+
+/// Runs `owner` through `TURNS` turns. `fund` states a call's steps from the storage's least and from whether the
 /// volume stands in need as the owner reads it: the last call that read the domain left it in need
 /// (`OwnerConfig::need`), which holds until the first such call, or a fill that waits for room.
 fn full_owner_turns(
-    read: bool,
+    owner: FullOwner,
     fund: impl Fn(&crate::net::OwnerConfig, usize, bool) -> usize,
 ) -> Turned {
     use crate::storage::{Maintained, WorkBudget};
     const TURNS: u64 = 12_000;
-    let sized = |volume_bytes| Config {
-        keys_max: 1_000_000,
-        volume_bytes,
-        ..configured()
-    };
-    let prefix = planned_on(&sized(1 << 30), DeviceKind::Nvme)
-        .expect("the keys plan")
-        .layout()
-        .units;
-    let config = sized((prefix + 2_200_000) * IO_UNIT as u64);
-    let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    let plan = owner.plan();
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
     set_clock(&storage, &[Some(1)]);
     let caps = plan.owner(&storage).expect("the plan's owner");
     assert_eq!(
-        caps.put.run_wait_us / 20,
-        PUT_WAIT_TURNS,
+        caps.put.run_wait_us, 60_000,
         "premise: a put waits 60 ms for its room"
     );
     let least = storage.maintain_minimum();
@@ -12528,37 +12788,33 @@ fn full_owner_turns(
     }
     let mut reader = storage.register().expect("a reader registers");
     let marked = (0..laid.get())
-        .filter(|key| read && reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
+        .filter(|key| owner.read && reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
         .count();
-    let floor = 1_000_064 / 256 + 87_700 * 80 / 1_000;
-    assert_eq!(floor, 3_906 + 7_016);
+    let residents = plan.storage.volume().slot_count - owner.mark;
     assert_eq!(
         marked,
-        if read { 1_000_064 + 7_016 - floor } else { 0 },
-        "premise: every slot above the free-slot floor of an nvme plan holds a resident, and with `read` each \
-         was read once since the hand last passed it. The floor is one slot in 256 and the removals of 80 ms \
-         at 87,700 a second"
+        if owner.read { residents } else { 0 },
+        "premise: every slot above the free-slot mark of the plan holds a resident, and with `read` each was \
+         read once since the hand last passed it"
     );
     let mut met = Turned {
-        stopped: 0,
+        waited: 0,
         evicted: 0,
         over_least: 0,
-        free_slots: (usize::MAX, floor),
+        free_slots: (usize::MAX, owner.mark),
     };
-    let (mut waiting, mut stop, mut under) = (0_u64, 0_u64, true);
+    let mut waiting = std::collections::VecDeque::new();
+    let mut under = true;
     for turn in 0..TURNS {
-        waiting += (turn + 1) * 7 / 4 - turn * 7 / 4;
-        let before = waiting;
-        while waiting > 0 && fill() {
-            waiting -= 1;
+        let (fills, turns) = owner.fills;
+        let arrived = (turn + 1) * fills / turns - turn * fills / turns;
+        waiting.extend((0..arrived).map(|_| turn));
+        while !waiting.is_empty() && fill() {
+            waiting.pop_front();
         }
-        stop = if waiting > 0 && waiting == before {
-            stop + 1
-        } else {
-            0
-        };
-        met.stopped = met.stopped.max(stop);
-        let steps = fund(&caps, least, under || waiting > 0);
+        let oldest = waiting.front().map_or(0, |since| turn + 1 - since);
+        met.waited = met.waited.max(oldest);
+        let steps = fund(&caps, least, under || !waiting.is_empty());
         met.over_least += u64::from(steps > least);
         match storage.maintain(&mut WorkBudget::new(steps)) {
             Ok(Maintained::Open(report)) => {
@@ -12566,7 +12822,7 @@ fn full_owner_turns(
                 if let Some(domain) = report.domain {
                     under = crate::net::OwnerConfig::need(&report).unwrap_or(under);
                     met.free_slots.0 = met.free_slots.0.min(domain.free_slots);
-                    assert_eq!(domain.min_free_slots, floor);
+                    assert_eq!(domain.min_free_slots, owner.mark);
                 }
             }
             other => panic!("an open report: {other:?}"),
@@ -12575,42 +12831,60 @@ fn full_owner_turns(
     met
 }
 
-/// The turns of 20 microseconds a put waits for its room.
-const PUT_WAIT_TURNS: u64 = 3_000;
-
 #[test]
 fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put_s_wait() {
-    let by_need = full_owner_turns(true, |caps, least, pressed| {
+    let by_need = full_owner_turns(FullOwner::NVME, |caps, least, pressed| {
         caps.maintain_steps(least, pressed)
     });
     assert!(
         by_need.evicted > 0,
         "premise: the hand comes through the run of read residents: {by_need:?}"
     );
-    assert!(
-        by_need.stopped < PUT_WAIT_TURNS,
-        "87,500 fills a second found no room for {} turns of 20 microseconds in a row while the hand passed \
-         residents that a read had marked; a put waits {PUT_WAIT_TURNS} turns: {by_need:?}",
-        by_need.stopped
+    assert_eq!(
+        by_need.waited, 0,
+        "a fill waited for room while the hand passed residents that a read had marked: {by_need:?}"
     );
-    let least_alone = full_owner_turns(true, |_, least, _| least);
+    let least_alone = full_owner_turns(FullOwner::NVME, |_, least, _| least);
     assert!(
-        least_alone.stopped >= PUT_WAIT_TURNS,
+        least_alone.waited >= PUT_WAIT_TURNS,
         "premise: the scene tells the wrong form, which funds each call with the storage's least whatever \
-         the volume reads: at the least the hand needs more turns for the run than the free slots last and \
-         a put waits: {least_alone:?}"
+         the volume reads: at the least the hand takes one victim a call for four fills, and once the free \
+         slots are spent a fill waits longer than the {PUT_WAIT_TURNS} turns a put does: {least_alone:?}"
+    );
+}
+
+#[test]
+fn a_full_owner_whose_1_780_000_residents_were_each_read_refuses_no_fill_at_four_a_turn() {
+    let owner = FullOwner {
+        keys: 1_780_000,
+        mark: 4_096 + 7_016,
+        ..FullOwner::NVME
+    };
+    let by_need = full_owner_turns(owner, |caps, least, pressed| {
+        caps.maintain_steps(least, pressed)
+    });
+    assert_eq!(
+        by_need.waited, 0,
+        "four fills a turn met a volume whose every resident a read had marked. The hand passes some 440 marks \
+         a call, so a form that takes no read resident ahead of the run's end needs 4,000 turns and 16,000 \
+         slots for it, where the mark holds 11,112: {by_need:?}"
     );
 }
 
 #[test]
 fn a_full_owner_whose_hand_finds_a_victim_in_each_call_takes_the_storage_s_least_in_each() {
-    let by_need = full_owner_turns(false, |caps, least, pressed| {
+    let unread = FullOwner {
+        read: false,
+        fills: (7, 4),
+        ..FullOwner::NVME
+    };
+    let by_need = full_owner_turns(unread, |caps, least, pressed| {
         caps.maintain_steps(least, pressed)
     });
     assert_eq!(
-        (by_need.over_least, by_need.stopped),
+        (by_need.over_least, by_need.waited),
         (1, 0),
-        "87,500 fills a second over residents no read had marked: the first call, ahead of any reading of \
+        "seven fills in four turns, 87,500 a second at a turn of 20 microseconds, over residents no read had marked: the first call, ahead of any reading of \
          the volume, takes the plan's most, and each later one the storage's least, and no fill waits. The \
          wrong form holds the line at the marks themselves, where the eviction holds a full volume, and \
          funds each call with the most: {by_need:?}"
@@ -12763,4 +13037,125 @@ fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_a
     let shared = planned(&configured()).expect("the lab configuration plans");
     assert_eq!(shared.kept_tails(), None);
     assert_eq!(shared.storage.volume().kept_tails, 0);
+}
+
+#[derive(Debug)]
+struct Placed {
+    commands: usize,
+    /// The commands that begin where the one ahead of them ended.
+    follow: usize,
+    mean: u64,
+    longest_us: u64,
+    ended: [u64; 2],
+}
+
+fn placed_writes(supply: u32) -> Placed {
+    use crate::storage::device::sim::Captured;
+    const SIZES: [usize; 4] = [1_000, 4_000, 8_000, 16_000];
+    const COMMANDS: usize = 3_000;
+    let classed = classed_hdd();
+    let put_config = classed.2.owner.put;
+    let large = (put_config.peer_puts - put_config.peer_small_puts) as usize;
+    let places = put_config.peer_puts as usize;
+    let bodies = SIZES.map(|len| vec![0xA5_u8; len]);
+    let largest = vec![0x5A_u8; LARGEST];
+    let mut uploads = vec![vec![None; places]; 2];
+    let mut turns_of = vec![vec![(0_u64, 0_u64); places]; 2];
+    let mut writes = Vec::<(u64, u32)>::new();
+    let mut fifo = std::collections::VecDeque::<(u64, u32)>::new();
+    let (mut turns, mut busy_us, mut head) = (0_u64, 0_i64, 0_u64);
+    let (mut longest_us, mut ended) = (0, [0_u64; 2]);
+    let payload = classed.2.layout().units * IO_UNIT as u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        turns += 1;
+        round.control.set_capture_bound(1 << 16);
+        if turns == 300 {
+            round.pace.set(u64::MAX);
+            round.control.tick(64);
+            round.control.clear_capture();
+        }
+        let capture = round.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        for event in capture.events.iter().filter(|_| turns > 300) {
+            if let Captured::Submitted {
+                operation, device, ..
+            } = event
+            {
+                fifo.push_back((device.start(), device.byte_len()));
+                if *operation == Operation::Write && device.start() >= payload {
+                    writes.push((device.start(), device.byte_len()));
+                }
+            }
+        }
+        round.control.clear_capture();
+        if turns > 300 {
+            busy_us = (busy_us + ROUND_US as i64).min(ROUND_US as i64);
+            while busy_us > 0
+                && let Some((start, len)) = fifo.pop_front()
+            {
+                let seek = if start == head { 0 } else { 700 };
+                busy_us -= 100 + 380 * i64::from(len) / 262_144 + seek;
+                head = start + u64::from(len);
+                round.control.tick(1);
+            }
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                let (sent, since) = &mut turns_of[peer][place];
+                if upload.is_none() {
+                    *since = turns;
+                }
+                let key =
+                    turning_key((peer as u32) << 20 | (*sent as u32 % 256) << 10 | place as u32);
+                let object = match place < large {
+                    true => &largest,
+                    false => &bodies[(place + *sent as usize) % SIZES.len()],
+                };
+                let outcome = (0..supply)
+                    .find_map(|_| put(client, upload, (key, *sent), object, round.now).0);
+                match outcome {
+                    None => continue,
+                    Some(UploadOutcome::Published) => {}
+                    Some(other) => {
+                        panic!("client {peer}'s upload on place {place} ended {other:?}")
+                    }
+                }
+                *sent += 1;
+                if turns > 300 {
+                    longest_us = longest_us.max((turns - *since) * ROUND_US);
+                    ended[usize::from(place >= large)] += 1;
+                }
+            }
+        }
+        if writes.len() >= COMMANDS {
+            round.pace.set(1);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    classed_tenure(&classed, script);
+    let bytes: u64 = writes.iter().map(|&(_, len)| u64::from(len)).sum();
+    Placed {
+        commands: writes.len(),
+        follow: (writes.windows(2))
+            .filter(|two| two[0].0 + u64::from(two[0].1) == two[1].0)
+            .count(),
+        mean: bytes / writes.len() as u64,
+        longest_us,
+        ended,
+    }
+}
+
+#[test]
+fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
+    for supply in [1, 4] {
+        let placed = placed_writes(supply);
+        assert!(
+            placed.follow * 10 >= placed.commands * 6 && placed.mean >= 160 << 10,
+            "supply {supply}: six commands in ten begin where the last one ended, at 160 KiB in the mean: {placed:?}"
+        );
+        assert!(
+            placed.longest_us < 215_000 && placed.ended.iter().all(|&ended| ended > 1_000),
+            "supply {supply}: no upload of either size waits for a place that lies behind: {placed:?}"
+        );
+    }
 }

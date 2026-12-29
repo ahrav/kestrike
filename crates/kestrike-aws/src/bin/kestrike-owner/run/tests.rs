@@ -306,6 +306,8 @@ fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
         processor,
         node: None,
         recovery,
+        checks: Vec::new(),
+        shares: None,
         said: Vec::new(),
     })
 }
@@ -845,6 +847,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             standing: 0,
             controller: None,
             arena: 0,
+            checks: 0,
             bind: &|_| Ok(None),
         };
         let entered = OwnerBudgets::enter(&host, &locks, Path::new("/beside.conf"), 1, &seating);

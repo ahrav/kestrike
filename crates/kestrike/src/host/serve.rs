@@ -1026,27 +1026,31 @@ where
     // The counts the attach holds the volume to: the storage's own, or those of the gate's shape, which stand
     // under them where the driver keeps fewer commands than the start asked. The owner's configuration takes
     // the same lower counts in the place of the plan's.
-    let counted = admitted.and_then(|shaped| match shaped {
-        None => Ok((None, Counts::of(storage, depth), (config, tick))),
-        Some(shaped) => {
-            let counts = Counts::under(storage, &shaped.shape)?;
-            let lowered = match shaped.shape.table_depth < depth {
-                true => (
-                    super::plan::lowered(config, &shaped, keys.principals.len()),
-                    super::plan::lowered_tick(tick, &shaped),
-                ),
-                false => (config, tick),
-            };
-            Ok((Some(shaped), counts, lowered))
-        }
+    let shape_words = |refused| format!("attach shape: {refused:?}");
+    let counted = admitted.map_err(shape_words).and_then(|shaped| {
+        let Some(shaped) = shaped else {
+            return Ok((None, Counts::of(storage, depth), (config, tick)));
+        };
+        let counts = Counts::under(storage, &shaped.shape).map_err(shape_words)?;
+        let kept = shaped.shape.table_depth;
+        let lowered = match kept < depth {
+            true => {
+                let clients = keys.principals.len();
+                let config = super::plan::lowered(config, &shaped, clients).map_err(|words| {
+                    format!(
+                        "the driver keeps {kept} of the {depth} commands the plan asked: {words}"
+                    )
+                })?;
+                (config, super::plan::lowered_tick(tick, &shaped))
+            }
+            false => (config, tick),
+        };
+        Ok((Some(shaped), counts, lowered))
     });
     let (shaped, counts, (config, tick)) = match counted {
         Ok(counted) => counted,
-        Err(refused) => {
-            let refused = fault(
-                format!("attach shape: {refused:?}"),
-                Custody::Driver { disk, transport },
-            );
+        Err(words) => {
+            let refused = fault(words, Custody::Driver { disk, transport });
             return Err(unattached((authority, fencing, enrolled, named), refused));
         }
     };
