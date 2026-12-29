@@ -1341,18 +1341,28 @@ impl DeviceClaim {
         nvme: &NvmeBinding,
         mark: Option<crate::bind::InstanceMark>,
     ) -> Result<Self, SpdkAttachError> {
+        Self::acquire_at(host, &nvme.bdf, |live| live == nvme.pci, mark)
+    }
+
+    /// `acquire_at` takes the device lock of `bdf`. Under the lock it requires `recorded` to accept the live PCI pair and, when `mark` is `Some`, the host's instance mark at `bdf` to equal `mark`.
+    fn acquire_at(
+        host: &Host,
+        bdf: &str,
+        recorded: impl FnOnce((u16, u16)) -> bool,
+        mark: Option<crate::bind::InstanceMark>,
+    ) -> Result<Self, SpdkAttachError> {
         let dir = host.under_root(Path::new(DEVICE_LOCKS));
-        let lock = DeviceLock::acquire(&dir, &nvme.bdf).map_err(SpdkAttachError::of_device_lock)?;
-        let live = host.pci_id(&nvme.bdf);
-        if live != Some(nvme.pci) {
+        let lock = DeviceLock::acquire(&dir, bdf).map_err(SpdkAttachError::of_device_lock)?;
+        let live = host.pci_id(bdf);
+        if !live.is_some_and(recorded) {
             return Err(SpdkAttachError::Identity(IdentityPart::Pci { read: live }));
         }
-        if mark.is_some_and(|recorded| host.instance_mark(&nvme.bdf) != Some(recorded)) {
+        if mark.is_some_and(|recorded| host.instance_mark(bdf) != Some(recorded)) {
             return Err(SpdkAttachError::Identity(IdentityPart::Instance));
         }
         Ok(Self {
             dir,
-            bdf: nvme.bdf.clone(),
+            bdf: bdf.to_owned(),
             lock,
             mark,
         })
@@ -1394,6 +1404,31 @@ impl BoundClaim {
     ) -> Result<Self, SpdkAttachError> {
         let recorded = mark.ok_or(SpdkAttachError::Identity(IdentityPart::Unmarked))?;
         DeviceClaim::acquire_marked(host, nvme, Some(recorded)).map(Self)
+    }
+}
+
+/// `PortClaim` holds the device lock of the recorded network function until it drops.
+#[cfg(any(test, kestrike_lab))]
+pub(super) struct PortClaim {
+    _lock: DeviceClaim,
+}
+
+#[cfg(any(test, kestrike_lab))]
+impl PortClaim {
+    /// `acquire` takes the device lock of `function`'s address. Under the lock it requires the live PCI pair to be an ENA pair and the host's instance mark at the address to equal `mark`.
+    ///
+    /// # Errors
+    ///
+    /// `acquire` returns `Identity(IdentityPart::Unmarked)` before locking if `mark` is `None` and propagates device-lock errors. Under the lock, it returns `Identity(IdentityPart::Pci { read })` if `read` is `None` or contains a pair outside `ENA_PCI`, and `Identity(IdentityPart::Instance)` if the host's instance mark differs from `mark`.
+    pub(super) fn acquire(
+        host: &Host,
+        function: &crate::bind::EniBinding,
+        mark: Option<crate::bind::InstanceMark>,
+    ) -> Result<Self, SpdkAttachError> {
+        let recorded = mark.ok_or(SpdkAttachError::Identity(IdentityPart::Unmarked))?;
+        let ena = |live| crate::bind::ENA_PCI.contains(&live);
+        let lock = DeviceClaim::acquire_at(host, &function.eni.bdf, ena, Some(recorded))?;
+        Ok(Self { _lock: lock })
     }
 }
 

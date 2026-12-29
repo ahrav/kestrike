@@ -152,6 +152,12 @@ struct Reads {
     command: u16,
 }
 
+impl Certificate {
+    pub(crate) fn names(&self, address: &str, mark: InstanceMark) -> bool {
+        self.address == address && self.mark == mark
+    }
+}
+
 impl fmt::Display for Certificate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {

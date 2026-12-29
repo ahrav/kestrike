@@ -122,10 +122,11 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
         "the mark of the boot in the state directory ended the start, with no memory of the dataplane \
          taken: a mark of this boot stands that no proven stop lifted, at its name or where a removal set \
          it aside, or the mark cannot be read, told stale or removed, or the directory cannot be listed \
-         for it, or this start's proof of a quiet controller lifted the mark; the run's line says which \
-         end it is, and names the reboot where one is asked; a proof that the line names by a step has \
-         read the volume's controller, and from step 6 on, as behind a lift, it can have written the \
-         controller's disable",
+         for it, or this start's proofs of each function the mappings record lifted the mark; the run's \
+         line says which end it is, and names the reboot where one is asked; a proof that the line \
+         names by a step has read its function, the volume's controller or the network function the \
+         line names, and from step 6 on, as behind a lift, it can have written the controller's \
+         disable or the network device's reset",
     ),
     (
         End::Planned,
