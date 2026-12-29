@@ -1,6 +1,7 @@
 use super::gate::admitted_pairs;
 use super::*;
 use crate::failover::report::Ended;
+use crate::net::ownership::ShardGeneration;
 
 type Rise = (u32, Option<Ended>);
 
@@ -10,6 +11,11 @@ const HALTED: (State, Option<Reason>) = (State::Halted, Some(Reason::OwnerEnded)
 fn step(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
     world.later(20);
     tick(gate, world, commands)
+}
+
+fn pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
+    let pair = |action: &Action| (action.host.get(), action.shard.0.get());
+    admitted.iter().map(pair).collect()
 }
 
 fn starts_again(world: &mut World, at: u32, ended: Option<Ended>) {
@@ -286,5 +292,158 @@ fn a_tick_refused_at_the_bound_of_the_kept_baselines_counts_an_end_and_halts() {
             _ => HALTED,
         };
         assert_eq!((read.state, read.reason), wanted, "end {again}");
+    }
+}
+
+fn flips(world: &mut World, at: u32) {
+    let record = world.records.get_mut(&shard(at)).unwrap();
+    record.generation = ShardGeneration::new(record.generation.get() + 1).unwrap();
+    record.attempts = 1;
+    let entry = VolumeEntry {
+        ended: FAULT,
+        ..serving_entry(record)
+    };
+    world.entries.insert(shard(at), entry);
+}
+
+#[test]
+fn a_flip_on_the_restart_s_host_is_no_end_and_the_ends_on_both_sides_of_it_count() {
+    for ahead in [0, 1] {
+        let (mut gate, mut world, commands) = wave();
+        restarted(&mut gate, &mut world, commands, 2);
+        for _ in 0..ahead {
+            starts_again(&mut world, 1, FAULT);
+            step(&mut gate, &mut world, Vec::new());
+        }
+        flips(&mut world, 1);
+        for _ in 0..2 {
+            step(&mut gate, &mut world, Vec::new());
+            assert_eq!(gate.halt(), None, "{ahead} ahead: the flip");
+        }
+        for end in ahead + 1..=2 {
+            starts_again(&mut world, 1, FAULT);
+            step(&mut gate, &mut world, Vec::new());
+            let halt = (end == 2).then_some(Reason::OwnerEnded);
+            assert_eq!(gate.halt(), halt, "{ahead} ahead: end {end}");
+        }
+    }
+}
+
+#[test]
+fn a_shard_restarted_again_behind_its_flip_counts_each_end_once() {
+    let (mut gate, mut world, mut commands) = wave();
+    for number in [1, 5] {
+        let admitted = step(&mut gate, &mut world, std::mem::take(&mut commands)).admitted;
+        assert_eq!(pairs_of(&admitted), [(1, number)]);
+        world.complete(&admitted[0]);
+    }
+    world.records.get_mut(&shard(5)).unwrap().checkpoint = None;
+    world.unenrolled.push(shard(2));
+    step(&mut gate, &mut world, Vec::new());
+    flips(&mut world, 5);
+    let again = step(&mut gate, &mut world, Vec::new()).admitted;
+    assert_eq!(pairs_of(&again), [(1, 5)]);
+    world.complete(&again[0]);
+    step(&mut gate, &mut world, Vec::new());
+    for end in 1..=2 {
+        starts_again(&mut world, 5, FAULT);
+        step(&mut gate, &mut world, Vec::new());
+        let halt = (end == 2).then_some(Reason::OwnerEnded);
+        assert_eq!(gate.halt(), halt, "end {end}");
+    }
+}
+
+#[test]
+fn no_install_of_the_same_release_sets_the_count_back() {
+    let (mut gate, mut world, commands) = wave();
+    restarted(&mut gate, &mut world, commands, 2);
+    for _ in 0..2 {
+        starts_again(&mut world, 1, FAULT);
+        step(&mut gate, &mut world, Vec::new());
+    }
+    assert_eq!(gate.halt(), Some(Reason::OwnerEnded));
+    let Command::Start {
+        release,
+        authorization,
+        ..
+    } = start(A, release(1, NEW))
+    else {
+        unreachable!("start builds a Start");
+    };
+    let again = Command::Rollback {
+        release,
+        authorization,
+        order: mint(),
+    };
+    let read = step(&mut gate, &mut world, vec![again]);
+    assert_eq!(read.decisions, [Decision::Accepted]);
+    assert_eq!((read.state, read.reason), HALTED);
+    assert_eq!(admitted_pairs(&read), []);
+}
+
+#[test]
+fn a_resume_sets_the_count_back_with_no_halt_as_well() {
+    let (mut gate, mut world, commands) = wave();
+    restarted(&mut gate, &mut world, commands, 2);
+    for (commands, halt) in [
+        (vec![], None),
+        (vec![resumption()], None),
+        (vec![], None),
+        (vec![], Some(Reason::OwnerEnded)),
+    ] {
+        if commands.is_empty() {
+            starts_again(&mut world, 1, FAULT);
+        }
+        step(&mut gate, &mut world, commands);
+        assert_eq!(gate.halt(), halt);
+    }
+}
+
+#[test]
+fn an_end_ahead_of_the_restart_s_receipt_is_the_earlier_build_s_under_an_agent_that_moved_first() {
+    let (mut gate, mut world, commands) = wave();
+    world.hosts.get_mut(&host(1)).unwrap().digest = Some(NEW);
+    let admitted = step(&mut gate, &mut world, commands).admitted;
+    assert_eq!(pairs_of(&admitted), [(1, 1)]);
+    step(&mut gate, &mut world, Vec::new());
+    for (end, halt) in [(1, None), (2, None), (3, Some(Reason::OwnerEnded))] {
+        starts_again(&mut world, 1, FAULT);
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), halt, "end {end} behind the admitted tenure");
+    }
+}
+
+#[test]
+fn a_tenure_read_under_another_build_counts_under_no_later_one() {
+    let (mut gate, mut world, commands) = wave();
+    restarted(&mut gate, &mut world, commands, 2);
+    starts_again(&mut world, 1, FAULT);
+    step(&mut gate, &mut world, Vec::new());
+    for (digest, ends, halt) in [
+        (OLD, 1, None),
+        (NEW, 0, None),
+        (NEW, 1, Some(Reason::OwnerEnded)),
+    ] {
+        world.hosts.get_mut(&host(1)).unwrap().digest = Some(digest);
+        for _ in 0..ends {
+            starts_again(&mut world, 1, FAULT);
+        }
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), halt);
+    }
+}
+
+#[test]
+fn a_tenure_read_again_behind_an_older_view_counts_once() {
+    let (mut gate, mut world, commands) = wave();
+    restarted(&mut gate, &mut world, commands, 2);
+    let ahead = world.clone();
+    starts_again(&mut world, 1, FAULT);
+    let behind = world.clone();
+    for view in [&behind, &ahead, &behind] {
+        world.records.clone_from(&view.records);
+        world.entries.clone_from(&view.entries);
+        step(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None);
     }
 }
