@@ -1132,8 +1132,11 @@ fn a_tool_that_ended_ahead_of_its_deadline_gives_the_run_its_output_behind_a_wai
 /// The stop's wait in `poll` for a killed tool's reap gives the tool up at
 /// the cleanup bound only behind one more wait, and records the reap that
 /// wait makes. The tool here reads its fed line and ends, and the run's
-/// deadline is an instant behind that end, so the capture stops the run at
-/// its first reading of the clock and the stop's signal goes to a tool
+/// deadline is an instant behind that end. The case puts the read end of a
+/// pipe of its own in the place of the tool's standard output and holds
+/// the write end through the run, so the capture's last pass, behind its
+/// first reading of the clock, finds that pipe open and stops the run, and
+/// the stop's signal goes to a tool
 /// that has ended. The case's hooks answer the stop's first wait behind
 /// that signal as a tool that still runs, and return it 200 ms behind the
 /// cleanup bound: the runner's thread is held between that wait and its
@@ -1153,8 +1156,10 @@ fn a_tool_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_wait_in_poll_
         "bind::tool_tests::a_tool_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_wait_in_poll_held_past_it",
         CHILD_DEADLINE,
         || {
-            let child = spawn_sh("read line");
+            let mut child = spawn_sh("read line");
             let pid = child.id();
+            let (open, _held) = std::io::pipe().expect("a pipe");
+            child.stdout = Some(OwnedFd::from(open).into());
             let mut running = Running::new(child);
             assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
             running.feed("go\n");
@@ -1365,6 +1370,226 @@ fn a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no
                 "the run's waits: the held one, and the one behind the passed deadline, which failed"
             );
             assert!(is_child(pid), "a wait reaped {pid}");
+        },
+    );
+}
+
+/// The capture of a tool's output gives the run up at its deadline only
+/// behind one last pass over the two output pipes, and takes what that
+/// pass finds: a tool that wrote its output and ended ahead of its
+/// deadline, while the runner's thread was held between a turn's drains
+/// and the reading of the clock, gives the run its own result. Each tool
+/// here reads its fed line, writes and ends, and the run's deadline is an
+/// instant behind that end, so the capture's first reading of the clock
+/// finds the deadline passed with every byte and each stream's end unread
+/// in the pipes. The first tool writes 20,000 bytes, which three reads
+/// take, with the stream's end in a fourth: the run returns them behind
+/// one wait, which found the exit, and the tool is no child of this
+/// process any more. A capture that stopped at the passed deadline with
+/// no pass refuses this run as past its deadline, and so does a pass of
+/// one read or two of each pipe, which leaves bytes or the stream's end
+/// unread. The second tool writes a line to its standard error and exits
+/// 3: the run fails with that line, as a failed tool's run does ahead of
+/// its deadline. The third run is the first again behind a filter that
+/// fails each `ppoll` of this thread with `EPERM`: a pass that went
+/// through `poll` fails that run with the filter's error. A stall of this
+/// thread at any place only moves the reading further behind the
+/// deadline, so the case rests on no schedule.
+#[test]
+fn a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_behind_a_capture_held_past_it()
+ {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_behind_a_capture_held_past_it",
+        CHILD_DEADLINE,
+        || {
+            let held_past = |script: &str, unpolled: bool| {
+                let child = spawn_sh(script);
+                let pid = child.id();
+                let mut running = Running::new(child);
+                running.feed("go\n");
+                await_state(pid, None, 'Z');
+                let _new = tool::acts();
+                if unpolled {
+                    refuse(libc::SYS_ppoll, libc::EPERM);
+                }
+                let mut running = running.ending_by(Instant::now());
+                let answer = running
+                    .run()
+                    .map(|output| (output.len(), output.bytes().all(|byte| byte == 0)))
+                    .map_err(|error| (error.kind(), error.to_string()));
+                (answer, tool::acts(), is_child(pid))
+            };
+            let exit = [polled(By::Descriptor, Found::Exited)];
+            let wrote = "read line; head -c 20000 /dev/zero";
+            let (answer, acts, unreaped) = held_past(wrote, false);
+            assert_eq!(answer, Ok((20_000, true)), "the run's answer");
+            assert_eq!(acts, exit, "the run's one wait, which found the exit");
+            assert!(!unreaped, "the run left its tool unreaped");
+            let (answer, acts, unreaped) = held_past("read line; echo refused >&2; exit 3", false);
+            assert_eq!(
+                answer,
+                Err((ErrorKind::Other, "refused\n".to_owned())),
+                "the answer of the run whose tool failed"
+            );
+            assert_eq!(
+                acts, exit,
+                "the failed tool's one wait, which found the exit"
+            );
+            assert!(!unreaped, "the run left its failed tool unreaped");
+            let (answer, acts, unreaped) = held_past(wrote, true);
+            assert_eq!(
+                answer,
+                Ok((20_000, true)),
+                "the run's answer with no `ppoll`"
+            );
+            assert_eq!(acts, exit, "the run's one wait with no `ppoll`");
+            assert!(!unreaped, "the run with no `ppoll` left its tool unreaped");
+        },
+    );
+}
+
+/// A tool whose output pipe stands open at the capture's last pass is
+/// still stopped for its deadline, with the record and the words of a
+/// stop: the pass ends the capture with what it took only where it left
+/// every pipe closed. The tool here reads its fed line, writes a line and
+/// sleeps for a minute with its pipes open, under a deadline that has
+/// passed. The pass takes the line, and its next read would block, so the
+/// capture stops the run: the run's first act is the stop's signal, and
+/// the stop records the deadline and the tool's reap. A pass that
+/// returned what it took with a pipe open sends this run on to its wait
+/// for the exit, whose waits then stand ahead of that signal.
+#[test]
+fn a_tool_whose_output_pipe_stands_open_at_the_capture_s_last_pass_is_stopped_at_its_deadline() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_whose_output_pipe_stands_open_at_the_capture_s_last_pass_is_stopped_at_its_deadline",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read line; echo part; exec sleep 60");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_state(pid, Some("sleep"), 'S');
+            let _new = tool::acts();
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run past its deadline");
+            assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "tool {pid} passed its deadline: killed and reaped; its host effect is unknown"
+                )
+            );
+            let acts = tool::acts();
+            assert!(
+                acts.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&acts[1..]),
+                "the capture stops the run, so the stop's signal stands ahead of each wait: {acts:?}"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
+        },
+    );
+}
+
+/// What the capture's last pass finds is honored as at every other turn:
+/// a stream past its byte bound stops the run for that bound, and a failed
+/// read of standard output ends the run with the read's error. Both runs
+/// stand under a deadline that has passed. The first tool reads its fed
+/// line, writes 2,000 bytes and ends, under a standard-output bound of
+/// 1,000 bytes: the stop records that bound and the reap of the ended
+/// tool. The second tool sleeps for a minute, and the run reads a
+/// directory in the place of its output pipe, whose read answers
+/// `EISDIR`: the run answers that error with the tool killed and reaped.
+/// The case reads both runs ahead of its first assertion. A pass that
+/// dropped what a read of it returned stops both runs for the deadline, as
+/// a capture with no pass does.
+#[test]
+fn a_bound_passed_and_a_read_that_fails_in_the_capture_s_last_pass_end_the_run_as_at_each_turn() {
+    exact_child::run(
+        "bind::tool_tests::a_bound_passed_and_a_read_that_fails_in_the_capture_s_last_pass_end_the_run_as_at_each_turn",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read line; head -c 2000 /dev/zero");
+            let wrote = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_state(wrote, None, 'Z');
+            let mut running = running.within(1000).ending_by(Instant::now());
+            let bounded = running.run().expect_err("the run past its output bound");
+
+            let mut child = spawn_sh("exec sleep 60");
+            let slept = child.id();
+            let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+            child.stdout = Some(directory.into());
+            let mut running = Running::new(child).ending_by(Instant::now());
+            running.feed("");
+            let unread = (running.run()).expect_err("a run whose standard output cannot be read");
+
+            let ended = |error: &std::io::Error| {
+                let bound = stop_record(error).map(|stopped| stopped.bound);
+                (bound, error.raw_os_error())
+            };
+            assert_eq!(
+                [ended(&bounded), ended(&unread)],
+                [(Some(Bound::Stdout), None), (None, Some(libc::EISDIR))],
+                "the bound each run's stop records and each run's OS code: {bounded}; {unread}"
+            );
+            assert_eq!(
+                stop_record(&bounded),
+                Some(Stopped {
+                    pid: wrote,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{bounded}"
+            );
+            assert!(
+                !is_child(wrote) && !is_child(slept),
+                "a run left its tool, {wrote} or {slept}, unreaped"
+            );
+        },
+    );
+}
+
+/// The capture's last pass writes no input: a run with input left
+/// unwritten at its deadline is stopped for the deadline, also where its
+/// tool has ended, so no tool is given the rest of its input, or its end,
+/// just ahead of its kill. The tool here reads one line and ends, and the
+/// case feeds it that line ahead of 4 MiB, more than a pipe takes at once,
+/// under a deadline that has passed. The stop records the deadline and the
+/// reap of the ended tool. A pass that also wrote the input meets the
+/// error of a pipe with no reader, and this run answers that error in the
+/// deadline's place.
+#[test]
+fn a_run_with_input_left_unwritten_at_its_deadline_is_stopped_though_its_tool_has_ended() {
+    exact_child::run(
+        "bind::tool_tests::a_run_with_input_left_unwritten_at_its_deadline_is_stopped_though_its_tool_has_ended",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read line");
+            let pid = child.id();
+            let mut running = Running::new(child);
+            running.feed(&format!("go\n{}", "x".repeat(4 << 20)));
+            await_state(pid, None, 'Z');
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run past its deadline");
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Deadline,
+                    reaped: true,
+                }),
+                "{error}"
+            );
+            assert!(!is_child(pid), "the stop left {pid} unreaped");
         },
     );
 }
