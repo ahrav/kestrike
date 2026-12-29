@@ -471,6 +471,7 @@ fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refu
     assert_eq!(refused, "shape-record: ReceiveBuffersBelowFills");
 }
 
+binding::head_form! {
 #[test]
 fn under_the_planned_turn_the_retired_units_read_the_fills_in_flight_and_not_the_put_records() {
     let scratch = Scratch::new();
@@ -537,6 +538,7 @@ fn under_the_planned_turn_the_retired_units_read_the_fills_in_flight_and_not_the
         "{refused}"
     );
     assert!(refused.contains(&counted), "{refused}");
+}
 }
 
 #[test]

@@ -541,6 +541,7 @@ fn the_first_waiter_holds_from_half_its_run_wait_and_not_while_the_window_rests(
     assert!(shipped.holds(until_us));
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn the_record_s_turn_states_the_watermarks_of_the_plan_that_the_tape_sized_and_none_ahead_of_it() {
     let turn = OwnerTurn {
@@ -568,6 +569,7 @@ fn the_record_s_turn_states_the_watermarks_of_the_plan_that_the_tape_sized_and_n
     assert_eq!(unattached["watermarks"], Value::Null);
     assert_eq!(unattached["puts"], checked.1["puts"]);
     assert_eq!(super::turn::held(None, None), None);
+}
 }
 
 fn largest_units() -> u64 {
