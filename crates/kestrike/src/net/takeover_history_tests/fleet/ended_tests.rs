@@ -25,6 +25,137 @@ pub(super) fn armed(config: &Config, case: Case) -> Row {
     Row { case, report }
 }
 
+#[test]
+#[should_panic(expected = "an ended case is armed")]
+fn a_shared_run_refuses_an_armed_ended_case() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
+    let _ = run_shared(&config);
+}
+
+fn recording_of(config: &Config) -> Recording {
+    Recording {
+        identity: config.identity(),
+        tape: Vec::new(),
+    }
+}
+
+#[test]
+#[should_panic(expected = "a wait-ahead run is armed")]
+fn a_shared_run_refuses_an_armed_wait_ahead_run() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _ahead = owners::Ahead::run(0);
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "a wait-ahead run is armed")]
+fn a_replay_refuses_an_armed_wait_ahead_run() {
+    let config = Config::reenroll(1);
+    let _ahead = owners::Ahead::run(0);
+    let _ = replay(&config, &recording_of(&config));
+}
+
+struct LostAtAdmission;
+
+impl LostAtAdmission {
+    fn hold() -> Self {
+        handoff_faults::LOST_AT_ADMISSION.set(true);
+        Self
+    }
+}
+
+impl Drop for LostAtAdmission {
+    fn drop(&mut self) {
+        handoff_faults::LOST_AT_ADMISSION.set(false);
+    }
+}
+
+#[test]
+#[should_panic(expected = "LOST_AT_ADMISSION is armed")]
+fn a_shared_run_refuses_a_target_lost_at_admission() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _lost = LostAtAdmission::hold();
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "LOST_AT_ADMISSION is armed")]
+fn a_replay_refuses_a_target_lost_at_admission() {
+    let config = Config::reenroll(1);
+    let _lost = LostAtAdmission::hold();
+    let _ = replay(&config, &recording_of(&config));
+}
+
+#[test]
+#[should_panic(expected = "the replacement media are seeded, and a replay")]
+fn a_replay_refuses_seeded_replacement_media() {
+    let config = Config::reenroll(1);
+    let _seeded = volumes::Seeded::hold(1);
+    let _ = replay(&config, &recording_of(&config));
+}
+
+#[test]
+#[should_panic(expected = "the replacement media are seeded, and a shared run")]
+fn a_shared_run_refuses_seeded_replacement_media() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _seeded = volumes::Seeded::hold(1);
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "NO_RETRY is armed, and a shared run")]
+fn a_shared_run_refuses_a_held_no_retry() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "NO_RETRY is armed, and a replay")]
+fn a_replay_refuses_a_held_no_retry() {
+    let config = Config::reenroll(1);
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let _ = replay(&config, &recording_of(&config));
+}
+
+#[test]
+fn a_replay_of_another_identity_s_recording_stops_ahead_of_an_armed_case() {
+    let config = Config::reenroll(1);
+    let recording = recording_of(&Config::reenroll(2));
+    assert_ne!(recording.identity, config.identity());
+    let before = replays();
+    CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
+    let stopped = replay(&config, &recording).map(|_| ());
+    let armed = CASE.with(|armed| armed.borrow_mut().take());
+    assert!(armed.is_some(), "the case stays armed");
+    let identity = matches!(stopped, Err(Stopped::Identity { .. }));
+    assert!(identity, "{stopped:?}");
+    assert_eq!(replays(), before);
+}
+
+#[test]
+#[should_panic(expected = "an ended case is armed")]
+fn a_replay_refuses_an_armed_ended_case() {
+    let config = Config::reenroll(1);
+    let recording = Recording {
+        identity: config.identity(),
+        tape: Vec::new(),
+    };
+    CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
+    let _ = replay(&config, &recording);
+}
+
 pub(super) fn case_of(ended: Option<Ended>, detach: Option<(usize, u64)>) -> Case {
     Case {
         ended,
@@ -205,8 +336,12 @@ fn control_an_unheld_park_that_publishes_nothing_fails_the_host_rule_and_fires_n
         .map(|park| park.published)
         .collect();
     assert_eq!(published, [0, 0, 0]);
-    let unpaged = [&LOSS_KEPT[..], &["producer-missing"]].concat();
-    assert_eq!(fired(&row.report), rows_of(&unpaged));
+    let unpaged = [&LOSS_KEPT[..], &["producer-missing", "moved-unserved"]].concat();
+    assert_eq!(
+        fired(&row.report),
+        rows_of(&unpaged),
+        "no row of the park's refusal fires, and each shard's one move behind a successor that never serves does"
+    );
     let first = &row.report.hosts.parks[0];
     let at = format!("shard {} host {}", first.shard, first.host);
     let rule = "a restart parked for want of a holder published no parked status";
@@ -605,7 +740,7 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let rows = with_row(&halted, ("producer-missing", TICKET));
         let rows = with_row(&rows, ("owner-attach-ended", TICKET));
         let rows = with_row(&rows, (alarms::CAUSED, TICKET));
-        let rows = with_row(&rows, ("moved-unserved", TICKET));
+        let rows = with_row(&rows, ("moved-unserved", PAGE));
         let rows = with_row(&rows, ("no-standby-past-target", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         let (inputs, _) = alarms::inputs(&silent.report.alarm_log);

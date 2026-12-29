@@ -33,8 +33,8 @@ use crate::storage::warm_sim::{
     suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    BufferArena, CaptureEntry, EngineBudget, IO_UNIT, MetadataOutcome, Operation, PoolKind,
-    Readiness, Storage, WorkBudget,
+    BufferArena, CaptureEntry, EngineBudget, HostGrant, IO_UNIT, MetadataOutcome, Operation,
+    PoolKind, Readiness, Storage, WorkBudget,
 };
 
 /// The bytes of object `n`: four metadata bytes, then a body of `fill`.
@@ -141,6 +141,78 @@ fn warm_volume_from_refuses_a_certified_end_past_the_suffix() {
     warm_volume_from(2, &[suffix_block as SuffixEncoder]);
 }
 
+/// A recorded suffix of exactly the region's `J` blocks lies within one lap, so the restart reads and judges every
+/// block of it, the block at the lap's last unit included. The second block is of the other encoding at the
+/// certified end, and the load ends `OtherEncoding`. The restart reads each unit of the named checkpoint once and
+/// each of the `J` blocks once. It reads a second time each of the `J / 2` blocks of the other encoding and the
+/// third block, whose passed checks class the first hole as damage.
+#[test]
+fn a_restart_over_a_suffix_of_exactly_the_region_s_blocks_reads_every_block_and_counts_its_reads() {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::LoadRefusal;
+    use crate::storage::warm_sim::{layout, sealed_suffix_block};
+    let encoders = [suffix_block as SuffixEncoder, sealed_suffix_block];
+    let lap = region() as usize;
+    let blocks: Vec<SuffixEncoder> = (0..lap).map(|at| encoders[at % 2]).collect();
+    let (store, media, _) = warm_volume_from(0, &blocks);
+    let recorded = shard_now(&store);
+    let placed: Vec<_> = (recorded.ancestry.as_slice().iter())
+        .map(|suffix| (suffix.start, suffix.end))
+        .collect();
+    assert_eq!(
+        placed,
+        [(region(), 2 * region())],
+        "premise: the record's one suffix ends at its start plus the region's blocks"
+    );
+    let named = recorded.checkpoint.expect("premise: a named checkpoint");
+    assert_eq!(
+        named.units, 2,
+        "premise: the checkpoint of four entries is its counts unit and one data unit"
+    );
+    let (exit, target, outcome, control) = restart_observed(&store, &media);
+    assert_eq!(
+        outcome,
+        Some(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding)),
+        "the suffix of one whole lap is read and judged by its blocks"
+    );
+    assert_eq!(exit, Exit::Held { recovery: target });
+    assert_eq!(control.accepted(Operation::Write), 0);
+    let (reads, unit) = (accepted_reads(&control), IO_UNIT as u64);
+    assert!(
+        (reads.iter()).all(|&(start, len)| start % unit == 0 && len as usize == IO_UNIT),
+        "each read is of one unit: {reads:?}"
+    );
+    let count = |at: u64| {
+        reads
+            .iter()
+            .filter(|&&(start, _)| start == at * unit)
+            .count()
+    };
+    let slot = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout().slot_units);
+    for at in FIRST_SLOT_UNIT..u64::from(block_unit(0)) {
+        let named = (slot..slot + u64::from(named.units)).contains(&at);
+        assert_eq!(
+            count(at),
+            usize::from(named),
+            "unit {at}: each unit of the named checkpoint is read once"
+        );
+    }
+    for (at, lsn) in (region()..2 * region()).enumerate() {
+        let again = at % 2 == 1 || at == 2;
+        assert_eq!(
+            count(u64::from(block_unit(lsn))),
+            1 + usize::from(again),
+            "block {at} of the suffix"
+        );
+    }
+    let above = |&&(start, _): &&(u64, u32)| start >= FIRST_SLOT_UNIT * unit;
+    assert_eq!(
+        reads.iter().filter(above).count(),
+        named.units as usize + lap + lap / 2 + 1,
+        "the slot's units, the lap's blocks and the second reads"
+    );
+}
+
 /// The fixture uses undamaged blocks and places both the recorded suffix's start and the record's cut at `start`.
 pub(crate) fn warm_volume_at(
     start: u64,
@@ -219,7 +291,12 @@ impl Wire {
     }
 
     pub(crate) fn pool(&self) -> PacketPool<'_> {
-        PacketPool::new(&self.packets, PoolKind::PacketReceive, 8).expect("a packet pool")
+        self.reserving(8)
+    }
+
+    /// The pool reserves `reserve` packets for control traffic.
+    pub(crate) fn reserving(&self, reserve: u32) -> PacketPool<'_> {
+        PacketPool::new(&self.packets, PoolKind::PacketReceive, reserve).expect("a packet pool")
     }
 }
 
@@ -255,6 +332,7 @@ pub(crate) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, Test
         storage,
         clock: ScriptedClock::trusted(),
         depth: DEPTH,
+        grant: HostGrant::UNSTATED,
         tick: TICK,
     }
 }
@@ -1044,7 +1122,7 @@ fn bring_up_case(case: Case, drive: Drive) -> (Ended, Target) {
 fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
     for (case, pinned) in [
         (Case::Warm, (15, 0, 1)),
-        (Case::Fresh, (8, 3, 1)),
+        (Case::Fresh, (44, 3, 1)),
         (Case::Damaged, (10, 0, 1)),
         (Case::Unrecorded, (3, 0, 1)),
     ] {
@@ -1157,12 +1235,16 @@ fn accepted_reads(control: &SimControl) -> Vec<(u64, u32)> {
     reads
 }
 
-fn cold_store() -> Shared {
+pub(crate) fn cold_store() -> Shared {
+    cold_store_at(4)
+}
+
+fn cold_store_at(attempts: u32) -> Shared {
     use crate::failover::records::VolumeRecord;
     use crate::failover::takeover::tests::{c_host, with_c};
     let record = crate::failover::records::ShardRecord {
         standby: Some(c_host()),
-        ..crate::failover::restart::tests::shard_record(4)
+        ..crate::failover::restart::tests::shard_record(attempts)
     };
     assert_eq!(record.checkpoint, None, "the attach starts cold");
     let volume = VolumeRecord {
@@ -3235,5 +3317,311 @@ fn an_owner_whose_time_namespace_is_unread_ends_the_same_way() {
     assert_eq!(
         (brought.readings, brought.commands),
         (0, FRESH_COMMANDS.to_vec())
+    );
+}
+
+type ColdStart = (
+    Rising,
+    MetadataOutcome,
+    usize,
+    Option<crate::host::link::Status>,
+);
+
+fn cold_started(attempts: u32, media: &Media) -> ColdStart {
+    let store = cold_store_at(attempts);
+    assert_eq!(
+        shard_now(&store).reach,
+        crate::failover::records::Reach::Shared,
+        "premise: the bring-up runs on the shared reach"
+    );
+    let registry = own_holds();
+    let unit = crate::storage::volume_fixture::unit();
+    let heap = TestPlatform::heap(4096);
+    let arena =
+        crate::storage::volume_fixture::pools_with(heap, (16, BUFFER), (9, BUFFER), unit, 2);
+    let clock = Ticking::default();
+    let (acquired, control) = restarted((&store, &registry, media), &arena, &clock);
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let link = crate::host::link::Link::default();
+    let brought = inline(|| {
+        bring_up(
+            (&HostGate::qualified(), &Source::INITIAL),
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+            turns(&control),
+            unread(&link),
+        )
+    });
+    let (end, custody) = match brought {
+        Ok(owner) => (Rising::Live, Custody::Owner(Box::new(owner))),
+        Err(unbrought) => {
+            let Unbrought { exit, custody, .. } = *unbrought;
+            (Rising::Short(exit), custody)
+        }
+    };
+    let outcome = custody_reading(&custody)
+        .1
+        .unwrap_or_else(|| panic!("attempt {attempts}: the bring-up attached no volume: {end:?}"));
+    let writes = control.accepted(Operation::Write);
+    drop(release(custody, &control));
+    (end, outcome, writes, link.status.take())
+}
+
+fn copy_of(media: &Media) -> Media {
+    Rc::new(std::cell::RefCell::new(media.borrow().clone()))
+}
+
+fn held_back(media: &Media, case: &str) -> crate::failover::report::VolumeEntry {
+    use crate::failover::report::{Ended, Metadata, Phase};
+    let before = media.borrow().clone();
+    let (end, outcome, writes, status) = cold_started(4, media);
+    assert!(
+        matches!(end, Rising::Short(Exit::Held { .. })),
+        "{case}: {end:?}"
+    );
+    assert_eq!(outcome, MetadataOutcome::Unformatted, "{case}");
+    assert_eq!(writes, 0, "{case}");
+    assert!(*media.borrow() == before, "{case}: a byte changed");
+    let status = status.unwrap_or_else(|| panic!("{case}: the hold hands a final status over"));
+    let entry = status.entry.expect("the final status holds an entry");
+    assert_eq!(
+        (entry.metadata, entry.phase, entry.ended),
+        (
+            Some(Metadata::Unformatted),
+            Some(Phase::Recovering),
+            Some(Ended::Held)
+        ),
+        "{case}"
+    );
+    let fired = crate::failover::report::alarm_tests::fired_on_entries;
+    assert_eq!(fired("first-format-held", &[entry]), 1, "{case}");
+    entry
+}
+
+#[test]
+fn a_cold_restart_over_each_image_of_other_data_holds_names_it_in_its_entry_and_writes_nothing() {
+    use crate::storage::device::sim::{Fill, media};
+    use crate::storage::foreign_images::{Held, images};
+    let (mut held, mut formatted) = (0, 0);
+    for image in images(4096) {
+        let store = {
+            let _fill = Fill::RANDOM.hold();
+            media(crate::storage::volume_fixture::MEDIA)
+        };
+        image.written(&mut store.borrow_mut());
+        match image.held {
+            Held::Formats => {
+                let (end, outcome, writes, status) = cold_started(4, &store);
+                assert_eq!(
+                    (end, outcome),
+                    (Rising::Live, MetadataOutcome::Open),
+                    "{}",
+                    image.name
+                );
+                assert!(writes >= 2, "{}: both RESET roots", image.name);
+                assert_eq!(status, None, "{}", image.name);
+                formatted += 1;
+            }
+            Held::Pattern(..) | Held::Signature => {
+                held_back(&store, &image.name);
+                held += 1;
+            }
+        }
+    }
+    assert_eq!((held, formatted), (35, 12));
+}
+
+#[test]
+fn a_cold_restart_formats_over_whole_sectors_of_seeded_words_that_zeros_follow_and_holds_a_boot_sector_and_a_raid_member()
+ {
+    use crate::storage::device::sim::{Fill, media};
+    use crate::storage::foreign_images::{Held, dense_heads, images};
+    use crate::storage::volume_fixture::{MEDIA, Unit};
+    let seeded = || {
+        let _fill = Fill::RANDOM.hold();
+        media(MEDIA)
+    };
+    for unit in [4096_usize, 16_384] {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit as u32));
+        let (mut held, mut formatted) = (Vec::new(), 0);
+        for image in dense_heads(unit) {
+            let name = format!("unit {unit}: {}", image.name);
+            let store = seeded();
+            image.written(&mut store.borrow_mut());
+            match image.held {
+                Held::Formats => {
+                    let (end, outcome, writes, status) = cold_started(4, &store);
+                    assert_eq!(
+                        (end, outcome),
+                        (Rising::Live, MetadataOutcome::Open),
+                        "{name}"
+                    );
+                    assert!(writes >= 2, "{name}: both RESET roots");
+                    assert_eq!(status, None, "{name}");
+                    formatted += 1;
+                }
+                Held::Pattern(..) | Held::Signature => {
+                    held_back(&store, &name);
+                    held.push(image.name.clone());
+                }
+            }
+        }
+        assert_eq!(
+            held,
+            [
+                "6 sectors of base64 text at slot A, then zeros",
+                "7 sectors of base64 text at slot A, then zeros",
+                "6 sectors of base64 text at slot B, then zeros",
+                "7 sectors of base64 text at slot B, then zeros",
+                "seeded boot code with four partitions, then zeros",
+            ],
+            "unit {unit}"
+        );
+        assert_eq!(formatted, 24, "unit {unit}");
+    }
+
+    let _unit = Unit::hold(16_384);
+    let store = seeded();
+    let raid = images(16_384)
+        .into_iter()
+        .find(|image| image.name.contains("RAID"));
+    raid.expect("the RAID member")
+        .moved(12_288)
+        .written(&mut store.borrow_mut());
+    held_back(&store, "a RAID member at the head of slot B");
+}
+
+fn landed(base: &Media, done: &Media, unit: usize, whole: [bool; 2]) -> Media {
+    let media = copy_of(base);
+    for slot in (0..2).filter(|&slot| whole[slot]) {
+        let at = slot * unit;
+        media.borrow_mut()[at..at + unit].copy_from_slice(&done.borrow()[at..at + unit]);
+    }
+    media
+}
+
+const LANDINGS: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
+
+#[test]
+fn a_shared_reach_first_format_cut_at_each_unit_landing_formats_or_opens_at_the_next_start_and_behind_a_second_cut()
+ {
+    use crate::storage::device::sim::{Fill, media};
+    use crate::storage::volume_fixture::{MEDIA, Unit};
+    let live = |attempts: u32, media: &Media, case: &str| {
+        let (end, outcome, writes, status) = cold_started(attempts, media);
+        assert_eq!(
+            (end, outcome),
+            (Rising::Live, MetadataOutcome::Open),
+            "{case}"
+        );
+        assert_eq!(status, None, "{case}: no final status of a hold");
+        writes
+    };
+    for unit in [4096_usize, 16_384] {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit as u32));
+        assert_eq!(
+            facts(BUFFER).block_write,
+            crate::storage::device::BlockWrite::Atomic,
+            "premise: the shared reach's area is atomic"
+        );
+        for (fill, head) in Fill::ALL
+            .into_iter()
+            .flat_map(|fill| [0, 512, 1024, 2048].map(|head| (fill, head)))
+        {
+            let _fill = fill.hold();
+            let fresh = media(MEDIA);
+            fresh.borrow_mut()[unit..][..head].fill(0);
+            let first = copy_of(&fresh);
+            let shape = format!("{unit} {fill:?}, {head} zero bytes at slot B");
+            let writes = live(4, &first, &format!("{shape}: the first format"));
+            assert!(writes >= 2, "{shape}: both RESET roots");
+            for cut in LANDINGS {
+                let case = format!("{shape}: slots whole {cut:?}");
+                let state = landed(&fresh, &first, unit, cut);
+                let second = copy_of(&state);
+                live(5, &second, &case);
+                for again in LANDINGS {
+                    let twice = landed(&state, &second, unit, again);
+                    live(6, &twice, &format!("{case}, then {again:?}"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shared_reach_first_format_torn_inside_slot_a_s_unit_is_held_back_with_no_write_and_fires_its_row()
+ {
+    use crate::storage::device::sim::{Fill, media};
+    use crate::storage::volume_fixture::{MEDIA, Unit};
+    let mut outcomes = Vec::new();
+    for unit in [4096_usize, 16_384] {
+        let _unit = (unit != 4096).then(|| Unit::hold(unit as u32));
+        for fill in Fill::ALL {
+            let _fill = fill.hold();
+            let head = match fill {
+                Fill::Zero => None,
+                Fill::Seeded { zeroed, .. } => Some(zeroed),
+            };
+            let fresh = media(MEDIA);
+            let first = copy_of(&fresh);
+            let (end, ..) = cold_started(4, &first);
+            assert_eq!(end, Rising::Live, "{unit} {fill:?}: the first format");
+            let (mut held, mut formatted) = (0, 0);
+            for block in 0..unit / 4096 {
+                for sectors in 1..8 {
+                    let case = format!("{unit} {fill:?}: block {block}, {sectors} sectors");
+                    let torn = copy_of(&fresh);
+                    let end = block * 4096 + sectors * 512;
+                    torn.borrow_mut()[..end].copy_from_slice(&first.borrow()[..end]);
+                    let kept = fresh.borrow()[end..(block + 1) * 4096]
+                        .iter()
+                        .any(|&byte| byte != 0);
+                    if block == 0 && kept {
+                        held_back(&torn, &case);
+                        held += 1;
+                    } else {
+                        let (end, outcome, writes, _) = cold_started(5, &torn);
+                        assert_eq!(
+                            (end, outcome),
+                            (Rising::Live, MetadataOutcome::Open),
+                            "{case}"
+                        );
+                        assert!(writes >= 2, "{case}");
+                        formatted += 1;
+                    }
+                }
+            }
+            outcomes.push((unit, head, held, formatted));
+        }
+    }
+    assert_eq!(
+        outcomes,
+        [
+            (4096, None, 0, 7),
+            (4096, Some(0), 7, 0),
+            (4096, Some(4096), 0, 7),
+            (4096, Some(16_384), 0, 7),
+            (4096, Some(512), 7, 0),
+            (4096, Some(1024), 7, 0),
+            (4096, Some(2048), 7, 0),
+            (16_384, None, 0, 28),
+            (16_384, Some(0), 7, 21),
+            (16_384, Some(4096), 0, 28),
+            (16_384, Some(16_384), 0, 28),
+            (16_384, Some(512), 7, 21),
+            (16_384, Some(1024), 7, 21),
+            (16_384, Some(2048), 7, 21),
+        ],
+        "the unit, the fill's count of leading zero bytes (`None` for zeros throughout), and the tears that \
+         are held back and that format again: a tear is held back where it leaves the slot's first sector, \
+         which the RESET root's header fills, in the first 4,096-byte block beside a sector of seeded bytes. \
+         A later sector of the RESET root is all zeros and is left out of both counts"
     );
 }

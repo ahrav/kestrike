@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use super::bound::{
     Attaching, BoundConfig, CHUNK, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, arena_with, attach,
-    attach_and_drive, conclude, drain, drive, early_exit, inspection_arena, recovery, release,
-    shape_admitted, storage, storage_config, storage_indexed,
+    attach_and_drive, conclude, core_below, current_cpu, drain, drive, early_exit,
+    inspection_arena, recovery, release, shape_admitted, storage, storage_config, storage_indexed,
 };
 use super::stepped::{Stepped, Trace};
 use super::store::session;
@@ -25,10 +25,13 @@ use crate::native::{
 };
 use crate::storage::Phase;
 use crate::storage::device::connect::HELD;
-use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
+use crate::storage::device::sim::{
+    QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
+};
 use crate::storage::device::{
-    Call, ReservationLimits, SpdkAttachError, calls, cell_cpus_of, scripted_attached,
-    scripted_device_commanded, scripted_registers, scripted_silent, scripted_silent_over,
+    Call, DeviceAcceptance, Operation, ReservationLimits, SpdkAttachError, calls, cell_cpus_of,
+    scripted_attached, scripted_device_commanded, scripted_registers, scripted_silent,
+    scripted_silent_over,
 };
 use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
@@ -661,6 +664,27 @@ fn a_drained_soak_s_storage_drains_to_finalized() {
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
+/// A reader that stays registered blocks the close: `drain` returns the close service's blockers and every
+/// storage mapping stays mapped.
+#[test]
+fn a_storage_whose_reader_stays_registered_ends_its_drain_at_the_close_service_s_blockers() {
+    let (mut storage, log) = logged_storage(None);
+    std::mem::forget(storage.register().unwrap());
+    let drained = drain(&mut storage);
+    assert!(
+        drained.as_ref().is_err_and(
+            |blocked| blocked.starts_with("close service: CloseBlockers { registrations: 1, ")
+        ),
+        "{drained:?}"
+    );
+    assert!(
+        log.calls(Op::Unmap).is_empty(),
+        "a drain that ends at the close service unmaps nothing: {:?}",
+        log.calls(Op::Unmap)
+    );
+    assert_ne!(storage.phase(), Phase::Drained);
+}
+
 /// A heap platform and its log, with `fail` armed on it when given.
 fn logged_platform(fail: Option<Fail>) -> (TestPlatform, Log) {
     let platform = TestPlatform::heap(4096);
@@ -781,6 +805,32 @@ fn a_retained_arena_release_is_reported_and_the_storage_still_drains() {
     assert_eq!(arena_log.calls(Op::Unmap).len(), 1);
     assert_unmapped_in_reverse(&storage_log);
     assert_eq!(storage.phase(), Phase::Drained);
+}
+
+#[test]
+fn an_arena_whose_registration_stands_is_reported_held_and_keeps_every_mapping() {
+    crate::exact_child::run(
+        "soak::bound_tests::an_arena_whose_registration_stands_is_reported_held_and_keeps_every_mapping",
+        Duration::from_secs(120),
+        || {
+            let env = Environment::detached();
+            let (arena, log) = logged_arena(None);
+            std::mem::forget(registration_tests::registered(&env, &arena));
+            let released = release(arena);
+            assert!(
+                released.as_ref().is_err_and(
+                    |held| held.starts_with("the arena stayed held: registrations 1, buffers ")
+                ),
+                "{released:?}"
+            );
+            assert!(
+                log.calls(Op::Unmap).is_empty(),
+                "a held arena keeps every mapping: {:?}",
+                log.calls(Op::Unmap)
+            );
+            std::mem::forget(env);
+        },
+    );
 }
 
 /// With both cleanups failing, the message holds the initiating failure,
@@ -920,23 +970,38 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
 
 #[test]
 fn a_recorded_soak_failure_outranks_a_drain_error() {
-    let failure = Some(SoakFailure::Inconclusive);
-    let blocked = "finalize: Blocked".to_owned();
-    assert_eq!(
-        conclude(Ok(failure), Err(blocked.clone())),
-        Ok(failure),
-        "the recorded failure is the result"
-    );
-    assert_eq!(
-        conclude(Ok(None), Err(blocked.clone())),
-        Err(blocked.clone()),
-        "a clean soak reports the drain error"
-    );
-    assert_eq!(conclude(Ok(None), Ok(())), Ok(None));
-    assert_eq!(
-        conclude(Err("verify: Unmapped".to_owned()), Err(blocked)),
-        Err("verify: Unmapped".to_owned()),
-        "the earlier error is the result"
+    crate::exact_child::run(
+        "soak::bound_tests::a_recorded_soak_failure_outranks_a_drain_error",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsFd;
+            let failure = Some(SoakFailure::Inconclusive);
+            let blocked = "finalize: Blocked".to_owned();
+            let earlier = "verify: Unmapped".to_owned();
+            let dir = state("teardown-notice");
+            let log = dir.join("standard-error");
+            let file = fs::File::create(&log).unwrap();
+            let concluded = crate::exact_child::on_standard_error(file.as_fd(), || {
+                [
+                    conclude(Ok(failure), Err(blocked.clone())),
+                    conclude(Ok(None), Err(blocked.clone())),
+                    conclude(Ok(None), Ok(())),
+                    conclude(Err(earlier.clone()), Err(blocked.clone())),
+                ]
+            });
+            let printed = fs::read_to_string(&log).unwrap();
+            fs::remove_file(&log).unwrap();
+            remove(&dir);
+            let [recorded, clean, drained, refused] = concluded.expect("no call panics");
+            assert_eq!(recorded, Ok(failure), "the recorded failure is the result");
+            assert_eq!(clean, Err(blocked), "a clean soak reports the drain error");
+            assert_eq!(drained, Ok(None));
+            assert_eq!(refused, Err(earlier), "the earlier error is the result");
+            assert_eq!(
+                printed, "soak: finalize: Blocked\n",
+                "the teardown error behind the recorded failure is the one notice of the four calls"
+            );
+        },
     );
 }
 
@@ -1172,6 +1237,20 @@ fn sim_device() -> (SimDisk, SimControl) {
     })
 }
 
+fn st1_device() -> (SimDisk, SimControl) {
+    let config = SimConfig {
+        capacity: QUICK_BOUND.raw_bytes as u64,
+        queue_depth: u32::from(EBS.table_depth),
+        max_transfer: EBS.buffer_bytes,
+        ..config_for(7)
+    };
+    let stated = facts_for(config.capacity, config.max_transfer);
+    let (kind, pci) = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let (facts, _) =
+        DeviceAcceptance::form_over(kind, String::new(), String::new(), pci, stated, true);
+    sim_attached(config, media(config.capacity), facts)
+}
+
 fn sim_arena() -> BufferArena<TestPlatform> {
     arena_with(TestPlatform::heap(4096), Some(gate_fixture::limits()), &EBS)
         .expect("the soak's arena")
@@ -1182,7 +1261,15 @@ fn reserved_soak<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     config: SoakConfig,
 ) -> (Reserved<'s, 'a>, SimControl, gate_fixture::Control) {
-    let (disk, control) = sim_device();
+    reserved_soak_over(storage, arena, config, sim_device())
+}
+
+fn reserved_soak_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    config: SoakConfig,
+    (disk, control): (SimDisk, SimControl),
+) -> (Reserved<'s, 'a>, SimControl, gate_fixture::Control) {
     let (disk, registry) = reserving(disk);
     let volume = attach(
         storage,
@@ -1489,6 +1576,215 @@ fn a_patience_below_one_microsecond_ends_the_close_at_its_first_unproven_quiesce
         "the close ended with the held read's command still owned by the volume"
     );
     control.release(read);
+}
+
+fn held_following<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (Reserved<'s, 'a>, SimControl, CommandToken) {
+    let (mut soak, control, _) = reserved_soak_over(storage, arena, SMALL_BODIES, st1_device());
+    publish(&mut soak, 0);
+    assert_eq!(soak.read(0), Ok(()));
+    let mut following = None;
+    for _ in 0..200 {
+        if following.is_some() && soak.reads.is_empty() {
+            break;
+        }
+        soak.poll();
+        if following.is_none() {
+            let long = |held: &crate::storage::device::sim::HeldCommand| {
+                held.operation == Operation::Read && held.len >= 196_608 && !held.posted
+            };
+            following = control.held().into_iter().find(long).map(|held| held.token);
+            if let Some(token) = following {
+                control.hold(token);
+            }
+        }
+    }
+    assert_eq!(
+        (
+            soak.reads.len(),
+            soak.volume.report().following_sent,
+            soak.failure()
+        ),
+        (0, 1, None),
+        "premise: the GET ended, and one following read went out behind it"
+    );
+    let following = following.expect("premise: the device holds the following read");
+    (soak, control, following)
+}
+
+type Turns = Rc<Cell<Option<(u64, u32)>>>;
+
+#[test]
+fn a_close_whose_patience_ends_inside_the_wait_for_a_following_read_asks_the_driver_s_stop() {
+    const PATIENCE: Duration = Duration::from_millis(100);
+    const STEP: u64 = 10_000;
+    const STANDS: Option<u64> = Some(1);
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let (mut soak, control, _following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
+    set_clock(&storage, &[STANDS]);
+    control.set_quiesce(QuiesceMode::Reset);
+    soak.config.patience = PATIENCE;
+    let at = soak.now();
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).within(4_096).traced(&trace));
+    let turns: Turns = Rc::default();
+    let (counted, read) = (Rc::clone(&turns), Rc::clone(&trace));
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        let (first, turns) = counted.get().unwrap_or((read.last(), 0));
+        counted.set(Some((first, turns + 1)));
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (first, turns) = turns.get().expect("premise: the close reached its quiesce");
+    assert!(
+        turns >= 3,
+        "premise: the close waited for the following read ahead of the stop, in {turns} turns"
+    );
+    assert_eq!(ended.failure, None);
+    assert!(
+        matches!(ended.closed, Closed::Drained(_)),
+        "the held read never returns, so the close drains only behind the driver's proven stop"
+    );
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    assert!(
+        trace.last() - first <= patience + 8 * STEP,
+        "the stop is asked a few readings behind the patience: the wait began at {first} and the last reading is {}",
+        trace.last()
+    );
+    let receipt = String::from_utf8(ended.receipt).expect("the receipt is text");
+    let last = receipt.lines().last().expect("the receipt holds a line");
+    for field in [
+        "\"lifecycle\": \"drained\"",
+        "\"commands_pending\": 0, \"commands_abandoned\": 0",
+    ] {
+        assert!(last.contains(field), "{field}: {last}");
+    }
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held + 1, 0),
+        "behind the proven stop the following read's buffer is back in its pool"
+    );
+}
+
+#[test]
+fn a_close_that_ends_its_wait_for_a_following_read_gives_the_stop_a_patience_of_its_own() {
+    const PATIENCE: Duration = Duration::from_secs(1);
+    const STEP: u64 = 10_000;
+    const STANDS: Option<u64> = Some(1);
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let (mut soak, control, _following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
+    set_clock(&storage, &[STANDS]);
+    control.set_quiesce(QuiesceMode::AllReturned);
+    soak.config.patience = PATIENCE;
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    let at = soak.now();
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).traced(&trace));
+    let turns: Turns = Rc::default();
+    let proven_at = Rc::new(Cell::new(None));
+    let (counted, read) = (Rc::clone(&turns), Rc::clone(&trace));
+    let (proves, device) = (Rc::clone(&proven_at), control.clone());
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        let (first, turns) = counted.get().unwrap_or((read.last(), 0));
+        let turns = turns + 1;
+        counted.set(Some((first, turns)));
+        if proves.get().is_none() && read.last() - first > patience {
+            proves.set(Some(turns + 3));
+        }
+        if proves.get() == Some(turns) {
+            device.set_quiesce(QuiesceMode::Reset);
+        }
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (first, turns) = turns.get().expect("premise: the close reached its quiesce");
+    assert_eq!(
+        proven_at.get(),
+        Some(turns),
+        "the stop answered Pending behind the wait's end and was asked again inside its own patience, in {turns} turns"
+    );
+    assert_eq!(ended.failure, None);
+    assert!(
+        matches!(ended.closed, Closed::Drained(_)),
+        "the stop proven at its later ask drains the close"
+    );
+    assert!(
+        trace.last() - first > patience && trace.last() - first <= patience + 16 * STEP,
+        "a patience in the wait and a few readings of the stop: the wait began at {first} and the last reading is {}",
+        trace.last()
+    );
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held + 1, 0),
+        "behind the proven stop the following read's buffer is back in its pool"
+    );
+}
+
+#[test]
+fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_read() {
+    const STEP: u64 = 10_000;
+    const WAITING: usize = 64;
+    let platform = TestPlatform::heap(4096);
+    let samples = platform.sample_counter();
+    let storage = soak_storage(&SMALL_BODIES, platform);
+    let arena = sim_arena();
+    let (mut soak, control, following) = held_following(&storage, &arena);
+    let held = arena.report(PoolKind::ReadResponse).free;
+    let mut script = vec![Some(1); WAITING];
+    script.push(Some(1 + 250_000_000));
+    set_clock(&storage, &script);
+    let scripted = samples.load(Ordering::SeqCst);
+    control.set_quiesce(QuiesceMode::Unproven);
+    assert_eq!(soak.config.patience, Duration::from_secs(30));
+    let at = soak.now();
+    let trace = Trace::of(|| false);
+    soak.clock = Some(Stepped::by(at, STEP).traced(&trace));
+    let ended_at = Rc::new(Cell::new(None));
+    let (wait_end, read) = (Rc::clone(&ended_at), Rc::clone(&trace));
+    let (closes, before) = (Cell::new(0_u32), Cell::new(at));
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        closes.set(closes.get() + 1);
+        let late = samples.load(Ordering::SeqCst) - scripted > WAITING;
+        if late && wait_end.get().is_none() {
+            wait_end.set(Some((closes.get(), before.get())));
+        }
+        before.set(read.last());
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    let (closes, ended_at) = ended_at
+        .get()
+        .expect("premise: a close read the platform's clock 250 ms behind the first");
+    assert!(
+        closes > 2 && ended_at > at,
+        "premise: closes waited for the following read ahead of close {closes}"
+    );
+    assert!(
+        matches!(ended.closed, Closed::Retained(_)),
+        "the driver's stop stays unproven, so the close keeps the volume"
+    );
+    let patience = u64::try_from(SMALL_BODIES.patience.as_micros()).unwrap();
+    let ran = trace.last() - ended_at;
+    assert!(
+        ran > patience && ran <= patience + 16 * STEP,
+        "the stop had one patience behind the wait: the close began at {at}, the close ahead of the wait's end at {ended_at} and its last reading is {}",
+        trace.last()
+    );
+    let pool = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.quarantined),
+        (held, 0),
+        "the device can still write the following read's buffer, so the kept volume holds it out of its pool"
+    );
+    control.release(following);
 }
 
 #[test]
@@ -1949,7 +2245,7 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                 };
                 let first = line("02020202020202020202020202020202", "0x0000000200000001");
                 let second = line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
-                let replaced = "kestrike-soak: replaced: Interrupted: a SIGTERM, SIGINT or SIGHUP ended the run before its duration. The close then met the failure this run ends with, whose act comes ahead of a rerun\n";
+                let replaced = "kestrike-soak: replaced: Interrupted: a SIGTERM, SIGINT or SIGHUP ended the run before its duration. The run ends with the failure below, whose act is the one to follow\n";
                 let lines = match case {
                     "acquire" => first,
                     "unread" => String::new(),
@@ -2114,6 +2410,79 @@ fn the_soak_s_recovery_helpers_run_on_every_allowed_cpu_but_the_owner_core() {
     let mut expected = allowed;
     expected.remove(core);
     assert_eq!(limits.cpus, expected);
+}
+
+fn on_the_higher_of_two_cpus<T: Send>(
+    named: impl Fn(u32, u32) -> T + Send,
+) -> Option<(u32, u32, T)> {
+    let ran = move || {
+        let allowed = CpuSet::current().unwrap();
+        let (low, high) = (
+            allowed.cpus().next().unwrap(),
+            allowed.cpus().last().unwrap(),
+        );
+        if low == high {
+            crate::bind::fixture::not_run("the case needs two CPUs its thread may use");
+            return None;
+        }
+        let bind = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap().apply_current().unwrap();
+        let (lower, higher) = (u32::try_from(low).unwrap(), u32::try_from(high).unwrap());
+        let named = (0..1000).find_map(|_| {
+            bind(&[high]);
+            bind(&[low, high]);
+            let ahead = current_cpu();
+            let named = named(lower, higher);
+            let rebound = CpuSet::current().unwrap() != CpuSet::from_cpus(&[low, high]).unwrap();
+            (ahead == Some(higher) && (rebound || current_cpu() == Some(higher))).then_some(named)
+        });
+        let named = named.unwrap_or_else(|| {
+            panic!("premise: a thread bound to CPU {high} and then to CPUs {low} and {high} runs on CPU {high}")
+        });
+        Some((lower, higher, named))
+    };
+    std::thread::scope(|scope| scope.spawn(ran).join().unwrap())
+}
+
+#[test]
+fn a_run_on_a_cpu_at_the_environment_s_limit_names_an_allowed_core_below_it() {
+    let named = |low, high| (core_below(high), recovery(low).map(|limits| limits.cpus));
+    let Some((low, high, named)) = on_the_higher_of_two_cpus(named) else {
+        return;
+    };
+    let other = CpuSet::from_cpus(&[high as usize]).unwrap();
+    assert_eq!(
+        named,
+        (Ok(low), Ok(other)),
+        "the limit is CPU {high}, where the thread runs, and the recovery CPUs behind the named core are the thread's other CPU"
+    );
+}
+
+#[test]
+fn a_run_on_a_cpu_below_the_environment_s_limit_names_the_cpu_it_runs_on() {
+    let Some((_, high, named)) = on_the_higher_of_two_cpus(|_, high| core_below(high + 1)) else {
+        return;
+    };
+    assert_eq!(named, Ok(high));
+}
+
+#[test]
+fn a_run_allowed_no_cpu_below_the_environment_s_limit_is_refused_with_the_limit_and_the_act() {
+    let alone = |_, high: u32| {
+        let lone = CpuSet::from_cpus(&[high as usize]).unwrap();
+        lone.apply_current().unwrap();
+        core_below(high)
+    };
+    let Some((_, high, named)) = on_the_higher_of_two_cpus(alone) else {
+        return;
+    };
+    assert_eq!(
+        named,
+        Err(format!(
+            "environment core: this thread runs on CPU {high} and may use no CPU below {high}, the native \
+             environment's limit on a core's number; allow the run a CPU below {high} and one CPU more, and run \
+             again"
+        ))
+    );
 }
 
 #[test]
@@ -2549,7 +2918,9 @@ fn a_stop_refused_at_unregistration_after_a_verify_failure_returns_its_error_wit
 /// reference, so the read works while a registration borrows the
 /// environment.
 fn counts_registrations(env: &Environment, live: u32) -> bool {
-    format!("{env:?}").contains(&format!("registrations: Cell {{ value: {live} }}"))
+    format!("{env:?}").contains(&format!(
+        "registrations: Registrations(Mutex {{ data: {live},"
+    ))
 }
 
 /// Within the stop, the controller proves its stop before the registration
@@ -2897,18 +3268,16 @@ fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_s
     assert_eq!(epochs, (2, 4), "the bump is the usable binding's alone");
 }
 
-/// For each `hdd` binding, the reach check returns `unruled(reach)`.
 /// The attach check rejects crossed mappings: `nvme` on the EBS PCI pair and `ebs` on either instance-store PCI pair.
 /// Both checks preserve the soak store's presence and contents.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
-    use super::policy::tests::{mapped, unruled};
+    use super::policy::tests::{UNRULED, mapped};
     use crate::bind::authority_tests::Setup;
     use crate::failover::records::Reach;
     let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
     let unattachable = [
         (DeviceKind::Hdd, 0xcd02, Some(Reach::Instance)),
-        (DeviceKind::Hdd, 0x8061, Some(Reach::Attached)),
         (DeviceKind::Nvme, 0x8061, None),
         (DeviceKind::Ebs, 0xcd01, None),
         (DeviceKind::Ebs, 0xcd02, None),
@@ -2934,7 +3303,7 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
             mapped(setup, kind, (0x1d0f, device));
             let refused: Result<u32, String> = open(setup);
             let expected = match reach {
-                Some(reach) => unruled(reach).to_owned(),
+                Some(_) => UNRULED.to_owned(),
                 None => {
                     format!("the mappings record kind {kind}, which the driver does not attach")
                 }
@@ -3019,11 +3388,11 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     stamp(other);
     let pair = SpdkAttachError::Identity(IdentityPart::Pci { read: Some(other) });
     assert_eq!(
-        claimed(&host, &nvme, None).err(),
+        claimed(&host, &nvme, None, None).err(),
         Some(format!("attach: {pair}"))
     );
     stamp(nvme.pci);
-    let claim = claimed(&host, &nvme, None).unwrap_or_else(|refused| panic!("{refused}"));
+    let claim = claimed(&host, &nvme, None, None).unwrap_or_else(|refused| panic!("{refused}"));
     assert!(
         matches!(
             DeviceClaim::acquire(&host, &nvme),
@@ -3031,7 +3400,7 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         ),
         "the run holds the device lock from its claim"
     );
-    let kept = claimed(&host, &nvme, Some(claim));
+    let kept = claimed(&host, &nvme, None, Some(claim));
     assert!(kept.is_ok(), "the open's claim is the run's");
     assert!(
         matches!(
@@ -3045,23 +3414,113 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         DeviceClaim::acquire(&host, &nvme).is_ok(),
         "the lock is free behind the claim's drop"
     );
+    let shows = |mark: &str| fs::write(function.join(crate::bind::INSTANCE_MARK), mark).unwrap();
+    let recorded = Some(crate::bind::InstanceMark::of(41));
+    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+    for (shown, what) in [
+        ("7\n", "another volume of the recorded pair"),
+        ("none\n", "no mark"),
+    ] {
+        shows(shown);
+        assert_eq!(
+            claimed(&host, &nvme, recorded, None).err(),
+            Some(format!("attach: {instance}")),
+            "{what}"
+        );
+        assert!(
+            DeviceClaim::acquire(&host, &nvme).is_ok(),
+            "{what}: the lock is free behind the refusal"
+        );
+        let unmarked = claimed(&host, &nvme, None, None);
+        assert!(unmarked.is_ok(), "{what}: a record that states no mark");
+    }
+    shows("41\n");
+    let own = claimed(&host, &nvme, recorded, None);
+    assert!(own.is_ok(), "the function of the recorded mark");
+}
+
+#[test]
+fn a_run_takes_the_mark_of_its_claim_from_the_record_it_read_for_a_single_and_a_shared_reach() {
+    use super::bound::{claimed, receipted};
+    use super::policy::tests::mapped;
+    use crate::bind::InstanceMark;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::storage::IdentityPart;
+    use crate::storage::device::DeviceClaim;
+    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+    let refusal = format!("attach: {instance}");
+    let recorded = Some(InstanceMark::of(41));
+    let rows = [
+        (recorded, "7\n", true, "another volume of the recorded pair"),
+        (recorded, "41\n", false, "the function of the recorded mark"),
+        (None, "7\n", false, "a record of format 4"),
+    ];
+    for (kind, device, reach) in [
+        (DeviceKind::Ebs, 0x8061, Reach::Shared),
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+    ] {
+        for (mark, shown, refused, what) in rows {
+            let at = format!("{kind}, {what}");
+            let mut setup = Setup::new();
+            let host = setup.host().clone();
+            let nvme = mapped(&setup, kind, (0x1d0f, device));
+            let file = setup.state.join("mappings");
+            let mut record = setup.lock.mappings().unwrap();
+            record.marks.nvme = mark;
+            record.write(&file).unwrap();
+            let format = match mark {
+                Some(_) => "format=5\n",
+                None => "format=4\n",
+            };
+            assert!(
+                fs::read_to_string(&file).unwrap().starts_with(format),
+                "premise: {at}: the record's format"
+            );
+            fs::write(host.pci(&nvme.bdf).join(crate::bind::INSTANCE_MARK), shown).unwrap();
+            let read = receipted(&host, &mut setup.lock, |_| Ok(()));
+            if refused && reach != Reach::Shared {
+                assert_eq!(store_files(&setup.state), None, "{at}: no soak store");
+            }
+            let ended = read.and_then(|((), run, (entry, opened, prepared, claim))| {
+                assert_eq!((opened, run.mark), (reach, mark), "{at}");
+                assert_eq!(claim.is_some(), reach != Reach::Shared, "{at}");
+                let claim = claimed(&host, &entry, run.mark, claim);
+                drop(prepared);
+                claim
+            });
+            if refused {
+                assert_eq!(ended.err(), Some(refusal.clone()), "{at}");
+                assert!(
+                    DeviceClaim::acquire(&host, &nvme).is_ok(),
+                    "{at}: the lock is free behind the refusal"
+                );
+            } else {
+                let claim = ended.unwrap_or_else(|refused| panic!("{at}: {refused}"));
+                assert!(
+                    matches!(
+                        DeviceClaim::acquire(&host, &nvme),
+                        Err(SpdkAttachError::DeviceLock(_))
+                    ),
+                    "{at}: the run holds the device lock from its claim"
+                );
+                drop(claim);
+            }
+        }
+    }
 }
 
 /// `receipted` must return the `hdd` refusal before the callback can truncate an existing receipt.
-fn each_hdd_row_ends_by_its_reach(
+fn the_direct_hdd_row_ends_by_its_reach(
     context: &str,
     prepare: impl Fn(&crate::bind::authority_tests::Setup) -> crate::bind::Host,
 ) {
     use super::bound::receipted;
-    use super::policy::tests::{mapped, unruled};
+    use super::policy::tests::{UNRULED, mapped};
     use crate::bind::authority_tests::Setup;
-    use crate::failover::records::Reach;
     let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
-    let rows = [
-        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
-        (DeviceKind::Hdd, 0x8061, Reach::Attached),
-    ];
-    for (kind, device, reach) in rows {
+    let rows = [(DeviceKind::Hdd, 0xcd02)];
+    for (kind, device) in rows {
         let mut setup = Setup::new();
         mapped(&setup, kind, (0x1d0f, device));
         let host = prepare(&setup);
@@ -3075,7 +3534,7 @@ fn each_hdd_row_ends_by_its_reach(
                 .map_err(|error| error.to_string())
         });
         let at = format!("{kind} on {device:04x}{context}");
-        assert_eq!(ended.map(drop), Err(unruled(reach).to_owned()), "{at}");
+        assert_eq!(ended.map(drop), Err(UNRULED.to_owned()), "{at}");
         assert!(!called.get(), "{at}: the callback is unreached");
         assert_eq!(
             fs::read(&receipt).unwrap(),
@@ -3117,6 +3576,56 @@ pub(super) fn another_boot(state: &Path) -> String {
         "mappings: Boot\n{REMEDY}kestrike-bind --release --state-dir {}",
         plain(&state)
     )
+}
+
+pub(super) fn another_instance(state: &Path) -> String {
+    let state = fs::canonicalize(state).unwrap();
+    let state = plain(&state);
+    format!(
+        "mappings: Instance\nkestrike-soak: cause: the record {state}/mappings holds another instance ID than \
+         /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record written on another \
+         instance does\nkestrike-soak: remedy: where the binding meant belongs to another directory, give \
+         KESTRIKE_MAPPINGS the mappings path of that one; otherwise escalate with this output to the owner of \
+         the host's bindings, and leave the record {state}/mappings in place"
+    )
+}
+
+#[test]
+fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_acts() {
+    use crate::native::{RegistrationError, RegistrationStep};
+    let refused = |step, allowed| {
+        let error = RegistrationError {
+            step,
+            code: None,
+            page: None,
+            retained: false,
+        };
+        super::bound::registration_refusal(&error, allowed)
+    };
+    for (allowed, carried) in [(false, "carries no"), (true, "carries")] {
+        assert_eq!(
+            refused(RegistrationStep::Mode, allowed),
+            format!(
+                "registration: Mode\nkestrike-soak: cause: one of these holds: the IOMMU class \
+                 /sys/class/iommu, the mount table or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
+                 could not be read; the host has no guest IOMMU, and that parameter is not Y or the command \
+                 gives no KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest IOMMU and the parameter reads Y; the \
+                 vfio-pci driver is not loaded. The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
+                 kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot \
+                 be read, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci where \
+                 it is not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+                 until every binding of this host is released: on a host with a guest IOMMU whose parameter \
+                 reads Y, set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 \
+                 only where the host stands on the no-IOMMU allowlist, and bind nothing on any other such \
+                 host; where none of those causes holds, DPDK chose an address mode that the host's posture \
+                 does not take: escalate with this output to the owner of the host's bindings"
+            )
+        );
+    }
+    assert_eq!(
+        refused(RegistrationStep::Address, false),
+        "registration: RegistrationError { step: Address, code: None, page: None, retained: false }"
+    );
 }
 
 #[test]
@@ -3172,12 +3681,12 @@ fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_
 }
 
 #[test]
-fn an_hdd_mapping_ends_by_its_reach_ahead_of_the_receipt_s_callback() {
-    each_hdd_row_ends_by_its_reach("", |setup| setup.host().clone());
+fn a_direct_hdd_mapping_ends_by_its_reach_ahead_of_the_receipt_s_callback() {
+    the_direct_hdd_row_ends_by_its_reach("", |setup| setup.host().clone());
 }
 
 #[test]
-fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt() {
+fn a_direct_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
@@ -3190,7 +3699,7 @@ fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt(
         mappings.write(&setup.state.join("mappings")).unwrap();
     };
     for boot in [true, false] {
-        each_hdd_row_ends_by_its_reach(&format!(", boot={boot}"), |setup| {
+        the_direct_hdd_row_ends_by_its_reach(&format!(", boot={boot}"), |setup| {
             moved(setup, boot);
             setup.host().clone()
         });
@@ -3205,7 +3714,7 @@ fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt(
         });
         let refusal = match boot {
             true => another_boot(&setup.state),
-            false => "mappings: Instance".to_owned(),
+            false => another_instance(&setup.state),
         };
         assert_eq!(ended.map(drop), Err(refusal));
         assert!(
@@ -3217,7 +3726,7 @@ fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt(
 }
 
 #[test]
-fn an_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_receipt() {
+fn a_direct_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_receipt() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
@@ -3232,7 +3741,7 @@ fn an_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_re
         );
         host
     };
-    each_hdd_row_ends_by_its_reach("", unidentified);
+    the_direct_hdd_row_ends_by_its_reach("", unidentified);
     let mut setup = Setup::new();
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let host = unidentified(&setup);
@@ -3307,48 +3816,113 @@ fn the_bound_read_refuses_instance_and_boot_where_the_host_s_mount_table_cannot_
     );
 }
 
-/// Under each cover, and on a host whose mount table cannot be read, the bound run's read of a shared mapping
-/// refuses with `instance and boot` behind its receipt and makes no soak store: the refusal stands ahead of the
-/// store's open. The control runs the same read on a host with no cover, where it opens the store.
+/// On a host whose mount table the binder reads and rejects the bound read refuses with `instance and boot`,
+/// though both identifier files read the values the mappings file records.
 #[test]
-fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_a_mount_covers_the_host_s_instance_or_boot()
- {
+fn the_bound_read_refuses_instance_and_boot_where_the_binder_rejects_the_host_s_mount_table() {
+    use crate::bind::authority_tests::{Setup, reject_mount_table};
+    let setup = Setup::new();
+    reject_mount_table(&setup);
+    let read = super::bound::recorded(setup.host(), &setup.lock).map(drop);
+    assert_eq!(
+        read,
+        no_id(&setup.host().sys.join(TAG), "the mount table is malformed"),
+        "the line names the ID's file and the table's fault"
+    );
+}
+
+/// A change of a bound run's setup: of the setup, ahead of the run, and of its host, inside the receipt's
+/// callback.
+type World<'a> = (
+    &'a dyn Fn(&crate::bind::authority_tests::Setup),
+    &'a dyn Fn(&crate::bind::Host),
+);
+
+/// In each of `worlds`, named for its row, the bound run's read of the setup's shared mapping refuses with
+/// `instance and boot` behind its receipt and makes no soak store: the refusal stands ahead of the store's open.
+/// The control runs the same read on a host left as it stands, where it opens the store.
+fn the_bound_run_refuses_ahead_of_its_soak_store(worlds: &[(&str, World<'_>)]) {
     use super::bound::receipted;
-    use super::policy::tests::mapped;
-    use crate::bind::authority_tests::{Setup, covering_tables, remove_mount_table};
+    use crate::bind::authority_tests::Setup;
     /// The read's result, whether it reached the receipt and whether a soak store stands behind it.
     type Row = (Result<(), String>, bool, bool);
-    let run = |world: &dyn Fn(&Setup)| -> Row {
+    let run = |(ahead, inside): World<'_>| -> Row {
         let refusal = |line: String| line.split(": ").next().unwrap_or_default().to_owned();
         let mut setup = Setup::new();
-        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
-        world(&setup);
+        ahead(&setup);
         let host = setup.host().clone();
         let called = Cell::new(false);
         let ended = receipted(&host, &mut setup.lock, |_| {
             called.set(true);
+            inside(&host);
             Ok(())
         });
         let stored = store_files(&setup.state).is_some();
         (ended.map(drop).map_err(refusal), called.get(), stored)
     };
-    let [tag, boot] = covering_tables();
-    let rows = [
-        run(&|setup| setup.cover(&tag)),
-        run(&|setup| setup.cover(&boot)),
-        run(&remove_mount_table),
-    ];
-    let refused: Row = (Err("instance and boot".to_owned()), true, false);
+    for &(row, world) in worlds {
+        let refused: Row = (Err("instance and boot".to_owned()), true, false);
+        assert_eq!(run(world), refused, "{row}");
+    }
     assert_eq!(
-        rows,
-        [refused.clone(), refused.clone(), refused],
-        "under the board asset tag's cover, under the boot ID's, then with no mount table"
-    );
-    assert_eq!(
-        run(&|_| {}),
+        run((&|_| {}, &|_| {})),
         (Ok(()), true, true),
-        "control: on a host with no cover the read opens the soak store"
+        "control: on a host left as it stands the read opens the soak store"
     );
+}
+
+/// Under each cover the bound run refuses ahead of its soak store.
+#[test]
+fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use crate::bind::authority_tests::covering_tables;
+    let [tag, boot] = covering_tables();
+    the_bound_run_refuses_ahead_of_its_soak_store(&[
+        (
+            "under the board asset tag's cover",
+            (&|setup| setup.cover(&tag), &|_| {}),
+        ),
+        (
+            "under the boot ID's cover",
+            (&|setup| setup.cover(&boot), &|_| {}),
+        ),
+    ]);
+}
+
+/// On a host whose mount table cannot be read the bound run refuses ahead of its soak store. The second row
+/// starts on a host that shows its pair and takes the table away inside the receipt's callback: the run reads
+/// the host behind its receipt, so it refuses a host that changed there.
+#[test]
+fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_the_host_s_mount_table_cannot_be_read()
+ {
+    use crate::bind::authority_tests::{remove_mount_table, take_mount_table};
+    the_bound_run_refuses_ahead_of_its_soak_store(&[
+        ("with no mount table", (&remove_mount_table, &|_| {})),
+        (
+            "with the mount table taken inside the receipt's callback",
+            (&|_| {}, &|host| {
+                let shown = host.shown_instance_and_boot();
+                assert!(
+                    shown.is_some(),
+                    "premise: the host shows its pair at the receipt"
+                );
+                take_mount_table(host);
+                let shown = host.shown_instance_and_boot();
+                assert_eq!(shown, None, "premise: no pair without the table");
+            }),
+        ),
+    ]);
+}
+
+/// On a host whose mount table the binder reads and rejects the bound run refuses ahead of its soak store.
+#[test]
+fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_the_binder_rejects_the_host_s_mount_table()
+ {
+    use crate::bind::authority_tests::reject_mount_table;
+    the_bound_run_refuses_ahead_of_its_soak_store(&[(
+        "under a mount table the binder rejects",
+        (&reject_mount_table, &|_| {}),
+    )]);
 }
 
 #[test]
@@ -3435,6 +4009,7 @@ fn an_admitted_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_
     let rows = [
         (DeviceKind::Ebs, 0x8061, Reach::Shared),
         (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
     ];
     for (kind, device, expected) in rows {
         let mut setup = Setup::new();
@@ -3510,13 +4085,13 @@ fn no_inputs() -> crate::soak::InForce {
 fn refused_runs_behind_a_receipt() {
     use super::bound::{claimed, receipted};
     use super::policy::tests::mapped;
-    use crate::bind::authority_tests::{Setup, remove_mount_table};
+    use crate::bind::authority_tests::{Setup, reject_mount_table, remove_mount_table};
     use crate::storage::device::DeviceClaim;
     use std::os::unix::fs::PermissionsExt as _;
     type Change = fn(&Setup, &Path);
     crate::exact_child::child_only();
     let record = |setup: &Setup| setup.state.join(STORE_DIR).join("shard-1");
-    let rows: [(&str, Change, &str, Beside); 12] = [
+    let rows: [(&str, Change, &str, Beside); 13] = [
         (
             "no mappings file",
             |setup, _| fs::remove_file(setup.state.join("mappings")).unwrap(),
@@ -3571,6 +4146,12 @@ fn refused_runs_behind_a_receipt() {
         (
             "a host whose mount table cannot be read",
             |setup, _| remove_mount_table(setup),
+            "instance and boot",
+            Beside::Nothing,
+        ),
+        (
+            "a host whose mount table the binder rejects",
+            |setup, _| reject_mount_table(setup),
             "instance and boot",
             Beside::Nothing,
         ),
@@ -3645,7 +4226,7 @@ fn refused_runs_behind_a_receipt() {
             open
         })
         .and_then(|(open, _, (nvme, _, _, claim))| {
-            let claim = claimed(&host, &nvme, claim);
+            let claim = claimed(&host, &nvme, None, claim);
             drop(open);
             claim
         })
@@ -3838,6 +4419,36 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         ),
         "{diagnostic}"
     );
+    for outcome in [
+        MetadataOutcome::BlankDevice,
+        MetadataOutcome::FormatMismatch,
+    ] {
+        let failure = SoakFailure::Metadata { outcome };
+        let (single, shared) = (
+            failure.remedy(Reach::Instance),
+            failure.remedy(Reach::Shared),
+        );
+        assert_ne!(
+            single, shared,
+            "premise: {outcome:?} has one act on single reach and another on shared reach"
+        );
+        for (reach, act) in [
+            (Reach::Instance, single),
+            (Reach::Attached, single),
+            (Reach::Shared, shared),
+        ] {
+            let (status, lines) = soak_status(Ok(Some((failure, reach))), receipt);
+            let lines = lines.expect("a failed run prints its lines");
+            let remedy = lines
+                .lines()
+                .find_map(|line| line.strip_prefix("kestrike-soak: remedy: "));
+            assert_eq!(
+                (status, remedy),
+                (1, Some(act)),
+                "{outcome:?} on {reach:?} reach prints the act of the run's own reach"
+            );
+        }
+    }
     assert_eq!(
         soak_status(Err("arena: refused".to_owned()), receipt),
         (2, Some("kestrike-soak: arena: refused".to_owned()))
@@ -4134,6 +4745,56 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
     );
 }
 
+#[test]
+fn the_bound_run_s_source_installs_its_sigterm_guard_behind_the_environment_s_start_and_ahead_of_its_attach()
+ {
+    let source = include_str!("bound.rs");
+    let text = &source[source.find("\nfn bound_run<").unwrap()..];
+    let body = crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+    let parts: Vec<&str> = body.split("*guard=Some(announced(bound.run));").collect();
+    let [ahead, behind] = parts[..] else {
+        panic!("the run's body installs its guard once: {body}");
+    };
+    let started = "Environment::initialize_reserved(&config,&mutreservation,Some(log))});letenv=matchinitialized{";
+    assert!(
+        ahead.contains(started),
+        "the guard stands behind the statement that binds the started environment: {ahead}"
+    );
+    assert!(
+        behind.starts_with("let(outcome,watchdog,arena)=attach_and_bump(&env,"),
+        "the attach is the guard's next statement: {behind}"
+    );
+}
+
+#[test]
+fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given() {
+    let rows = [
+        (
+            include_str!("bound.rs"),
+            "\nfn bound_run<",
+            "frames_held(DmaObserved::read(&NativeDma),bound.allow_no_iommu)?;",
+            "Environment::initialize_reserved(",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "frames_held(DmaObserved::read(&NativeDma),allow_no_iommu)?;",
+            "inspection_arena(",
+        ),
+    ];
+    for (source, head, asked, taken) in rows {
+        let text = &source[source.find(head).unwrap()..];
+        let body =
+            crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+        let parts: Vec<&str> = body.split(asked).collect();
+        let [ahead, behind] = parts[..] else {
+            panic!("{head}: the body asks once: {body}");
+        };
+        assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
+        assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
+    }
+}
+
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
     sim_run_for(storage, receipt, Duration::from_millis(200))
 }
@@ -4240,6 +4901,7 @@ fn a_passed_receipt_names_the_bytes_of_the_volume_that_the_run_occupied() {
     let host = RecordedHost {
         instance: "i-0a".to_owned(),
         boot: "8d3c1b2a-0000-4000-8000-000000000001".to_owned(),
+        mark: None,
     };
     let line = run_line(
         &SMOKE,
@@ -4444,6 +5106,7 @@ struct Steps {
     refused: Option<usize>,
     fatal: Option<usize>,
     mistranslated: Option<usize>,
+    unpaired: Option<usize>,
     watched: bool,
     seen: Seen,
     lease_first: bool,
@@ -4488,6 +5151,7 @@ impl Steps {
             refused: None,
             fatal: None,
             mistranslated: None,
+            unpaired: None,
             watched: false,
             seen: Seen::default(),
             lease_first: false,
@@ -4540,6 +5204,9 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         let (entries, max_transfer) = self.grants.remove(0);
         let grant = (config.queue_depth, entries, max_transfer);
         let mut disk = scripted_silent_over(self.address, registration, 1 << 22, grant);
+        if self.unpaired == Some(self.requests.len()) {
+            disk = disk.without_pair();
+        }
         scripted_registers(self.fatal == Some(self.requests.len()));
         if self.watched {
             let log = self.builds.last().map_or(&self.first, |(_, log)| log);
@@ -4612,6 +5279,7 @@ fn attached_from(
             session: crate::storage::next_session(),
             records: None,
             line: driven_under(shape),
+            label: None,
         })
     })
 }
@@ -5114,14 +5782,26 @@ fn shipped<'l, 'r>(
     setup: &'l crate::bind::authority_tests::Setup,
     nvme: &'r NvmeBinding,
 ) -> super::bound::Shipped<'l, 'r, crate::storage::device::Scripted> {
+    let claim = crate::storage::device::DeviceClaim::acquire(setup.host(), nvme)
+        .expect("the run's claim of the recorded device");
+    shipped_under(setup, nvme, (Some(reservation_limits()), claim))
+}
+
+fn shipped_under<'l, 'r>(
+    setup: &'l crate::bind::authority_tests::Setup,
+    nvme: &'r NvmeBinding,
+    (limits, claim): (
+        Option<ReservationLimits>,
+        crate::storage::device::DeviceClaim,
+    ),
+) -> super::bound::Shipped<'l, 'r, crate::storage::device::Scripted> {
     super::bound::Shipped {
         host: setup.host().clone(),
         lock: &setup.lock,
         metadata: Box::new(|| Ok(Box::new(crate::bind::authority_tests::Placement))),
         nvme,
-        limits: Some(reservation_limits()),
-        claim: crate::storage::device::DeviceClaim::acquire(setup.host(), nvme)
-            .expect("the run's claim of the recorded device"),
+        limits,
+        claim,
         policy: crate::native::DmaPolicy {
             allow_no_iommu: true,
         },
@@ -5270,20 +5950,24 @@ fn the_shipped_steps_name_the_first_shape_that_the_recorded_kind_expects() {
     let setup = recorded_serving_attach("0000:5c:1c.0");
     let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
     let expected = [
-        (DeviceKind::Ebs, (16, 262_144)),
-        (DeviceKind::Hdd, (16, 262_144)),
-        (DeviceKind::Nvme, (24, 131_072)),
+        (DeviceKind::Ebs, (16, 262_144), 0),
+        (DeviceKind::Hdd, (16, 262_144), 262_144),
+        (DeviceKind::Nvme, (24, 131_072), 0),
     ];
-    let recorded = expected.map(|(kind, _)| NvmeBinding {
+    let recorded = expected.map(|(kind, _, _)| NvmeBinding {
         kind,
         ..nvme.clone()
     });
     let mut steps = shipped(&setup, &nvme);
-    for (binding, (kind, members)) in recorded.iter().zip(expected) {
+    for (binding, (kind, members, write_join)) in recorded.iter().zip(expected) {
         steps.nvme = binding;
         let first = steps.first_shape();
         assert_eq!((first.table_depth, first.buffer_bytes), members, "{kind}");
-        assert_eq!(first, selected(first.buffer_bytes), "{kind}");
+        let of_grant = AttachShape {
+            write_join,
+            ..selected(first.buffer_bytes)
+        };
+        assert_eq!(first, of_grant, "{kind}");
     }
 }
 
@@ -5425,6 +6109,197 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
     );
 }
 
+#[test]
+fn a_mappings_file_of_another_user_or_one_any_user_can_write_is_refused_ahead_of_the_store_and_the_device()
+ {
+    use super::bound::{receipted, receipted_under};
+    use super::policy::tests::mapped;
+    use crate::bind::Trusted;
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let own = fs::metadata("/proc/thread-self").unwrap().uid();
+    let rows = [
+        ("another user's file", own + 1, 0o644, false),
+        ("a file any user can write", own, 0o666, false),
+        ("a file its group can write", own, 0o664, false),
+        ("the owner's rewrite", own + 1, 0o600, true),
+    ];
+    for (case, user, mode, rewritten) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let named = setup.state.join("mappings");
+        if rewritten {
+            let mut mappings = setup.lock.mappings().unwrap();
+            let other = crate::bind::NvmeBinding {
+                bdf: "0000:00:1e.0".into(),
+                ..nvme
+            };
+            mappings.nvme = Some(other);
+            mappings.write(&named).unwrap();
+        }
+        fs::set_permissions(&named, fs::Permissions::from_mode(mode)).unwrap();
+        let held = fs::read(&named).unwrap();
+        let entries = |state: &std::path::Path| {
+            let listed = fs::read_dir(state).unwrap();
+            let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        let stood = entries(&setup.state);
+        let called = Cell::new(false);
+        let trusted = Trusted::read(user).unwrap();
+        let refused = receipted_under(&host, &mut setup.lock, trusted, |_| {
+            called.set(true);
+            Ok(())
+        })
+        .map(drop);
+        let sentence = format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: it is user {own}'s, with mode {mode:04o}"
+        );
+        assert_eq!(refused, Err(sentence), "{case}");
+        assert!(!called.get(), "{case}: the receipt's callback ran");
+        assert_eq!(store_files(&setup.state), None, "{case}: a soak store");
+        let stands = entries(&setup.state);
+        assert_eq!(stands, stood, "{case}: an entry of the state directory");
+        assert_eq!(fs::read(&named).unwrap(), held, "{case}");
+        fs::set_permissions(&named, fs::Permissions::from_mode(0o644)).unwrap();
+        let taken = receipted(&host, &mut setup.lock, |_| Ok(()));
+        assert!(taken.is_ok(), "{case}: the user's own file of mode 0644");
+    }
+}
+
+#[test]
+fn each_bound_takes_the_one_decimal_spelling_of_its_number() {
+    use super::bound::{Input, OperatorInputError, count, number};
+    for input in Input::ALL {
+        let read_as = |text: &'static str| {
+            let read = move |_: &'static str| Ok::<_, OperatorInputError>(text.to_owned());
+            (number(&read, input).ok(), count(&read, input).ok())
+        };
+        let refused = |text: &'static str| {
+            let read = move |_: &'static str| Ok::<_, OperatorInputError>(text.to_owned());
+            (number(&read, input).err(), count(&read, input).err())
+        };
+        let invalid = || Some(OperatorInputError::Invalid(input));
+        for text in ["+3", "003", "00", "18446744073709551616"] {
+            assert_eq!(refused(text), (invalid(), invalid()), "{input:?} {text}");
+        }
+        assert_eq!(read_as("0"), (Some(0), Some(0)), "{input:?}");
+        assert_eq!(
+            read_as("18446744073709551615"),
+            (Some(u64::MAX), None),
+            "{input:?}"
+        );
+        assert_eq!(
+            read_as("4294967295"),
+            (Some(u64::from(u32::MAX)), Some(u32::MAX)),
+            "{input:?}"
+        );
+        assert_eq!(
+            refused("4294967296"),
+            (None, invalid()),
+            "{input:?}: a count above its type"
+        );
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Refused {
+    Parked {
+        why: String,
+        disconnects: usize,
+        detaches: usize,
+    },
+    Returned {
+        refusal: String,
+        leases: u32,
+    },
+}
+
+fn refused_shipped_attach(
+    bdf: &'static str,
+    live: crate::storage::device::Live,
+    reads_enabled: usize,
+    config: crate::storage::SpdkConfig,
+) -> Refused {
+    let (ending, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let parking = ending.clone();
+        HELD.set(Some(Box::new(move |why: &str| {
+            let made = |call| calls().iter().filter(|made| **made == call).count();
+            let _ = parking.send(Refused::Parked {
+                why: why.to_owned(),
+                disconnects: made(Call::Disconnect),
+                detaches: made(Call::Detach),
+            });
+        })));
+        let setup = crate::storage::device::recorded_attach(0, live, bdf);
+        (0..reads_enabled).for_each(|_| scripted_registers(false));
+        let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut steps = shipped(&setup, &nvme);
+        let mut registration = registration_tests::ready(&env, &arena);
+        let refusal = steps
+            .attach(&mut registration, config)
+            .map(drop)
+            .expect_err("premise: the controller returns another host identifier than the one set");
+        let leases = registration.devices();
+        let _ = ending.send(Refused::Returned { refusal, leases });
+    });
+    ended
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the attach parks or returns")
+}
+
+#[test]
+fn the_shipped_attach_parks_behind_a_rollback_that_keeps_its_controller_and_names_how() {
+    crate::exact_child::run(
+        "soak::bound_tests::the_shipped_attach_parks_behind_a_rollback_that_keeps_its_controller_and_names_how",
+        Duration::from_secs(120),
+        || {
+            use crate::storage::SpdkConfig;
+            use crate::storage::device::Live;
+            const BRIEF: SpdkConfig = SpdkConfig {
+                timeout_admin_us: 1,
+                slice: None,
+                ..SPDK
+            };
+            const KEPT: &str = "kestrike: the refused attach kept the controller attached";
+            let refusal = format!("attach: {}", SpdkAttachError::HostIdMismatch);
+            assert_eq!(
+                refused_shipped_attach("0000:5c:1b.4", Live::Recorded, 0, SPDK),
+                Refused::Returned {
+                    refusal: refusal.clone(),
+                    leases: 0,
+                },
+                "a rollback whose registers read disabled and whose detach answers 0"
+            );
+            assert!(!scripted_attached("0000:5c:1b.4"));
+            assert_eq!(
+                refused_shipped_attach("0000:5c:1b.5", Live::Recorded, 4096, BRIEF),
+                Refused::Parked {
+                    why: format!("{refusal}\n{KEPT} with its stop unproven"),
+                    disconnects: 1,
+                    detaches: 0,
+                },
+                "a rollback whose registers read enabled and ready past the admin timeout"
+            );
+            assert!(scripted_attached("0000:5c:1b.5"));
+            assert_eq!(
+                refused_shipped_attach("0000:5c:1b.6", Live::DetachRefused, 0, SPDK),
+                Refused::Parked {
+                    why: format!("{refusal}\n{KEPT} behind a refused detach"),
+                    disconnects: 1,
+                    detaches: 1,
+                },
+                "a rollback whose detach is refused behind the proven disable"
+            );
+            assert!(scripted_attached("0000:5c:1b.6"));
+        },
+    );
+}
+
 /// `written` writes `line` and retries `flush` on `WouldBlock` while `patience` remains.
 fn written<W: std::io::Write + ?Sized>(
     receipt: &mut W,
@@ -5482,7 +6357,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             let serial = facts_for(1 << 30, 131_072).identity.serial;
             type Differ = fn(&mut Steps);
             let shape = selected(131_072);
-            let rows: [(&str, Differ, _, u32, Option<u64>); 7] = [
+            let rows: [(&str, Differ, _, u32, Option<u64>); 8] = [
                 (
                     "the first attach refuses",
                     |steps| steps.refused = Some(0),
@@ -5522,6 +6397,16 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     |steps| steps.mistranslated = Some(1),
                     Ok(Err(
                         "verify: RegistrationError { step: Verify, code: None, page: Some(0), retained: false }"
+                            .to_owned(),
+                    )),
+                    1,
+                    None,
+                ),
+                (
+                    "the last attach's driver refuses the reservation enable",
+                    |steps| steps.unpaired = Some(1),
+                    Ok(Err(
+                        "reservation DMA: SubmitRefusal { reason: NotVerified, code: None }"
                             .to_owned(),
                     )),
                     1,
@@ -5581,6 +6466,133 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     attempts,
                     "{name}: the persisted attempt counter"
                 );
+            }
+        },
+    );
+}
+
+struct SingleReach<'l, 'r> {
+    shipped: super::bound::Shipped<'l, 'r, crate::storage::device::Scripted>,
+    built: Steps,
+}
+
+impl<'l> Attaching<'l, TestPlatform, crate::storage::device::Scripted> for SingleReach<'l, '_> {
+    fn register<'a>(
+        &mut self,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        self.built.register(env, arena)
+    }
+
+    fn attach(
+        &mut self,
+        registration: &mut ArenaRegistration<'_>,
+        config: crate::storage::SpdkConfig,
+    ) -> Result<SpdkDisk<'l, crate::storage::device::Scripted>, String> {
+        let disk = Attaching::<crate::storage::LinuxPlatform, _>::attach(
+            &mut self.shipped,
+            registration,
+            config,
+        )?;
+        (0..1 << 16).for_each(|_| scripted_registers(false));
+        Ok(disk)
+    }
+
+    fn build(
+        &mut self,
+        shape: &AttachShape,
+    ) -> Result<(Storage<TestPlatform>, BufferArena<TestPlatform>), String> {
+        self.built.build(shape)
+    }
+
+    fn first_shape(&self) -> AttachShape {
+        Attaching::<crate::storage::LinuxPlatform, _>::first_shape(&self.shipped)
+    }
+}
+
+#[test]
+fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_record_read_opens_the_medium()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_record_read_opens_the_medium",
+        Duration::from_secs(120),
+        || {
+            use super::store::tests::shard_record;
+            use crate::failover::records::Reach;
+            use crate::storage::device::{Live, recorded_attach};
+            let rows = [
+                (1, "0000:5d:12.0", Reach::Instance),
+                (3, "0000:5d:12.1", Reach::Attached),
+            ];
+            for (row, bdf, single) in rows {
+                let mut setup = recorded_attach(row, Live::Recorded, bdf);
+                let host = setup.host().clone();
+                let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+                let (nvme, reach, prepared, claim) =
+                    super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+                assert_eq!(reach, single, "premise: a store of single reach");
+                let claim =
+                    claim.expect("premise: the open of a single-reach store takes the claim");
+                let mut steps = SingleReach {
+                    shipped: shipped_under(&setup, &nvme, (None, claim)),
+                    built: Steps::new(bdf, &[], &Log::default()),
+                };
+                let built = super::bound::first_build(&mut steps).expect("the first build");
+                let (mut client, mut written) = (None, Vec::new());
+                let env = Environment::detached();
+                let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
+                let bound = BoundConfig {
+                    run: Duration::from_millis(200),
+                    ..QUICK_BOUND
+                };
+                let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
+                let outcome = super::bound::attach_and_bump(
+                    &env,
+                    built,
+                    &mut steps,
+                    PATIENT,
+                    (wide, prepared, &mut client, line),
+                    &bound,
+                    &mut written,
+                )
+                .map(|(outcome, _watchdog, arena)| {
+                    assert_eq!(release(arena), Ok(()));
+                    outcome
+                });
+                assert_eq!(
+                    outcome,
+                    Ok(Ok(Some(SoakFailure::NeverServing))),
+                    "{single:?}: the run closes short of serving inside its 200 ms"
+                );
+                let persisted = shard_record(&setup.state);
+                assert_eq!(
+                    (persisted.generation.get(), persisted.attempts),
+                    (1, 1),
+                    "{single:?}: the persisted bump"
+                );
+                let written = String::from_utf8(written).expect("a receipt of text");
+                assert_eq!(
+                    written.lines().next(),
+                    Some("{\"tenure_session\": 4294967298}"),
+                    "{single:?}: the receipt's first line names the session g * 2^32 + 2E of generation 1 and E = 1"
+                );
+                let commands = calls();
+                let submits = commands
+                    .iter()
+                    .filter(|call| **call == Call::Submit)
+                    .count();
+                assert!(
+                    submits > 0,
+                    "{single:?}: the loop read the shard record through the run's store handle, which opened the \
+                     record window for the volume's first medium command"
+                );
+                assert_eq!(
+                    gate_commands(),
+                    [0; 3],
+                    "{single:?}: a run on single reach sends no reservation command"
+                );
+                assert!(!scripted_attached(bdf), "{single:?}: the driver detached");
             }
         },
     );
@@ -5877,4 +6889,24 @@ fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_n
             drop(serving);
         },
     );
+}
+
+#[test]
+fn a_soak_run_under_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_may_move_a_page()
+{
+    use crate::native::{DmaObserved, OpenRoad, OpenRoads};
+    let area = OpenRoad::ContiguousMemory { bytes: 128 << 20 };
+    let open = DmaObserved {
+        guest_iommu: Some(false),
+        vfio_no_iommu: Some(true),
+        movable: Some(OpenRoads(area, Some(OpenRoad::SoftOffline))),
+    };
+    let line = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    assert_eq!(super::bound::frames_held(open, true), Err(line.to_owned()));
+    assert_eq!(super::bound::frames_held(open, false), Ok(()));
+    let held = DmaObserved {
+        movable: None,
+        ..open
+    };
+    assert_eq!(super::bound::frames_held(held, true), Ok(()));
 }

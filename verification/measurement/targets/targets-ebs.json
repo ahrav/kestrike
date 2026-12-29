@@ -154,8 +154,22 @@
      "path": "verification/measurement/targets/value-rules.md",
      "anchor": "Inputs of a value",
      "blob": "096c7f91bff5472b5349122b911e28b40ae08065"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-paired.md",
+     "anchor": "The state.",
+     "blob": "d7aa4cfcf7e86d563b8ddc344fab663cc3d1629c"
     }
-   ]
+   ],
+   "paired": {
+    "start_commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3",
+    "runs": 5,
+    "floor": 0.012,
+    "own_floor": 0.002,
+    "edge": 5.278,
+    "start": ["instrument-ebs-6s1a", "instrument-ebs-6s2a", "instrument-ebs-6s3a", "instrument-ebs-6s4a", "instrument-ebs-6s5a"],
+    "again": ["instrument-ebs-6k1a", "instrument-ebs-6k2a", "instrument-ebs-6k3a", "instrument-ebs-6k4a", "instrument-ebs-6k5a"]
+   }
   },
   {
    "id": "ebs.hit-latency-p99",
@@ -232,8 +246,22 @@
      "path": "verification/measurement/targets/value-rules.md",
      "anchor": "Inputs of a value",
      "blob": "096c7f91bff5472b5349122b911e28b40ae08065"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-paired.md",
+     "anchor": "The state.",
+     "blob": "d7aa4cfcf7e86d563b8ddc344fab663cc3d1629c"
     }
-   ]
+   ],
+   "paired": {
+    "start_commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3",
+    "runs": 5,
+    "floor": 0.0415,
+    "own_floor": 0.004,
+    "edge": 5.8605,
+    "start": ["instrument-ebs-6s1a", "instrument-ebs-6s2a", "instrument-ebs-6s3a", "instrument-ebs-6s4a", "instrument-ebs-6s5a"],
+    "again": ["instrument-ebs-6k1a", "instrument-ebs-6k2a", "instrument-ebs-6k3a", "instrument-ebs-6k4a", "instrument-ebs-6k5a"]
+   }
   },
   {
    "id": "ebs.hit-latency-large-p99",
@@ -310,8 +338,22 @@
      "path": "verification/measurement/targets/value-rules.md",
      "anchor": "Inputs of a value",
      "blob": "096c7f91bff5472b5349122b911e28b40ae08065"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-paired.md",
+     "anchor": "The state.",
+     "blob": "d7aa4cfcf7e86d563b8ddc344fab663cc3d1629c"
     }
-   ]
+   ],
+   "paired": {
+    "start_commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3",
+    "runs": 5,
+    "floor": 0.067,
+    "own_floor": 0.006,
+    "edge": 6.492,
+    "start": ["instrument-ebs-6s1a", "instrument-ebs-6s2a", "instrument-ebs-6s3a", "instrument-ebs-6s4a", "instrument-ebs-6s5a"],
+    "again": ["instrument-ebs-6k1a", "instrument-ebs-6k2a", "instrument-ebs-6k3a", "instrument-ebs-6k4a", "instrument-ebs-6k5a"]
+   }
   },
   {
    "id": "ebs.fill-latency-p99",
@@ -466,8 +508,22 @@
      "path": "verification/measurement/targets/value-rules.md",
      "anchor": "Inputs of a value",
      "blob": "096c7f91bff5472b5349122b911e28b40ae08065"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-paired.md",
+     "anchor": "The state.",
+     "blob": "d7aa4cfcf7e86d563b8ddc344fab663cc3d1629c"
     }
-   ]
+   ],
+   "paired": {
+    "start_commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3",
+    "runs": 5,
+    "floor": 101000,
+    "own_floor": 40673,
+    "edge": 176701000,
+    "start": ["instrument-ebs-6s1a", "instrument-ebs-6s2a", "instrument-ebs-6s3a", "instrument-ebs-6s4a", "instrument-ebs-6s5a"],
+    "again": ["instrument-ebs-6k1a", "instrument-ebs-6k2a", "instrument-ebs-6k3a", "instrument-ebs-6k4a", "instrument-ebs-6k5a"]
+   }
   },
   {
    "id": "ebs.fill-throughput",
@@ -622,8 +678,22 @@
      "path": "verification/measurement/targets/value-rules.md",
      "anchor": "Inputs of a value",
      "blob": "096c7f91bff5472b5349122b911e28b40ae08065"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-paired.md",
+     "anchor": "The state.",
+     "blob": "d7aa4cfcf7e86d563b8ddc344fab663cc3d1629c"
     }
-   ]
+   ],
+   "paired": {
+    "start_commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3",
+    "runs": 5,
+    "floor": 0.0318,
+    "own_floor": 0.007667,
+    "edge": 1.5412,
+    "start": ["instrument-ebs-6s1a", "instrument-ebs-6s2a", "instrument-ebs-6s3a", "instrument-ebs-6s4a", "instrument-ebs-6s5a"],
+    "again": ["instrument-ebs-6k1a", "instrument-ebs-6k2a", "instrument-ebs-6k3a", "instrument-ebs-6k4a", "instrument-ebs-6k5a"]
+   }
   },
   {
    "id": "ebs.origin-load",

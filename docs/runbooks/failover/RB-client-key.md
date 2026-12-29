@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
 | Entry conditions | `{security_owner}` has stated in writing that the key of principal `{principal}` has left its service's custody, and holds a new key for that principal: 32 bytes from a random source, which no key file holds for another principal. |
 | Global abort | A step would write a key file under a name that a configuration names or has named; a step would stop a process of a shard whose row reads another state than `Protected`; or a page of the ownership, recovery, store or device routes fires for a shard that step 1 names. |
-| Required access | `{owner_inventory}`, the operator file's list of each owner configuration that names the principal, with its host, its path `{owner_config}` and its shard; `{store_read_role}` for the shard records of steps 1, 3, 4 and 5; `{state_dir}` on `{reconciler_host}` for the shard rows of steps 3, 4 and 5; `{report_viewer}` for step 3's read of a standby's wait (the tool is `TBD - BLOCKS EXECUTION`); write access to the key file's directory and to `{owner_config}` on each listed host, with the publication's command: `TBD - BLOCKS EXECUTION`; control of each owner process and the read of its start: `TBD - BLOCKS EXECUTION`; on `{client_host}`, control of the unit `{client_unit}`, its state directory `{client_state}` and `kestrike-client`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{owner_inventory}`, the operator file's list of each owner configuration that names the principal, with its host, its path `{owner_config}` and its shard; `{store_read_role}` for the shard records of steps 1, 3, 4 and 5; `{state_dir}` on `{reconciler_host}` for the shard rows of steps 3, 4 and 5; `{report_viewer}` for step 3's read of a standby's wait (the tool is `TBD - BLOCKS EXECUTION`); write access to the key file's directory and to `{owner_config}` on each listed host, with the publication's command: `TBD - BLOCKS EXECUTION`; control of each owner process and the read of its start: `TBD - BLOCKS EXECUTION`; on `{client_host}`, control of the unit `{client_unit}`, its state directory `{client_state}` and `kestrike-client`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{security_owner}` decides the revocation; `{oncall}` requests and `{approver}` approves each publication and each restart. |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 4, an owner's restart); the other mutating steps REVERSIBLE, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 2 to 5. |
@@ -96,7 +96,13 @@ process has started again.
   the standby with no new start once the shard record names its host (`stand_by` in
   `crates/kestrike/src/host/recover.rs`). The hosts of step 2 are those
   hosts and every other host of the list. The service's processes are those on `{client_host}` that start with
-  the principal, one for each owner endpoint the service reaches.
+  the principal. A process reaches each endpoint its one slot lists and no other
+  ([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)): a
+  unit over `kestrike-client` lists its one peer, so the service runs one such unit for each owner endpoint it
+  reaches, and a service that links the hosted client or the C interface may list a shard's owner and its
+  standbys in one process's slot. Keep, for each process, the endpoints its slot lists, which step 4's
+  Deviation reads: a unit's `--peer` word names its one, and the read of a linked service's slot is
+  `TBD - BLOCKS EXECUTION`, since no program of this tree prints a running service's configuration.
 - **Expected invariant:** each shard's record names an owner and a standby, and the list holds a configuration
   for each of the two hosts.
 - **Timeout:** none.
@@ -190,10 +196,14 @@ process has started again.
 - **Timeout:** `{owner_wait}`.
 - **Deviation:** the row does not read `Served` inside the timeout: take the row to the recovery guide
   `RB-route-recovery`, and restart no further owner until this shard serves. The record names the standby of
-  step 3 as owner: that process holds the new keys, so go on to step 5 at that owner behind
-  [RB-handoff](RB-handoff.md) step C1, since the service's process names the former owner: its start toward the
-  new owner carries the new key, and the `miss` that then exits 0 is the proof, with no first request under the
-  leaked key. The former owner's next start reads the files of step 2. The record names another owner or another standby than step 3 read, ahead of
+  step 3 as owner: that process holds the new keys. Where the slot of the service's process does not list
+  the new owner, as the slot of a unit over `kestrike-client` does not, go on to step 5 at that owner behind
+  [RB-handoff](RB-handoff.md) step C1: the process's start toward the new owner carries the new key, and the
+  `miss` that then exits 0 is the proof, with no first request under the leaked key. Where the slot of the
+  service's process lists the new owner, step C1 starts nothing for it: the process follows the shard to the
+  new owner with the leaked key of its start, and that owner answers no frame under it. Take step 5 in full
+  at that owner, its request under the leaked key and its fresh start of the service with the new key
+  among its acts. The former owner's next start reads the files of step 2. The record names another owner or another standby than step 3 read, ahead of
   the stop: restart nothing and take step 1 again for this shard.
 - **Retry or reconcile:** read the shard record and the row first.
 - **Rollback or roll-forward:** roll forward. No step publishes the leaked key again.
@@ -202,8 +212,8 @@ process has started again.
 ### Step 5: Prove the leaked key dead at the owner and start the service with the new key
 
 - **Effect:** REVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** step 4 passed for this shard: its row reads the class `Served`. The service's process for
-  this owner on `{client_host}` still runs from its start with the leaked key.
+- **Precondition:** step 4 passed for this shard: its row reads the class `Served`. The service's process on
+  `{client_host}` whose slot lists this owner still runs from its start with the leaked key.
 - **Target proof:** the `--principal` word of the unit `{client_unit}` reads `{principal}`, and its `--peer`
   word names the address and port of this shard's owner.
 - **Action:** for a unit over `kestrike-client`, whose rules `docs/client-host.md` states. Read the shard

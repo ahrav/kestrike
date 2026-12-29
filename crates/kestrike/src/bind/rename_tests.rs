@@ -160,6 +160,18 @@ impl Kernel for Reuse<'_> {
         Ok(run_once_finished(self, program, args, stdout))
     }
 
+    /// This kernel answers each listing itself, in [`run`](Self::run), from
+    /// its own devices and the fake kernel's one scripted table, which
+    /// nothing writes between two answers, so one answer is whole: a
+    /// settled listing run is its plain listing run.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),

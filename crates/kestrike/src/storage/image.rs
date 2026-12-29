@@ -325,6 +325,34 @@ impl RootImage {
         reader_limit: usize,
         fills: &[usize],
     ) -> Result<Self, ControlLayoutOverflow> {
+        let mut tables = Vec::with_capacity(fills.len());
+        let image = Self::laid(page_size, reader_limit, fills, |table| tables.push(table))?;
+        Ok(Self {
+            fills: tables.into_boxed_slice(),
+            ..image
+        })
+    }
+
+    /// `extent_of` returns the page-rounded extent that [`RootImage::layout`] computes for the same arguments,
+    /// using stack storage alone.
+    ///
+    /// # Errors
+    ///
+    /// `extent_of` returns `ControlLayoutOverflow` if the page-rounded extent is unrepresentable.
+    pub(crate) fn extent_of(
+        page_size: usize,
+        reader_limit: usize,
+        fills: &[usize],
+    ) -> Result<usize, ControlLayoutOverflow> {
+        Self::laid(page_size, reader_limit, fills, |_| {}).map(|image| image.extent)
+    }
+
+    fn laid(
+        page_size: usize,
+        reader_limit: usize,
+        fills: &[usize],
+        mut table: impl FnMut(Option<FillImage>),
+    ) -> Result<Self, ControlLayoutOverflow> {
         let mut layout = ControlLayout::new();
         let descriptor = layout.field::<RootDescriptor>(1)?;
         let closed = layout.field::<AtomicBool>(1)?;
@@ -337,13 +365,14 @@ impl RootImage {
         let maintenance = layout.field::<Gate>(1)?;
         let grace = layout.field::<GraceCursor>(1)?;
         let registrations = layout.field::<RegistrationRecord>(reader_limit)?;
-        let mut tables = Vec::with_capacity(fills.len());
+        let mut any_fills = false;
         for &records in fills {
             if records == 0 {
-                tables.push(None);
+                table(None);
                 continue;
             }
-            tables.push(Some(FillImage {
+            any_fills = true;
+            table(Some(FillImage {
                 control: layout.field::<FillControl>(1)?,
                 custody: layout.field::<FillCustody>(1)?,
                 states: layout.field::<AtomicU64>(records)?,
@@ -366,8 +395,8 @@ impl RootImage {
             maintenance,
             grace,
             registrations,
-            any_fills: tables.iter().any(Option::is_some),
-            fills: tables.into_boxed_slice(),
+            any_fills,
+            fills: Box::default(),
             extent: layout.extent(page_size)?,
         })
     }

@@ -26,9 +26,8 @@ use crate::paths;
 use crate::python::{self, equal, iterated, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
-/// The one mappings file format that the binder's mappings reader accepts, which a case's recorded
-/// mappings must name.
-pub const MAPPINGS_FORMAT: &str = "4";
+/// A case's recorded mappings must name one of these formats in `format`.
+pub const MAPPINGS_FORMAT: [&str; 2] = ["4", "5"];
 
 /// The inputs of a case that name a path the case opens.
 pub const PATH_INPUTS: [&str; 2] = ["KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR"];
@@ -238,7 +237,8 @@ pub fn mappings_identity(entry: &Object) -> Result<bool, Text> {
     };
     Ok(path.as_bytes().starts_with(b"/")
         && facts.get("sha256").is_some_and(digest)
-        && matches!(facts.get("format"), Some(Value::String(format)) if *format == MAPPINGS_FORMAT))
+        && matches!(facts.get("format"), Some(Value::String(format))
+            if MAPPINGS_FORMAT.iter().any(|known| *format == *known)))
 }
 
 /// Whether a case's recorded `channel` is one acknowledged request for its mappings endpoint with a

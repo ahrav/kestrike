@@ -62,12 +62,13 @@ const LEFT: &[Row] = &[
         "production code: the bind tool starts each tool of the host in `spawn`, and in \
          `spawn_holding` a tool that keeps the caller's open file. The scan reads no caller of \
          either; `stand_ins` of `interrupted_listing_tests.rs` starts through the first under \
-         the guard, and the two cases of `route_step_lock_tests.rs` that start through the \
-         second run in a one-case child. The namespace cases of `network_tests.rs` reach it \
-         where a route is replayed, in the one-case child that `spawn_namespace` starts. The \
-         ignored release case of `group_hardware_tests.rs` reaches it where its binding holds \
-         an ENI with routes to replay, alone in its process where the hardware lane or the \
-         module's documented command runs it",
+         the guard, `Torn::start` of that file starts through it in the one-case child of each \
+         case that reads a listing again, and the two cases of `route_step_lock_tests.rs` that \
+         start through the second run in a one-case child. The namespace cases of \
+         `network_tests.rs` reach it where a route is replayed, in the one-case child that \
+         `spawn_namespace` starts. The ignored release case of `group_hardware_tests.rs` \
+         reaches it where its binding holds an ENI with routes to replay, alone in its process \
+         where the hardware lane or the module's documented command runs it",
     ),
     ("bind/host.rs", "spawn", 3, OWN_START),
     (
@@ -161,6 +162,7 @@ const LEFT: &[Row] = &[
     ),
     ("native/hosted.rs", "kept_threads", 1, KEPT),
     ("native/hosted/words.rs", "kept_threads", 1, KEPT),
+    ("native/log.rs", "fopencookie", 1, DECLARED),
     (
         "net/geometry.rs",
         "include!(\"geometry_kani_bands.rs\")",

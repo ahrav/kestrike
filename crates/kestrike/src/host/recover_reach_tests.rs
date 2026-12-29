@@ -55,15 +55,35 @@ pub(super) fn admitted<'a>() -> super::fencer::Admit<'a> {
 fn spdk_config() -> crate::storage::SpdkConfig {
     crate::storage::SpdkConfig {
         queue_depth: 8,
+        queue_pairs: 1,
         timeout_io_us: 1_000_000,
         timeout_admin_us: 1_000_000,
+        slice: None,
     }
+}
+
+pub(crate) fn parked_on_device(
+    key: (
+        &crate::failover::poll::Holder,
+        crate::net::ownership::Shard,
+        super::link::Run,
+    ),
+    exit: &super::Exit,
+) -> Option<super::link::Status> {
+    super::recover::device_status(key, exit)
 }
 
 pub(super) fn admission_of(
     entry: crate::bind::NvmeBinding,
 ) -> crate::storage::device::connect::FreshAdmission {
-    let authority = crate::bind::AttachAuthority::of(fresh_tests::local_record(), entry);
+    admission_on(fresh_tests::local_record(), entry)
+}
+
+pub(crate) fn admission_on(
+    record: crate::failover::record::LocalRecord,
+    entry: crate::bind::NvmeBinding,
+) -> crate::storage::device::connect::FreshAdmission {
+    let authority = crate::bind::AttachAuthority::of(record, entry);
     crate::storage::device::connect::FreshAdmission::of(authority, spdk_config())
 }
 
@@ -150,6 +170,16 @@ impl crate::storage::ServingClock for PastWait {
         let waited = u64::from(crossed) * (crate::failover::single_reach::GENERATION_WAIT_US + 1);
         self.inner.now_us().map(|now| now + waited)
     }
+}
+
+pub(crate) fn past_the_wait(
+    inner: Box<dyn crate::storage::ServingClock>,
+    disk: SimControl,
+) -> Box<dyn crate::storage::ServingClock> {
+    Box::new(PastWait {
+        inner,
+        disk: Rc::new(std::cell::OnceCell::from(disk)),
+    })
 }
 
 pub(crate) fn recovered_past_the_wait<'a, R>(
@@ -713,10 +743,22 @@ fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
 fn each_single_reach_refusal_ends_its_incarnation_with_one_exit_and_one_next_step() {
     use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryStatus};
     use crate::failover::single_reach::tests::single_exit_samples;
+    use crate::storage::store::StoreError;
     let shard = crate::failover::restart::tests::shard_record(3);
     let read = crate::failover::retire::Target::of(&shard);
+    let rereads = [
+        (StoreError::Unknown, "reruns"),
+        (StoreError::Withdrawn, "parks"),
+        (StoreError::Log, "parks"),
+        (StoreError::Namespace, "parks"),
+        (
+            StoreError::Successor(crate::failover::records::SuccessorRule::PageCap),
+            "parks",
+        ),
+    ]
+    .map(|(error, class)| (SingleReachCheck::Reread(error), class));
     let mut parked = 0;
-    for (check, class) in single_exit_samples() {
+    for (check, class) in single_exit_samples().into_iter().chain(rereads) {
         // The `Role::Fresh` rows refuse before the bump (`E = 0`) and after its acknowledgment (`E = 1`).
         // `Rerun::Unactivated` names a stop at `E = 0` and the same-host restart at `E = 1`.
         for (role, attempts) in [
@@ -2496,6 +2538,9 @@ fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
                 ..held
             },
         };
+        if raced == Unjudged::Suffix {
+            return crate::storage::store_tests::overwrite(&writer, &read, &next);
+        }
         other.replace(&read, next).unwrap();
     });
     let lost = LostShardWrite {
@@ -3209,7 +3254,7 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
         let run = AssertUnwindSafe(|| {
             stand_by(
                 (&gate, &StandbyGate::qualified(), &Source::INITIAL),
-                (&inputs(), &|_| None),
+                (&inputs(), &|_| None, &mut |_, _, _, _| Ok(())),
                 (
                     &mut client(&store),
                     &mut crate::failover::sim::Plane::default(),
@@ -3230,6 +3275,7 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
                     run: crate::host::link::tests::run(7),
                     window_us: 2 * super::duties::STATUS_US,
                     recovery: &mut attempts,
+                    settling: &mut crate::host::Settling::new(false),
                 },
             )
             .map(drop)
@@ -3352,13 +3398,45 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             .collect();
         assert_eq!(
             timed,
-            [("store-unknown-rate", "entries.store.unknown")],
-            "{reach:?}: the one timed entry-scoped row reads a store count, which the entry holds unchanged"
+            [
+                ("store-unknown-rate", "entries.store.unknown"),
+                ("store-refused-rate", "entries.store.refused"),
+                ("store-unavailable-rate", "entries.store.unavailable"),
+            ],
+            "{reach:?}: each timed entry-scoped row reads a store count, which the entry holds unchanged"
         );
         assert_eq!(
             row(&catalog(), "fresh-refused")["runbook"],
             "RB-blocker",
             "the row's runbook"
         );
+    }
+}
+
+#[test]
+fn a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none() {
+    use crate::storage::{FormatId, Head, HeadSlots};
+    let head = Head {
+        slots: HeadSlots::Roots(FormatId([0x22; 16]), None),
+        first: crate::storage::Labeled::Committed(FormatId([0x44; 16])),
+    };
+    for reach in reaches() {
+        for stated in [None, Some(head)] {
+            let record = single(crate::failover::restart::tests::shard_record(3), reach);
+            let store = restart_store(record);
+            let (device, arena) = (media(MEDIA), arena_with(16, 9));
+            let log = fresh_tests::Log::default();
+            let given = match stated {
+                Some(head) => inputs().headed(head),
+                None => inputs(),
+            };
+            let sources = (&given, |role| local_for(role, &store, &log));
+            let clocked = (
+                &arena,
+                Box::new(ZeroClock) as Box<dyn crate::storage::ServingClock>,
+            );
+            let (recovery, _) = recovered_under(&store, (&device, true), clocked, sources);
+            assert_eq!(tenure(recovery).authority.head(), stated, "{reach:?}");
+        }
     }
 }

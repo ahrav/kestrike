@@ -50,7 +50,7 @@ use super::fixture::{Fixture, make_fifo, release};
 use super::host::Host;
 use super::identity::IdentityError;
 use super::tool_tests::refuse;
-use super::walk::Node;
+use super::walk::{Node, PLANTED_ENTRY};
 use crate::exact_child;
 
 /// The process that holds the namespace open when the check begins.
@@ -351,6 +351,7 @@ fn checked_while_a_task_enters_in_every_window_of_the_walk() -> Result<(), Strin
     refuse(libc::SYS_clock_nanosleep, 0);
     refuse(libc::SYS_nanosleep, 0);
     let fixture = Fixture::new(4096);
+    fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
     fixture.process(HOLDER);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),

@@ -2,7 +2,6 @@
 //! revokes the key's upload under the same condition.
 
 use super::frame::{Header, Kind, Status};
-use super::owner::INVALIDATIONS;
 use super::owner_drain_tests::{commits, fenced, invalidated_toward};
 use super::owner_tests::{PRINCIPALS, key, payload};
 use super::put_tests::{Scene, error, finish_named, prepare, request, scene, versions};
@@ -221,7 +220,7 @@ fn a_purge_that_saturates_its_page_ends_a_resident_and_an_upload_above_it() {
             let fits = (record().page_cap.get() as usize - page_len(0)) / ENTRY_LEN;
             let mut filled = 0;
             while filled < fits - room {
-                let batch = (fits - room - filled).min(INVALIDATIONS);
+                let batch = (fits - room - filled).min(64);
                 for name in names.by_ref().take(batch) {
                     hold(&mut scene, name, (3, 5));
                 }
@@ -250,16 +249,16 @@ fn a_repeat_of_an_acknowledged_purge_leaves_the_refill_in_flight_and_the_refill_
         assert_eq!(cached(&scene, 5), None);
         assert_eq!(acknowledge(&mut scene, &mut client), [first.request]);
         let before = commits(&store, 5);
-        let at = request(2, 1);
+        let at = request(0, 2);
         let serial = ready(&mut scene, at, 5, 2);
-        let beside = purge(&mut scene, request(3, 1), 5, (1, 1));
+        let beside = purge(&mut scene, request(1, 2), 5, (1, 1));
         assert_eq!(invalidated_toward(&mut scene, 1), [beside.request]);
         assert_eq!(
             finish_named(&mut scene, at, serial, 5, &object(2)),
             None,
             "the refill in flight beside the repeat publishes"
         );
-        let behind = purge(&mut scene, request(1, 2), 5, (1, 1));
+        let behind = purge(&mut scene, request(0, 3), 5, (1, 1));
         assert_eq!(invalidated_toward(&mut scene, 1), [behind.request]);
         assert_eq!(
             (
@@ -271,7 +270,7 @@ fn a_repeat_of_an_acknowledged_purge_leaves_the_refill_in_flight_and_the_refill_
             "the repeat behind the refill is answered with no page write and leaves version 2"
         );
         assert_eq!(scene.fetch(5), object(2));
-        let named = purge(&mut scene, request(3, 2), 5, (1, 2));
+        let named = purge(&mut scene, request(1, 3), 5, (1, 2));
         assert_eq!(
             (cached(&scene, 5), scene.owner.held_invalidations()),
             (None, 1),

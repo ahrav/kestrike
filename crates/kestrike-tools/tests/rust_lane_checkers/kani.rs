@@ -634,17 +634,22 @@ fn compared(overrides: &[(&str, &OsStr)], printing: bool) -> (Lane, PathBuf, Run
 }
 
 /// With `KANI_TOTAL=1`, `lane-supervise` stops each arm's stand-in after its one-second deadline
-/// expires and exits 124.
+/// expires and exits 124, which the lane writes to the arm's exit file. The tool gives the write
+/// of its limit line one second and goes on to its stop, so an arm's log holds that line, with
+/// the limit of 1, or no line of the tool's.
 #[test]
 fn a_comparison_arm_runs_under_the_kani_total() {
     let (lane, evidence, step) = compared(&[("KANI_TOTAL", OsStr::new("1"))], false);
     assert_eq!(step.code, Some(1), "{step:?}");
     for arm in ["without", "with"] {
         let log = read_file(&evidence.join(format!("compare-{arm}.txt")));
+        let said: Vec<&str> = log
+            .lines()
+            .filter(|line| line.starts_with("deadline: "))
+            .collect();
         assert!(
-            log.lines()
-                .any(|line| line == "deadline: cargo passed 1; stopping it"),
-            "the {arm} arm's log names no limit of 1: {log}"
+            said.is_empty() || said == ["deadline: cargo passed 1; stopping it"],
+            "the {arm} arm's log holds another line of the tool's than the limit of 1: {log}"
         );
         assert_eq!(
             read_file(&evidence.join(format!("compare-{arm}.exit"))),

@@ -14,7 +14,7 @@ use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use super::super::super::super::quiet::tests::{DISABLED, Double, LEFT, ORDER, Scene};
+use super::super::super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::device::{pooled, unmarked};
 use super::super::measure::{UNSTOPPED, Untenured};
 use super::super::measure_steps_tests::{freed, made_host};
@@ -236,10 +236,14 @@ fn a_start_under_a_mark_of_this_boot_starts_its_environment_behind_the_proof_tha
     let marker = place.marker().exists();
     drop((double, place));
     assert_eq!(began, Ok(()));
-    assert_eq!(log, ORDER[..16], "the proof's calls, in the table's order");
+    assert_eq!(
+        log,
+        ORDER[..CALLS],
+        "the proof's calls, in the table's order"
+    );
     assert_eq!(writes, [DISABLED], "the one write");
     assert!(!marker, "the proof's last step removed the mark");
-    let whole = Some(16);
+    let whole = Some(CALLS);
     assert_eq!(
         (starts, ahead),
         (1, whole),
@@ -294,7 +298,7 @@ fn a_mark_that_holds_other_bytes_at_the_proof_s_end_stands_and_refuses_the_start
     assert_eq!(began, Err(Untenured::marked(line(why))));
     assert_eq!(
         (calls, starts),
-        (16, 0),
+        (CALLS, 0),
         "behind every call, with no environment"
     );
     assert_eq!(held, Some(OTHER.as_bytes().to_vec()), "the entry's bytes");
@@ -369,7 +373,7 @@ fn a_function_of_another_pair_at_the_recorded_address_is_refused_ahead_of_any_ca
     assert_eq!(other, refused(other_pair));
     assert_eq!(unread, refused(no_pair));
     assert_eq!(left, (0, true), "the controller's calls and the mark");
-    assert_eq!(recorded, (Ok(()), 1, Some(16)), "the recorded pair");
+    assert_eq!(recorded, (Ok(()), 1, Some(CALLS)), "the recorded pair");
 }
 
 /// HUGEPAGE-COUNTS: the counts refuse at both of their reads. With the host's overcommit setting, a size's overcommit count or a size's surplus count above 0, or a count that reads as no number: a start with no mark is refused ahead of its environment on a host with no IOMMU, by the count's line and with no mark written, and starts its environment where an IOMMU stands; and a start under a mark of this boot is refused ahead of the proof's first call of the controller, with the mark kept and no environment. With every count at 0 both starts are admitted.
@@ -449,9 +453,62 @@ fn a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_
         assert_eq!(left, (0, true), "the controller and the mark behind {why}");
     }
     assert_eq!(clean, (Ok(()), 1, Some(0)), "with every count at 0");
-    assert_eq!(behind, (Ok(()), 1, Some(16)), "and behind the proof");
+    assert_eq!(behind, (Ok(()), 1, Some(CALLS)), "and behind the proof");
     let none = "hugepages: kernel/mm/hugepages lists no size".to_owned();
     assert_eq!(unlisted, (Err(Untenured::refused(none)), 0, None));
+}
+
+#[test]
+fn a_start_with_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_can_move_a_huge_page()
+{
+    const HEAD: &str = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: ";
+    const AREA: &str = "CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host";
+    const SWITCH: &str = "vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let table = "/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    place.host.mounts(table);
+    let (proc, sys) = (place.host.proc(), place.host.sys());
+    let mode = sys.join("module/vfio/parameters");
+    fs::create_dir_all(&mode).unwrap();
+    fs::write(mode.join("enable_unsafe_noiommu_mode"), "Y\n").unwrap();
+    fs::write(proc.join("sys/vm/memory_failure_recovery"), "1\n").unwrap();
+    let set = |area: &str, switch: &str| {
+        let meminfo = format!(
+            "MemTotal:       259244576 kB\nCmaTotal: {area} kB\nCmaFree:               0 kB\nHugepagesize:       2048 kB\n"
+        );
+        fs::write(proc.join("meminfo"), meminfo).unwrap();
+        fs::write(proc.join("sys/vm/enable_soft_offline"), switch).unwrap();
+    };
+    let rows = [
+        ("65536", "0\n", format!("{HEAD}{AREA}")),
+        ("0", "1\n", format!("{HEAD}{SWITCH}")),
+        ("65536", "1\n", format!("{HEAD}{AREA}; and {SWITCH}")),
+    ];
+    let double = Double::over(Scene::killed());
+    let mut seen = Vec::new();
+    for (area, switch, why) in rows {
+        set(area, switch);
+        let early = place.begin(&double, true);
+        seen.push((why, early, !place.marker().exists()));
+    }
+    let late = place.begin(&double, false);
+    let unit = sys.join("class/iommu/dmar0");
+    fs::create_dir_all(&unit).unwrap();
+    let pinned = place.begin(&double, true);
+    fs::remove_dir(&unit).unwrap();
+    set("0", "0\n");
+    let closed = place.begin(&double, true);
+    drop((double, place));
+    for (why, early, clear) in seen {
+        let refused = Err(Untenured::refused(why.clone()));
+        assert_eq!(early, (refused, 0, None), "with no IOMMU");
+        assert!(clear, "a mark behind {why}");
+    }
+    let started = (Ok(()), 1, Some(0));
+    assert_eq!(late, started, "both roads open and `early` clear");
+    assert_eq!(pinned, started, "both roads open under a guest IOMMU");
+    assert_eq!(closed, started, "both roads closed with no IOMMU");
 }
 
 /// STANDING-READS: the read of the mark ahead of an environment is the standing read for every mark but this boot's. No mark and another boot's mark pass and leave the mark as it stood, and a malformed mark, or a mark that equals a malformed boot id, refuses with its standing line and stands, each with no call of the controller. A mark of this boot goes to the proof, and the start's own read, [`quiet`], makes it over the host's own function, which the rooted host does not have: the proof is refused at its first step and the mark stands.

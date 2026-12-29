@@ -641,7 +641,7 @@ fn a_held_receipt_stays_held_through_sealing_until_the_operator_releases_it() {
             .unwrap();
         warm(&mut fixture, 12);
         let part = tick(&mut fixture, START + 200 * S).part;
-        assert_eq!(part.receipts, [1, 0, 0, 1]);
+        assert_eq!(part.receipts, [0, 0, 0, 1]);
         assert_eq!(class(&part, Class::Cold), 1);
         seal(&part, &fixture.store);
         let again = tick(&mut fixture, START + 205 * S).part;
@@ -655,7 +655,7 @@ fn a_held_receipt_stays_held_through_sealing_until_the_operator_releases_it() {
     };
     let (held, receipts, mut fixture, mut operator) = held_at(&sealing);
     assert!(held, "sealing leaves the stored receipt held");
-    assert_eq!(receipts, [1, 0, 0, 1], "the next tick reads it held");
+    assert_eq!(receipts, [0, 0, 0, 1], "the next tick reads it held");
     let count = receipts[3];
     let request = receipt(&fixture.store, Shard::new(1).unwrap()).request;
     operator
@@ -1760,10 +1760,13 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
         known(raised),
         "shard 3, listed behind the shard whose read failed, still reaches the budget"
     );
-    let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
+    let third = [
+        Key::Volume(volume(3)),
+        Key::Replacement(Shard::new(3).unwrap()),
+    ];
     assert!(
         third.iter().all(|key| behind.contains(key)),
-        "shard 3's records are read behind the failed read: {behind:?}"
+        "shard 3's volume record and receipt are read behind the failed read: {behind:?}"
     );
     let mut fixture = made(2);
     let before = super::loss::reads(&fixture.world).len();
@@ -1884,10 +1887,13 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
         known(limit),
         "shard 3, listed behind the shard whose read failed, still reaches the budget"
     );
-    let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
+    let third = [
+        Key::Volume(volume(3)),
+        Key::Replacement(Shard::new(3).unwrap()),
+    ];
     assert!(
         third.iter().all(|key| behind.contains(key)),
-        "shard 3's records are read behind the failed read: {behind:?}"
+        "shard 3's volume record and receipt are read behind the failed read: {behind:?}"
     );
     let mut fixture = made(2);
     let before = super::loss::reads(&fixture.world).len();

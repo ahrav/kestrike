@@ -515,9 +515,41 @@ fn a_path_input_that_is_relative_fails_the_case_unstarted() {
     each(&["relative-mappings", "relative-state"]);
 }
 
+fn pathed(label: &str, input: &str, tail: &str, record: Option<&str>) -> Ran {
+    let declared = format!(r#"{{"inputs":["{input}"]}}"#);
+    let bench = Bench::new(label, profile("{}", &declared));
+    let value = format!("{}{tail}", bench.root());
+    if let Some(record) = record {
+        bench.set("mappings", record);
+    }
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[(input, &value)], Path::new("/proc"));
+    run(&mut execution, &bench)
+}
+
 #[test]
-fn a_mappings_file_that_is_absent_or_of_another_format_fails_the_case_unstarted() {
-    each(&["mappings-absent", "mappings-older", "mappings-state"]);
+fn a_mappings_file_that_is_absent_or_of_a_format_outside_4_and_5_fails_the_case_unstarted() {
+    let refused = "the::case names no readable mappings file of format 4 or 5 at '{root}/mappings'";
+    pathed("format-absent", "KESTRIKE_MAPPINGS", "/mappings", None).failed(refused);
+    for format in [3, 6] {
+        let record = format!("format={format}\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\n");
+        let label = format!("format-{format}");
+        pathed(&label, "KESTRIKE_MAPPINGS", "/mappings", Some(&record)).failed(refused);
+    }
+    pathed("format-state", "KESTRIKE_RELEASE_STATE_DIR", "/state", None).failed(
+        "the::case names no readable mappings file of format 4 or 5 at '{root}/state/mappings'",
+    );
+}
+
+#[test]
+fn a_mappings_file_of_format_5_that_binds_the_platform_row_s_function_runs_its_case() {
+    let record = "format=5\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\nnvme.mark=41\n";
+    let ran = pathed("format-5", "KESTRIKE_MAPPINGS", "/mappings", Some(record));
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    let Value::Object(mappings) = ran.get("mappings") else {
+        panic!("the entry records its mappings file: {:?}", ran.entry)
+    };
+    assert_eq!(mappings.get("format"), Some(&text("5")));
 }
 
 #[test]
@@ -565,7 +597,7 @@ fn a_path_input_that_the_role_s_env_alone_names_comes_under_the_lane_s_path_chec
          absolute path",
     );
     pinned("pinned-absent", "{root}/mappings", None)
-        .failed("the::case names no readable mappings file of format 4 at '{root}/mappings'");
+        .failed("the::case names no readable mappings file of format 4 or 5 at '{root}/mappings'");
     pinned(
         "pinned-outside",
         "{root}/mappings",
@@ -853,6 +885,65 @@ fn the_release_case_reads_the_record_s_digest_under_the_name_the_lane_sets() {
     let read = format!("std::env::var(\"{}\")", super::RECORD_SHA256);
     let lines = code.lines().filter(|line| line.contains(&read)).count();
     assert_eq!(lines, 1, "{} reads {read} on one line", source.display());
+}
+
+/// `declared` adds `name` to the `inputs` of each case of `manifest` whose `id` is `id`, at any depth,
+/// and returns the count of those cases.
+fn declared(manifest: &mut Value, id: &str, name: &str) -> usize {
+    let members = match manifest {
+        Value::Array(items) => return items.iter_mut().map(|item| declared(item, id, name)).sum(),
+        Value::Object(members) => members,
+        _ => return 0,
+    };
+    if members.get("id") == Some(&text(id)) {
+        let Some(Value::Array(inputs)) = members.get_mut("inputs") else {
+            return 0;
+        };
+        inputs.push(text(name));
+        return 1;
+    }
+    let names: Vec<String> = members.iter().map(|(name, _)| name.to_string()).collect();
+    let mut cases = 0;
+    for member in names {
+        cases += members
+            .get_mut(&member)
+            .map_or(0, |inner| declared(inner, id, name));
+    }
+    cases
+}
+
+/// The manifest check refuses a case that names the variable of the record's digest, under the name
+/// the lane sets that variable by. The committed manifest passes the check, and the same document
+/// with [`super::RECORD_SHA256`] among the inputs of its one release case is refused with the
+/// sentence that names the case and the variable. The check holds the name as a text of its own:
+/// where that text and the lane's constant differ, the check passes the changed document, and a
+/// case could declare as an input the variable that the lane sets.
+#[test]
+fn the_manifest_check_refuses_the_name_under_which_the_lane_sets_the_record_s_digest() {
+    const RELEASE: &str = "bind::group_hardware_tests::a_device_only_holder_refuses_release";
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let committed = fs::read_to_string(crate::hardware_lane::manifest_path(&top))
+        .expect("the committed manifest reads");
+    let mut manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
+    let checked = crate::hardware_lane::check_manifest(&manifest).map(drop);
+    assert!(
+        checked.is_ok(),
+        "the committed manifest passes: {checked:?}"
+    );
+    assert_eq!(
+        declared(&mut manifest, RELEASE, super::RECORD_SHA256),
+        1,
+        "the committed manifest holds the release case once, with a list of inputs"
+    );
+    let refused = crate::hardware_lane::check_manifest(&manifest).map(drop);
+    let sentence = format!(
+        "malformed hardware manifest: case {RELEASE} names {}, which the lane sets itself",
+        super::RECORD_SHA256
+    );
+    assert!(
+        matches!(&refused, Err(crate::hardware_lane::Error::Refused(said)) if *said == sentence.as_str()),
+        "the check refuses the lane's own name: {refused:?}"
+    );
 }
 
 /// `waits` returns one shell command for the stand-in's `then`: it blocks reading from the bench's
@@ -1421,7 +1512,7 @@ fn text_of(words: &str) -> Value {
 
 const FAMILIES: [Family; 1] = [Family {
     name: "cases",
-    rows: 50,
+    rows: 47,
     outputs: &[
         "name", "halt", "failure", "entry", "kinds", "markers", "held",
     ],

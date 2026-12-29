@@ -187,4 +187,26 @@ fn a_takeover_that_its_records_refuse_asks_for_no_listing() {
         assert_eq!(refused.unwrap_err().check, expected);
         assert_eq!(asked.get(), 0, "{expected:?}");
     }
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let reason = || "the step refuses the records".to_owned();
+    let refused = over(&fenced, Attachments(&listed)).run_vetted(
+        &mut client(&fenced),
+        &stored_c(),
+        &mut card,
+        |_, _, _| Err(reason()),
+    );
+    assert_eq!(refused.unwrap_err().check, Check::Unvetted(reason()));
+    assert_eq!(
+        asked.get(),
+        0,
+        "a takeover that lists ahead of its vetting step asks for a listing here"
+    );
+    let mut card = card_after_cas(&fenced, c_pair(), c_host(), &a_holds_c_registered());
+    let taken_over =
+        over(&fenced, Attachments(&listed)).run(&mut client(&fenced), &stored_c(), &mut card);
+    assert!(
+        taken_over.is_ok(),
+        "the same records under a step that admits them"
+    );
+    assert_eq!(asked.get(), 1, "one listing behind the step");
 }

@@ -8,7 +8,7 @@ use super::publish_tests::{TRIES, budget, candidates, completed, index_config, k
 use super::test_platform::TestPlatform;
 use crate::index::{Key, KeyHasher, KeyRoute, Prefetch};
 
-const LIMITS: [usize; 2] = [8, 8];
+const LIMITS: [usize; 2] = [24, 24];
 const SLOTS: usize = 24;
 const PAIR: (u64, u64) = (0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210);
 

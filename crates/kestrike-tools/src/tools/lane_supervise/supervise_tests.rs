@@ -3354,8 +3354,6 @@ fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_give
     assert_eq!(stated, "");
 }
 
-/// The scripted create only sleeps and returns an error, so scratch-directory cleanup can proceed while the thread
-/// sleeps. `STALL` exceeds `PROMPT`, so a run that waits for the scripted create fails the timing assertion.
 #[test]
 fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let scratch = Scratch::new("lane-supervise");
@@ -3363,9 +3361,15 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let (lines, prepared) = (RefCell::new(Vec::new()), Cell::new(false));
     let kernel = Kernel {
         prepare: &|_| prepared.set(true),
-        create: |_| {
-            thread::sleep(STALL);
-            Err(io::Error::other("the scripted create makes no file"))
+        create: |path| {
+            let (go, began) = (path.with_extension("go"), Instant::now());
+            while !go.exists() && began.elapsed() < STALL {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let file = File::create_new(path)?;
+            file.lock()?;
+            File::create_new(path.with_extension("held"))?;
+            Ok(file)
         },
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -3393,6 +3397,19 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     assert!(at_the_bound((Duration::ZERO, took)), "{took:?}");
     assert!(!end.exists(), "the run left an end file");
     assert!(!prepared.get(), "the run prepared a launch");
+    File::create_new(end.with_extension("go")).expect("the late create goes on");
+    let landing = Instant::now();
+    while !end.with_extension("held").exists() {
+        assert!(landing.elapsed() < PROMPT, "the late create made no file");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let made = File::open(&end).expect("the end file of the late create opens");
+    while made.try_lock_shared().is_err() {
+        let waited = landing.elapsed();
+        assert!(waited < PROMPT, "the late create's thread holds its file");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(end_text(&end), "", "the end file of the late create");
     assert!(!mark.exists(), "the command's program ran");
 }
 
