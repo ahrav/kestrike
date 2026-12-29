@@ -747,6 +747,7 @@ fn a_step_by_need_that_wrote_nothing_holds_the_next_until_the_period() {
 fn a_signal_the_log_raises_between_two_steps_reaches_the_duties_within_a_few_turns() {
     const FEW: u32 = 4;
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties_every(&stage, None, 1 << 40);
         let storage = stage.storage;
         let store = stage.store.clone();
@@ -1312,6 +1313,7 @@ fn a_due_step_waits_for_the_adoption_of_a_listing() {
 #[test]
 fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_served() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
         let storage = stage.storage;
         let mut churn = Churn::new();
@@ -1544,10 +1546,15 @@ struct Ceilings {
 /// elapsed since the first `Opened` turn. When `change_after` is `Some(after)`, the tenure invalidates object 4 on
 /// the first turn when `idle(&duties)` holds and at least `after * CEILING_US` microseconds have elapsed since the
 /// first `Opened` turn. The removal appends one REMOVE record to the tenure's suffix.
-fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilings {
+fn ceilings_of_a_warm_tenure(
+    ceilings: u64,
+    change_after: Option<u64>,
+    defer_blocks: u64,
+) -> Ceilings {
     let mut left = None;
     staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let policy = policy_every(CEILING_US * 1_000).deferring(defer_blocks);
+        let mut duties = step_duties(&stage, Some(policy));
         let storage = stage.storage;
         let (mut opened, mut changed) = (None, None);
         let (mut looked, mut viewed) = (None, None);
@@ -1606,7 +1613,7 @@ fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilin
 
 #[test]
 fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
-    let left = ceilings_of_a_warm_tenure(60, None);
+    let left = ceilings_of_a_warm_tenure(60, None, 0);
     assert_eq!(
         left.starts.len(),
         1,
@@ -1621,7 +1628,7 @@ fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
 
 #[test]
 fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
-    let left = ceilings_of_a_warm_tenure(12, Some(5));
+    let left = ceilings_of_a_warm_tenure(12, Some(5), 0);
     let changed = left.changed.expect("the INVALIDATE ran");
     assert_eq!(
         left.starts.len(),
@@ -1653,11 +1660,28 @@ fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
     assert!(!left.roll_due);
 }
 
+#[test]
+fn one_change_within_the_policy_s_blocks_starts_no_pass_at_the_ceilings_behind_it() {
+    let left = ceilings_of_a_warm_tenure(12, Some(5), 1);
+    let changed = left.changed.expect("the INVALIDATE ran");
+    assert_eq!(
+        left.starts.len(),
+        1,
+        "the pass whose checkpoint names the tenure and none behind the change at {changed}: {:?}",
+        left.starts
+    );
+    assert!(left.starts[0] < changed, "{:?}", left.starts);
+    assert_eq!(left.published, 1);
+    assert_eq!(left.refused, Some(0));
+    assert!(!left.roll_due);
+}
+
 /// With all checkpoint slots spent, `duties.views` has the same value when the start comes due and when
 /// `roll_due` signals refusal.
 #[test]
 fn a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_later_view() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
         let storage = stage.storage;
         let (mut spent_at, mut changed) = (None, false);
@@ -2146,6 +2170,9 @@ pub(super) fn run_cycle_as(
         Some(Trigger::Transfer | Trigger::Requested | Trigger::RequestedClosed)
     );
     crate::host::serve::loop_tests::staged_restart_as(identity, (volume, registry), |mut stage| {
+        if roll.is_some() {
+            stage.rounds.write_once(&layout());
+        }
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         duties.period_only = CYCLE_PERIOD_ONLY.with(Cell::get);
@@ -3257,6 +3284,7 @@ struct Lost {
 fn lost_publish(commit: bool) -> Lost {
     let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
         let armed = Rc::clone(&store.armed);
         let client = Client::open(store, MemLog::default()).unwrap();
@@ -4260,6 +4288,7 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
         let (store, media) = warm_volume_certified(0);
         designate(&store, None);
         staged_over((store, media), |mut stage| {
+            stage.rounds.write_once(&layout());
             let store = stage.store.clone();
             let mut duties = step_duties_on(&stage, store, Some(policy_every(NEVER)), STEP_US);
             duties.margin_only = false;
@@ -4282,7 +4311,7 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
                     }
                     let ready = idle && capture.published == publications;
                     if ready {
-                        capture.rates = [(1, 0, 100); 2];
+                        capture.pace.rates = [(1, 100); 2];
                         capture.measured = Some(measured);
                     }
                     let exit = duties.turn(owner, now);

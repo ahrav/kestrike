@@ -95,7 +95,7 @@ impl Chunk {
             version: entry.identity.version,
             deadline_ns: entry.deadline_ns,
             lifetime_ms: entry.lifetime_ms,
-            tail: entry.tail,
+            tail: entry.tail(),
             extents: extents.to_vec(),
         };
         let entries =
@@ -3004,12 +3004,17 @@ fn resealed(change: impl FnOnce(&mut [u8])) -> Vec<Box<[u8; UNIT_LEN]>> {
 /// Encodes the header of `unit`, unit `at` of capture [`CAPTURE`] by [`SESSION`], again over its payload, so the unit
 /// keeps its identity and carries the crc of its current payload.
 pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
+    reseal_of(checkpoint(CAPTURE), unit, at);
+}
+
+/// `unit` keeps the identity of unit `at` of `checkpoint` and carries the crc of its current payload.
+pub(crate) fn reseal_of(checkpoint: Checkpoint, unit: &mut [u8; UNIT_LEN], at: usize) {
     use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
     let identity = RecordIdentity {
-        key: key(checkpoint(CAPTURE).shard),
-        allocation: u64::from(CAPTURE) << 32 | at as u64,
-        session: SESSION,
-        version: u64::from(CAPTURE),
+        key: key(checkpoint.shard),
+        allocation: u64::from(checkpoint.capture) << 32 | at as u64,
+        session: checkpoint.session,
+        version: u64::from(checkpoint.capture),
     };
     let (_, layout) = layout();
     encode_header(
@@ -3020,6 +3025,23 @@ pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
         unit,
     )
     .unwrap();
+}
+
+pub(crate) fn unit_0_parts(unit: &[u8]) -> u64 {
+    let at = layout().1.header_bytes() + 24;
+    u64::from_le_bytes(unit[at..at + 8].try_into().expect("one whole unit"))
+}
+
+pub(crate) fn later_unit_0(shard: Shard, (session, capture): (u64, u32), unit: &mut [u8]) {
+    let unit: &mut [u8; UNIT_LEN] = unit.try_into().expect("one whole unit");
+    let at = layout().1.header_bytes() + 24;
+    unit[at] |= 0x80;
+    let checkpoint = Checkpoint {
+        shard,
+        session,
+        capture,
+    };
+    reseal_of(checkpoint, unit, 0);
 }
 
 /// Asserts that `units` report the content damage of unit [`DAMAGED`] alone and load warm exactly the entries of the
@@ -3428,6 +3450,25 @@ fn a_cut_reserves_a_chunk_only_under_its_budget() {
     );
 }
 
+#[test]
+fn a_walk_turn_of_one_extent_members_reserves_at_most_the_turn_s_reserve() {
+    use crate::storage::EngineBudget;
+    let turn = crate::failover::records::UNIT_ENTRIES as usize;
+    let mut cut = Cut::new();
+    let mut chunks = 0;
+    for at in 0..400 {
+        let (held, reserve) = (cut.bytes(), cut.turn_reserve());
+        for slot in turn * at..turn * (at + 1) {
+            cut.push(&entry(slot, 2, 0), &EngineBudget::unlimited())
+                .unwrap();
+        }
+        let reserved = cut.bytes() - held;
+        assert!(reserved <= reserve, "turn {at}: {reserved} past {reserve}");
+        chunks += usize::from(reserved > 0);
+    }
+    assert!(chunks > 8, "premise: the chunk list grew twice");
+}
+
 /// A recycled cut is empty, hands back its side list, and refills the chunks it reserved: a second walk of no more
 /// words than the first reserves nothing, so it fits a budget of the bytes the cut already holds, and it encodes to
 /// the units of its own entries. A member larger than the kept chunk behind the one in use takes a chunk of its
@@ -3639,10 +3680,10 @@ fn a_decode_naming_more_units_than_its_slot_holds_is_refused() {
 }
 
 #[test]
-fn a_slot_decode_reads_a_hole_with_a_block_behind_it_as_the_tail_only_under_a_command_of_64_blocks()
+fn a_slot_decode_reads_a_hole_as_the_tail_only_while_the_block_behind_it_names_the_hole_s_command()
 {
     use super::delta::{Cause, Record, identity_of};
-    use super::delta_tests::{block, packed_at};
+    use super::delta_tests::{block, packed_at, packed_in};
     let crc = Crc32c::detect();
     let checkpoint_entries = entries(60);
     let removed = checkpoint_entries[3].clone();
@@ -3655,8 +3696,10 @@ fn a_slot_decode_reads_a_hole_with_a_block_behind_it_as_the_tail_only_under_a_co
     let mut blocks = Vec::new();
     blocks.extend_from_slice(&packed_at(block(0), [(0, &Record::Insert(inserted.clone()))])[0][..]);
     blocks.extend_from_slice(&[0; UNIT_LEN]);
-    blocks.extend_from_slice(&packed_at(block(2), [(1, &removal)])[0][..]);
-    let load = |run: u64| {
+    let behind = |command: u64| packed_in(command, block(2), [(1, &removal)]);
+    let load = |command: u64| {
+        let mut blocks = blocks.clone();
+        blocks.extend_from_slice(&behind(command)[0][..]);
         let prefix = crate::failover::records::Layout {
             units: crate::failover::records::FIRST_SLOT_UNIT + 3,
             ..no_suffix()
@@ -3677,7 +3720,7 @@ fn a_slot_decode_reads_a_hole_with_a_block_behind_it_as_the_tail_only_under_a_co
             (prefix, 0, &ancestry),
         )
         .unwrap();
-        decode.runs(run);
+
         decode.blocks(0, 3, blocks.clone());
         let mut fed = Fed {
             decode,
@@ -3697,7 +3740,7 @@ fn a_slot_decode_reads_a_hole_with_a_block_behind_it_as_the_tail_only_under_a_co
             .flat_map(Chunk::captured)
             .any(|(held, _)| &held == entry)
     };
-    let torn = load(64);
+    let torn = load(0);
     assert_eq!(
         (
             torn.suffix.tails.len(),
@@ -3707,7 +3750,7 @@ fn a_slot_decode_reads_a_hole_with_a_block_behind_it_as_the_tail_only_under_a_co
         (1, 0, &vec![(1, 1)])
     );
     assert!(torn.installable() && held(&torn, &removed) && held(&torn, &inserted));
-    let one = load(1);
+    let one = load(2);
     assert_eq!((one.suffix.tails.len(), one.suffix.damage.len()), (0, 1));
     assert!(!one.installable() && one.suffix.behind.is_empty());
 }

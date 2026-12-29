@@ -215,6 +215,7 @@ fn linked() -> Serving {
         periods: periods(),
         capture: None,
         roll: None,
+        spaced: false,
         requests: None,
         status_us: Some(STATUS_US),
         next_start: None,
@@ -3211,7 +3212,7 @@ fn builder(mask: [bool; 4]) -> Serving {
 
 /// The inputs of the capture builder alone.
 /// A pass of one unit a command and one unit's entries a walk turn.
-const ONE_UNIT: (u32, u32) = (1, crate::failover::records::UNIT_ENTRIES as u32);
+const ONE_UNIT: (u32, u32, u64) = (1, crate::failover::records::UNIT_ENTRIES as u32, 0);
 
 fn capturing() -> Serving {
     builder([true, false, false, false])
@@ -3427,6 +3428,24 @@ fn the_duties_take_the_roll_cap_s_least_period_as_the_caller_gave_it() {
         assert_eq!(least(given), Ok(Some(least_us)));
     }
     assert_eq!(least(linked()), Ok(None));
+    let spaced = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.roll_spaced()
+        })
+    };
+    for bit in [false, true] {
+        let given = Serving {
+            roll: Some((cap, 50_000_000)),
+            spaced: bit,
+            ..linked()
+        };
+        assert_eq!(spaced(given), Ok(bit));
+    }
+    let uncapped = Serving {
+        spaced: true,
+        ..linked()
+    };
+    assert_eq!(spaced(uncapped), Ok(false));
 }
 
 #[test]
@@ -4931,9 +4950,7 @@ fn a_release_whose_last_driver_call_unwinds_ends_unwound_through_the_stop() {
 }
 
 /// A park waits in the role its incarnation's outcome implies, and judges its first role read by that role as
-/// it judges every later one. A fresh acquisition whose bump the store answered with a timeout waits as a fresh
-/// role: where the bump committed, the record names the host for a restart at the park's first read, and the
-/// park leaves with no period passed; where it did not commit, the park stays until its stop. A fresh acquisition
+/// it judges every later one. A fresh acquisition
 /// whose bump was acknowledged waits as a restart role, which is the role its first read names, and stays. Behind
 /// a served tenure the park waits as a restart role: a first read that names the host standby or in no role
 /// leaves with no period passed.
@@ -4944,7 +4961,7 @@ fn a_park_waits_in_the_role_its_outcome_implies_and_judges_its_first_read_by_it(
         for _ in 0..5 {
             world.store.schedule(Arm::Pass);
         }
-        world.store.schedule(Arm::Timeout { commit });
+        fresh_tests::lose_first_bump(&world.store, Arm::Timeout { commit });
         let ran = incarnation(&world, &link, Drive::plain());
         let ending = ran.ending.expect("a fresh role runs its sequence");
         let unknown = Cause::Fresh(fresh::Check::Bump(StoreError::Unknown));
@@ -4973,7 +4990,7 @@ fn a_park_waits_in_the_role_its_outcome_implies_and_judges_its_first_read_by_it(
     for _ in 0..5 {
         world.store.schedule(Arm::Pass);
     }
-    world.store.schedule(Arm::Timeout { commit: false });
+    fresh_tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
     let late = world.store.clone();
     let mut lands = move || {
         rewrite(&late, |record| ShardRecord {

@@ -43,7 +43,7 @@
 //!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
 //!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
 //!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
-//!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
+//!   the agent seals of it and credits for it is the agent's rule (`Agent::seal` in [`agent`](super::agent)),
 //!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
 //!   `Announce::ended` in `incarnation`.
 //!   When the volume guard holds back the first format before `Live`, `serve::ended_short` hands over an
@@ -72,11 +72,12 @@ use crate::failover::fresh::resume::Hold;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
+use crate::failover::reconcile::{Enrolling, StandbyGate, enroll_standby, records_admit_standby};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Execution, Label, LabelState, Reach, ShardRecord, StatedLimits, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::{
     Barrier, Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
@@ -375,8 +376,8 @@ impl<P: Platform, D> Tenure<'_, P, D> {
         self.authority.warm()
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
-        self.authority.capturing(captures);
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
+        self.authority.capturing(until);
     }
 }
 
@@ -1092,6 +1093,16 @@ where
             && volume.enrolled(holder.host).is_none()
             && records_admit_standby(shard, volume, holder.host)
     };
+    let stated = inputs.stated().map(|limits| StatedLimits {
+        admitted: true,
+        ..limits
+    });
+    let restates = |volume: &VolumeRecord, shard: &ShardRecord| {
+        stated.is_some()
+            && volume.enrolled(holder.host).is_some()
+            && volume.stated(holder.host) != stated
+            && records_admit_standby(shard, volume, holder.host)
+    };
     // A witness that arrives within a view period ends the period, so the role read and the takeover follow while
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
@@ -1137,6 +1148,10 @@ where
             .filter(|_| records_admit_standby(shard, volume, holder.host)),
             _ => None,
         };
+        let renews = match &read {
+            Ok((Role::Unnamed | Role::Standby { .. }, volume, shard)) => restates(volume, shard),
+            _ => false,
+        };
         let mut stood = None;
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
             let read_us = now();
@@ -1168,10 +1183,16 @@ where
                 {
                     return Some(Err(exit));
                 }
+                // When `inputs.stated()` supplies limits, `enroll_standby` records them with `admitted: true` in the
+                // pair it adds.
+                let enrolling = match stated {
+                    Some(admitted) => Enrolling::from((&holder, admitted)),
+                    None => Enrolling::from(&holder),
+                };
                 let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
-                    &holder,
+                    enrolling,
                     &inputs.bounds(),
                     client,
                     &mut persist,
@@ -1296,6 +1317,21 @@ where
                 ended
             }
         })();
+        if let (None, true, Some(admitted)) = (&ended, renews, stated) {
+            let enrolling = Enrolling::from((&holder, admitted));
+            let bounds = inputs.bounds();
+            let renewed = enroll_standby(
+                standby,
+                inputs.shard(),
+                enrolling,
+                &bounds,
+                client,
+                &mut persist,
+            );
+            if let Ok(pair) = renewed {
+                recovery.settle(pair, Barrier::Settled);
+            }
+        }
         // Takeover takes precedence over shard write-back in each view period.
         if let (None, Some(pair)) = (&ended, owed) {
             let stage = recovery.barrier(pair);
@@ -2130,6 +2166,7 @@ pub(crate) fn single_exit(
         _ => Exit::Rerun(Rerun::Unactivated),
     };
     let exit = match &refused.check {
+        C::Reread(StoreError::Unavailable | StoreError::Unknown) => rerun,
         C::Persist(AdmissionError::Retained) => parked(),
         C::Deposed | C::Superseded => Exit::Deposed,
         C::Records(_) | C::Reach(_) | C::Fresh | C::Restart | C::Local(Local::Unreadable) => {

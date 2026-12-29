@@ -518,7 +518,7 @@ where
         if context.overran() {
             cli::report(format_args!(
                 "tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \
-                 {} reads, watermark {} us in {} raises{}",
+                 {} reads, watermark {} us in {} raises{}, store calls: {}",
                 tick.survey.status().tick,
                 context.duration_us(),
                 spans.instances_us,
@@ -527,7 +527,8 @@ where
                 spans.store_reads,
                 spans.watermark_us,
                 spans.watermark_raises,
-                SecondSends(tick.resent)
+                SecondSends(tick.resent),
+                spans.store_calls
             ));
         }
         let number = tick.survey.status().tick;

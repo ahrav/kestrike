@@ -247,6 +247,7 @@ fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
         slot_count: descriptor.slot_count,
         n_max: 1024,
         record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 
@@ -2570,7 +2571,7 @@ fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, us
         layout,
         reader: session,
         coverage: fenced(&[]),
-        captures: false,
+        captures_until: None,
     };
     let unit = super::super::super::IO_UNIT as u32;
     let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();
@@ -3499,6 +3500,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                     outcome,
                     cause: warm.cause,
                     unread_units: warm.unread_units,
+                    failed_read: warm.failed_reads.any,
                     unread_blocks: warm.suffix_missed,
                     authority: crate::failover::serving::State::Recovering,
                     identity: true,
@@ -6961,5 +6963,95 @@ fn a_warm_load_s_commit_lists_its_restored_slots_by_place_ahead_of_the_first_req
             );
             access.release();
         },
+    );
+}
+
+#[test]
+fn a_warm_load_s_commit_starts_a_sweep_at_the_load_s_clock_and_a_loaded_sweep_replaces_it() {
+    use super::super::super::evict::Sweep;
+    let (store, entries, _) = written(3);
+    relaunch(
+        &store,
+        |storage, reader| decoded(storage, &entries, reader, false),
+        |storage, volume, control| {
+            settle(volume, control);
+            assert_eq!(volume.readiness(), State::Loaded);
+            let live = storage.live_pool().unwrap();
+            let start = live.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(start, 3, "premise: the load stores its last installed step");
+            assert_eq!(
+                storage.sweep(),
+                Sweep { start, victims: 0 },
+                "a load with no stored sweep starts one with no victim counted"
+            );
+            let loaded = Sweep {
+                start: 1,
+                victims: 2,
+            };
+            storage.resume_sweep(loaded);
+            assert_eq!(storage.sweep(), loaded);
+        },
+    );
+}
+
+#[test]
+fn a_load_s_member_of_its_last_step_behind_leased_members_at_the_tail_is_the_selection_s_choice() {
+    use super::super::super::budget::WorkBudget;
+    use super::super::super::evict::{Commit, OBSERVE_COMMIT};
+    use std::sync::atomic::Ordering::Relaxed;
+    thread_local! {
+        static CHOSEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+    fn note(victim: super::super::super::allocation::AllocationId, _: Option<Commit>) {
+        CHOSEN.set(Some(victim.slot_index()));
+    }
+    let (store, entries, _) = written(7);
+    let turned = (0..8).any(|_| {
+        relaunch(
+            &store,
+            |storage, reader| decoded(storage, &entries, reader, false),
+            |storage, volume, control| {
+                settle(volume, control);
+                live(storage, volume);
+                let pool = storage.live_pool().unwrap();
+                let mut access = pool.lock().unwrap();
+                let mut members = access.tables().queue().members();
+                access.release();
+                members.reverse();
+                let clock = pool.insert_step.load(Relaxed);
+                let last = |&slot: &usize| pool.steps()[slot].load(Relaxed) == clock;
+                let Some(last) = members.iter().position(last).filter(|at| (1..6).contains(at))
+                else {
+                    return false;
+                };
+                let mut reader = storage.register().unwrap();
+                let leases: Vec<_> = (members[..last].iter())
+                    .map(|&slot| {
+                        let entry = entries.iter().find(|entry| entry.slot() == slot);
+                        lookup(&mut reader, &entry.expect("a member's entry").key, 4).unwrap()
+                    })
+                    .collect();
+                CHOSEN.set(None);
+                OBSERVE_COMMIT.with(|cell| cell.set(Some(note)));
+                let report = storage
+                    .evict_step(&mut WorkBudget::new(1 << 16), |_, _| true)
+                    .unwrap();
+                OBSERVE_COMMIT.with(|cell| cell.set(None));
+                assert_eq!(
+                    (CHOSEN.get(), report.commit),
+                    (Some(members[last]), Some(Commit::History)),
+                    "leases hold the {last} members from the tail, and the selection chooses the unread member \
+                     behind them, which the load linked with its last step; the fixture's volume holds no open \
+                     log, so the commit of a restored key refuses. Tail first: {members:?}, {report:?}"
+                );
+                drop(leases);
+                true
+            },
+        )
+    });
+    assert!(
+        turned,
+        "premise: one of the thread's next eight sessions turns the load's list of seven so that the member of \
+         the load's last step stands between the tail and the head"
     );
 }

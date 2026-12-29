@@ -18,7 +18,8 @@ use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::hosted::trust::{ruled_mappings, trust};
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, EnvError, Environment, Watchdog, pci_address,
+    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, EnvError, Environment, NativeDma,
+    Watchdog, pci_address,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
@@ -460,7 +461,7 @@ pub(crate) fn current_cpu() -> Option<u32> {
     cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 
-pub(super) fn core_below(limit: u32) -> Result<u32, String> {
+pub(crate) fn core_below(limit: u32) -> Result<u32, String> {
     let running = current_cpu().ok_or("the current CPU")?;
     if running < limit {
         return Ok(running);
@@ -581,6 +582,7 @@ pub(super) fn storage_config(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
+        payload_parts: 1,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
@@ -789,6 +791,7 @@ fn bound_run<W: Write>(
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     admit(&config, bound)?;
+    frames_held(DmaObserved::read(&NativeDma), bound.allow_no_iommu)?;
     // `Environment::initialize` pins this thread to `core`. `recovery` reads the affinity mask before
     // initialization so every storage build uses the original CPU set.
     let recovery = recovery(core)?;
@@ -846,6 +849,19 @@ fn bound_run<W: Write>(
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished)
+}
+
+/// FRAME-HELD ahead of the environment's start, whose probe is given the volume's address. A host that
+/// `allow_no_iommu` does not admit is left to the registration, which refuses its mode.
+///
+/// # Errors
+///
+/// The line of the registration's own refusal of such a host.
+pub(super) fn frames_held(observed: DmaObserved, allow_no_iommu: bool) -> Result<(), String> {
+    match observed.movable {
+        Some(roads) if allow_no_iommu => Err(format!("registration: Frames: {roads}")),
+        _ => Ok(()),
+    }
 }
 
 pub(super) struct Begun<W> {
@@ -1443,7 +1459,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         .map_err(|error| format!("state directory: the mount table: {error}"))?;
     let trusted = crate::bind::Trusted::read(owner)
         .map_err(|error| format!("state directory: {}: {error}", named.display()))?;
-    let walked = trusted.canonical_outside_proc(state, &proc_mounts);
+    let walked = trusted.canonical_outside_proc(state);
     let state = walked.map_err(|unmet| {
         let component = unmet.path;
         if component.starts_with("/proc") {

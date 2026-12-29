@@ -4,21 +4,21 @@
 //!
 //! - CHECK-BEFORE-APPLY: a block applies only after its identity, crc, content and continuation checks, and a record
 //!   only when whole; any failed check is a hole.
-//! - FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix
-//!   excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one
-//!   incarnation.
-//! - NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it, each in a whole record
-//!   that passes its own checks, are named as dropped. A hole below the certified end, in a block that passed its
-//!   identity and crc checks, or followed by such a block of its suffix, which the one-outstanding writer wrote only
-//!   after it, is damage; any other hole is the tail.
+//! - FRONTIER: In any suffix, each REMOVE, including the REMOVE half of a REPLACE, in a record that decodes whole
+//!   excludes its identity before the suffix's first hole and behind a damage hole. An identity names one
+//!   incarnation. A tail hole ends its suffix's exclusions.
+//! - NO-SKIP: An INSERT applies only before its suffix's first hole. A hole is damage below the certified end, in a
+//!   block that passed its identity and crc checks, or where a later block of the suffix passed them and names a
+//!   command that starts above the hole (BLOCK-NAMES-COMMAND of `delta`, COMMAND-START of `suffix`). Every other
+//!   hole is the tail. Replay names the inserts it drops behind damage and drops the records behind a tail. A block
+//!   that passed its identity and crc checks and fails its content check names its own LSN.
 //! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
 //!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
 //!   hole stands, and it is a tail: the report stays installable. Replay reads the ancestry's last suffix, and a
 //!   suffix followed by suffixes of its own session alone, over its whole range.
 //! - ONE-OWNER: the checkpoint is level 0 and suffix `k` level `k + 1`. A later entry of a key supersedes earlier
 //!   ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is
-//!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner; two
-//!   entries of one level sharing a unit or slot, neither superseded, are both withheld. Loss stays local to the
+//!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner. Loss stays local to the
 //!   entries a fault names; [`SuffixReport::installable`] states the replay's own condition for installing, and the
 //!   warm install also refuses a load that withheld any entry.
 //!
@@ -39,12 +39,13 @@ use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, PAYLOAD_BLOCKS, Part, Record,
-    UNIT_LEN, blocks, identity_of, open, room, span, verifies,
+    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
+    blocks, command, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
 };
+use super::suffix::BOUND_VERSION;
 
 /// A hole in a suffix: the first block that failed and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +96,8 @@ pub struct SuffixReport {
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
     pub first_missed: Option<u64>,
+    /// `wide` counts whole INSERTs that pass the reader's check and carry more than [`LoadLimits::extents`] extents.
+    pub wide: u64,
 }
 
 impl SuffixReport {
@@ -548,26 +551,15 @@ pub fn replay(
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<SuffixLoad, LoadRefusal> {
-    replay_runs(1, reader, bounds, entries, cut, ancestry, read)
-}
-
-#[cfg(test)]
-pub fn replay_runs(
-    run: u64,
-    reader: (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
-    mut entries: Vec<CaptureEntry>,
-    cut: u64,
-    ancestry: &[Suffix],
-    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<SuffixLoad, LoadRefusal> {
+    let (layout, limits) = bounds;
+    let mut entries = entries;
     let ranged = ranged(limits, reader.2)?;
     let unfit = entries.extract_if(.., |entry| {
         !(super::delta::shaped(entry) && ranged(entry).is_ok())
     });
     let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
-    let (entries, levels, mut report, _) = records(
-        (BlockWrite::Atomic, run),
+    let (entries, levels, mut report, _, wide) = records(
+        BlockWrite::Atomic,
         reader,
         (layout, limits),
         entries,
@@ -577,7 +569,7 @@ pub fn replay_runs(
     )?;
     report.withheld.splice(0..0, unfit);
     let fate = keys(&entries, &report.excluded);
-    let entries = resolve(entries, fate, &levels, &mut report);
+    let entries = resolve(entries, fate, (&levels, &wide), &mut report);
     Ok(SuffixLoad { entries, report })
 }
 
@@ -588,14 +580,14 @@ pub fn replay_runs(
 ///
 /// `Limits` when `limits` are invalid.
 pub fn patch(
-    write: (BlockWrite, u64),
+    write: BlockWrite,
     reader: (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     cut: u64,
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Checked), LoadRefusal> {
-    let (entries, levels, mut report, checked) = records(
+    let (entries, levels, mut report, checked, wide) = records(
         write,
         reader,
         (layout, limits),
@@ -610,65 +602,109 @@ pub fn patch(
         .zip(&fate)
         .filter(|(_, fate)| **fate != EXCLUDED);
     let patch = Patch::new(&report, unexcluded.map(|(entry, _)| entry));
-    let live = resolve(entries, fate, &levels, &mut report);
+    let live = resolve(entries, fate, (&levels, &wide), &mut report);
     Ok((live, report, patch, checked))
 }
 
-/// The replay bound counts each block's unit. For the lesser of `blocks` and
-/// [`PAYLOAD_BLOCKS`] blocks it counts the parts and charges each payload byte the larger
-/// of two rates: a record's, one insert per `PART_HEADER + INSERT_FIXED` bytes, and an extent's, one per 8 bytes.
-/// A REMOVE body packs denser, but a REMOVE holds only its excluded identity in the
+/// The bytes a replay holds for one record that keeps an entry: its entry, its routed copy, its report identity, its
+/// key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch key and slot, its
+/// key's filter word and the two ends of its key's bucket. The bound budgets twice the entry and routed-copy storage.
+const RECORD: usize = 2 * (size_of::<CaptureEntry>() + size_of::<(CaptureEntry, u64)>())
+    + 4 * size_of::<Identity>()
+    + 2 * (size_of::<Key>() + size_of::<usize>())
+    + 2 * size_of::<(usize, usize)>()
+    + 4 * size_of::<u64>()
+    + 1
+    + (size_of::<u64>() + 8)
+    + 2 * size_of::<usize>()
+    + 64;
+/// The bytes a replay holds for one extent of a kept entry: its locator, in its entry and then in its destination's
+/// run, its span sort words, its overlap claim and its patch span. The bound budgets two filter words per extent.
+const EXTENT: usize = 2 * size_of::<u64>()
+    + 3 * size_of::<u64>()
+    + size_of::<(u64, usize)>()
+    + 2 * size_of::<(u64, u64)>()
+    + 2 * (size_of::<u64>() + 8);
+/// The bytes of one extent's locator in an INSERT body.
+const LOCATOR: usize = size_of::<u64>();
+/// `WIDE_EXTENT` counts bytes per extent for INSERTs with more than [`LoadLimits::extents`] extents: the locator in
+/// the entry, the patch span and its two filter words, and one third of an overlap claim's size, rounded up to a
+/// whole byte. [`wide_pairs`] holds claims in batches: for two or more wide entries, [`resolve`] requests
+/// `(wide_extents / 3).max(1)` claim slots.
+const WIDE_EXTENT: usize = size_of::<u64>()
+    + 2 * size_of::<(u64, u64)>()
+    + 2 * (size_of::<u64>() + 8)
+    + size_of::<(u64, usize)>().div_ceil(3);
+/// The bytes of one block's decoded parts: a part takes at least its header of the block's payload, and the bound
+/// budgets twice the parts' storage.
+const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
+
+// `EXTENT / LOCATOR >= RECORD / (PART_HEADER + INSERT_FIXED)`, so the bytes held for each payload byte of an INSERT,
+// `(RECORD + e * EXTENT) / (PART_HEADER + INSERT_FIXED + e * LOCATOR)`, stay constant or increase with the extent
+// count `e`.
+const _: () = assert!(EXTENT * (PART_HEADER + INSERT_FIXED) >= RECORD * LOCATOR);
+const _: () = assert!(
+    WIDE_EXTENT * (PART_HEADER + INSERT_FIXED) <= RECORD * LOCATOR,
+    "`bytes` charges an INSERT's payload bytes at `RECORD / (PART_HEADER + INSERT_FIXED)` or more, which covers \
+     `RECORD` and `WIDE_EXTENT` for each extent of an INSERT of any extent count"
+);
+
+/// The replay bound of `blocks` suffix blocks for a reader that keeps an INSERT of at most `extents` extents
+/// ([`LoadLimits::extents`]). The bound counts each block's unit, [`PARTS`] once, and every payload byte of every
+/// block at the rate of a single-part INSERT with `extents` extents. A REMOVE body packs denser, but a REMOVE holds
+/// only its excluded identity in the
 /// report, the patch and a key run, its sort words and one filter word, which a record's share over the bytes of a
-/// REMOVE's part covers with the two ends of its identity's bucket. A record holds its entry, its routed copy, its
-/// report identity, its key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch
-/// key and slot, its key's filter word and the two ends of its key's bucket; an extent holds its locator, in its
-/// entry and then in its destination's run, its span sort words, its overlap claim, its patch span and two filter
-/// words, an extent spanning at most `DIRECT_UNITS` units and so two 64-unit blocks. Each vector holds up to twice
-/// its length, each filter word up to eight filter bytes, and a patch up to two buckets per key. `None` when the
-/// bound overflows `usize`.
-pub fn bytes(blocks: u64) -> Option<usize> {
-    let record = 2 * (size_of::<CaptureEntry>() + size_of::<(CaptureEntry, u64)>())
-        + 4 * size_of::<Identity>()
-        + 2 * (size_of::<Key>() + size_of::<usize>())
-        + 2 * size_of::<(usize, usize)>()
-        + 4 * size_of::<u64>()
-        + 1
-        + (size_of::<u64>() + 8)
-        + 2 * size_of::<usize>()
-        + 64;
-    let extent = 2 * size_of::<u64>()
-        + 3 * size_of::<u64>()
-        + size_of::<(u64, usize)>()
-        + 2 * size_of::<(u64, u64)>()
-        + 2 * (size_of::<u64>() + 8);
-    let per_byte = record
-        .div_ceil(PART_HEADER + INSERT_FIXED)
-        .max(extent.div_ceil(8));
-    let parts = size_of::<Part>().div_ceil(PART_HEADER);
-    let paid = usize::try_from(blocks.min(PAYLOAD_BLOCKS)).ok()?;
-    let records = paid.checked_mul(room() * (per_byte + parts))?;
-    usize::try_from(blocks)
-        .ok()?
+/// REMOVE's part covers with the two ends of its identity's bucket. `None` when the bound overflows `usize`.
+pub fn bytes(blocks: u64, extents: usize) -> Option<usize> {
+    let held = extents.checked_mul(EXTENT)?.checked_add(RECORD)?;
+    let taken = extents
+        .checked_mul(LOCATOR)?
+        .checked_add(PART_HEADER + INSERT_FIXED)?;
+    let blocks = usize::try_from(blocks).ok()?;
+    if blocks == 0 {
+        return Some(0);
+    }
+    let payload = blocks.checked_mul(room())?;
+    let records = (payload as u128)
+        .checked_mul(held as u128)?
+        .div_ceil(taken as u128);
+    blocks
         .checked_mul(UNIT_LEN)?
-        .checked_add(records)
+        .checked_add(PARTS)?
+        .checked_add(usize::try_from(records).ok()?)
 }
+
+/// At a warm start, this build charges the full suffix for [`BOUND_VERSION`] values in the inclusive range
+/// `BOUNDS_CHARGED`.
+pub const BOUNDS_CHARGED: (u32, u32) = (1, 2);
+
+const _: () = assert!(BOUNDS_CHARGED.0 <= BOUND_VERSION && BOUND_VERSION <= BOUNDS_CHARGED.1);
+
+type Records = (
+    Vec<CaptureEntry>,
+    Vec<usize>,
+    SuffixReport,
+    Checked,
+    Vec<usize>,
+);
 
 /// # Errors
 ///
 /// `Limits` when `limits` are invalid.
 fn records(
-    (write, run): (BlockWrite, u64),
+    write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     mut entries: Vec<CaptureEntry>,
     cut: u64,
     ancestry: &[Suffix],
     mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
-) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport, Checked), LoadRefusal> {
+) -> Result<Records, LoadRefusal> {
     let ranged = ranged(limits, reader)?;
     let mut load = SuffixReport::default();
     let mut checked = Checked::new();
     let mut levels = vec![entries.len()];
+    let mut wide_at = Vec::new();
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for (level, suffix) in ancestry.iter().enumerate() {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
@@ -697,7 +733,9 @@ fn records(
             };
             let below = lsn < suffix.certified;
             let mut crossed = false;
-            let decoded = if read(lsn, &mut unit) {
+            let arrived = read(lsn, &mut unit);
+            let named = command(lsn, &unit[..]);
+            let decoded = if arrived {
                 match open(crc, write, block, reader, &mut unit[..], spare) {
                     Err(hole @ BlockHole::Header(HeaderMismatch::Key))
                         if !below || first.is_none() =>
@@ -729,8 +767,8 @@ fn records(
             if let (Some(first), true) = (first.as_mut(), passed) {
                 first.behind = first.behind.saturating_add(1);
             }
-            let apart = |first: FirstHole| lsn.saturating_sub(first.hole.lsn);
-            let classes = passed && first.is_some_and(|first| apart(first) >= run.max(1));
+            let start = if opened { named } else { lsn };
+            let classes = passed && first.is_some_and(|first| start > first.hole.lsn);
             if let (Some(first), true) = (first.as_mut(), classes) {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
                     debug_assert!(
@@ -770,6 +808,8 @@ fn records(
                     failed.get_or_insert((BlockHole::Content, limited, Some(start)));
                     continue;
                 }
+                let wide = |entry: &CaptureEntry| entry.extents.len() > limits.extents;
+                load.wide += u64::from(inserted.as_ref().is_some_and(wide));
                 #[cfg(test)]
                 let first = first.filter(|_| !planted(Plant::SkipHoles));
                 #[cfg(test)]
@@ -779,7 +819,10 @@ fn records(
                         .then_some((BlockHole::Content, false, None))
                 });
                 match inserted {
-                    Some(entry) if first.is_none() && failed.is_none() => entries.push(entry),
+                    Some(entry) if first.is_none() && failed.is_none() => {
+                        wide_at.extend(wide(&entry).then_some(entries.len()));
+                        entries.push(entry);
+                    }
                     Some(entry) => load.dropped.push(identity_of(&entry)),
                     None => {}
                 }
@@ -843,7 +886,7 @@ fn records(
         checked.extend(range);
         levels.push(entries.len());
     }
-    Ok((entries, levels, load, checked))
+    Ok((entries, levels, load, checked, wide_at))
 }
 
 /// The fate [`keys`] gives an entry a record excluded.
@@ -886,6 +929,42 @@ fn keys(entries: &[CaptureEntry], excluded: &[Identity]) -> Vec<u8> {
     fate
 }
 
+/// Calls `visit` with each pair of the entries at `wide` whose spans overlap, the earlier entry first; a pair may be
+/// visited more than once. `held` holds up to `held.capacity()` claims per batch, sorted by start. For each span of
+/// each entry at `wide`, `wide_pairs` searches the batch for other entries' claims whose starts fall in
+/// `[start, end)`. Of two overlapping spans one starts inside the other, so the batches together yield every
+/// overlapping pair.
+fn wide_pairs(
+    entries: &[CaptureEntry],
+    wide: &[usize],
+    held: &mut Vec<(u64, usize)>,
+    mut visit: impl FnMut((usize, usize)),
+) {
+    let spans = |&at: &usize| {
+        entries[at]
+            .extents
+            .iter()
+            .map(move |&bits| (span(bits), at))
+    };
+    let room = held.capacity();
+    let mut rest = wide.iter().flat_map(spans);
+    loop {
+        held.clear();
+        let batch = rest.by_ref().take(room);
+        held.extend(batch.map(|((start, end), at)| (start << 7 | (end - start), at)));
+        if held.is_empty() {
+            return;
+        }
+        held.sort_unstable();
+        for ((start, end), at) in wide.iter().flat_map(spans) {
+            let from = held.partition_point(|claim| claim.0 >> 7 < start);
+            let inside = held[from..].iter().take_while(|claim| claim.0 >> 7 < end);
+            let others = inside.filter(|claim| claim.1 != at);
+            others.for_each(|claim| visit((at.min(claim.1), at.max(claim.1))));
+        }
+    }
+}
+
 /// Keeps at most one owner per key, payload unit and slot among the `entries` [`keys`] did not exclude, by ONE-OWNER,
 /// and returns the live ones. `entries` are shaped and in replay order with `levels[k]` entries through level `k`, and
 /// `fate` is their key fate. An entry conflicts with the latest entry of its slot and with every entry whose span
@@ -893,11 +972,12 @@ fn keys(entries: &[CaptureEntry], excluded: &[Identity]) -> Vec<u8> {
 fn resolve(
     mut entries: Vec<CaptureEntry>,
     mut fate: Vec<u8>,
-    levels: &[usize],
+    (levels, wide): (&[usize], &[usize]),
     load: &mut SuffixReport,
 ) -> Vec<CaptureEntry> {
     // Fates: `EXCLUDED`, 2 for a superseded entry, 1 for a withheld one and 0 for a live one.
     let rest = || (0..entries.len()).rev().filter(|&at| fate[at] != EXCLUDED);
+    let narrow = || rest().filter(|at| wide.binary_search(at).is_err());
     let claims = |at: usize| entries[at].extents.iter().map(|&bits| span(bits));
     let packed = |at: usize| claims(at).map(move |(start, end)| (start << 7 | (end - start), at));
     let end = |span: u64| (span >> 7) + (span & 127);
@@ -911,7 +991,7 @@ fn resolve(
         pairs.extend(run[..run.len() - 1].iter().map(|&(_, at)| (at, latest)));
     }
     // Each claimed span as `start << 7 | length`.
-    let mut spans: Vec<u64> = rest()
+    let mut spans: Vec<u64> = narrow()
         .flat_map(|at| packed(at).map(|claim| claim.0))
         .collect();
     let spread = u64::BITS - spans.iter().fold(0, |top, span| top | span).leading_zeros();
@@ -919,23 +999,57 @@ fn resolve(
     let spans = sort_high(&mut spans, &mut aux, 0, spread);
     // Sorted spans with no neighbors overlapping are disjoint; any other spans are sorted again with their entries.
     let clear = spans.windows(2).all(|pair| end(pair[0]) <= pair[1] >> 7);
-    let mut owned: Vec<(u64, usize)> = rest().filter(|_| !clear).flat_map(packed).collect();
+    let live_wide: Vec<usize> = rest().filter(|at| wide.binary_search(at).is_ok()).collect();
+    let sought = !clear || !live_wide.is_empty();
+    let mut owned: Vec<(u64, usize)> = narrow().filter(|_| sought).flat_map(packed).collect();
     owned.sort_unstable();
     // Pairs of entries whose claims overlap, earlier first, walked for each rule: n claims of one unit make n(n-1)/2.
     let after = |at: usize| owned[at + 1..].iter().zip(std::iter::repeat(owned[at]));
     let lapping = |at: usize| after(at).take_while(|(b, a)| b.0 >> 7 < end(a.0));
     let ordered = |(b, a): (&(u64, usize), (u64, usize))| (a.1.min(b.1), a.1.max(b.1));
     let laps = || (0..owned.len()).flat_map(lapping).map(ordered);
-    let clashes = || pairs.iter().copied().chain(laps());
+    let reach = u64::from(DIRECT_UNITS);
+    let from =
+        |start: u64| owned.partition_point(|claim| claim.0 >> 7 < start.saturating_sub(reach));
+    let met = |(start, stop): (u64, u64)| {
+        let near = owned[from(start)..]
+            .iter()
+            .take_while(move |claim| claim.0 >> 7 < stop);
+        near.filter(move |claim| end(claim.0) > start)
+    };
+    let beside = |&at: &usize| {
+        claims(at)
+            .flat_map(met)
+            .map(move |claim| (at.min(claim.1), at.max(claim.1)))
+    };
+    let wide_laps = || live_wide.iter().flat_map(beside);
+    let clashes = || pairs.iter().copied().chain(laps()).chain(wide_laps());
+    let wide_extents: usize = live_wide.iter().map(|&at| entries[at].extents.len()).sum();
+    let batch = match live_wide.len() {
+        0 | 1 => 0,
+        _ => (wide_extents / 3).max(1),
+    };
+    let mut held = Vec::with_capacity(batch);
     // A later level supersedes; in one level an earlier entry that is not superseded is withheld, and so is its peer,
     // except that a later entry that is superseded stays superseded.
     let higher = |(a, b): (usize, usize)| levels.iter().any(|&end| a < end && end <= b);
     let superseded = clashes().filter(|&pair| higher(pair));
     superseded.for_each(|(earlier, _)| fate[earlier] = 2);
-    let peers = clashes().filter(|&pair| !higher(pair));
-    peers.for_each(|(earlier, later)| {
+    wide_pairs(&entries, &live_wide, &mut held, |pair| {
+        if higher(pair) {
+            fate[pair.0] = 2;
+        }
+    });
+    let mut peer = |(earlier, later): (usize, usize)| {
         if fate[earlier] != 2 {
             (fate[earlier], fate[later]) = (1, fate[later].max(1));
+        }
+    };
+    let peers = clashes().filter(|&pair| !higher(pair));
+    peers.for_each(&mut peer);
+    wide_pairs(&entries, &live_wide, &mut held, |pair| {
+        if !higher(pair) {
+            peer(pair);
         }
     });
     let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
@@ -947,7 +1061,7 @@ fn resolve(
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
     let (mut fates, mut at) = (fate.iter(), 0);
     entries.retain(|entry| {
-        let live = fates.next() == Some(&0);
+        let live = fates.next() == Some(&0) && wide.binary_search(&at).is_err();
         if !live && at >= levels[0] {
             load.paired += u64::from(!absent((entry.deadline_ns, entry.lifetime_ms)));
         }
