@@ -2228,7 +2228,8 @@ const STREAMS_CASE: &str = "supervise_tests::the_process_s_own_word_ends_at_1_wh
 /// words' modules. The record's one child
 /// serves. That child is a `sleep` of the case's own, which the entry's own reading of a recorded child,
 /// the kernel crate's, holds as one that runs: a child that names no process would keep the word waiting.
-/// With the process's standard output on a full device, and on a pipe whose reader has gone, the word
+/// With the process's standard output on a full device, on a pipe whose reader has gone, and on a
+/// descriptor of the null device that is open for reading alone, the word
 /// ends with status 1; with the process's own standard output it ends with status 0.
 fn refused_by_its_standard_output() {
     let (files, state, config) = lab_host("exercise-streams", None);
@@ -2254,10 +2255,15 @@ fn refused_by_its_standard_output() {
         let _swapped = swapped(writer.as_fd(), io::stdout().as_fd());
         crate::answered(&line)
     };
+    let unwritable = std::fs::File::open("/dev/null").expect("the null device");
+    let over_reading = {
+        let _swapped = swapped(unwritable.as_fd(), io::stdout().as_fd());
+        crate::answered(&line)
+    };
     let over_own = crate::answered(&line);
     assert_eq!(
-        [over_full, over_pipe, over_own],
-        [Some(1), Some(1), Some(0)]
+        [over_full, over_pipe, over_reading, over_own],
+        [Some(1), Some(1), Some(1), Some(0)]
     );
     served.kill().expect("the signal");
     served.wait().expect("the process's end");
@@ -2267,8 +2273,11 @@ fn refused_by_its_standard_output() {
 /// REPORTS-OR-NO-ZERO through the process's own invocation ([`refused_by_its_standard_output`]): the
 /// binary's entry reaches the exercise's words, and hands them the process's standard output, so a word
 /// whose report that stream refuses ends with status 1. An entry that no longer handed its words on to
-/// the exercise's module would answer none of the three, and one that handed the words a stream whose
-/// refusal they do not see would end each of the three at 0. The entry also hands the words the kernel
+/// the exercise's module would answer none of the four, and one that handed the words a stream whose
+/// refusal they do not see would end each of the first three at 0. The words write through a duplicate of the
+/// process's standard output: the process's own handle answers a write to a descriptor that is open for
+/// reading alone with success, so an entry that handed the words that handle would end the third at 0.
+/// The entry also hands the words the kernel
 /// crate's reading of a recorded child, which holds the case's own process as one that runs.
 #[test]
 fn the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report() {

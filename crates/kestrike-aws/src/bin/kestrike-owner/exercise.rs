@@ -83,7 +83,9 @@
 //! The statuses stand in one table ([`STATUSES`]), which the usage text prints.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -234,10 +236,38 @@ pub(crate) struct Exercise<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
+/// The process's standard output as the four words write their reports to it: a duplicate of descriptor 1
+/// as a file, as the word `format-set` writes its set. The process's own handle answers a write with
+/// success where the descriptor is open for reading alone, and the duplicate's write returns that error,
+/// so the word sees its report refused (REPORTS-OR-NO-ZERO). Where the duplicate could not be made, each
+/// write is refused with that cause, and the word ends as one whose report its stream refused.
+enum Reports {
+    Own(File),
+    Unmade(io::Error),
+}
+
+impl Write for Reports {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Own(out) => out.write(bytes),
+            Self::Unmade(cause) => Err(io::Error::new(cause.kind(), cause.to_string())),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Own(out) => out.flush(),
+            Self::Unmade(_) => Ok(()),
+        }
+    }
+}
+
 /// The process's own invocation, whose words behind its name are `words`: the status of one of the four
 /// words, or `None` where the first word is none of them.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
-    let (mut out, mut err) = (io::stdout(), io::stderr());
+    let own = io::stdout().as_fd().try_clone_to_owned();
+    let mut out = own.map_or_else(Reports::Unmade, |out| Reports::Own(File::from(out)));
+    let mut err = io::stderr();
     let mut exercise = Exercise {
         units: Path::new(UNITS),
         systemctl: &|words| SysfsKernel.run("systemctl", words, ""),
