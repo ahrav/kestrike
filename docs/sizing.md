@@ -1120,10 +1120,13 @@ bytes, so the same share asks more memory in all of 8 owners than of 2:
 | 10 in 100 | 17,144,217 | 2,768,166,232 | 15,888,354,641 | 127,106,837,128 | 107,167,996,384 |
 | 50 in 100 | 85,721,088 | 13,168,557,400 | 65,131,321,015 | 521,050,568,120 | 501,547,856,970 |
 
-In both rows an owner of the 8 holds more entries than the 10,009,740 whose
-paced writes fit the roll cap, and in the second more than the 60,058,563 of the
-capture ceiling
-([A larger owner](#a-larger-owner)).
+A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
+`object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
+bytes of the share, and an `engine_bytes` 1,048,576 bytes above the row's, the
+room that [A larger owner](#a-larger-owner) asks above a least value. In both
+rows an owner of the 8 holds more entries than the 10,009,740 whose paced writes
+fit the roll cap, and in the second more than the 60,058,563 of the capture
+ceiling, by the counts of that section.
 
 A local drive reads a stretch of its bytes more slowly once its reads have
 touched the stretch often enough since the bytes were written. The count

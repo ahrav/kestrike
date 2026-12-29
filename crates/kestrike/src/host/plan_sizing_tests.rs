@@ -1632,6 +1632,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
             grouped(2 * filled_to(2, share).2)
         ));
     }
+    let (_, eighth) = Split::new(8, 0).unwrap().span(drive.capacity).unwrap();
+    page.states(&format!(
+        "A file for the 8 owners states `owners` as 8, `volume_bytes` as {}, `object_bytes` as 1,000, the row's \
+         `keys_max`, which is one key for each {} bytes of the share, and an `engine_bytes` {} bytes above the row's",
+        grouped(eighth),
+        grouped(unit),
+        grouped(room_bytes)
+    ));
     page.states(&format!(
         "In both rows an owner of the 8 holds more entries than the {} whose paced writes fit the roll cap, and in the \
          second more than the {} of the capture ceiling",
