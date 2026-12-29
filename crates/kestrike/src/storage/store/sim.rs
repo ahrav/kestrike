@@ -22,13 +22,21 @@ use std::rc::Rc;
 
 use super::dynamo::{Dynamo, Exchange, Fault};
 use super::{
-    Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog, Write,
+    Ask, Item, Key, Outcome, Pace, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog,
+    Write,
 };
 use crate::failover::records::{Namespace, Record, ShardRecord};
 
 /// The namespace a [`SimStore`] starts with.
 pub(crate) const NAMESPACE: Namespace =
     Namespace::new(*b"simulated-store1").expect("nonzero namespace");
+
+/// [`SimStore::write_asked`] gives the last write this deadline for [`Ask::Short`].
+#[cfg(test)]
+pub(crate) const ASK_US: u64 = 250_000;
+
+/// By default, an [`Arm::Takes`] write returns [`Outcome::Unknown`] when `us >= FULL_US`.
+pub(crate) const FULL_US: u64 = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
@@ -49,6 +57,11 @@ pub(crate) enum Arm {
     /// A timeout: the write applies when `commit`, and the reply is unknown.
     Timeout {
         commit: bool,
+    },
+    /// The write applies on receipt and its reply takes `us` microseconds: a write whose deadline is longer
+    /// than `us` returns the store's reply, and every other write returns unknown.
+    Takes {
+        us: u64,
     },
     /// An error reply that may accompany a commit: the write applies when `commit`, and the reply is unknown.
     Failure {
@@ -87,6 +100,8 @@ pub(crate) struct SimStore {
     held_serials: VecDeque<u64>,
     parked_serials: VecDeque<u64>,
     received: u64,
+    /// The deadline, in microseconds, of the write under way.
+    within_us: u64,
     history: BTreeMap<Key, Vec<Item>>,
     /// `writers[key][i]` is the serial of the write that committed `history[key][i]`.
     writers: BTreeMap<Key, Vec<u64>>,
@@ -121,6 +136,7 @@ impl SimStore {
             held_serials: VecDeque::new(),
             parked_serials: VecDeque::new(),
             received: 0,
+            within_us: FULL_US,
             history: BTreeMap::new(),
             writers: BTreeMap::new(),
             drained: Vec::new(),
@@ -362,6 +378,41 @@ impl Store for SimStore {
         written
     }
 
+    /// The writes reach the store in input order. The last write's deadline is [`ASK_US`] for [`Ask::Short`],
+    /// [`FULL_US`] less [`ASK_US`] for [`Ask::Rest`] and [`FULL_US`] for [`Ask::Full`]. A short ask is silent
+    /// under `Delay`, `Reorder`, `Hold`, `Timeout`, and `Takes` of at least its deadline. An unarmed write and
+    /// a `Takes` under half of [`ASK_US`] are brisk.
+    #[cfg(test)]
+    fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
+        let Some(((key, write), beside)) = writes.split_last() else {
+            return (Vec::new(), Pace::Slow);
+        };
+        let mut written: Vec<_> = (beside.iter())
+            .map(|(key, write)| self.write(key, write))
+            .collect();
+        let within_us = match ask {
+            Ask::Short => ASK_US,
+            Ask::Rest => FULL_US - ASK_US,
+            Ask::Full => FULL_US,
+        };
+        let armed = self.arms.front().copied().unwrap_or(Arm::Pass);
+        self.within_us = within_us;
+        written.push(self.write(key, write));
+        self.within_us = FULL_US;
+        let unanswered = match armed {
+            Arm::Takes { us } => us >= within_us,
+            Arm::Delay | Arm::Reorder | Arm::Hold | Arm::Timeout { .. } => true,
+            _ => false,
+        };
+        let pace = match armed {
+            _ if unanswered && ask == Ask::Short => Pace::Silent,
+            Arm::Pass => Pace::Brisk,
+            Arm::Takes { us } if !unanswered && us < ASK_US / 2 => Pace::Brisk,
+            _ => Pace::Slow,
+        };
+        (written, pace)
+    }
+
     fn namespace(&self) -> Namespace {
         self.namespace
     }
@@ -400,6 +451,13 @@ impl SimStore {
                     self.apply(key, write, serial, false);
                 }
                 Outcome::Unknown
+            }
+            Arm::Takes { us } => {
+                let reply = self.apply(key, write, serial, false);
+                match us < self.within_us {
+                    true => reply,
+                    false => Outcome::Unknown,
+                }
             }
             Arm::Unavailable => Outcome::Unknown,
             Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).write(key, write),
@@ -487,6 +545,91 @@ impl Store for Shared {
 
     fn limit(&self, key: &Key) -> usize {
         self.0.borrow().limit(key)
+    }
+}
+
+/// `Asking` sends the final write of each nonempty batch to [`SimStore::write_asked`] after issuing the preceding
+/// writes individually. Each shard-record write pops and schedules the next arm from `record`. When `record` is
+/// empty, the write schedules `every`'s arm if set, leaving `every` unchanged. For each nonempty `write_asked`
+/// call, `asks` records all keys in order, the supplied `ask`, and the returned `Pace`.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Asking {
+    pub(crate) inner: Shared,
+    pub(crate) record: Rc<RefCell<VecDeque<Arm>>>,
+    pub(crate) every: Rc<Cell<Option<Arm>>>,
+    pub(crate) asks: Rc<RefCell<Vec<Asked>>>,
+    /// The next nonempty `write_asked` call with [`Ask::Rest`] takes and runs the callback before the batch's
+    /// final write.
+    pub(crate) rest: Rc<RefCell<Option<Before>>>,
+}
+
+#[cfg(test)]
+pub(crate) type Asked = (Vec<Key>, Ask, Pace);
+
+#[cfg(test)]
+pub(crate) type Before = Box<dyn FnOnce()>;
+
+#[cfg(test)]
+impl Asking {
+    pub(crate) fn over(inner: &Shared) -> Self {
+        Self {
+            inner: inner.clone(),
+            record: Rc::default(),
+            every: Rc::default(),
+            asks: Rc::default(),
+            rest: Rc::default(),
+        }
+    }
+
+    fn arm(&self, key: &Key) {
+        if !matches!(key, Key::Shard(_)) {
+            return;
+        }
+        let queued = self.record.borrow_mut().pop_front();
+        if let Some(arm) = queued.or(self.every.get()) {
+            self.inner.schedule(arm);
+        }
+    }
+}
+
+#[cfg(test)]
+impl Store for Asking {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.arm(key);
+        self.inner.write(key, write)
+    }
+
+    fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
+        let Some((lead, beside)) = writes.split_last() else {
+            return (Vec::new(), Pace::Slow);
+        };
+        let mut written: Vec<_> = (beside.iter())
+            .map(|(key, write)| self.write(key, write))
+            .collect();
+        let before = (ask == Ask::Rest).then(|| self.rest.borrow_mut().take());
+        if let Some(before) = before.flatten() {
+            before();
+        }
+        self.arm(&lead.0);
+        let asked = std::slice::from_ref(lead);
+        let (outcomes, pace) = self.inner.0.borrow_mut().write_asked(asked, ask);
+        written.extend(outcomes);
+        let keys = writes.iter().map(|(key, _)| *key).collect();
+        self.asks.borrow_mut().push((keys, ask, pace));
+        (written, pace)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.inner.limit(key)
     }
 }
 
