@@ -44,6 +44,18 @@ pub(super) fn hits(steady: &[Row], population: u64) -> Result<Vec<Row>, Cut> {
     Ok(rows)
 }
 
+/// What the load ahead of a tenure's spans left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Load {
+    /// The serving turn that first read the duties' capture policy, counted from the watch's first, and none where no turn
+    /// read one.
+    pub(super) policy_turn: Option<u64>,
+    /// The passes that started ahead of the load's end. One or more void each span of the tenure.
+    pub(super) passes_ahead: u32,
+    /// The fills of the load that the owner refused, each time that it was sent.
+    pub(super) fills_refused: u64,
+}
+
 /// One span as it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Spanned {
@@ -59,11 +71,13 @@ pub(super) struct Spanned {
     /// ended the span, each counted from the tenure's start. The first is null where the span ended ahead of its opening,
     /// and the second where the tenure ended ahead of the span. Both reads stand outside the time of every sample.
     pub(super) reported: [Value; 2],
+    /// The load ahead of the span, and none where the span ended ahead of the load's end.
+    pub(super) load: Option<Load>,
 }
 
 impl Spanned {
-    /// The word of why the span prints no line whatever the judge says: it was cut, one of its requests was refused or
-    /// failed, the owner's report counts a fill refused for its class between the span's ends, its reads bound no share, or
+    /// The word of why the span prints no line whatever the judge says: it was cut, a pass started inside the load ahead of
+    /// it, one of its requests was refused or failed, the owner's report counts a fill refused for its class between the span's ends, its reads bound no share, or
     /// the time that the storage showed in flight falls under the share. The bound keeps no line of a hit span back. A span
     /// of fills, for which no time is shown and no premise is proven, prints no line.
     pub(super) fn withheld(&self) -> Option<&'static str> {
@@ -76,6 +90,7 @@ impl Spanned {
         ];
         match &self.flight {
             _ if self.cut.is_some() => Some("cut"),
+            _ if self.load.is_none_or(|load| load.passes_ahead > 0) => Some("load"),
             _ if self.reported_void() => Some("requests"),
             _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
             Err(_) => Some("passes"),
@@ -188,6 +203,11 @@ impl Spanned {
             "failed": self.counts.failed,
             "fills_refused": self.counts.fills_refused,
             "fills_failed": self.counts.fills_failed,
+            "load": self.load.map(|load| json!({
+                "policy_turn": load.policy_turn,
+                "passes_ahead": load.passes_ahead,
+                "fills_refused": load.fills_refused,
+            })),
             "reported": {"opening": self.reported[0], "end": self.reported[1]},
         })
     }

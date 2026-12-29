@@ -115,8 +115,9 @@ impl Plan {
     /// Plans a tenure of `shape` whose layout is sized for `fills` fills and `passes` checkpoints. Both are the
     /// caller's estimates, and the layout they size bounds the tenure: it ends as a fault at a pass's start that finds
     /// none of the layout's slots free, `passes` of them and at least [`MIN_SLOTS`], and where the journal comes within
-    /// its handoff margin. Passes can start once the tenure serves and its open has settled, so both counts take in the
-    /// load ahead of a measured span, and an eviction or an expiry counts with the fills.
+    /// its handoff margin. The fills take in the load ahead of a measured span, and an eviction or an expiry counts with
+    /// them. The passes of a timed plan start at its watch's word, behind that load. Those of any other plan can start once
+    /// the tenure serves and its open has settled, so there the load counts in both.
     ///
     /// `residents` counts the resident keys of each class at their most, in the order of the shape's classes, and sums
     /// to the shape's keys. A tape that draws each key's class at equal weights gives no equal counts, so its caller

@@ -3,8 +3,9 @@
 //!
 //! Invariants:
 //!
-//! - BEHIND-THE-LOAD: the span opens at a naming behind the end of the load's last fill, so no fill of the load stands in
-//!   flight inside it.
+//! - BEHIND-THE-LOAD: the span asks the tenure for its passes behind the end of the load's last fill, and it opens at the
+//!   second of two namings that follow. So the load runs under no pass and with the log closed, and no fill of it stands
+//!   in flight inside the span. A pass that started ahead of the load's end voids the span.
 //! - NO-FILL: a get that misses ends the span ahead of the fill that would answer it, so the span changes no membership
 //!   and its hits share the owner with the passes alone.
 //! - ENDS-INSIDE: the span closes at a reading behind the end of its last request, so each of its samples ends inside it.
@@ -29,8 +30,9 @@ use super::client::Objects;
 use super::front::Front;
 use super::passes::{Passes, Requests};
 use super::rows::HIT;
-use super::span::{PHASE, Spanned};
+use super::span::{Load, PHASE, Spanned};
 use super::tenure::Turn;
+use super::witness::started;
 use crate::storage::WAIT_RECOVERY;
 
 /// Where the span stands.
@@ -67,6 +69,11 @@ pub(super) struct HitSpan<'r> {
     counts: Counted,
     /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
     waits: Option<bool>,
+    /// The serving turns so far, and the first of them that read a capture policy of the duties.
+    turns: u64,
+    policed: Option<u64>,
+    /// The passes that started ahead of the load's end, and the load's refused fills.
+    loaded: Option<(u32, u64)>,
     /// The owner's report as [`Spanned::reported`] holds it.
     reported: [Value; 2],
     cut: Option<Cut>,
@@ -103,6 +110,9 @@ impl<'r> HitSpan<'r> {
             samples,
             counts: Counted::default(),
             waits: None,
+            turns: 0,
+            policed: None,
+            loaded: None,
             cut: None,
             reported: [Value::Null, Value::Null],
         })
@@ -166,11 +176,21 @@ impl<'r> HitSpan<'r> {
         let reported = (self.stage == Stage::Loaded).then(|| (turn.reported)());
         let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
         self.passes.turn(at_us, turn);
+        self.turns += 1;
+        if self.policed.is_none() && turn.captures.refused.is_some() {
+            self.policed = Some(self.turns);
+        }
         self.stage = match self.stage {
-            Stage::Loads if ended => {
-                self.samples.end(at_us)?;
-                Stage::Loaded
-            }
+            Stage::Loads if ended => match started(turn.storage) {
+                None => Stage::Loads,
+                Some(passes) => {
+                    self.loaded = Some((passes, self.front.counts().fills_refused));
+                    turn.passes.set(true);
+                    self.samples.end(at_us)?;
+                    Stage::Loaded
+                }
+            },
+            Stage::Loaded if self.policed.is_none() => Stage::Loaded,
             Stage::Loaded if self.passes.opens().map_err(Cut::new)? => {
                 if self.waits == Some(true) {
                     return Err(Cut::new(
@@ -229,6 +249,11 @@ impl<'r> HitSpan<'r> {
                 counts: self.counts,
                 cut,
                 reported: self.reported,
+                load: self.loaded.map(|(passes_ahead, fills_refused)| Load {
+                    policy_turn: self.policed,
+                    passes_ahead,
+                    fills_refused,
+                }),
             },
             samples: self.samples,
             used: self.passes.named(),

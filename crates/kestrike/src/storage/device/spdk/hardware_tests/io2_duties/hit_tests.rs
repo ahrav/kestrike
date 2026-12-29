@@ -109,6 +109,8 @@ pub(super) struct Run {
     pub(super) small_puts: u32,
     /// The time on the case's clock from the tenure's first turn at which it is stopped, whatever the span does.
     pub(super) patience: Duration,
+    /// Whether the case's watch asks for the passes in its first call, ahead of the span.
+    pub(super) early: bool,
 }
 
 pub(super) const RUN: Run = Run {
@@ -117,6 +119,7 @@ pub(super) const RUN: Run = Run {
     flights: 8,
     small_puts: 0,
     patience: PATIENCE,
+    early: false,
 };
 
 /// What a run left, with what the case's own watch read beside the span.
@@ -146,6 +149,7 @@ pub(super) fn played(
         flights,
         small_puts,
         patience,
+        early,
     }: Run,
 ) -> Ran {
     let mut plan = Plan::new(shape, residents, 2 * shape.keys, 128).unwrap();
@@ -184,6 +188,9 @@ pub(super) fn played(
     let records = owner_records(&setup);
     let _clocked = Unstalled::held();
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+        if early {
+            turn.passes.set(true);
+        }
         let (since, from_us) = first.get_or_insert_with(|| (Instant::now(), now_us()));
         assert_eq!(turn.behind, std::mem::replace(&mut behind, !turn.behind));
         if turn.behind {
@@ -405,11 +412,16 @@ fn edge(text: &str, name: &str, edge: &str) -> u64 {
     edges.filter_map(|line| line[edge].as_u64()).next().unwrap()
 }
 
-/// A span opens behind the load's last fill, though the report named captures that would take a span while the load ran.
-/// The load of 3,000 keys, one at a time, lasts longer than two passes at the plan's own pace. A span that opened at the
-/// second naming would send none of the fills that are left, and its gets of the last keys would miss.
+/// The span asks for the passes at the end of the load, so a load of 3,000 keys ends under duties with no policy: no
+/// capture is named by then, no fill was refused, and each get of the last keys hits. The tenure ends at its stop, so no
+/// publication that the journal owes fell due in the load, which would end it at a bound of the plan. The span opens at
+/// the second of the tenure's first two captures.
+///
+/// A watch that asks in its first call has passes start inside the load, which lasts longer than two of them at the
+/// plan's own pace. The span still opens behind the load, and it is void: its record counts those passes and it prints
+/// no line.
 #[test]
-fn a_span_opens_behind_the_load_s_last_fill_though_passes_were_named_ahead_of_it() {
+fn a_span_opens_behind_two_captures_that_follow_a_load_under_no_pass() {
     const LOADED: u64 = 3_000;
     let shape = Shape {
         bytes: 128 << 20,
@@ -418,22 +430,40 @@ fn a_span_opens_behind_the_load_s_last_fill_though_passes_were_named_ahead_of_it
     let sized = (shape, vec![LOADED]);
     let mut rows = gets(1_000, (0..300).map(|nth| LOADED - 1 - nth));
     rows.iter_mut().for_each(|row| row.request.class = 0);
-    let one = Run { flights: 1, ..RUN };
-    let Ran { left, namings, .. } = played(&sized, &rows, one);
-    let text = left.samples.text();
-    let loaded_us = edge(text, "load", "end_us");
-    let takes = |two: &[(u64, u32, Counts)]| {
-        two[1].0 < loaded_us && two[1].1 == two[0].1 + 1 && two[1].2 == two[0].2
-    };
-    let ahead = namings.windows(2).filter(|two| takes(two)).count();
-    println!("{ahead} namings that take a span ahead of the load's end");
-    assert!(ahead >= 1, "{namings:?} by {loaded_us}");
-    assert!(edge(text, "steady", "begin_us") >= loaded_us);
-    let counts = left.span.counts;
-    assert_eq!(
-        (left.span.cut, counts.completed, counts.hits),
-        (None, 300, 300)
-    );
+    for early in [false, true] {
+        let run = Run {
+            flights: 1,
+            early,
+            ..RUN
+        };
+        let Ran { left, namings, .. } = played(&sized, &rows, run);
+        let (span, text) = (&left.span, left.samples.text());
+        let loaded_us = edge(text, "load", "end_us");
+        let begin_us = edge(text, "steady", "begin_us");
+        let ahead = namings.iter().filter(|naming| naming.0 < loaded_us).count();
+        let load = span.load.unwrap();
+        println!("{load:?}, {ahead} namings ahead of the load's end");
+        assert!(begin_us >= loaded_us);
+        let counts = &span.counts;
+        assert_eq!(
+            (counts.completed, counts.hits, &span.cut),
+            (300, 300, &None)
+        );
+        if early {
+            assert!(
+                ahead >= 2 && load.passes_ahead as usize >= ahead,
+                "{load:?}"
+            );
+            assert_eq!(load.policy_turn, Some(2));
+            assert_eq!(span.withheld(), Some("load"));
+        } else {
+            let captures: Vec<u32> = namings.iter().take(3).map(|naming| naming.1).collect();
+            assert_eq!((ahead, load.passes_ahead, captures), (0, 0, vec![1, 2, 3]));
+            assert!((namings[1].0..namings[2].0).contains(&begin_us));
+            assert!(load.policy_turn > Some(2), "{load:?}");
+            assert_eq!(load.fills_refused, 0);
+        }
+    }
 }
 
 /// A tenure that is stopped while the span plays leaves a cut that names the span's stage, no line, and a samples file
