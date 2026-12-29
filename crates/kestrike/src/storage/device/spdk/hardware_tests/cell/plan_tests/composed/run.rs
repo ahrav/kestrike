@@ -1025,6 +1025,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         clocks,
     } = *given;
     let slots = NonZeroUsize::new(plan.shape.concurrency as usize);
+    let flying = super::input::flying(plan);
     let mut runner = Runner {
         dir: dir.to_owned(),
         held: false,
@@ -1036,7 +1037,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         slots: slots.unwrap_or(NonZeroUsize::MIN),
         apart: (plan.shape.values().gets)
             .and_then(|gets| NonZeroUsize::new(gets as usize))
-            .zip(NonZeroUsize::new(plan.shape.filling() as usize))
+            .zip(NonZeroUsize::new(flying as usize))
             .map(|(gets, fills)| [gets, fills]),
         clock: forward(clock),
         samples: Samples::bounded(plan.samples_limit),
@@ -1083,7 +1084,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
             restart_wait_us: None,
             busy: runner.busy,
             concurrency: plan.shape.concurrency,
-            fills: plan.shape.filling(),
+            fills: flying,
             journal: runner.journals.stated,
             cut,
         },

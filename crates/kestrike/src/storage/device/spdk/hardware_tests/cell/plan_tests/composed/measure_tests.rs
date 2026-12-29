@@ -472,6 +472,74 @@ fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refu
 }
 
 #[test]
+fn under_the_planned_turn_the_retired_units_read_the_fills_in_flight_and_not_the_put_records() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let puts = binding::owner_turn("hdd", None).unwrap();
+    let puts = puts.expect("the plan's turn").puts;
+    assert!(
+        puts > 8,
+        "premise: the plan of hdd holds more PUTs than 8: {puts}"
+    );
+    let written = |slots: u32, retired: u64| {
+        let changes = [
+            (
+                "\"kind\": \"made-composed\"",
+                "\"kind\": \"hdd\"".to_owned(),
+            ),
+            ("\"concurrency\": 2,", format!("\"concurrency\": {slots},")),
+            (
+                "\"retired_units\": 150,",
+                format!("\"retired_units\": {retired},"),
+            ),
+        ];
+        let mut text = WORKLOAD.to_owned();
+        for (from, to) in changes {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text = text.replace(from, &to);
+        }
+        let workload = scratch.path().join(format!("{slots}-{retired}.json"));
+        std::fs::write(&workload, text).unwrap();
+        workload.to_str().unwrap().to_owned()
+    };
+    let check = |workload: &str, more: &[(&str, &str)]| {
+        let mut changes = vec![
+            ("WORKLOAD", workload),
+            ("CLASS", "characterization"),
+            ("TURN", "plan"),
+        ];
+        changes.extend_from_slice(more);
+        let changed = given(&whole, &changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let eight = written(8, (8 + 1) * 64);
+    let read = check(&eight, &[]).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(
+        read.plan.shape.values().fills,
+        Some(puts),
+        "a fill record for each PUT"
+    );
+    assert_eq!(read.plan.fills, Some(8), "the loop's fills in flight");
+    let fewer = check(&eight, &[("FILLS_IN_FLIGHT", "4"), ("GETS_IN_FLIGHT", "4")]).unwrap();
+    assert_eq!(fewer.plan.shape.values().fills, Some(puts));
+    assert_eq!(fewer.plan.fills, Some(4));
+    let above = (puts + 1).to_string();
+    let refused = check(&eight, &[("FILLS_IN_FLIGHT", above.as_str())]).map(drop);
+    let refused = refused.unwrap_err();
+    let counted = format!(
+        "that the fills in flight + 1 = {} objects of the largest class",
+        puts + 2
+    );
+    assert!(
+        refused.starts_with(
+            "KESTRIKE_CELL_WORKLOAD: composition.retired_units: 576 units are below the "
+        ),
+        "{refused}"
+    );
+    assert!(refused.contains(&counted), "{refused}");
+}
+
+#[test]
 fn the_input_check_reads_the_bodies_word_and_the_pace_and_asks_the_kind_s_turn_for_fragments() {
     use super::cell::arrival::{PACE_WHOLE, PLANNED, POOLED, SEALED, Turn, Word};
     let scratch = Scratch::new();
@@ -653,7 +721,7 @@ fn planned(
     let turn = binding::owner_turn(word, rated.as_ref())?.expect("the plan's turn");
     let product = Record::selected(word, rated.as_ref())?.expect("the product's shape");
     let gets = gets.unwrap_or(product.values().read_ops);
-    let retired = (u64::from(gets.max(turn.puts)) + 1) * 64;
+    let retired = (u64::from(gets) + 1) * 64;
     let text = WORKLOAD
         .replace(members[0], &format!("\"kind\": \"{word}\""))
         .replace(members[1], &format!("\"concurrency\": {gets}"))

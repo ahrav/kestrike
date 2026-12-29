@@ -89,6 +89,10 @@ impl Fills {
     }
 }
 
+pub(super) fn flying(plan: &Plan) -> u32 {
+    plan.fills.unwrap_or(plan.shape.filling())
+}
+
 /// The bytes a warm attach charges for a coverage table of `keys` entries, one entry a key: slots of
 /// `ENTRY_LEN` bytes in groups of eight with one control word a group, a power of two of groups with at most
 /// seven eighths of their slots full, and a count and a flag for each of the 65,535 pages a shard can hold.
@@ -311,10 +315,10 @@ impl Composed {
     pub(super) fn held(&self, plan: &Plan) -> Result<(), String> {
         let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
         let [charged, weights, largest, offered] = self.charged(plan)?;
-        let in_flight = u128::from(plan.shape.filling()) + 1;
+        let in_flight = u128::from(flying(plan)) + 1;
         let room = in_flight * largest;
         if u128::from(self.member.retired_units) < room {
-            let count = match plan.shape.values().fills {
+            let count = match plan.fills.or(plan.shape.values().fills) {
                 Some(_) => "the fills in flight",
                 None => "rates.concurrency",
             };

@@ -36,7 +36,7 @@ use super::cell::tools::{
     children_awaited, limits_as_errors, relayed, tool,
 };
 use super::file::{COMPOSED, FILE_LIMIT, closing};
-use super::input::{Composed, Fills};
+use super::input::{Composed, Fills, flying};
 use super::run::{self, Bench, Given, Runner};
 use super::tape::Taped;
 use super::turn;
@@ -148,7 +148,10 @@ for a kind that the host plans no owner over:
   past the reading ahead of that one. A fill or a replace that began and then ended, an accepted invalidation
   and the start of a wait each end that rest, so the next turn makes a call;
 - each tenure's storage holds one fill record for each of the plan's PUTs, in the place of one for each of
-  rates.concurrency, and the shape record states the count under fills;
+  rates.concurrency, and the shape record states the count under fills. The fills that can be in flight are
+  the lesser of the PUTs and rates.concurrency, or the count of KESTRIKE_CELL_FILLS_IN_FLIGHT, and a count
+  above the PUTs gives the storage a record for each. The retired units that the input check asks, the spare
+  slots of a phase of fills and RECORD's fills_in_flight read the fills that can be in flight;
 - the operations make no fill service, certification or slot service of their own: the maintenance call makes
   them;
 - a fill or a replace of one extent whose claim finds no free run, refused PayloadFull or CleanReserve, keeps
@@ -485,7 +488,13 @@ pub(super) fn checked_over(
         fills_held(&plan)?;
         plan.shape = plan.storing();
     }
-    composed.spared(fills, plan.shape.filling())?;
+    if let Some(turn) = &turn {
+        let flying = plan.fills.unwrap_or(turn.puts.min(plan.shape.concurrency));
+        plan.fills = Some(flying);
+        let filled = |record: Record| record.filling(turn.puts.max(flying));
+        plan.shape.record = plan.shape.record.take().map(filled);
+    }
+    composed.spared(fills, flying(&plan))?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
     let spare = composed.member.spare_slots;
@@ -1055,7 +1064,7 @@ fn measured(var: Var<'_>) -> i32 {
         serving: rated.and_then(|_| binding::serving_member()),
         pool_bytes,
         concurrency: Some(concurrency),
-        fills_in_flight: Some(concurrency),
+        fills_in_flight: Some(flying(&plan)),
         journal,
         bodies: (
             arrival.map_or(arrival::Word::Whole, |_| arrival::Word::Fragments),
