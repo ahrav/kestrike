@@ -343,10 +343,12 @@ impl<P: Platform> Storage<P> {
             if let Some(units) = place {
                 let barred = |fingerprint: u64| self.shard_poisoned(fingerprint);
                 let young = u64::from(tables.domain.members) / 2;
+                let loaded = self.maintain.sweep.loaded.load(Ordering::Relaxed);
                 let old = live
                     .insert_step
                     .load(Ordering::Relaxed)
-                    .saturating_sub(young);
+                    .saturating_sub(young)
+                    .max(loaded);
                 let mut window = self.maintain.window();
                 let (stepped, scanned, named) =
                     window.step(tables, live, units, PASS, (old, &barred));
