@@ -685,7 +685,7 @@ impl Shell<'_> {
                 let kept = (self.program.exited)(code, Some(Ended::Fault))
                     .label
                     .is_some();
-                self.signaled &= exited.label.is_none() && kept;
+                self.signaled &= kept;
                 if exited.last {
                     self.last = Some(code);
                 }
