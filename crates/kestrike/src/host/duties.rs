@@ -1662,6 +1662,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Verdict::Continue => {}
             Verdict::Unobserved => self.unobserved += 1,
             Verdict::Deposed => {
+                // The poll can report `Deposed` when `volume.shard` is `None`.
                 if !matches!(owner.authority_state(), State::Withdrawn | State::Closed) {
                     owner.authority_event(Event::Withdraw(Cause::Flipped), now);
                 }
@@ -1920,6 +1921,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now >= self.need_at && self.ask_counts()
     }
 
+    /// While `page_due` is set, only an ask with `presses_certified()` counts. Deferring other asks lets their step
+    /// share a lane job with page requests.
     fn ask_counts(&self) -> bool {
         let storage = self.lane.storage();
         storage.asks_certified() && (!self.page_due || storage.presses_certified())
