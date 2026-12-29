@@ -2607,7 +2607,8 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
         let hop = format!("{:?}", BindError::Eni(EniError::Neighbor(PEERS[0])));
         // A row: the file of the host's one proxy entry, the entry as the listing prints it, the
         // array every run prints in the place of the one that holds it, and the bind's answer.
-        // The last row is the one whose lookup asks another device under the ENI's name.
+        // The sixth row is the one whose lookup asks another device under the ENI's name, and
+        // the last row is the one whose ordinary listing is that device's.
         // Behind the answer stands the count of the bind's runs of lookups: a run with a hop
         // found and a hop absent is followed by a second run for the found hop.
         let renamed = BindError::Eni(EniError::Unverifiable("neighbors"));
