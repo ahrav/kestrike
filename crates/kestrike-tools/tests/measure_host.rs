@@ -698,6 +698,8 @@ missing | cell-record | serving | "spare":{ for "reports":{ | serving lacks the 
 missing | cell-record | serving | "ended":null for "ended":11 | as the member ended
 missing | cell-record | serving | "sent":"12" for "sent":12 | serving reports holds no whole number as the member sent
 missing | cell-record | serving | "late":1 for "given_up":1 | serving reports lacks the member given_up
+missing | cell-record | serving | "answered":{ for "answer_us":{ | serving lacks the member answer_us
+missing | cell-record | serving | "answer_us":930,"spare":{ for "answer_us":{ | serving holds no object as the member answer_us
 unlike | cell-record | form | 2 | cell-record reads form 2
 unlike | cell-record | kind | "nvme" | cell-record reads kind "nvme"
 unlike | cell-record | workload_sha256 | "55" | cell-record reads workload_sha256 "55"
@@ -931,8 +933,10 @@ fn a_row_starts_ahead_of_its_phase_s_cutoff_and_can_end_behind_it() {
         changed(&late, "\"end_us\":11867000", "\"end_us\":12200300")
     };
     let filled = |start: u64| {
+        let missed = "[10866716,10866720,10867000,\"get\",9,";
+        let late = changed(&whole, missed, &missed.replace("10867000", "12200040"));
         let row = format!("[10866716,{start},12200300,\"fill\",");
-        let late = changed(&whole, "[10866716,10867010,10867900,\"fill\",", &row);
+        let late = changed(&late, "[10866716,10867010,10867900,\"fill\",", &row);
         changed(&late, "\"end_us\":11867000", "\"end_us\":12200300")
     };
     let long = generator("6303744", "6305472", "1000200", "249949");
@@ -1381,7 +1385,19 @@ fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_ge
 }
 
 #[test]
-fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_value() {
+fn a_fills_in_flight_of_1_passes() {
+    let mut case = Case::new();
+    for unit in &mut case.units {
+        set(&mut unit.record, "fills_in_flight", "1");
+    }
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    numbers(&record, &[("fills_in_flight", 1)]);
+}
+
+#[test]
+fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
         .split_once("const COMPARED: [&str; 18] = [")
         .expect("the keys");
@@ -1609,6 +1625,16 @@ fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
             );
         });
     }
+    let later = changed(DRAINED, "\"restart\":{\"hit\":0", "\"restart\":{\"hit\":1");
+    let reason = "no count of the phases that ran alone as the member gets_reported_from_draining";
+    refused("missing", SECOND, reason, |case| {
+        case.units.iter_mut().for_each(short);
+        set(
+            &mut case.units[1].record,
+            "gets_reported_from_draining",
+            &later,
+        );
+    });
     refused(
         "missing",
         FIRST,
@@ -1652,7 +1678,8 @@ fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
         });
     }
     let five = shifted(&samples("ebs"), 357);
-    for longer in [ahead_of("refill", &five), &five] {
+    let mismatched = changed(&five, "\"hit\"", "\"mismatched\"");
+    for longer in [ahead_of("refill", &five), &five, &mismatched] {
         let reason = "it holds other phases than its record";
         refused("judge", SECOND, reason, |case| {
             case.units.iter_mut().for_each(short);
@@ -1809,10 +1836,29 @@ fn each_word_that_the_cell_writes_for_compare_and_journal_passes() {
     }
 }
 
+fn nested(text: &str) -> Vec<String> {
+    let (mut within, mut paths) = (Vec::new(), Vec::new());
+    let mut pieces = text.split('"').skip(1);
+    while let (Some(word), Some(behind)) = (pieces.next(), pieces.next()) {
+        if let Some(value) = behind.trim_start().strip_prefix(':') {
+            let path: Vec<&str> = within.iter().chain([&word]).copied().collect();
+            paths.push(path.join("."));
+            within.extend(value.trim_start().starts_with('{').then_some(word));
+        }
+        within.truncate(within.len().saturating_sub(behind.matches('}').count()));
+    }
+    paths
+}
+
 #[test]
 fn the_made_serving_states_the_members_that_the_cell_writes() {
     let (_, behind) = BOUNDED.split_once("Some(json!({").expect("the member");
     let (written, _) = behind.split_once("}))").expect("its end");
+    let made = nested(SERVING);
+    assert_eq!(made, nested(written));
+    for member in ["reports.given_up", "answer_us", "start_gap_us_max"] {
+        assert!(made.iter().any(|path| path == member), "{member}: {made:?}");
+    }
     let written = written.split('"').skip(1).step_by(2);
     let made = SERVING.split('"').skip(1).step_by(2);
     assert_eq!(made.collect::<Vec<_>>(), written.collect::<Vec<_>>());

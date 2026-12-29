@@ -50,9 +50,9 @@ A refusal prints one word, the unit's serial and the reason:
                  read, a link at DIR being followed; one of its three files that is absent, not read or a
                  link; a member of cell-record or cell-identity that is absent or of no form the cell
                  writes; an exit other than 0, read ahead of the kind, the generator and the samples; an
-                 exit of 0 beside a failure or a hit reported from draining; five phases with no judged
-                 line; three phases with one, with a verdict other than none or with a class other than
-                 characterization
+                 exit of 0 beside a failure or a hit reported from draining; counts from draining of
+                 other phases than those that ran; five phases with no judged line; three phases with
+                 one, with a verdict other than none or with a class other than characterization
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot

@@ -197,6 +197,7 @@ impl Members {
         for key in ["sent", "ended", "given_up"] {
             reports.number(key)?;
         }
+        serving.object("answer_us")?;
         Ok(())
     }
 
@@ -349,6 +350,9 @@ impl Unit {
             let counts = drained.object(phase.word())?;
             counts.holds("hit", Value::Integer(0), "missing")?;
         }
+        let own = drained.1.len() == ran.len();
+        let form = "count of the phases that ran alone";
+        record.known("gets_reported_from_draining", form, own)?;
         record.holds("workload_sha256", text(workload.sha256()), "unlike")?;
         record.holds("kind", text(workload.kind()), "unlike")?;
         if workload.kind() == "ebs" {
