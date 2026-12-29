@@ -502,6 +502,41 @@ fn the_next_request_takes_the_free_wire_slot_whose_receipt_waits_longest() {
     }
 }
 
+/// Across word boundaries, admission takes free slots below `cap` in two groups: slots with pending ACKs in deadline order, then the remaining slots in slot-number order.
+#[test]
+fn the_next_request_takes_a_waiting_receipt_s_slot_past_one_word_of_wire_slots() {
+    let peer = PeerId(0);
+    let receipt = Receipt {
+        manifest: Manifest {
+            allocation: 1,
+            metadata_len: 0,
+            body_len: 1,
+        },
+        grant: 1,
+    };
+    let completed = [(70, 500), (3, 700), (129, 900)];
+    for (cap, first) in [(130u32, vec![70u32, 3, 129]), (100, vec![70, 3])] {
+        let releases = Releases::new(130, &mut EngineBudget::new(1 << 22)).unwrap();
+        let mut requests = namespace(&releases, RequestTable::new(130, 1, 130));
+        let all: Vec<_> = (0..130)
+            .map(|_| admit(&mut requests, Operation::Get, peer, 130).unwrap())
+            .collect();
+        for (slot, due_us) in completed {
+            requests.leave_received(left(0, all[slot].1, Operation::Get), receipt, due_us);
+        }
+        for (id, _) in &all {
+            assert!(requests.release(*id));
+        }
+        let taken: Vec<u32> =
+            std::iter::from_fn(|| admit(&mut requests, Operation::Get, peer, cap).ok())
+                .map(|(_, wire)| u32::from(RequestId::from_wire(wire).slot()))
+                .collect();
+        let rest = (0..cap).filter(|slot| !first.contains(slot));
+        let expected: Vec<u32> = first.iter().copied().chain(rest).collect();
+        assert_eq!(taken, expected, "cap {cap}");
+    }
+}
+
 fn fragment(wire: u64) -> Header {
     header(Kind::Data, wire, [7; 32])
 }
@@ -777,7 +812,7 @@ fn an_upload_its_spent_resends_ended_marks_its_wire_slot_and_an_ended_get_marks_
 fn the_namespace_charges_two_identities_of_64_bytes_a_receipt_and_a_due_time_for_each_wire_slot() {
     let table = RequestTable::<Record>::new(8, 2, 4);
     let wire_slot = size_of::<u16>() + 2 * 64 + 32 + size_of::<u64>();
-    let words = 6 * size_of::<u64>();
+    let words = 7 * size_of::<u64>();
     assert_eq!(
         ClientNamespace::charge(&table),
         Some(2 * (4 * wire_slot + words))
