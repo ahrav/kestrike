@@ -36,7 +36,7 @@ pub const USAGE: &str = "usage: measure-composed tape --workload FILE --seed N
 On the measurement road this tool stands behind measure-tape and ahead of measure-symbols:
 docs/agents/tools.md, section The measurement road.
 FILE of --workload is a composed workload file: a workload file as measure-tape reads it whose last member is
-composition, an object of exactly retired_units (1 to 4294967295), invalidate_share and replace_share (each a
+composition, an object of retired_units (1 to 4294967295), invalidate_share and replace_share (each a
 decimal from 0 to below 1 in 0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of
 two from 268435456 to 4294967296). The member's text runs from the comma ahead of its key through its closing
 brace. A file with the member at another place, with two or with none is refused.

@@ -91,7 +91,7 @@ binder alone, which refuses nvme and hdd by name. Run the ignored case as root i
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as
 the workload's rules file states, and its record then reads 1048576 at warm.install_run.
-The workload file: its last member is composition, an object of exactly retired_units (a whole number of
+The workload file: its last member is composition, an object of retired_units (a whole number of
 4096-byte units from 1 to 4294967295), invalidate_share and replace_share (each a decimal from 0 to below 1 in
 0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of two from 268435456 to
 4294967296). The member's text runs from the comma ahead of its key through its closing brace; the file with
