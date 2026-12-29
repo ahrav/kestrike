@@ -1581,18 +1581,19 @@ fn join_row(record: &mut ReadRecord<'_>, crc: Crc32c) -> Joined {
     let (word, session) = (identity.allocation, identity.session);
     let mismatch = match open_row(crc, shared.bytes(), place, word, session, len as u8) {
         Ok(row) => {
-            if let Some(verifying) = take(&mut record.stage, Stage::Next) {
+            let ReadRecord { stage, command, .. } = record;
+            if let Some(verifying) = take(stage, Stage::Next) {
                 let mut done = verifying.done.into_held();
                 assert!(
                     done.join(row),
                     "the read's admission leaves room behind its units"
                 );
-                record.stage = Stage::Verifying(Verifying {
+                *stage = Stage::Verifying(Verifying {
                     done: Lent::new(done),
                     ..verifying
                 });
             }
-            record.command.tail = Tail::Apart(Row::Read);
+            command.tail = Tail::Apart(Row::Read);
             return Joined::Row;
         }
         Err(mismatch) => mismatch,
