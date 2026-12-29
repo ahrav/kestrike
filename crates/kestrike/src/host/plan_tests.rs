@@ -7116,8 +7116,10 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
     assert!(long[0] <= filling_and_evicted_slots(&plan), "{long:?}");
 }
 
+/// The slots of the PUTs that fill at once, and of the victims of two rounds of those PUTs: a round's victims leave
+/// in two maintenance calls, so they wait for two journal blocks.
 fn filling_and_evicted_slots(plan: &Plan) -> usize {
-    2 * plan.owner.put.puts as usize
+    3 * plan.owner.put.puts as usize
 }
 
 #[test]
