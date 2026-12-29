@@ -739,6 +739,8 @@ fn version_answers_with_the_build_s_revision_and_the_record_formats_ahead_of_the
         &["-V", "shard#7"],
         &["--help", "--version"],
         &["bogus#7", "shard#7", "-V"],
+        &["format-set", "--version"],
+        &["format-set", "-V"],
     ] {
         let output = decode(words, &record);
         version::assert_answer("kestrike-record", &formats, &output, &words);

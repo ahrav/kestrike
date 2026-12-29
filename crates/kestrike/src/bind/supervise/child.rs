@@ -52,6 +52,11 @@ const ORPHANED: libc::c_int = 127;
 /// of the handoff in front of an owner's standard output.
 pub(super) const LINE_BYTES: usize = 4096;
 
+/// The read end of a pipe that a case puts here to hold the next read of a child's image pending: that read
+/// takes the end and waits for the stream's end, which comes when the case closes its own end.
+#[cfg(test)]
+pub(super) static HELD: std::sync::Mutex<Option<PipeReader>> = std::sync::Mutex::new(None);
+
 /// A child the shell started and supervises.
 #[derive(Debug)]
 pub(super) struct Child {
@@ -221,16 +226,28 @@ fn orphan_ends(starter: u32, term: &libc::sigset_t, asks: bool) -> io::Result<()
     Ok(())
 }
 
+/// The SHA-256 of the file at `path`, and `None` where no regular file stands there or a read of it fails.
+pub fn file_sha256(path: &Path) -> Option<[u8; 32]> {
+    BuildIdentity::of(path).digest
+}
+
 impl Child {
     /// The SHA-256 of the executable this child runs, read from the child's own image: the kernel's link of
-    /// the process, `/proc/<pid>/exe`, opened once and read in one pass ([`BuildIdentity::of`]). The spawn
+    /// the process, `/proc/<pid>/exe`, opened once and read in one pass ([`file_sha256`]). The spawn
     /// has returned behind the child's exec, so the link names the file the kernel executed, an interpreter
     /// for a script, whatever the program's path names by now. `None` where the link does not open as a
     /// regular file or a read of it fails: for a child that has ended, and for an executable the shell's
     /// user may not read. The shell holds the child unreaped across the call, so the process ID names this
     /// child.
     pub(super) fn image(&self) -> Option<[u8; 32]> {
-        BuildIdentity::of(Path::new(&format!("/proc/{}/exe", self.pid))).digest
+        #[cfg(test)]
+        {
+            let held = HELD.lock().expect("the cases' hold").take();
+            if let Some(mut held) = held {
+                let _ = held.read(&mut [0]);
+            }
+        }
+        file_sha256(Path::new(&format!("/proc/{}/exe", self.pid)))
     }
 
     /// Reads what the child's standard output holds, without a wait, and passes each whole line to `each`,

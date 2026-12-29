@@ -40,7 +40,7 @@ use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::tool_tests::refuse;
-use super::child::{Child, Launch, launch};
+use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
@@ -3193,4 +3193,119 @@ fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unrea
             assert!(end.ends_with(" exit=9 label=fault"), "{end}");
         },
     );
+}
+
+/// How long the case of the pending read waits for a `start` line behind a launch.
+const PENDING: Duration = Duration::from_secs(10);
+
+/// A read of a child's image that stays pending holds neither the child's `start` line nor its supervision.
+/// The case holds the first read pending by its own pipe ([`HELD`]) until the supervision has ended. The
+/// first child's `start` line states `unread`, and its end is read and written. The second child is
+/// started while that read is still outstanding: its line states `unread` as well, where a shell that gave
+/// each start a reader of its own would state that child's digest, since the case holds one read alone.
+/// The second child's status reaches the cell and the record, the stop reaches it, since it ends with the
+/// status of its trap, and it is reaped, all ahead of the read's release. A shell that reads the image on
+/// the thread that attends the child writes no `start` line while the read is held: the case then releases
+/// the read, so that shell ends, and fails at the line that says so.
+#[test]
+fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor_the_child_s_supervision",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-image-pending");
+            let (held, release) = io::pipe().unwrap();
+            *HELD.lock().unwrap() = Some(held);
+            let release = Mutex::new(Some(release));
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("serving", status(incarnation, Phase::Serving, ended))]
+            };
+            let acts = ["b,x=3", "t,f=serving,b,i"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let bound = Instant::now() + PENDING;
+                let started = || stage.record().iter().any(|line| line.starts_with("start "));
+                while !started() {
+                    if Instant::now() >= bound {
+                        drop(release.lock().unwrap().take());
+                        panic!(
+                            "no start line stood {PENDING:?} behind the launch while the read of the \
+                             child's image was held"
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                stage.recorded("status ", " phase=Serving");
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let serving = status(run_of(&second), Phase::Serving, Some(Ended::Rerun));
+                until("the second child's status in the cell", || {
+                    cell.take().filter(|status| *status == serving)
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "status 2 phase=Serving",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            let starts: Vec<String> = (stage.record().into_iter())
+                .filter(|line| line.starts_with("start "))
+                .collect();
+            for start in &starts {
+                assert!(
+                    start.contains(" executable-sha256=unread command=/bin/sh "),
+                    "{start}"
+                );
+            }
+            assert_eq!(no_child_stands(&stage), Ok(()));
+            assert!(
+                HELD.lock().unwrap().is_none(),
+                "a read of the first child's image began and took the case's hold"
+            );
+            assert!(
+                release.lock().unwrap().is_some(),
+                "the case held that read pending to the supervision's end"
+            );
+        },
+    );
+}
+
+/// The digest of a candidate file is read behind a pin of its entry. [`file_sha256`] of a FIFO gives no
+/// digest and opens the FIFO for no data: an inotify watch of the FIFO stands across the call and reads no
+/// open (`data_opened` of the fixture), on a kernel whose watch does not report a pin. The control is the
+/// case's own open of the FIFO for reading, which the same watch reads. A regular file beside the FIFO
+/// gives the SHA-256 of the bytes the case wrote. A read that opened the path for data ahead of the check
+/// of its type, as the open of a device runs its driver's open, is read by the watch.
+#[test]
+fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use super::super::fixture::{NO_WATCH, data_opened, watch_tells_a_pin};
+
+    let dir = crate::scratch::own_dir(&temp_base(), "supervise-candidate", 0o700);
+    let (fifo, file) = (dir.join("fifo"), dir.join("file"));
+    make_fifo(&fifo);
+    fs::write(&file, b"the bytes of a candidate\n").unwrap();
+    let mut read = None;
+    let opened = data_opened(&fifo, || read = Some(file_sha256(&fifo)));
+    let mut options = fs::File::options();
+    let own = options.read(true).custom_flags(libc::O_NONBLOCK);
+    let control = data_opened(&fifo, || drop(own.open(&fifo).unwrap()));
+    let tells = watch_tells_a_pin(&fifo);
+    let hex =
+        |digest: [u8; 32]| -> String { digest.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let regular = (file_sha256(&file).map(hex), hashed(&file));
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(tells, "{NO_WATCH}");
+    assert_eq!(
+        (read, opened, control),
+        (Some(None), false, true),
+        "(the FIFO's digest, a data open of the FIFO by the read, the watch's reading of the case's own open)"
+    );
+    assert_eq!(regular.0, Some(regular.1));
 }

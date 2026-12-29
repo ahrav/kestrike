@@ -160,7 +160,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         "supervise" => Some(own(rest, &mut err)),
         "launch" => {
             let out = out.as_fd().try_clone_to_owned().map(File::from);
-            Some(launch(rest, out, &mut err))
+            Some(launch(rest, program(), out, &mut err))
         }
         _ => None,
     }
@@ -369,13 +369,19 @@ fn stated(digest: &Result<[u8; 32], String>) -> String {
 /// The word `launch`: three lines on `out`, the standard output's duplicate, each a digest that was read
 /// from the thing its line names or `unread` with the cause. The first is this process's own image; the
 /// second the newest start of the record in the configuration's state directory, with the digest its line
-/// states; the third the file at the path a supervisor of this executable would start. The word reads
+/// states; the third the file at `next`, the path a supervisor of this executable would start, as the lookup
+/// of that path gave it. The word reads
 /// those three and writes nothing but its lines: it takes no lock and makes no entry.
 ///
 /// The status is [`STOPPED`] where all three digests were read and `out` took the lines, and [`FAILED`]
 /// where one reads `unread`, a record with no start among them, or `out` refused the lines, with the line
 /// on `err` that names the stream.
-pub(crate) fn launch(words: &[OsString], out: io::Result<File>, err: &mut dyn Write) -> u8 {
+pub(crate) fn launch(
+    words: &[OsString],
+    next: io::Result<PathBuf>,
+    out: io::Result<File>,
+    err: &mut dyn Write,
+) -> u8 {
     let (_, config) = match configured("launch", words, err) {
         Ok(configured) => configured,
         Err(status) => return status,
@@ -403,7 +409,7 @@ pub(crate) fn launch(words: &[OsString], out: io::Result<File>, err: &mut dyn Wr
             (named, recorded)
         }
     };
-    let (next, path) = match program() {
+    let (next, path) = match next {
         Err(error) => (
             Err(format!("this executable's path: {error}")),
             String::new(),

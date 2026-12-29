@@ -33,7 +33,7 @@ use crate::run::tests::{
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{
-    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, own, status,
+    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, status,
 };
 
 /// The unit file of the supervisor, beside the binary's crate.
@@ -684,6 +684,9 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
 /// - a start of the earlier form whose command line holds the field's text, inside it or as its first
 ///   word: `unread`, status 1, where a reader that searched the line for the field would print a digest
 ///   that no supervisor read;
+/// - a start with its field whose command line holds the field's text with another digest: the field's
+///   digest, status 0, where a reader that took the line's last such text would print the command line's,
+///   and one that read a line with two such texts as a start with no digest would print `unread`;
 /// - a later start of the earlier form behind a start with a digest: the later start with `unread`, and a
 ///   later start with a digest of its own: that digest, where a reader that kept the last digest it read
 ///   would print the earlier start's;
@@ -783,6 +786,18 @@ fn launched() {
             ),
             newest(7, 41, None),
             1,
+        ),
+        (
+            "the field with one digest and its text with another inside the command line",
+            start(
+                7,
+                41,
+                &format!(
+                    "started=9 executable-sha256={first} command=owner executable-sha256={second} run"
+                ),
+            ),
+            newest(7, 41, Some(&first)),
+            0,
         ),
         (
             "a later start of the earlier form",
@@ -1013,4 +1028,120 @@ fn replaced() {
 fn launch_reads_the_file_at_its_path_anew_and_keeps_the_digest_the_newest_start_recorded() {
     let deadline = Duration::from_secs(120);
     child::run_through(alone, REPLACED_CASE, deadline, replaced);
+}
+
+/// What `launch` answers for the words `line` behind its name where the lookup of this executable's path
+/// gave `next`: the word's status, what it printed into a file of `files` and what it said.
+fn launched_at(files: &Path, line: &[&str], next: io::Result<PathBuf>) -> (u8, String, String) {
+    let printed = files.join("printed");
+    let out = std::fs::File::create(&printed);
+    let mut said = Vec::new();
+    let status = launch(&words(line), next, out, &mut said);
+    let printed = std::fs::read(&printed).expect("the printed lines");
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    (status, text(printed), text(said))
+}
+
+/// Writes a record of one start whose line states `digest` into the state directory `state`, and returns
+/// the second line `launch` prints for it.
+fn recorded_start(state: &Path, digest: &str) -> String {
+    let record = format!(
+        "start volume={VOLUME} incarnation=7 at_us=100 pid=41 started=9 executable-sha256={digest} \
+         command=owner run\n"
+    );
+    std::fs::write(state.join(RECORD_NAME), record).expect("the record");
+    format!("newest-start volume={VOLUME} incarnation=7 pid=41 executable-sha256={digest}\n")
+}
+
+/// One answer of `launch` states three different digests, each of the thing its line names: the image that
+/// answers, as the case hashes this executable's bytes; the digest the record's newest start states; and
+/// the bytes the case wrote at the path the lookup gave, a readable file that is neither of the two. A word
+/// that printed the answering image's digest for every candidate it could read, or the recorded digest in
+/// the candidate's place, fails at that line.
+#[test]
+fn launch_states_three_different_digests_in_one_answer_each_of_the_thing_its_line_names() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let (files, state, config) = lab_host("launch-three", None);
+    let line = ["--config", config.to_str().expect("a path of text")];
+    let image = hex_of(&std::fs::read("/proc/self/exe").expect("this executable's bytes"));
+    let recorded = "ab".repeat(32);
+    let newest = recorded_start(&state, &recorded);
+    let candidate = files.join("candidate");
+    let bytes = b"the bytes of another program\n";
+    std::fs::write(&candidate, bytes).expect("the candidate");
+    let next = hex_of(bytes);
+    assert!(
+        image != recorded && recorded != next && next != image,
+        "premise: three different digests"
+    );
+    let lines = format!(
+        "answering executable-sha256={image}\n{newest}would-start executable-sha256={next} path={}\n",
+        candidate.as_os_str().as_bytes().escape_ascii()
+    );
+    assert_eq!(
+        launched_at(&files, &line, Ok(candidate)),
+        (0, lines, String::new())
+    );
+    removed([files, state]);
+}
+
+/// The third line of `launch` is one line whatever bytes the path holds, and two different paths print
+/// differently. The path stands behind `path=` in the spelling of `escape_ascii`: a line feed as `\n`, a
+/// carriage return as `\r`, a backslash as `\\` and a byte outside ASCII as `\x` and two hexadecimal
+/// digits, which the case spells by hand for each name. The names are one that holds a line feed and the
+/// text of a line of the word, one that holds a carriage return and a backslash, and two that differ in one
+/// byte outside UTF-8. A word that printed the path as it stands would print four lines for the first and
+/// the same line for the last two. A directory at the path reads `unread` with the cause of a path that
+/// names no regular file, and a lookup that failed with a text of two lines prints its cause on one line,
+/// the line feed as a space.
+#[test]
+fn launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let (files, state, config) = lab_host("launch-path", None);
+    let line = ["--config", config.to_str().expect("a path of text")];
+    let image = hex_of(&std::fs::read("/proc/self/exe").expect("this executable's bytes"));
+    let head = format!(
+        "answering executable-sha256={image}\n{}",
+        recorded_start(&state, &"ab".repeat(32))
+    );
+    let directory = files.as_os_str().as_bytes().escape_ascii().to_string();
+    let names: [(&[u8], &str); 4] = [
+        (b"a\nwould-start b", r"a\nwould-start b"),
+        (b"a\rb\\c", r"a\rb\\c"),
+        (b"twin\xfe", r"twin\xfe"),
+        (b"twin\xff", r"twin\xff"),
+    ];
+    for (name, spelled) in names {
+        let candidate = files.join(std::ffi::OsString::from_vec(name.to_vec()));
+        std::fs::write(&candidate, name).expect("the candidate");
+        let third = format!(
+            "would-start executable-sha256={} path={directory}/{spelled}\n",
+            hex_of(name)
+        );
+        assert_eq!(
+            launched_at(&files, &line, Ok(candidate)),
+            (0, format!("{head}{third}"), String::new()),
+            "{spelled}"
+        );
+    }
+    let third = format!(
+        "would-start executable-sha256=unread cause=no regular file there could be read \
+         path={directory}\n"
+    );
+    assert_eq!(
+        launched_at(&files, &line, Ok(files.clone())),
+        (1, format!("{head}{third}"), String::new()),
+        "a directory at the path"
+    );
+    let failed = io::Error::other("a lookup's refusal\nof two lines");
+    let third = "would-start executable-sha256=unread cause=this executable's path: a lookup's refusal of \
+                 two lines\n";
+    assert_eq!(
+        launched_at(&files, &line, Err(failed)),
+        (1, format!("{head}{third}"), String::new()),
+        "a lookup that failed"
+    );
+    removed([files, state]);
 }
