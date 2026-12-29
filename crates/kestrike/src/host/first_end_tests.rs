@@ -53,6 +53,8 @@ use crate::storage::{
     DeviceStatus, EngineBudget, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
 };
 
+#[path = "first_bump_tests.rs"]
+mod bump;
 #[path = "first_end_resume_tests.rs"]
 mod resume;
 
@@ -663,6 +665,7 @@ fn later_start(volume: &Volume) -> Later {
                     periods: periods(),
                     capture: None,
                     roll: None,
+                    spaced: false,
                     requests: None,
                     status_us: Some(STATUS_US),
                     next_start: None,

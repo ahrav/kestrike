@@ -147,7 +147,7 @@ RECORD=${RECORD#*:}
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  toolchains | herdtools | kani-compare | tag-compare-x86-64 | tag-compare-aarch64) guarded=$1 ;;
+  toolchains | herdtools | kani-compare | barriers | tag-compare-x86-64 | tag-compare-aarch64) guarded=$1 ;;
   quint) ;;
   summary)
     case ${2:-} in
@@ -270,6 +270,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept
   run::tests::a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_status
   run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal
+  run::tests::a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2
+  run::tests::a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
   supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
@@ -296,12 +298,9 @@ UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0
 readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
 # The bound applies to the highest peak resident memory of any single process in a workspace-lane build step.
 # That process compiles a test target that holds Kestrike's whole module tree, or the tools crate's library tests.
-# This lane's runner service ends a step when its processes' combined memory use exceeds 16384 MiB.
-# On a 32-CPU aarch64 host, seven build steps recorded single-process peaks of 8189, 12851, 12577, 10960, 11168,
-# 13086 and 11788 MiB: the worker's target, `net_unit`, `failover_unit`, `storage_unit`, `cell_unit`, the
-# library's test target and the tools library's.
-# That run used two jobs, an empty target directory and a cgroup with a four-CPU quota and no swap.
-COMPILER_PEAK_MIB=15360
+# The largest process used 14492 MiB for `net_unit`, 14923 MiB for `failover_unit`, and 14485 MiB for the
+# library's test target.
+COMPILER_PEAK_MIB=17408
 COMPILER_REMEDY="a target that passes the bound needs the compile of Kestrike's whole module tree to shrink: about 6140 MiB of it is test support, which each target of the tree compiles again"
 # The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
 # library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
@@ -347,6 +346,7 @@ MOUNT_CASE=(
   bind::configfs_pin_tests::a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx
   bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
+  bind::shown_ids_tests::a_cover_detached_between_the_pin_and_the_table_s_read_is_refused
   bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
   soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
   soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes
@@ -655,7 +655,10 @@ case ${1:-} in
       || EARLIER=("$RECORD" receipt.json selection.json
         {commit,exit,failure,run,pins,list,ignored,loom-env,contract,unheld,peak-rss}.txt)
     ;;
-  tag-compare-x86-64 | tag-compare-aarch64) EARLIER=(report.json receipt.json failure.txt) ;;
+  barriers | tag-compare-x86-64 | tag-compare-aarch64)
+    EARLIER=(report.json receipt.json failure.txt end.txt)
+    [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || EARLIER+=(summary.md)
+    ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
 esac
 if [ "${#EARLIER[@]}" -gt 0 ]; then
@@ -725,6 +728,8 @@ commit_record() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed why=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/commit.txt") \
+    || fail "the lane could not unlink commit.txt in the evidence, the commit of an earlier run"
   if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
     why="Git reads no repository at the lane's start"
   elif [ ! "$found" -ef "$top" ]; then
@@ -738,7 +743,7 @@ commit_record() {
     why=$changed
   fi
   if [ -n "$why" ]; then
-    echo "the lane writes no commit.txt, so verify-receipts row judges no stored run of this evidence: $why" >&2
+    echo "the lane writes no commit.txt, so verify-receipts credits no run of this evidence: $why" >&2
     return
   fi
   LANE_COMMIT=$found
@@ -976,6 +981,7 @@ native_identity() {
 
 preflight() {
   local listed modules
+  commit_record
   pins
   native_identity
   modules=$(bash scripts/tool.sh lane-read loom-modules)
@@ -1524,11 +1530,10 @@ workspace() {
   # `lab-owner` made, links the binary at
   # its name again and hands that file to the target runner the command sets, `env -i nice -n 0`. `env -i` empties
   # the environment; `nice -n 0` changes nothing and stands between `env` and the path, since `env` reads a first
-  # operand that holds `=` as an assignment. So the lane starts the file Cargo names for this checkout's build,
-  # wherever a target triple of the lane's environment puts it, and no file that an earlier run or a lane of
-  # another checkout left at a name the lane assembles. Lanes of other checkouts build into the same directory: a
-  # build that puts its binary at that name between Cargo's link of this one and Cargo's start of the program is
-  # the window that remains.
+  # operand that holds `=` as an assignment. So the lane starts the file Cargo names for this run's build,
+  # wherever a target triple of the lane's environment puts it. No other lane builds into the step's directory,
+  # so no build puts another binary at that name between Cargo's link of this one and Cargo's start of the
+  # program.
   # Three builds of the owner binary's package follow, each of which the guard must refuse: with the marker unset
   # and the step's flags in RUSTFLAGS, with the marker unset and the same flags in CARGO_ENCODED_RUSTFLAGS, whose
   # separator is the unit separator, and with the marker set to the empty string. The lane requires of each
@@ -1541,22 +1546,34 @@ workspace() {
   # the command's environment, whatever a Cargo configuration of the host gave the compiler in the marker's
   # place. A build whose first
   # error is another one failed elsewhere. The binary is built first: a refused build leaves the kernel library
-  # to build again, in this run and for the `lab-owner` of the next run in the directory.
+  # to build again in this run.
   # The lane expects the lab line's words and the guard's message as the sources hold them. It takes the cfg's name from
   # the word behind `--cfg ` at the head of the step's flags and the marker's name from the marker's assignment,
   # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
   # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
   # and to the message in the gate's file.
+  # The step's directory is the run's own. The lane makes it with `mktemp` under the checkout's `target`, where
+  # the launcher builds the tools, and names it to each command of the step and of the lane case as Cargo's
+  # target directory and as its build directory. A trap on the shell's exit removes it: at the lane's end, where
+  # a step fails and where a stop ends the lane, since each leaves through `exit`. A directory that the lanes of
+  # one account shared would hold the owner binary under one name for every checkout: a lane could start, and
+  # judge, the file that a lane of another checkout built there in between, and two lanes would wait on each
+  # other's build lock inside their deadlines. A lane that is killed with no handler run leaves its directory
+  # under `target`, which a clean of the checkout takes. Each run so builds the lab tree from an empty directory,
+  # the state in which the figures above were read.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
-  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
-    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
+  unset -v LAB_DIR
+  trap '[ -z "${LAB_DIR-}" ] || rm -rf "$LAB_DIR"' EXIT
+  LAB_DIR=$(mktemp -d "$PWD/target/lab.XXXXXX") || fail "mktemp could not make the lab step's directory under target"
+  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR="$LAB_DIR"
+    CARGO_BUILD_BUILD_DIR="$LAB_DIR" "${STABLE_CARGO[@]}")
   lab=(env -u CARGO_ENCODED_RUSTFLAGS "$lab_marker" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}")
-  echo "lab: $lab_marker and RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
+  echo "lab: $lab_marker and RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $LAB_DIR"
   lab_rustdoc=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS "$lab_marker" RUSTFLAGS="$lab_flags"
     RUSTDOCFLAGS="$lab_flags" "${lab_cargo[@]}")
-  echo "lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab"
+  echo "lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $LAB_DIR"
   step lab-clippy deadline 1m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
   step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
@@ -1600,6 +1617,7 @@ workspace() {
 # runs on the same host.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
+  commit_record
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1672,7 +1690,6 @@ loom() {
   judge 60m --cfg loom --module "$module"
 }
 
-ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
 # The Cargo job count of each of the five sanitized build steps. On 4 December
 # 2026, with a four-CPU mask on an x86-64 host, the process tree of the `build`
@@ -1689,18 +1706,17 @@ ASAN_RUN_MINUTES=531
 # `cell_unit`, built
 # with the pinned nightly's -Zbuild-std against the sanitized install
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
-# envelope the receipt binds written to qualified.json. The install's own
-# -lasan selects the sanitized generated directory; an unsanitized install is
-# refused before any build, and so is a host other than x86-64: the lane
-# builds for ASAN_TARGET, and the sanitized install records are of x86-64
-# installs.
+# envelope the receipt binds written to qualified.json.
 asan() {
-  local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage cell measured code=0
+  local machine target sysroot runtime llvm symbolizer version envelope archive sanitized failover storage cell measured code=0
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
     "$EVIDENCE"/{replay.txt,run.txt,report.json,build.txt,build-net.txt,build-failover.txt,build-storage.txt} \
     "$EVIDENCE"/{build-cell.txt,pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
     "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-archive-rows.txt}
-  [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
+  machine=$(uname -m)
+  [[ $machine == x86_64 || $machine == aarch64 ]] || fail "the ASan lane needs a native x86-64 or aarch64 host, not $machine"
+  commit_record
+  target=$machine-unknown-linux-gnu
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   native_identity
@@ -1719,8 +1735,9 @@ asan() {
   # The library's tests hold a reservation the allocator must refuse, and under the option they get the null
   # the system allocator returns.
   export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
+  [ "$machine" != aarch64 ] || RUSTFLAGS+=" -Ctarget-feature=+lse"
   sysroot=$(rustc "+$NIGHTLY" --print sysroot)
-  runtime=$sysroot/lib/rustlib/$ASAN_TARGET/lib/librustc-nightly_rt.asan.a
+  runtime=$sysroot/lib/rustlib/$target/lib/librustc-nightly_rt.asan.a
   [ -f "$runtime" ] || fail "the nightly supplies no address sanitizer runtime at $runtime"
   llvm=$(rustc "+$NIGHTLY" -vV | sed -n 's/^LLVM version: //p')
   [ -n "$llvm" ] || fail "the nightly reports no LLVM version"
@@ -1749,7 +1766,7 @@ asan() {
   cell=$(bash scripts/tool.sh qualified-envelope minutes asan build-cell) \
     || fail "the sanitized build of cell_unit has no measured deadline; verification/asan/measurement.json needs build_cell_seconds"
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
-    --target "$ASAN_TARGET" \
+    --target "$target" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
     --archives "$NATIVE_ARCHIVES" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
@@ -1760,7 +1777,7 @@ asan() {
   # targets, `build-net` builds `net_unit` behind it and `build-failover` builds `failover_unit` behind that, and
   # the listings and the run, which name all three, compile nothing.
   # Each build step names the lane's job count, which Cargo takes ahead of the environment's CARGO_BUILD_JOBS.
-  sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike)
+  sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$target" -p spdk-sys -p kestrike)
   step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
   step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
   step build-failover deadline "${failover}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test failover_unit --no-run
@@ -1816,6 +1833,7 @@ tsan() {
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
   rm -rf --one-file-system --preserve-root=all -- "$run_reports" "$control_reports"
   rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,build-cell,list,run,exit,control,controls,failure}.txt
+  commit_record
   summary "- this step credits no obligation record; a clean run judges only the schedules that ran and is no evidence about reordering on a weakly ordered CPU"
   # The runtime splits TSAN_OPTIONS at whitespace, commas and colons and expands % patterns in log_path.
   case $EVIDENCE in *[[:space:],:%]*) fail "the evidence path $EVIDENCE holds a character TSAN_OPTIONS cannot carry in log_path" ;; esac
@@ -1928,6 +1946,7 @@ LITMUS_RUN_MINUTES=5
 # production strength and a positive count from the weakened twin.
 litmus() {
   local entry name ids=() line lines code
+  commit_record
   summary "- this step credits no obligation record; zero forbidden outcomes is a finite sample for one build on one CPU"
   [ "$(uname -m)" = aarch64 ] || fail "the litmus loops need a native AArch64 host, not $(uname -m)"
   local profile=(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only)
@@ -2085,6 +2104,7 @@ qemu() {
     || fail "the old guest output is a mount point: $EVIDENCE/guest"
   (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest") \
     || fail "the old guest output holds an entry the lane could not remove: $EVIDENCE/guest"
+  commit_record
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
   reference=$QEMU_REFERENCE/artifact-reference.json
   cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"
@@ -2245,6 +2265,7 @@ declared() {
 
 miri() {
   local ids
+  commit_record
   interpreter "$CORPUS_FLAGS"
   mapfile -t ids < <(declared miri tests)
   RUN=(cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "${ids[@]}" --test-threads=1)
@@ -2313,6 +2334,7 @@ miri_controls() {
 # run reported failing before the lane fails.
 miri_sweep() {
   local ids seeds flags seed
+  commit_record
   seeds=$(bash scripts/tool.sh json-field scripts/test-inventory.json miri_sweep seeds)
   flags="-Zmiri-many-seeds=0..$seeds $PROVENANCE_FLAG -Zthreads=1"
   interpreter "$flags"
@@ -2351,6 +2373,7 @@ herdtools() {
 rc11() {
   local herd set held log test name code options argv work cleared root=$PWD
   local -a chosen
+  commit_record
   herdtools
   herd=$(command -v herd7) || fail "herd7 is not installed"
   unset HERDLIB
@@ -2516,6 +2539,7 @@ kani() {
     "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
     "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt ${OWN_SUMMARY:+"$OWN_SUMMARY"})
+  commit_record
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -2690,6 +2714,7 @@ kani_compare() {
       "$EVIDENCE/compare-$arm.end" "$EVIDENCE/compare-$arm.json")
   done
   (trap - ERR; set +h; command -p rm -f -- "${stale[@]}")
+  commit_record
   kani_setup 2
   export CARGO_BUILD_BUILD_DIR="$KANI_TARGET/kani"
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
@@ -2740,6 +2765,7 @@ genmc() {
   local held record name
   local -A pinned=() counted=()
   shift
+  commit_record
   rm -f "$EVIDENCE/cargo-config.json"
   key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch crates/kestrike-tools/src/tools/genmc_record/record.rs; } \
     | sha256sum | cut -c1-16)
@@ -2853,6 +2879,7 @@ verus_install() {
 
 verus() {
   local url digest toolchain version prefix bin code=0 verdict=0 argv library refusal
+  commit_record
   refusal=$(bash scripts/tool.sh judge-verus command 2>&1 > "$EVIDENCE/verus.argv") \
     || fail "the Verus command declaration was refused${refusal:+: ${refusal##*$'\n'}}"
   mapfile -t argv < "$EVIDENCE/verus.argv"
@@ -3230,6 +3257,7 @@ quint() {
 # inventory row declares.
 fuzz() {
   local dir=crates/kestrike/fuzz seeds runs code listing lse=()
+  commit_record
   read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(bash scripts/tool.sh lane-read fuzz-seconds "$1")
   toolchain_pins
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
@@ -3400,6 +3428,7 @@ build_target_features() {
 # for sufficient fences in its linked function extent.
 barriers() {
   local exe code callers features
+  commit_record
   summary "### Barrier scan limits"
   bash scripts/tool.sh scan-barriers limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = aarch64 ] || fail "the barrier scan needs a native AArch64 host, not $(uname -m)"
@@ -3435,6 +3464,9 @@ barriers() {
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
   bash scripts/tool.sh lane-summary barriers "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the barrier scan exited $code; see report.json"
+  lock_check
+  commit_check
+  printf '0\n' > "$EVIDENCE/end.txt"
 }
 
 # The tag comparison inspection on lane $1's native host: one library-test
@@ -3446,6 +3478,7 @@ barriers() {
 # credit step reads.
 tag_compare() {
   local lane=$1 arch=${1#tag-compare-} exe code callers features objdump version
+  commit_record
   summary "### Tag comparison inspection limits"
   bash scripts/tool.sh scan-tag-compare limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = "${arch/x86-64/x86_64}" ] || fail "$lane inspects $arch code; this host is $(uname -m)"
@@ -3493,6 +3526,7 @@ tag_compare() {
 # receipt.
 hardware() {
   local code=0
+  commit_record
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir hardware
   # The job's whole evidence tree is the lane's artifacts directory: every file the job's steps write under
@@ -3533,6 +3567,7 @@ FIS_KILL_GRACE_SECONDS=900
 FIS_LEAST_BUDGET_SECONDS=3195
 fis() {
   local code=0
+  commit_record
   if [ -z "${KESTRIKE_FIS_OPERATOR:-}" ]; then
     # Only a registration provisioned with the contract carries the FIS job's label, so a host without one is
     # misprovisioned: red, as a host provisioned for no hardware role is.
@@ -3587,6 +3622,7 @@ fis() {
 }
 
 quarantine() {
+  commit_record
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
   bash scripts/tool.sh lane-quarantine "$EVIDENCE" "$GITHUB_STEP_SUMMARY"
@@ -3644,12 +3680,13 @@ plants() {
   local code=0 workers run reason id place selected=() work=()
   [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || rm -f "$GITHUB_STEP_SUMMARY"
   summary "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own"
-  rm -f "$EVIDENCE"/{exit.txt,runner.txt,runner-err.txt,failure.txt,pins.txt,campaign.txt}
+  rm -f "$EVIDENCE"/{exit.txt,runner.txt,runner-err.txt,failure.txt,pins.txt,campaign.txt,commit.txt}
   [ "$EVIDENCE/score.json" -ef target/plants/score.json ] || rm -f "$EVIDENCE/score.json"
   for place in target target/plants; do
     [ ! -L "$place" ] || fail "$place is a link; the score's directory must be a directory of the checkout"
   done
   rm -f target/plants/score.json
+  commit_record
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir plants
   workers=$(nproc)

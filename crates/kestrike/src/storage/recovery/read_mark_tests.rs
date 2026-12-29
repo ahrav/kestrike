@@ -21,11 +21,11 @@ const HAND: CutHand = CutHand {
     swept: true,
 };
 
-fn third(at: usize) -> bool {
+pub(crate) fn third(at: usize) -> bool {
     at.is_multiple_of(3)
 }
 
-fn encoded(
+pub(crate) fn encoded(
     write: BlockWrite,
     checkpoint: Checkpoint,
     entries: &[CaptureEntry],
