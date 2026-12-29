@@ -84,6 +84,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         copy_bytes: ((BATCH + 1) * super::geometry::FRAGMENT_LEN) as usize,
         publish_tries: 4,
         publish_work: 1 << 12,
+        ahead: 0,
     },
     follow: FollowConfig {
         followers: 4,
@@ -5046,6 +5047,7 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
             copy_bytes: 73_728,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
         },
         follow: FollowConfig {
             followers: 4,

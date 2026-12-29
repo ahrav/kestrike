@@ -365,6 +365,8 @@ mod poll_time_tests;
 mod prepare_ttl_tests;
 mod put;
 #[cfg(test)]
+mod put_ahead_tests;
+#[cfg(test)]
 mod put_at_get_row_tests;
 #[cfg(test)]
 mod put_attempt_serials_tests;
@@ -520,6 +522,8 @@ mod unknown_version_tests;
 #[cfg(test)]
 mod unpublished_upload_tests;
 mod upload;
+#[cfg(test)]
+mod upload_ahead_tests;
 #[cfg(test)]
 mod upload_close_abandon_tests;
 #[cfg(test)]
