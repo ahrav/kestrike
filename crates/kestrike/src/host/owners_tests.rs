@@ -116,10 +116,14 @@ impl<'t> Holding for Held<'t> {
         let stage = self.stage;
         let closing = stage.closing.load(Ordering::Acquire);
         let free = !closing && !stage.lent[range].swap(true, Ordering::AcqRel);
-        free.then(|| Seat {
-            stage,
-            range,
-            tenure: stage.tenures[range].fetch_add(1, Ordering::AcqRel) + 1,
+        free.then(|| {
+            stage.read[range].store(false, Ordering::Release);
+            stage.runs[range].store(true, Ordering::Release);
+            Seat {
+                stage,
+                range,
+                tenure: stage.tenures[range].fetch_add(1, Ordering::AcqRel) + 1,
+            }
         })
     }
 
@@ -179,7 +183,6 @@ enum Way {
     Unwound,
     Left,
     Silent,
-    Chatty,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -249,8 +252,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
     let ran = catch_unwind(AssertUnwindSafe(|| {
         let mut driver = driver;
         match part.way {
-            Way::Planned => stage.until(owner, |_| stop.load(Ordering::Acquire)),
-            Way::Chatty => stage.until(owner, |_| {
+            Way::Planned => stage.until(owner, |_| {
                 pulse.status(&served);
                 stop.load(Ordering::Acquire)
             }),
@@ -261,7 +263,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         let tenure = driver.tenure();
         driver.lease.take().map(|lease| lease.drained(tenure))
     }));
-    if matches!(part.way, Way::Planned | Way::Chatty) {
+    if part.way == Way::Planned {
         stage.log(Line::Told(owner));
     }
     let (label, planned, proved) = match ran {
@@ -516,7 +518,7 @@ fn silence(way: Way) {
         }
     };
     let body = |start: Start<'_, Seat<'_>, u64>| {
-        let way = [way, Way::Chatty][start.owner];
+        let way = [way, Way::Planned][start.owner];
         frame(&stage, start, Part { way, ..PLANNED })
     };
     let over = ran(&stage, 2, &mut script, &body);
@@ -546,7 +548,7 @@ fn a_served_owner_silent_for_the_restart_grace_is_asked_to_stop_and_the_drive_cl
 #[test]
 #[should_panic(expected = "a silent owner is asked to stop at the restart grace")]
 fn control_an_owner_that_keeps_publishing_is_asked_at_no_grace() {
-    silence(Way::Chatty);
+    silence(Way::Planned);
 }
 
 #[test]
