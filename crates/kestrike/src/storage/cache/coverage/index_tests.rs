@@ -55,6 +55,26 @@ fn mark(key: &[u8; 32]) -> u32 {
     KeyHash::of(&SEEDS, key).mark()
 }
 
+/// Three keys of page 1: a counted key, its twin in the last bit, and a second counted key. The twin shares the
+/// first key's first 8 bytes, the word a page pass compares ahead of whole keys, so a pass that told keys apart by
+/// that word alone would take the one's chunks for the other's. The three marks differ, as the cases of the index
+/// ask.
+fn twinned_keys() -> [[u8; 32]; 3] {
+    let pages = record().pages;
+    let twin = |mut key: [u8; 32]| {
+        key[31] ^= 1;
+        key
+    };
+    let key = super::keys_on(1, pages)
+        .find(|key| page_of(&twin(*key), pages) == 1 && mark(key) != mark(&twin(*key)))
+        .expect("a counted key of page 1 whose twin lies on the page");
+    let other = twin(key);
+    let beside = super::keys_on(1, pages)
+        .find(|beside| ![mark(&key), mark(&other)].contains(&mark(beside)))
+        .expect("a second counted key of page 1");
+    [key, other, beside]
+}
+
 fn fenced(client: &mut Client<Shared, MemLog>, record: &ShardRecord, intervals: usize) -> Fencing {
     let mut fencing = Fencing::new(record, &session_at(3, 0), intervals).unwrap();
     std::sync::Arc::make_mut(&mut fencing.coverage).seeds = SEEDS;
@@ -858,8 +878,7 @@ fn a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page() {
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
     let mut fencing = fenced(&mut client, &record(), 4);
-    let pages = record().pages;
-    let [key, other, beside] = [0, 1, 2].map(|nth| super::key_on(1, pages, nth));
+    let [key, other, beside] = twinned_keys();
     assert_ne!(mark(&key), mark(&other));
 
     let planted = Planted::new(IndexPlant::Used);
@@ -942,7 +961,7 @@ fn an_index_miss_ends_the_acknowledged_answer_for_its_key() {
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
     let mut fencing = fenced(&mut client, &record(), 4);
-    let [key, other, beside] = [0, 1, 2].map(|nth| super::key_on(1, record().pages, nth));
+    let [key, other, beside] = twinned_keys();
     assert_ne!(mark(&key), mark(&beside));
 
     let planted = Planted::new(IndexPlant::Restamped);
