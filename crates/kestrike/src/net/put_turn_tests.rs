@@ -250,6 +250,51 @@ fn both_answers_of_lends_ahead_publish_the_same_object_with_the_same_writes() {
 }
 
 #[test]
+fn an_owner_on_a_joining_ebs_volume_cuts_a_lending_fragment_for_a_record_over_half_the_join_alone()
+{
+    let join = 4 * crate::storage::IO_UNIT as u32;
+    let rows = [
+        (2_000, false, 1),
+        (7_000, false, 1),
+        (9_000, true, 1),
+        (45_000, true, 3),
+    ];
+    for (len, over_half, commands) in rows {
+        for ahead in [false, true] {
+            let storage = crate::storage::owner_fixture::storage_joining(join);
+            scene_roomy_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+                let what = format!("{len} bytes, lends ahead {ahead}");
+                scene.owner.lend_ahead(ahead);
+                let object = payload(len, 4300 + len as u64);
+                let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+                assert_eq!(
+                    upload.first < 8192,
+                    over_half,
+                    "{what}: the READY cuts a lending first fragment"
+                );
+                let before = scene.owner.volume_report().writes_submitted;
+                let mut published = 0;
+                for index in 0..count {
+                    let (header, body) = piece(&mut scene, upload, &object, index);
+                    scene.inject_edited(PEER, &header, &body, |_| {});
+                    scene.turns(4);
+                    published += results(&scene.replies(PEER));
+                }
+                scene.turns(10);
+                published += results(&scene.replies(PEER));
+                let writes = scene.owner.volume_report().writes_submitted - before;
+                assert_eq!(
+                    (published, writes),
+                    (1, commands),
+                    "{what}: the publications and the write commands"
+                );
+                assert_eq!(scene.fetch(5), object, "{what}");
+            });
+        }
+    }
+}
+
+#[test]
 fn a_turn_with_no_fill_at_work_runs_no_fill_step_and_reads_no_fill() {
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
         let object = payload(4096, 4206);
