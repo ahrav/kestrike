@@ -2402,8 +2402,10 @@ fn answers_on(entry: &listing::Neighbor<'_>, netdev: &str) -> bool {
 /// (`RTM_GETNEIGH` with `NTF_PROXY`, no dump), which the kernel answers
 /// from one walk of the address's bucket under the table's lock: with the
 /// entry of the device or of none, and with `ENOENT` where neither stands,
-/// so an entry of another device alone reads as not found. An answer is
-/// the table's at its own instant and excludes no later entry.
+/// so an entry of another device alone reads as not found. The tool
+/// resolves the device's name once in a run and asks for each hop of the
+/// run by that one index. An answer is the table's at its own instant and
+/// excludes no later entry.
 ///
 /// A hop is shown absent by its own two lines on the run's standard error
 /// alone, [`NO_PROXY_ENTRY`] and the tool's line for the hop's command,
@@ -2416,9 +2418,9 @@ fn answers_on(entry: &listing::Neighbor<'_>, netdev: &str) -> bool {
 /// Each run stays inside the tool runner's bounds (`LIMITS` in
 /// `tool.rs`): 30 seconds from its start and 1 MiB of each stream. A hop
 /// shown absent takes 63 bytes or fewer, up to the 99,999th, so a run
-/// answers for at least 16,644 hops, more than the ordinary listing has
-/// room for the entries of ([`IP_NEIGHBORS`]): the bound refuses no
-/// resolution that the listing would let resolve.
+/// answers for at least 16,644 hops, more than one run of the ordinary
+/// listing has room for the entries of ([`IP_NEIGHBORS`]). A read of more
+/// hops than a run answers for refuses.
 ///
 /// # Errors
 ///

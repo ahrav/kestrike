@@ -451,8 +451,9 @@ ordinary listing, fewer where entries hold more members. A proxy
 listing that prints more refuses each bind of an ENI in the host's
 network namespace with `neighbors`, and an ordinary listing that
 prints more refuses each bind of that ENI. The run of the lookups has
-room for the answers of more next hops, over 16,000, than the ordinary
-listing has for their entries. A
+room for the answers of over 16,000 next hops, more than one run of the
+ordinary listing has for their entries, and a bind of more next hops
+than its answers have room for is refused with `neighbors`. A
 release's route read asks its `ip` program for the two route listings
 alone and reads the links from a listing of their own. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
