@@ -3155,11 +3155,13 @@ whose counted suspects all stand in one partition then asks every other
 placed host outside that partition, in each window, what that host itself
 hears of each owner it stands by for there, and it names such an owner once
 every one of those hosts has answered in two rounds, a window or more apart,
-that the owner's last heartbeat reached it three windows ago or earlier
+that the owner's last heartbeat reached it the detector's onset count of windows ago or earlier
 (PARTITION-ANSWERS in `crates/kestrike/src/failover/detect/host.rs`). The
 hosts that answer must stand in two partitions, as a quorum asks, and the
-survivor itself must have heard no host of the silent partition for three
-windows. In runs of host agents on a simulated network, with every other
+survivor itself must have heard no host of the silent partition for that
+count of windows. The runs below use an onset of three windows, three probe
+rounds and a jitter of half a window, so an answer counts for three and a
+half windows there. In runs of host agents on a simulated network, with every other
 host running and no message lost or late, each standby outside a lost
 partition of three, four and twelve hosts names its owners in the sixth
 window behind the loss. In the simulated fleet of twelve hosts in four
@@ -3185,12 +3187,12 @@ A host that will not come back is retired, or the zone waits in this way
 while the directory lists it. The answers tell a partition that no other
 host hears from an observer that is cut off; they do not tell a stopped
 host from an unreachable one. So a partition of three hosts or more that
-every other host has lost for three windows has its owners named while its
+every other host has lost for the onset count of windows has its owners named while its
 hosts run, as a partition of two has. An owner that comes back to a host
 outside behind that host's last answer can be named at the survivor's next
 window close, less than one window behind the heartbeat, and an owner that
 comes back while its hearers' answers are lost can be named for up to three
-and a half windows, the time for which an answer counts. The takeover's
+and a half windows, the time for which an answer counts under those bounds. The takeover's
 fence then keeps the shard to one owner. Lost messages delay the naming,
 since every asked host has to answer inside those three and a half windows:
 in drawn runs with delays up to half a window and 10 percent of all messages
