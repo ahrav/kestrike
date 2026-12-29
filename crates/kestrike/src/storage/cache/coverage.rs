@@ -76,6 +76,9 @@ mod index_tests;
 mod saturated_tests;
 #[cfg(test)]
 mod tests;
+mod window;
+#[cfg(test)]
+mod window_tests;
 
 /// The bytes of one encoded entry: the 32-byte key, then the interval's low and high bounds, each a little-endian
 /// `u64`. A page's entry bytes are its entries' encodings in order; the page record's format version covers this
