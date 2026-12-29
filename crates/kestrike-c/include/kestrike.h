@@ -978,7 +978,8 @@ int32_t kestrike_start(const kestrike_config *config,
  * its own deadline. The second is the function in reach: the polling
  * thread tells the containment and parks because the network function
  * could not be shown stopped, its bus mastering off and no request of its
- * own pending, behind a release with no proven stop of the port. In these
+ * own pending, behind a release with no proven stop of the port, or where
+ * the polling thread unwound outside a turn and shows no release. In these
  * two cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
  * to ignore for the whole process, as the head of this file states. The
  * third is a turn's unwind: a turn of the polling thread's request driver

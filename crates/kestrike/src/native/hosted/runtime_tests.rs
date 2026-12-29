@@ -5233,11 +5233,11 @@ fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
 
 /// A bring-up that unwinds reaches its starter only with its network function shown stopped: the polling thread takes, behind the unwind, the asking it takes behind a refusal, and resumes the panic on its starter only where that asking shows the function's bus mastering off or the start probed nothing. Each row plants one unwind in a scripted stage, on the public start's own path, over a real lock.
 ///
-/// The arena's stage unwinds ahead of the environment's, whose probe turns bus mastering on: the stages are asked nothing, the register stands as it stood, and the starter gets the stage's panic. The registration's stage and the port's attach unwind behind the probe, with no port to stop and the environment holding the function: the stages are asked once, the clear reads back, and the starter gets the panic. The map's stage unwinds with a port attached, which the scripted stages give a receive pool from its attach on, so that its drop stops it: the stages are asked once all the same. Where the registration's stage unwinds and the clear then fails at its write, and where the environment's own stage unwinds over a register that reads bus mastering on, which no port of the start holds, the stages are asked once. Where a start refused at its port's attach has its function's stop unwind, they are asked twice: by the release, whose asking's unwind leaves the bring-up's call, and then by the thread, which catches the second. In each of the three the polling thread tells the containment and parks for good with the notice of a function in reach, and the starter gets `Contained`, naming the stages the start completed, and no panic. In every row the lock of the mappings' directory stays held.
+/// The arena's stage unwinds ahead of the environment's, whose probe turns bus mastering on: the stages are asked nothing, the register stands as it stood, and the starter gets the stage's panic. The registration's stage and the port's attach unwind behind the probe, with no port to stop and the environment holding the function: the stages are asked once, the clear reads back, and the starter gets the panic. The map's stage unwinds with a port attached, which the scripted stages give a receive pool from its attach on, so that its drop stops it: the stages are asked once all the same. Where the registration's stage unwinds and the clear then fails at its write, and where the environment's own stage unwinds over a register that reads bus mastering on, which no port of the start holds, the stages are asked once. Where a start refused at its environment's stage, behind its native initialization's call, has its function's stop unwind, they are asked once, by the thread, which catches that unwind behind a bring-up that returned. Where a start refused at its port's attach has its function's stop unwind, they are asked twice: by the release, whose asking's unwind leaves the bring-up's call, and then by the thread, which catches the second. In each of the four the polling thread tells the containment and parks for good with the notice of a function in reach, and the starter gets `Contained`, naming the stages the start completed, and no panic. In every row the lock of the mappings' directory stays held.
 ///
-/// The body runs in a child of its own under a bound of 120 seconds. Its last three rows each leave a polling thread parked for good, which ends with that child alone. A form of the rule that parks with no containment told leaves its start waiting, and the bound then ends the child.
+/// The body runs in a child of its own under a bound of 120 seconds. Its last four rows each leave a polling thread parked for good, which ends with that child alone. A form of the rule that parks with no containment told leaves its start waiting, and the bound then ends the child.
 ///
-/// The case rejects a start that resumes a panic of its bring-up with the function's register unread; an asking that is skipped where the stage of the port's attach was entered, or where a port stands; an asking of its own for an unwind, which asks, or parks, for a start that probed nothing; a lock given back with the unwound frames or ahead of the proof; a hold that is skipped where the clear does not read back; an unwind inside the environment's stage read as a start that probed nothing, as by a reading that counts that stage only once it completed; and a panic of the function's stop that reaches the starter.
+/// The case rejects a start that resumes a panic of its bring-up with the function's register unread; an asking that is skipped where the stage of the port's attach was entered, or where a port stands; an asking of its own for an unwind, which asks, or parks, for a start that probed nothing; a lock given back with the unwound frames or ahead of the proof; a hold that is skipped where the clear does not read back; an unwind inside the environment's stage read as a start that probed nothing, as by a reading that counts that stage only once it completed; and a panic of the function's stop that reaches the starter, whether the thread asked behind a bring-up that returned or behind one that unwound.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -5297,7 +5297,17 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
                 1,
             ),
             (
-                "a refused start whose function's stop unwinds",
+                "a start refused at its environment's stage whose function's stop unwinds",
+                Scripted {
+                    refuses: Some(Up::Environment),
+                    staged: Some(ClearUnwinds),
+                    ..Scripted::new()
+                },
+                1,
+                1,
+            ),
+            (
+                "a start refused at its port's attach whose function's stop unwinds",
                 Scripted {
                     refuses: Some(Up::PortAttach),
                     staged: Some(ClearUnwinds),
