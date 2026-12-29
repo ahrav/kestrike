@@ -181,14 +181,14 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CAuthority",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutAuthority, Phase::Begin) =>", "digest": "1a9b585a67e0799f31aa33e6fbedebd0f9e5f993d0fb8a30579846b18335a86e"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "fb7a28f6256719b10dd5ab22ed41c71b7eac55d9bf473518ac922e6e15e0fe05"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "788e2b5680f10a740f8460a1c95b5c59eb0747634ecd4584a8433013f851b056"}
       ],
       "note": "The arm of `UploadCore::receive` for PUT AUTHORITY in `Begin` records the fill serial and moves the upload to `Authority`. It also sets `handed`, since an answer shows a send reached the owner. `receive` drops AUTHORITY for an upload already decided; the model's `CAuthority` has no such guard. An AUTHORITY that names the kept identity of an upload its resends ended makes that upload's PUT CANCEL due (`ClientNamespace::answer_upload`), a frame the model's ended upload does not send. A PUT AUTHORITY of the upload's serial that reaches a `Prepared` upload restarts its count of unanswered sends and moves no phase: the owner sends it for a PREPARE that comes again while the PUT waits ahead of its READY. The model counts no resends, so that arm is no step of the model."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn prepare(", "digest": "d18d1ef4d8e0bab57a7f5cb2882c1bf8c5e7486cd8477931e1fa1f3a915f11c9"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn prepare(", "digest": "cdb0c04177884786bf5524ffe50b878ce63f40c8564054bb62fdea10018ca1c0"}
       ],
       "note": "`prepare` fixes the shape, moves an undecided upload from `Authority` to `Prepared` and makes PUT PREPARE due, which `send_marked` stages for the transport. The model's guard admits PREPARE after a cancel; the code refuses it. Toward a session whose READY states 1 in the low byte of `put_ahead`, and in a client of four source slots or more, `prepare` also takes the lengths of an object of one fragment in `Begin` and moves the upload to `Ahead`, with BEGIN and a PREPARE that carries `PUT_AHEAD` due; toward one whose READY states 1 in both bytes it takes the lengths of an object of two or more fragments the same way, and that upload sends its fragments behind PUT READY; the model holds no such step."
     },
@@ -197,7 +197,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutReady, Phase::Prepared | Phase::Ahead) if upload.fits(header) =>", "digest": "70dbbae8945c1037c2567037f8c5b74b72162561f6973aa00aac03b8a5312603"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn receipt(&mut self, index: u32, now_us: u64, retry_us: u64)", "digest": "9c89fb6e02c3d20723dafa9e9f85fa9b3e431e5a1f38c3084da5df82899c2365"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "fb7a28f6256719b10dd5ab22ed41c71b7eac55d9bf473518ac922e6e15e0fe05"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "788e2b5680f10a740f8460a1c95b5c59eb0747634ecd4584a8433013f851b056"}
       ],
       "note": "The arm for PUT READY in `Prepared` moves the upload to `Ready` with the READY's grant and applies `receipt` with the READY's index, so an upload of no fragment moves on to `Received` in the same step, where the model's `CReady` leaves it ready. `receive` drops READY for an upload already decided, which the model's `CReady` does not guard; a READY that names the kept identity of an upload its resends ended makes that upload's PUT CANCEL due, as an AUTHORITY does. The arm for `Ready` and `Received`, which raises the grant on a later READY and restarts the count of resends, lies outside the model, whose every READY carries `Grant(0)`. The arm also takes PUT READY in `Ahead`, where the READY names the serial; a READY without `PUT_AHEAD` makes each fragment sent ahead due again."
     },
@@ -205,7 +205,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSupply",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn supply(", "digest": "bb9880a472962f77ef59fdfc14599dbab5748ee36a50a575bc3f38845a57372c"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn fill(", "digest": "50540f283acb2c35b86cef22e1f4dfcfc7fb9461df64792547c2eb7a8c2a9ce3"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn fill(", "digest": "d7013295c7eabb5eba11a4d41dd083c7d10b4552f58ce35ddbbd036b1cd9006c"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "1b7624e19c16cb553dce05b2fecc5d1818a8032d255658eeb2fd5759821a3a7e"}
       ],
       "note": "`supply` admits a fragment only to an upload that `takes_data` (undecided, not cancelled, in `Ready`), the model's guard, and `fill` copies it into a free source slot, the model's `c.src[i] = \"held\"`. The code admits any index from the receipt base below the fragment count that the upload holds no slot for, and applies the grant when DATA is staged (`next_data`), where the model supplies only within the grant. The supply rule the code holds keeps the last free source slot for the upload's lowest fragment at or above its receipt base that it holds no slot for and refuses another with `SupplyRefused::Prefix`; in the model each fragment has its own slot, so no slot is ever the last, and it supplies any fragment within the grant in any order, which over-approximates that order. Aligning the supply abstraction with that rule refreshes this row. An upload whose PREPARE granted fragment 0 ahead also `takes_data` in `Ahead` and `Prepared`, which the model's guard leaves out; there `supply` refuses it the last free source slot with `SupplyRefused::Slots`, and in `Ready` the rule stands as above."
@@ -214,7 +214,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSend",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn data(", "digest": "45719b8f3da29d8193dcb1a1db21335f81224e504d3b7c3d39122322a45e1cbf"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "d1efe9c9baf8b38728fdf8d4910adcd59eea109b3ccd55072574c3a896c1acdc"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "95886c06d983342442207ade7a5fdc5af3f5f855ed31e59d3f1a7a3de1fdf5b8"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn next_data(&mut self, upload: &mut Upload)", "digest": "4f2d7480690fc8b00f34ec3bf5f50982ab15d207d7140d1c59d637f56bc21b7f"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "1b7624e19c16cb553dce05b2fecc5d1818a8032d255658eeb2fd5759821a3a7e"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_staged<'a, D: Datagrams<'a>>(", "digest": "6eec55d04507b481f9534f31c8858bdbfad51a2a5b58c6484dd1b8cbc662a2c0"},
@@ -240,7 +240,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutAck, Phase::Ready | Phase::Received) if upload.fits(header) =>", "digest": "bc3d299a236a0fe38f5babdf6ed45517671bb23cf76d66d043971055d4ad41a9"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn receipt(&mut self, index: u32, now_us: u64, retry_us: u64)", "digest": "9c89fb6e02c3d20723dafa9e9f85fa9b3e431e5a1f38c3084da5df82899c2365"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "fb7a28f6256719b10dd5ab22ed41c71b7eac55d9bf473518ac922e6e15e0fe05"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "788e2b5680f10a740f8460a1c95b5c59eb0747634ecd4584a8433013f851b056"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn release(slots: &mut [SourceSlot<'_>], free: &mut Option<u32>, upload: &mut Upload) -> bool", "digest": "5d644a506ab9dab076b188f7c53bde5d9fe955c5a40149f6d560f3a65cddf5ef"}
       ],
       "note": "The arm for PUT ACK raises the grant, `receipt` raises the base and moves the upload to `Received` once the base covers every fragment, and `receive` then releases the passed slots. The arm also marks a hole for resend where its mask names a later fragment of the same flow, and starts a wait of 500 microseconds for any other hole, behind which `scan` marks that hole alone; the model's message redelivery covers both. Its first statement drops, with nothing written, an ACK whose receipt index is above the upload's count of fragments sent from fragment 0 with no gap. The model's owner sends an ACK only over credited fragments, each of which a `CSend` sent, so no step of `CAck` meets that refusal. An ACK that names the kept identity of an upload its resends ended makes that upload's PUT CANCEL due, as an AUTHORITY does, whatever its receipt index: the arm acts on an undecided upload alone."
@@ -249,7 +249,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CResult",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutResult, Phase::Ahead | Phase::Prepared | Phase::Ready | Phase::Received)", "digest": "442846a237a2a68803afac611cc2e4d32b9734a2501550c3511818ac7fe009fe"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "fb7a28f6256719b10dd5ab22ed41c71b7eac55d9bf473518ac922e6e15e0fe05"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "788e2b5680f10a740f8460a1c95b5c59eb0747634ecd4584a8433013f851b056"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn decide(&mut self, outcome: UploadOutcome)", "digest": "07a1aac3990ea1227ff12b03b13ce589486b347744df0d26c8f1df58efa2b81c"}
       ],
       "note": "The arm for PUT RESULT decides `Published`. `receive` routes a reply only to an undecided or `Unknown` upload and `decide` replaces only an absent or `Unknown` outcome, the model's `c.outcome \\in {\"none\", \"Unknown\"}`. `close` removes the upload from the request table, so a later RESULT finds no upload to route to, the model's `~c.closed`. In `Prepared` the arm's first statement drops, with nothing written, a RESULT for an upload of one fragment or more. The model's owner sends RESULT only with every fragment credited, and the client sends a fragment only once ready, so no step of `CResult` meets that refusal; the model's header-only upload, `Frags = {}`, publishes from `prepared` as the code's upload of no fragment does."
@@ -258,7 +258,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CError",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutError, phase) => match Status::from_wire(header.status)", "digest": "d6f5ec38eab2b614a0cd992c2a213d8b1245c6eb142432d9d4ec8adabaa65eb1"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "fb7a28f6256719b10dd5ab22ed41c71b7eac55d9bf473518ac922e6e15e0fe05"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "788e2b5680f10a740f8460a1c95b5c59eb0747634ecd4584a8433013f851b056"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn decide(&mut self, outcome: UploadOutcome)", "digest": "07a1aac3990ea1227ff12b03b13ce589486b347744df0d26c8f1df58efa2b81c"}
       ],
       "note": "`receive` routes a reply only to an undecided or `Unknown` upload, and the arm for PUT ERROR decides `Unknown` on `UnknownOutcome` and `Failed` on another status, through `decide`, which keeps a known outcome. The code also drops an ERROR other than `UnknownOutcome` without a fill serial after `Begin`, a field the model's messages do not carry. An ERROR of status `RequestPressure` also marks the upload's wire slot in the client namespace (`ClientNamespace::mark_refused`), which orders the slots a later admission chooses among; the model's `UBegin` takes any slot. That ERROR also makes a PUT CANCEL due for each identity the namespace keeps of the peer's uploads whose resends ran out (`ClientNamespace::refused`), and a reply that names such an identity removes it (`ClientNamespace::settle`), except a RESULT that the first statement of the `CResult` row's arm drops; the model keeps no identity of an ended upload."
@@ -274,7 +274,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CExpire",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "ebc6e60a25efdde01966a4f7571231229eab3fd1e57919c9adb074d27cf5afa6"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "d1efe9c9baf8b38728fdf8d4910adcd59eea109b3ccd55072574c3a896c1acdc"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "95886c06d983342442207ade7a5fdc5af3f5f855ed31e59d3f1a7a3de1fdf5b8"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn end(&mut self, slot: u16, upload: &mut Upload)", "digest": "63b032345619ea3f1f932445b480b323d5825f205cfbd59f84a0ee6035fbf917"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
       ],
@@ -304,15 +304,15 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OBegin",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "5a836fd7953003fb8ab11614142de53bb5060286b39564be68c54569213e3374"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "1daa46a7de541e415730ba936e475c8169d81c645e5b0429a22c0a6d9647c3f9"}
       ],
       "note": "`PutCore::take` routes a fresh BEGIN to `begin`, which takes the fill attempt through `begin_fill` and admits the PUT in `Authority`, and the arm answers PUT AUTHORITY. A refused BEGIN answers ERROR, which the model omits. Where `begin_fill` finds no Free record, `begin` runs `Storage::service_fills_of` on the key's shard and calls `begin_fill` once more behind a release; the model holds no fill record. A BEGIN that finds the PUT places of its peer or of the owner full first ends that peer's oldest PUT that waits for a place of its class (`yield_place`), an end the model lacks, since it holds one upload and no class."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "90ef11da156f53b05e3eada60423fc817ac324a16dfe07dabd42d21831eb8343"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "acb18901cc10bfe19323d8af521e11d2c557614886fde2f299a18a00bc958b57"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "f02ced42dd0ca0c39a8d12f2fe051ab69b8b019672f570d138a4ba3a4252b9ca"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "8806dd99900a10b6a2349aba379119e6180336df6aef4b9afa74cc28195e818f"}
       ],
       "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY, or leaves that answer to `flush_acks` for an upload whose hold is open. A PUT whose class holds its count at a PREPARE inside the wait that `stands` admits stays in the model's `authority` stage; a later PREPARE that finds a place is the model's step, and `prepare_again` answers one that finds none with the PUT AUTHORITY, a frame the model's `OBegin` already sent. A PUT whose claim of one extent finds no free run or free units short of the clean reserve, a PUT of one extent whose PREPARE arrives while another PUT waits for a run below the waiter cap, a PUT of one extent whose claim the clean reserve, the retired allowance or a full slot table refuses while a retired slot awaits its return, a PUT of one extent whose PREPARE arrives while such a PUT waits for room, a PUT of one extent whose PREPARE finds the suffix log short of a record's room for each PUT that holds a grant and for itself, a PUT of one extent whose PREPARE arrives while an earlier PUT waits for that room, and a PUT whose placement finds no free run stay in the model's `authority` stage: `claim` or `place` completes the reservation on a progress turn, and `prime` answers then. At `PutConfig::ahead` 1, `prepare` records a first PREPARE's grant of fragment 0 of an upload of one fragment as an open hold, and `prime` then lists the held places for `Owner::settle_ahead` and takes the PUT AUTHORITY that no send took off the peer's ring. `flush_acks` sends PUT READY with `PUT_AHEAD` at the end of the turn in which the client asks again, in which the fragment's check fails, or that reaches 1,500 us behind the PREPARE, and in the grant's own turn for a PREPARE that names the serial; an upload that ends first sends no READY, a run in which the model's READY stays undelivered. The model holds no fragment ahead of READY. While such a PUT waits, or waits in `Priming` for a write command, `live_frame` answers a PREPARE that comes again with the PUT AUTHORITY, a frame the model's `OBegin` already sent."
     },
@@ -331,7 +331,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "8cdedf45f38b0cd1f15f6b732b9b5acc5f6ff59408c7ecfb5ff85c9d38b1956a"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "aeda53401373cea51b08bb81891317ab7fffedbae8fd006afd24d03b4ea95a5b"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "f635e30fa08d897f8008e6090c1da180c1715b5d0e22bb1aefd9251188711c87"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "a53d3d42a0d8816244a62c487d2a90781936a8630490f49c5f1276c405b2f17e"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "c3609529043f1aabf62fbd3d6bbe65b897916efecb1b7129985efb79953b017d"},
@@ -339,7 +339,7 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "8f2d475497528258ebd1f7a61413c6a7f967b2650cd2d31a07ef829eea960173"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "75f1565de1ee3a861d8efebc30bee1adcb18fc8b5b58d81acf28c88dde0aeac8"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "38a8d2c9d6b3500dbca02c96502def1d3ad50ac194d9cdfd26c04ab1ac44604a"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "d81f2da7488bf25feb49b6af7ac92e81d9cdb847b8c4392b2d566304f0d8cbff"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn sort_by_place(&mut self)", "digest": "ce10a0d524b94209f8098d671a133d5a6bf4a04dc1b20bef2eab0688fe99caa7"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn first_stays(&mut self) -> bool", "digest": "2649b9876a8a929fb716eb3b30a7541d6637330cec6aae3f0358c9767e1085e8"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn fill_first(&mut self)", "digest": "3f6e2b1dbfc606edc6216585f86075ebb643b17009ededa394bd5bf01a47da61"},
@@ -371,7 +371,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OFail",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn refuse_with<C, P: Platform>(", "digest": "f6b4f987990ed7e13d3708627457fcf821efc9b05fb834a515c4695fb74fb21c"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "a9fb8c077073ba527c5ac6509c3faca71fc593e02a805149c3afe786222f5c84"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "12dfdab0f4901ba226cfda8a59d8329ea508dcd01571175943ad00a0693a4ec2"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn live_frame<'s, 'a, C, P: Platform, D: Disk>(", "digest": "f66f67c0a89debbb49b74054ff610bc9fa5c1c77b59ad9cf3649137d3cc975df"}
       ],
       "note": "`refuse_with` sends PUT ERROR and `end` retains the terminal row and moves a priming or ready fill to `Draining`, the model's `Fail`. The causes reach it from PUT CANCEL (`live_frame`), a differing copy (`resent`), a fragment the fill took whose body fails its check (`refuse_place`), a frame its session no longer names at its settle (`settle_place`), a failed write (`progress`, and `fail_refused` for a ready fill whose write set holds a refusal that a flush saved), a revocation (`ReceiveError::Revoked` or `Contended` from `publish`) and a lost volume (`receive_status`). The code fails in the step that observes the cause; the model lets `OFail` wait."
@@ -419,7 +419,7 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "8f2d475497528258ebd1f7a61413c6a7f967b2650cd2d31a07ef829eea960173"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "75f1565de1ee3a861d8efebc30bee1adcb18fc8b5b58d81acf28c88dde0aeac8"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "38a8d2c9d6b3500dbca02c96502def1d3ad50ac194d9cdfd26c04ab1ac44604a"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "d81f2da7488bf25feb49b6af7ac92e81d9cdb847b8c4392b2d566304f0d8cbff"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn sort_by_place(&mut self)", "digest": "ce10a0d524b94209f8098d671a133d5a6bf4a04dc1b20bef2eab0688fe99caa7"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn first_stays(&mut self) -> bool", "digest": "2649b9876a8a929fb716eb3b30a7541d6637330cec6aae3f0358c9767e1085e8"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn fill_first(&mut self)", "digest": "3f6e2b1dbfc606edc6216585f86075ebb643b17009ededa394bd5bf01a47da61"},
@@ -539,7 +539,7 @@
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "fn settled(&self, at: usize, generation: u64) -> bool", "digest": "7627d2da6b222ebc63b5ce0fa51f6ecdeb5f86c2718e7bfa2e5fc7ad8227fdfb"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn room(&self, peer: PeerId) -> Result<(), RequestPressure>", "digest": "62e7243e38b65604140077cb3355da55d9ec2d02faeb13aab74f9eeccddf4def"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub(super) fn place(&mut self, peer: PeerId, build: impl FnOnce() -> T) -> RequestId", "digest": "44c188edb0c7ecc6589120b713420b493a14d75dc9452698589778a53b119b73"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "5a836fd7953003fb8ab11614142de53bb5060286b39564be68c54569213e3374"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "1daa46a7de541e415730ba936e475c8169d81c645e5b0429a22c0a6d9647c3f9"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn get_backlogged<T>(&self, table: &RequestTable<T>, peer: PeerId) -> bool", "digest": "facd832844fc5d48182d2f3ac2555537b78dea78a6edcb7081b7ddeee471ea4c"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "ef9b86f1216e0a0a2e14c2097d1d67c35bdcccef9fc0d6feb3ea0488ef761587"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn admit_waiting<C: Chunk, F>(", "digest": "ea5aa83f7511c29188dc4550adfb08beadcbe8b4b058268877dd727a262ba98e"}
@@ -556,7 +556,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn settle(&mut self, peer: PeerId, wire: RequestId, cached: Option<Cached<T>>)", "digest": "0bf44952b128997648632abb910cf9f3927e96800c16bf03998f16adb819e818"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn settle_begin<C, P: Platform>(", "digest": "dfed897503db059551e1b013c164971132c37b1cbaebd3d009da3640a81b57d8"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "5a836fd7953003fb8ab11614142de53bb5060286b39564be68c54569213e3374"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "1daa46a7de541e415730ba936e475c8169d81c645e5b0429a22c0a6d9647c3f9"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "ef9b86f1216e0a0a2e14c2097d1d67c35bdcccef9fc0d6feb3ea0488ef761587"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn duplicate<C: Chunk, F>(", "digest": "cfac4c2099b741941e3d3b8090da2d1dc2bddc1ceb2406c0605e26a9ec8678dc"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool", "digest": "13e8fa53082f85a0544d06333a7d7f39a655d91409dc8f9dd7633cb665358127"}
@@ -566,7 +566,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "End",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "dc83b54eaa0ec5df7d41674759ae844de9a0256a0105bd0d6d5fb1369264330f"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "12dfdab0f4901ba226cfda8a59d8329ea508dcd01571175943ad00a0693a4ec2"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn retain(", "digest": "2f323488602bcaacd1fac4d13c59840a13844b5d254c1a81e42b5601d23e7fc6"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn finish<C: Chunk, F>(", "digest": "75f1d92fa1ee1b4a0d6e791a18e46ba6f75491ff646f1f658f1b430c0d76cb52"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn end_silently<C: Chunk, F>(", "digest": "8d25c9736f8365655f381a1c6bd10c72aff4af9a083edf46e24dcbe4519a7c82"},
@@ -697,7 +697,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "UReply",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "fb7a28f6256719b10dd5ab22ed41c71b7eac55d9bf473518ac922e6e15e0fe05"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "788e2b5680f10a740f8460a1c95b5c59eb0747634ecd4584a8433013f851b056"},
         {"path": "crates/kestrike/src/net/client_namespace.rs", "quote": "pub(super) fn route_upload_mut(", "digest": "1515616209aed25010724ee35eb9af33c00f87bf644a1647a824974fe3b1c373"}
       ],
       "note": "`route_upload_mut` finds the upload of the reply's peer and wire identity, and `UploadCore::receive` acts only under the upload's epoch and key and while it is undecided or `Unknown`; PUT RESULT decides `Published` and an `UnknownOutcome` ERROR `Unknown`, the model's RESULT and UNKNOWN. The model's RESULT also stands for a PUT ERROR and always decides `Published`; the code decides `Failed` on an ERROR of another known status, and ignores an ERROR whose status it cannot read and, past the BEGIN phase, one that names serial zero. A RESULT that meets a prepared upload of one fragment or more is dropped, as Lifecycle's `CResult` row states. `Upload::decide`, which keeps a known outcome, is cited on Lifecycle's `CResult`."
@@ -788,7 +788,7 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "8f2d475497528258ebd1f7a61413c6a7f967b2650cd2d31a07ef829eea960173"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn held_run(&self) -> Option<u32>", "digest": "75f1565de1ee3a861d8efebc30bee1adcb18fc8b5b58d81acf28c88dde0aeac8"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "38a8d2c9d6b3500dbca02c96502def1d3ad50ac194d9cdfd26c04ab1ac44604a"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_open_runs(&mut self, hold: bool) -> (u32, bool)", "digest": "d81f2da7488bf25feb49b6af7ac92e81d9cdb847b8c4392b2d566304f0d8cbff"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn sort_by_place(&mut self)", "digest": "ce10a0d524b94209f8098d671a133d5a6bf4a04dc1b20bef2eab0688fe99caa7"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn first_stays(&mut self) -> bool", "digest": "2649b9876a8a929fb716eb3b30a7541d6637330cec6aae3f0358c9767e1085e8"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn fill_first(&mut self)", "digest": "3f6e2b1dbfc606edc6216585f86075ebb643b17009ededa394bd5bf01a47da61"},
@@ -1523,9 +1523,9 @@
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "start",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn lend(&mut self, range: usize, head: HeadSlots) -> Result<Seat<N>, LendRefusal>", "digest": "4eebd2accf3faff7d846de2e921d4fcdb9d89158b8b1352069cd743f588d54cd"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn lend(&mut self, range: usize, head: HeadSlots) -> Result<Seat<N>, LendRefusal>", "digest": "3959ec84eb520a7d2c2f94fc532a902a4d526ad9105384eeb53142a26d165cd6"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn lend(&self, range: usize) -> Option<u64>", "digest": "15908022053defc7c0d568a98701f0eeb4a056ecd6bacb1a6c370c3fce723fae"},
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn seated(", "digest": "11d2fb5d549781b0988b68a430ea0bc1bd64999a3edf80c2e06ceddaf1ce050f"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn seated(", "digest": "bb4b428ec8d3490c70631b9d6b2e0a980e7d67e57794de10bf0a8b2af9d3036d"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn turn(&mut self, now: u64) -> Turn", "digest": "0d449e60ca46d73c8235e50a70618424c01a474520ec09651659048d47c66856"}
       ],
       "note": "`Drive::lend` refuses a drive that closes or whose controller is lost, and `Shared::lend` takes the range from `Free` to `Lent` and numbers its tenure. The holder's `Drive::turn` makes a range `Free` from `Drained` alone, or through `Drive::reap` for a dropped driver, which is the model's `drained`. `SpdkDisk::lent` makes the driver of the seat (`seated`). The code is the stricter one: behind one undrained range the drive lends no range again, where the model starts a drained sibling."
