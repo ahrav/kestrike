@@ -2000,7 +2000,7 @@ impl<K: Kernel> Binder<K> {
         // check passed, under the ENI's device lock, while the ENI is still
         // on `ena` and its network device still names its function.
         if let Some((wanted, checked)) = eni.as_mut() {
-            let binding = &mut checked.binding;
+            let (binding, mark) = (&mut checked.binding, checked.mark);
             let bdf = binding.eni.bdf.as_str();
             if self.host.driver(bdf).as_deref() != Some(ENA_DRIVER)
                 || self.host.netdev_function(&binding.eni.netdev).as_deref() != Some(bdf)
@@ -2008,10 +2008,11 @@ impl<K: Kernel> Binder<K> {
                 return Err(BindError::Changed);
             }
             binding.next_hops = checkpoint::step("resolveHops", bdf, || {
+                self.exchanged(bdf, mark)?;
                 self.host
                     .next_hops(&self.kernel, &binding.eni, wanted.peers)
-            })
-            .map_err(BindError::Eni)?;
+                    .map_err(BindError::Eni)
+            })?;
         }
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let nvme = controller
@@ -2091,14 +2092,9 @@ impl<K: Kernel> Binder<K> {
         }
         let mut moved = Vec::new();
         let exchanged = || {
-            let recorded = (mappings.nvme.iter().map(|n| (&n.bdf, mappings.marks.nvme)))
-                .chain((mappings.eni.iter()).map(|e| (&e.eni.bdf, mappings.marks.eni)));
-            for (bdf, mark) in recorded {
-                if self.host.instance_mark(bdf) != mark {
-                    return Err(BindError::Exchanged { bdf: bdf.clone() });
-                }
-            }
-            Ok(())
+            (mappings.nvme.iter().map(|n| (&n.bdf, mappings.marks.nvme)))
+                .chain((mappings.eni.iter()).map(|e| (&e.eni.bdf, mappings.marks.eni)))
+                .try_for_each(|(bdf, mark)| self.exchanged(bdf, mark))
         };
         let eni = eni.map(|(wanted, checked)| (wanted, checked, mappings.marks.eni));
         if let Err(error) = self
@@ -2137,6 +2133,17 @@ impl<K: Kernel> Binder<K> {
             });
         }
         Ok(mappings)
+    }
+
+    /// Checks the instance mark at `bdf` against `recorded`, the mark from
+    /// the bind's first capture.
+    fn exchanged(&self, bdf: &str, recorded: Marked) -> Result<(), BindError> {
+        match self.host.instance_mark(bdf) == recorded {
+            true => Ok(()),
+            false => Err(BindError::Exchanged {
+                bdf: bdf.to_owned(),
+            }),
+        }
     }
 
     /// Repeats each device's checks and the loaded modules' identity under
@@ -2192,13 +2199,6 @@ impl<K: Kernel> Binder<K> {
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<(), BindError> {
         let session = eni.as_ref().map(|(eni, ..)| eni);
-        let exchanged = |bdf: &str, recorded: Marked| {
-            let bdf = bdf.to_owned();
-            match self.host.instance_mark(&bdf) == recorded {
-                true => Ok(()),
-                false => Err(BindError::Exchanged { bdf }),
-            }
-        };
         if let Some((device, controller, original, first_claim, mark)) = controller {
             drop(first_claim);
             let (again, state, claim, node, function) =
@@ -2212,6 +2212,7 @@ impl<K: Kernel> Binder<K> {
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
             self.cover_session(session)?;
+            self.exchanged(&controller.bdf, mark)?;
             // The walk's readings can miss an open file that no table
             // shows as they read it. The kernel's own count misses none
             // that exists from the count's set of the size to the claim's
@@ -2225,7 +2226,7 @@ impl<K: Kernel> Binder<K> {
             if geometry != (controller.sector_size, controller.capacity) {
                 return Err(BindError::Changed);
             }
-            exchanged(&controller.bdf, mark)?;
+            self.exchanged(&controller.bdf, mark)?;
             moved.push((controller.bdf.clone(), function));
             if let Some((bdf, held)) = moved.last() {
                 self.move_to_vfio(bdf, KERNEL_DRIVER, Some(claim), held)?;
@@ -2247,7 +2248,7 @@ impl<K: Kernel> Binder<K> {
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
-            exchanged(&bdf, mark)?;
+            self.exchanged(&bdf, mark)?;
             moved.push((bdf, function));
             if let Some((bdf, held)) = moved.last() {
                 self.move_to_vfio(bdf, ENA_DRIVER, None, held)?;
