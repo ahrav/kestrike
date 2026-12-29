@@ -4636,6 +4636,9 @@ struct Fleet<'c> {
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
+    /// With `hands_last_read` set, a host hands its agent the last records it read even when `unread` is true and
+    /// `reread_period()` is set.
+    hands_last_read: bool,
     /// Each running host rereads its zone's shard records at this interval, measured in host rounds.
     reread: Option<u64>,
     /// The deploy wave's links, controller and log, in a scenario whose duties take planned requests.
@@ -4893,6 +4896,7 @@ impl<'c> Fleet<'c> {
             unparked: Vec::new(),
             waves: waves::Waves::start(),
             grace_us: None,
+            hands_last_read: false,
             reread: None,
             cycles: cycles::CycleLog::default(),
             zone_requests: Vec::new(),
