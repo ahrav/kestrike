@@ -757,9 +757,9 @@ but a settled one (REPORT-READS):
 
 The loop keeps the settled hosts in one map, in memory alone, so a new
 run asks every listed host: a retired one with no instance row on
-`absent_ticks + 1` ticks, where each listing is complete and each read
-answers. Each later tick asks the hosts that can still write and the
-retired ones that no read has settled.
+`absent_ticks + 1` ticks, two at the least, where each listing is
+complete and each read answers. Each later tick asks the hosts that can
+still write and the retired ones that no read has settled.
 
 Two readings differ from a loop that asks every host on each tick:
 
@@ -782,8 +782,8 @@ Two readings differ from a loop that asks every host on each tick:
   The deploy gate's inventory does not: the deploy phase reads the zone
   as warming (`Inputs::warming`) until one survey of the run has an
   answer for every listed host of the zone, a settled host's repeated
-  answer among them, so the gate of such a run admits nothing and
-  delivers nothing.
+  answer among them, so the gate of such a run reads `Held` with
+  `Rebuilding` on every tick, as under a loop that asks every host.
 
 The service of this tree holds no source that reads a host's report: its
 source answers `Unreachable` for every host
@@ -4634,8 +4634,9 @@ files are in place. Under the unit the journal drains the stream.
 
 ## Refused reports
 
-The loop asks its report source for each zone host's latest report, by
-host, and checks the bytes it gets under the report key the directory
+The loop asks its report source for the latest report of each zone host
+that a tick asks ([The reports a tick reads](#the-reports-a-tick-reads)),
+and checks the bytes it gets under the report key the directory
 holds for that host. Behind a tick's status line the run names on standard
 error each host whose refusal began, changed or ended on that tick:
 

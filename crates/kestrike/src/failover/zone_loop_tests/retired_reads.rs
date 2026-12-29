@@ -103,6 +103,8 @@ fn a_lost_host_beside_retired_hosts_at_7_ms_is_taken_over_on_the_tick_of_a_zone_
             false => (0, 0),
         };
         assert_eq!((reads[0], longer(0)), first, "{row}: {reads:?}");
+        let asked = reads.iter().take_while(|&&read| read == retired as usize);
+        assert_eq!(asked.count(), if started { 3 } else { 0 }, "{row}");
         let last = reads.len() - 1;
         assert_eq!((reads[last], longer(last)), (0, 0), "{row}: {reads:?}");
     }
