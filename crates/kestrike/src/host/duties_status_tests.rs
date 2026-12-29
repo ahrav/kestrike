@@ -675,18 +675,20 @@ fn count_bytes(status: &Status) -> [u8; 25] {
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
-/// outcomes and the first status published after the last answer.
+/// outcomes, the first status with `entry.is_some()` after all GETs have answers, and the storage eviction count from that status's turn.
 fn got<'w>(
     stage: &mut Stage<'w>,
     duties: &mut LinkedDuties<'w>,
     link: &Link,
     objects: &[u8],
     wait: u64,
-) -> (Vec<Fetched>, Status) {
+) -> (Vec<Fetched>, Status, u64) {
     let began = Cell::new(None::<u64>);
     let sent = Cell::new(None);
     let outcomes = RefCell::new(Vec::new());
     let last = Cell::new(None::<Status>);
+    let evicted = Cell::new(0);
+    let storage = stage.storage;
     let (served, _) = stage.serve_until(
         |rounds, turn, stop| {
             let first = began.get().unwrap_or(turn);
@@ -713,13 +715,14 @@ fn got<'w>(
             let status = link.status.take().filter(|status| status.entry.is_some());
             if outcomes.borrow().len() == objects.len() && last.get().is_none() {
                 last.set(status);
+                evicted.set(storage.maintain_totals().evicted);
             }
             exit
         },
     );
     assert_eq!(served.exit, Exit::Stopped);
     let last = last.get().expect("a status behind the last answer");
-    (outcomes.into_inner(), last)
+    (outcomes.into_inner(), last, evicted.get())
 }
 
 fn each_turn<'w>(stage: &Stage<'w>, link: &'w Link) -> LinkedDuties<'w> {
@@ -734,7 +737,7 @@ fn a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in
     staged(|mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
         assert_eq!(
             outcomes,
             [Fetched::Complete, Fetched::Missing, Fetched::Missing]
@@ -902,12 +905,11 @@ fn a_status_counts_each_evicted_object_and_the_miss_of_its_next_get() {
     staged_over_on(warm_volume(), own_holds(), pressed, |mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
+        let (outcomes, status, evicted) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
         let missing = outcomes.iter().filter(|got| **got == Fetched::Missing);
         let missing = missing.count() as u64;
         let whole = outcomes.iter().filter(|got| **got == Fetched::Complete);
         assert_eq!(missing + whole.count() as u64, 4, "{outcomes:?}");
-        let evicted = stage.storage.maintain_totals().evicted;
         assert!(
             missing > 0 && evicted > 0,
             "premise: the pressure evicted an object the client then asked for: {outcomes:?}"
@@ -933,7 +935,7 @@ fn a_restart_s_status_names_its_own_tenure_and_counts_from_zero() {
     let (first, volume, registry) = staged(|mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 9], 0);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9], 0);
         assert_eq!(outcomes, [Fetched::Complete, Fetched::Missing]);
         let volume = (stage.store.clone(), stage.media.clone());
         (status, volume, stage.registry.clone())
