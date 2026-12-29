@@ -822,6 +822,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         maintain_work: 0,
         caller_maintains: false,
         maintain_by_marks: false,
+        maintain_ahead: false,
         put: PutConfig {
             puts: 0,
             peer_puts: 0,
@@ -1260,6 +1261,7 @@ impl Plan {
         })?;
         let caps = OwnerConfig {
             maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
+            maintain_ahead: AttachShape::facts(kind).maintain_ahead,
             ..owner(config.endpoint, &requests, AttachShape::batch(kind))
         };
         let spare = form.spare(config.keys_max);

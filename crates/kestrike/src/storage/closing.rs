@@ -664,7 +664,7 @@ impl<P: Platform> Storage<P> {
             parked: self.close.parked.examined() < slots,
         };
         let outcome = if passes.retired || passes.parked {
-            self.service_passes(budget, passes).map(Some)
+            self.service_passes(budget, passes, 0).map(Some)
         } else {
             Ok(None)
         };

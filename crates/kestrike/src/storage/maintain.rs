@@ -148,7 +148,7 @@ use super::owner::Storage;
 use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::recovery::LSN_SHIFT;
-use super::release::{ServiceError, certify_minimum};
+use super::release::{Passes, ServiceError, certify_minimum};
 use super::runs::{Reading, RunWords, takes};
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
@@ -830,6 +830,7 @@ impl<P: Platform> Storage<P> {
             return Err(MaintainError::NotConfigured);
         };
         let minima = self.stage_minima();
+        let paced = budget.remaining() <= self.maintain_ahead();
         budget
             .preflight(self.maintain_minimum())
             .map_err(|_| MaintainError::BudgetExhausted)?;
@@ -888,7 +889,15 @@ impl<P: Platform> Storage<P> {
                     self.fill_stage(reserve, budget, report);
                 }
                 MaintainStage::Certify => self.certify_stage(budget, report),
-                MaintainStage::Reclaim => whole &= self.reclaim_stage(budget, report),
+                MaintainStage::Reclaim => {
+                    // A store's answer gives back a round's slots at once, and slot service would spend a
+                    // whole allowance on them.
+                    let reserve = match paced {
+                        true => budget.remaining() - minima[stage as usize],
+                        false => 0,
+                    };
+                    whole &= self.reclaim_stage(reserve, budget, report);
+                }
                 MaintainStage::Expiry => {
                     pressed = self.expiry_stage(minima[stage as usize], budget, report, removed);
                 }
@@ -1045,6 +1054,20 @@ impl<P: Platform> Storage<P> {
             .expect("validation bounds every stage minimum below usize::MAX")
     }
 
+    /// The allowance that funds slot service ahead of Headroom's reading in one call: the root gate attempt and
+    /// the minima of slot service, the expiry sweep and [`UNPRESSED_VICTIMS`] victims, or
+    /// [`maintain_minimum`](Self::maintain_minimum) where that is more. A smaller allowance can end behind slot
+    /// service, and the next call then evicts for slots that a replacement has retired and no service has
+    /// counted. In a call of this allowance or less slot service spends at most its own minimum, so the slots
+    /// that one answer of the store gives back return over several calls.
+    pub fn maintain_ahead(&self) -> usize {
+        let minima = self.stage_minima();
+        let of = |stage: MaintainStage| minima[stage as usize];
+        let victims = UNPRESSED_VICTIMS * of(MaintainStage::Headroom);
+        (1 + of(MaintainStage::Reclaim) + of(MaintainStage::Expiry) + victims)
+            .max(self.maintain_minimum())
+    }
+
     /// Victims evicted, residents expired, short headroom stages and the
     /// evicted victims' units over every call, saturating.
     pub fn maintain_totals(&self) -> MaintainTotals {
@@ -1183,11 +1206,17 @@ impl<P: Platform> Storage<P> {
         Some(unsafe { self.fill_view(table) }.states)
     }
 
-    /// The result indicates whether slot service completed the work possible with unchanged inputs.
+    /// The result indicates whether slot service completed the work possible with unchanged inputs. Slot service
+    /// leaves `reserve` steps of the allowance to the stages behind it.
     #[inline(never)]
-    fn reclaim_stage(&self, budget: &mut WorkBudget, report: &mut MaintainReport) -> bool {
+    fn reclaim_stage(
+        &self,
+        reserve: usize,
+        budget: &mut WorkBudget,
+        report: &mut MaintainReport,
+    ) -> bool {
         report.reclaim.ran = true;
-        match self.service(budget) {
+        match self.service_passes(budget, Passes::BOTH, reserve) {
             Ok(served) => {
                 report.reclaim.visited = served.visited;
                 // A pass cut short leaves work only while an obligation was

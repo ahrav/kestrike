@@ -4990,6 +4990,54 @@ fn a_whole_row_that_ends_at_an_object_just_published_and_read_takes_the_oldest_r
     );
 }
 
+/// A volume of 1,000 residents 20 slots under its mark of 80 free ones, with 200 removed slots due,
+/// and the report of one call of `work` steps from slot service on, beside the slots it gave back.
+fn call_over_200_due_slots(
+    work: impl Fn(&Storage<TestPlatform>) -> usize,
+) -> (MaintainReport, usize) {
+    let burst = at_a_mark_of_eighty(false);
+    burst.publish(20);
+    for n in 0..200 {
+        super::attempt_tests::invalidate(&burst.storage, &burst_key(n)).unwrap();
+    }
+    let _ = burst.storage.certify(&mut generous()).unwrap();
+    burst.storage.maintain.stage.store(
+        MaintainStage::Reclaim as usize,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let before = burst.storage.domain_report().unwrap().free_slots;
+    let steps = work(&burst.storage);
+    let (report, _) = burst.call(&mut WorkBudget::new(steps));
+    let after = burst.storage.domain_report().unwrap().free_slots;
+    (report, after - before)
+}
+
+#[test]
+fn a_call_that_funds_slot_service_ahead_gives_back_as_many_slots_as_the_least_and_reads_the_marks_behind_them()
+ {
+    let (least, paced) = call_over_200_due_slots(Storage::maintain_minimum);
+    let (ahead, given) = call_over_200_due_slots(Storage::maintain_ahead);
+    let (_, unpaced) = call_over_200_due_slots(|storage| storage.maintain_ahead() + 1);
+    assert!(
+        0 < paced && paced < 200,
+        "premise: slot service at the least ends on its funds: {paced} of 200 due slots, {least:?}"
+    );
+    assert_eq!(
+        (
+            given,
+            ahead.headroom.ran,
+            ahead.domain.map(|domain| domain.free_slots)
+        ),
+        (paced, true, Some(60 + paced)),
+        "slot service spends its own minimum and no more, and Headroom reads the slots it gave back in the same \
+         call. The form with no pace spends the whole allowance on the due slots and leaves Headroom unfunded"
+    );
+    assert!(
+        unpaced > given,
+        "a larger allowance, as a volume in need takes, gives back more: {unpaced} for {given}"
+    );
+}
+
 #[test]
 fn a_calm_mix_loses_its_unread_residents_alone_behind_rows_of_190_read_ones() {
     let burst = at_a_mark_of_eighty(false);

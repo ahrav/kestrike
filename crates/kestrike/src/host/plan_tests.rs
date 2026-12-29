@@ -182,9 +182,14 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let owner = owner.expect("the plan's caps over its own storage");
     assert!(storage.maintain_minimum() > 0);
     assert_eq!(plan.shaped().maintain, 4, "the row of `ebs`");
-    assert!(
-        !owner.maintain_by_marks,
-        "the row of `ebs` takes its most in every call, also of a volume with room"
+    assert_eq!(
+        (
+            owner.maintain_by_marks,
+            owner.maintain_least(&storage),
+            owner.maintain_least(&storage) > storage.maintain_minimum()
+        ),
+        (true, storage.maintain_ahead(), true),
+        "the row of `ebs` funds a call of a volume with room with what slot service, the sweep and two victims ask"
     );
     assert_eq!(
         owner.maintain_work,
@@ -12395,6 +12400,9 @@ fn full_table_passes() {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
+    // The bound below counts the owner's bytes, so the store's double takes the room of its commits here.
+    let shard = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
+    (volume.store.0.borrow_mut()).expect_commits(&shard, 4_096);
     PASS_WRITES.set(Some(PassWrites::default()));
     PASS_STORE.set(Some(volume.store.clone()));
     let fresh = (Role::Fresh, &volume);
@@ -12501,7 +12509,7 @@ struct Turned {
     /// turns so far.
     waited: u64,
     evicted: u64,
-    /// The calls funded with more than the storage's least.
+    /// The calls funded with more than a volume with room takes.
     over_least: u64,
     /// The fewest free slots a call's domain report read, beside the free-slot mark.
     free_slots: (usize, usize),
@@ -12552,7 +12560,7 @@ const READ_TURN_US: u64 = 46;
 /// The turns of `READ_TURN_US` that a put waits for its room.
 const PUT_WAIT_TURNS: u64 = 60_000 / READ_TURN_US;
 
-/// Runs `owner` through `TURNS` turns. `fund` states a call's steps from the storage's least and from whether the
+/// Runs `owner` through `TURNS` turns. `fund` states a call's steps from those of a volume with room and from whether the
 /// volume stands in need as the owner reads it: the last call that read the domain left it in need
 /// (`OwnerConfig::need`), which holds until the first such call, or a fill that waits for room.
 fn full_owner_turns(
@@ -12570,7 +12578,7 @@ fn full_owner_turns(
         caps.put.run_wait_us, 60_000,
         "premise: a put waits 60 ms for its room"
     );
-    let least = storage.maintain_minimum();
+    let least = caps.maintain_least(&storage);
     let work = || WorkBudget::new(1 << 16);
     let laid = Cell::new(0_u64);
     let fill = || {
@@ -12697,6 +12705,51 @@ fn a_full_owner_whose_hand_finds_a_victim_in_each_call_takes_the_storage_s_least
         "the calls evicted a resident for each fill but the last turns', and the free slots stood at half \
          their mark or over it: {by_need:?}"
     );
+}
+
+#[test]
+fn a_full_ebs_owner_evicts_one_resident_for_each_fill_and_keeps_half_of_its_mark_in_each_call_with_room()
+ {
+    for (read, fills) in [
+        (false, (11, 20)),
+        (false, (11, 10)),
+        (true, (11, 20)),
+        (true, (11, 10)),
+        (true, (7, 4)),
+    ] {
+        let owner = FullOwner {
+            kind: DeviceKind::Ebs,
+            keys: 1_000_000,
+            mark: 976 + 7_016,
+            read,
+            fills,
+        };
+        let met = full_owner_turns(owner, |caps, least, pressed| {
+            caps.maintain_steps(least, pressed)
+        });
+        let filled = 12_000 * fills.0 / fills.1;
+        assert_eq!(
+            (met.waited, met.evicted),
+            (0, filled),
+            "{} fills in {} turns, read: {read}: no fill waited, and the calls evicted one resident for each. \
+             The wrong form funds a call of a volume with room with the storage's least, which ends behind slot \
+             service, so the hand runs in each second call: {met:?}",
+            fills.0,
+            fills.1
+        );
+        assert!(
+            2 * met.free_slots.0 > met.free_slots.1,
+            "{} fills in {} turns, read: {read}: {met:?}",
+            fills.0,
+            fills.1
+        );
+        if !read {
+            assert_eq!(
+                met.over_least, 1,
+                "the first call alone, ahead of any reading, takes the plan's most: {met:?}"
+            );
+        }
+    }
 }
 
 #[test]

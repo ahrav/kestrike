@@ -1555,15 +1555,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(by_marks),
-        [false, true, false],
-        "whether a call of a volume with room takes the least on each kind"
+        [true, true, false],
+        "whether a call of a volume with room takes less than the most on each kind"
     );
     let line = crate::net::OwnerConfig::MAINTAIN_LINE;
     page.states(&format!(
-        "On `nvme` a call takes that most only under need: while the volume's free slots stand under one \
-         part in {line} of their mark or its free units under one part in {line} of theirs, behind a call \
-         whose hand ended on marked objects with no victim, or while a put waits for room. A call of a \
-         volume with room takes the least, and on `ebs` and on `hdd` every call takes the most."
+        "On `nvme` and on `ebs` a call takes that most only under need: while the volume's free slots stand \
+         under one part in {line} of their mark or its free units under one part in {line} of theirs, behind \
+         a call whose hand ended on marked objects with no victim, or while a put waits for room. A call of a \
+         volume with room takes the least on `nvme`. On `ebs` it takes what the return of removed slots, the \
+         sweep of expired objects and two evictions ask together, and the return of slots takes no more of \
+         it than its own least. On `hdd` every call takes the most: at the least a call ends behind the \
+         return of slots, so the hand evicts in each second call."
     ));
     page.states(&format!(
         "That holds until the volume lacks more than one part in {OWED_PART} of its free-slot or its low-unit \

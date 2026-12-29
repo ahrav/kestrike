@@ -257,6 +257,14 @@ impl SimStore {
         self.history.get(key).map_or(0, Vec::len)
     }
 
+    /// Takes the room of `count` further commits of `key`, so a write behind the call grows no list of the
+    /// double on the writer's thread.
+    pub(crate) fn expect_commits(&mut self, key: &Key, count: usize) {
+        self.history.entry(*key).or_default().reserve(count);
+        self.writers.entry(*key).or_default().reserve(count);
+        self.acknowledged.entry(*key).or_default().reserve(count);
+    }
+
     pub(crate) fn current(&self, key: &Key) -> Option<&Item> {
         self.history.get(key).and_then(|versions| versions.last())
     }

@@ -258,8 +258,12 @@ pub(crate) struct KindFacts {
     pub(crate) maintain: u32,
     /// Whether a call on the kind takes the storage's least while its volume has room and `maintain` times it
     /// under need (`OwnerConfig::maintain_by_marks`). A kind that states false takes `maintain` times the least
-    /// in every call.
+    /// in every call: on `hdd` a call at the least ends behind slot service, so the hand runs in each second call.
     pub(crate) maintain_by_marks: bool,
+    /// Whether a call of a volume with room funds slot service ahead of the eviction's reading
+    /// ([`Storage::maintain_ahead`]) in place of the least. On `ebs` one eviction can ask as many steps as slot
+    /// service, so a call at the least funds one of the two.
+    pub(crate) maintain_ahead: bool,
     /// The most PUTs a result of the kind's row holds, at most [`PUTS_MAX`].
     pub(crate) puts: u32,
     pub(crate) reads: Option<u32>,
@@ -751,7 +755,8 @@ impl AttachShape {
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
                 maintain: 4,
-                maintain_by_marks: false,
+                maintain_by_marks: true,
+                maintain_ahead: true,
                 puts: PUTS_MAX,
                 reads: None,
                 read_parts: 4,
@@ -774,6 +779,7 @@ impl AttachShape {
                 read_share: ReadShare::Kept,
                 maintain: 4,
                 maintain_by_marks: true,
+                maintain_ahead: false,
                 puts: 32,
                 reads: None,
                 read_parts: 1,
@@ -796,6 +802,7 @@ impl AttachShape {
                 read_share: ReadShare::Kept,
                 maintain: 6,
                 maintain_by_marks: false,
+                maintain_ahead: false,
                 puts: 32,
                 reads: Some(8),
                 read_parts: 1,

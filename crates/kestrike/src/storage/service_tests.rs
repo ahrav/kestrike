@@ -255,7 +255,7 @@ fn park_pass(storage: &Storage<TestPlatform>) -> ServiceReport {
         parked: true,
     };
     let report = storage
-        .service_passes(&mut WorkBudget::new(1 << 12), passes)
+        .service_passes(&mut WorkBudget::new(1 << 12), passes, 0)
         .unwrap();
     census(storage);
     report

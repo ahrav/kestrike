@@ -617,13 +617,16 @@ impl<P: Platform> Storage<P> {
     /// leaves, also on a thread that was already unwinding when the call
     /// began.
     pub fn service(&self, budget: &mut WorkBudget) -> Result<ServiceReport, ServiceError> {
-        self.service_passes(budget, Passes::BOTH)
+        self.service_passes(budget, Passes::BOTH, 0)
     }
 
     /// [`service`](Self::service) restricted to `passes`. An omitted pass
     /// keeps its cursor and reports zero positions covered, and
     /// `budget_exhausted` reflects only the passes that ran. With the park
     /// pass omitted, the retired pass may spend the whole allowance.
+    ///
+    /// The passes leave `reserve` steps of the allowance to the caller, who keeps
+    /// [`service_minimum`](Self::service_minimum) or more above them.
     ///
     /// # Errors
     ///
@@ -632,6 +635,7 @@ impl<P: Platform> Storage<P> {
         &self,
         budget: &mut WorkBudget,
         passes: Passes,
+        reserve: usize,
     ) -> Result<ServiceReport, ServiceError> {
         let live = self.live_pool().ok_or(ServiceError::TornDown)?;
         budget.preflight(self.service_minimum())?;
@@ -734,13 +738,14 @@ impl<P: Platform> Storage<P> {
         } else {
             0
         };
+        let held_back = reserve + held_back;
         let (cursor, covered) = if passes.retired && retired != 0 {
             walk.retired_pass(first, budget, held_back, &mut report)
         } else {
             (first, unwalked(passes.retired))
         };
         let (park_cursor, park_covered) = if passes.parked && parked != 0 {
-            walk.park_pass(park_first, budget, &mut report)
+            walk.park_pass(park_first, budget, reserve, &mut report)
         } else {
             (park_first, unwalked(passes.parked))
         };
@@ -1253,9 +1258,10 @@ impl Walk<'_, '_> {
         &mut self,
         first: usize,
         budget: &mut WorkBudget,
+        held_back: usize,
         report: &mut ServiceReport,
     ) -> (usize, usize) {
-        self.pass(Pass::Parked, first, budget, 0, report)
+        self.pass(Pass::Parked, first, budget, held_back, report)
     }
 
     /// Walks `pass`'s set from `first` over at most every slot position

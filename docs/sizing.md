@@ -171,11 +171,15 @@ writes of the evicted objects come on top.
 
 Maintenance runs once in each turn of the owner, and a turn's call takes at
 most 4 times the storage's least work on `nvme` and on `ebs` and 6 times on
-`hdd`. On `nvme` a call takes that most only under need: while the volume's
-free slots stand under one part in 2 of their mark or its free units under
-one part in 2 of theirs, behind a call whose hand ended on marked objects
-with no victim, or while a put waits for room. A call of a volume with room
-takes the least, and on `ebs` and on `hdd` every call takes the most. A call
+`hdd`. On `nvme` and on `ebs` a call takes that most only under need: while
+the volume's free slots stand under one part in 2 of their mark or its free
+units under one part in 2 of theirs, behind a call whose hand ended on marked
+objects with no victim, or while a put waits for room. A call of a volume
+with room takes the least on `nvme`. On `ebs` it takes what the return of
+removed slots, the sweep of expired objects and two evictions ask together,
+and the return of slots takes no more of it than its own least. On `hdd`
+every call takes the most: at the least a call ends behind the return of
+slots, so the hand evicts in each second call. A call
 with nothing to do spends nothing. The most matters where
 readers come back to most of what is stored. A get marks the object it
 reads. The eviction hand clears a mark and passes on, so an object that was
