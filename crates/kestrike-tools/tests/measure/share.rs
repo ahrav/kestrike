@@ -1976,6 +1976,34 @@ fn a_member_of_another_type_is_unread_though_it_prints_alike() {
     );
 }
 
+#[test]
+fn a_shape_states_a_boolean_under_best_fit_and_hold_full_and_under_no_other_name() {
+    macro_rules! shape_of {
+        ($members:literal) => {
+            |name, text| match name.strip_prefix("cache-") {
+                Some(at) if !at.starts_with("state") => swapped(
+                    text,
+                    "\"shape\": {\"read_ops\": 64}",
+                    concat!("\"shape\": {", $members, "}"),
+                ),
+                _ => text,
+            }
+        };
+    }
+    let placed: Edit = shape_of!("\"read_ops\": 64, \"best_fit\": true, \"hold_full\": false");
+    let (_, record) = judged(&edited("hit", "half", placed));
+    let shape = "(read_ops 64, best_fit true, hold_full false)";
+    stated(&record, &[("series.0.shape", shape)]);
+    let other: [Edit; 2] = [
+        shape_of!("\"read_ops\": true"),
+        shape_of!("\"read_ops\": 64, \"best_fit\": 1"),
+    ];
+    for edit in other {
+        let reason = "cache-0 holds another form of shape";
+        refused("unread", &[reason], &edited("hit", "half", edit));
+    }
+}
+
 fn stalled(text: String) -> String {
     let own = "\"bytes_per_s\": 6553600000, \"payload";
     let text = text.replacen(own, "\"bytes_per_s\": 1000, \"payload", 1);

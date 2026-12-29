@@ -428,7 +428,10 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
     };
     let fills = |value: &Value| count(value) || *value == Value::Text(UNSTATED.to_owned());
     let shape = |value: &Value| match value {
-        Value::Object(held) => held.iter().all(|(_, value)| count(value)),
+        Value::Object(held) => held.iter().all(|(name, value)| match name.as_str() {
+            "best_fit" | "hold_full" => matches!(value, Value::Bool(_)),
+            _ => count(value),
+        }),
         _ => false,
     };
     let own = |path: &str| {
