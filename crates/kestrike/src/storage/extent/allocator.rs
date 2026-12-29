@@ -1254,10 +1254,7 @@ impl<'t> ExtentAllocator<'t> {
         if !self.taken(start, len) {
             return Err(ExtentStateError::NotHeld);
         }
-        let extent = len as usize * IO_UNIT;
-        self.root.ledger = (self.root.ledger)
-            .release(phase, extent, payload)
-            .and_then(|ledger| ledger.reserve(extent, 0))?;
+        self.root.ledger = self.wasted(len, phase, payload)?;
         self.root.holds[count] = ExtentLocator::from_bits(pack(start, locator.len_units()));
         self.root.hold_count += 1;
         self.root.held_units += len;
@@ -1269,6 +1266,24 @@ impl<'t> ExtentAllocator<'t> {
         );
         debug_assert!(self.work <= self.bound_for(len));
         Ok(true)
+    }
+
+    pub(crate) fn keep(&mut self, locator: ExtentLocator, phase: HeldPhase, payload: usize) {
+        if let Ok(ledger) = self.wasted(u64::from(locator.len_units()), phase, payload) {
+            self.root.ledger = ledger;
+        }
+    }
+
+    fn wasted(
+        &self,
+        len: u64,
+        phase: HeldPhase,
+        payload: usize,
+    ) -> Result<RawPartition, LedgerOverflow> {
+        let extent = len as usize * IO_UNIT;
+        (self.root.ledger)
+            .release(phase, extent, payload)
+            .and_then(|ledger| ledger.reserve(extent, 0))
     }
 
     pub(crate) fn holds(&self) -> &[ExtentLocator] {

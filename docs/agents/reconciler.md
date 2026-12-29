@@ -296,7 +296,8 @@ configuration, and no command ends by that signal.
   calls, with
   the file `--prior` names, or else with the file at the configuration's
   `directory` path. The configuration file must parse whole, and `check`
-  takes from it its `zone`, its `directory`, its `state` path and whether
+  takes from it its `zone`, its `directory`, its `state` path, its
+  `tick_us` and whether
   it sets `population_cap`: it reads no status key
   file and checks no other value. It reads the `format` of each of its three
   files ahead of that file's shape, the configuration's first, then the
@@ -309,7 +310,7 @@ configuration, and no command ends by that signal.
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
   takes no lock, opens the state directory for one read of its device and
-  inode numbers, writes no
+  inode numbers and, under `--prior`, reads `status.json` there once, writes no
   file and sends no request, so it runs beside a running service. Run it
   as the service's user, as `verdict` is run: the loader takes a directory
   file only from a process of the user that owns it. Behind a whole
@@ -442,22 +443,76 @@ configuration, and no command ends by that signal.
   and so is the word beside `--prior`: a kept copy that is missing or
   fails a check admits nothing.
 
+  Under `--uncompared` both commands compare what the failing file lets
+  them read. Where its format, its shape and its values read, as in a file
+  whose listing fails a check, a file of another zone and a file that
+  lists `disks` under format 2, they hold the candidate to its hosts.
+  Every host that the failing file lists stays listed, a host that it
+  lists twice among them. Every listed host but the one that the file's
+  error names keeps its row, which is its instance, zone, partition, color
+  and state, and keeps its report key and its request key. The candidate
+  lists no host beside those, apart from the host that the error names.
+  The refusal names each host with what changed:
+  ``refused: under `--uncompared` a candidate keeps every host that directory file <path> lists, with its row and its keys, and changes only the host that the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a lower-numbered host``,
+  with `it leaves out host 13` for a host whose row is gone and
+  `it adds host 14` for a further one. So the instance that the error's
+  host shares goes to no other host, and no host leaves the listing. An
+  error that names a shard or no entry names no host, and every host then
+  keeps its row. A failing file whose format, shape or values do not read, and one
+  that fails a check of the file itself, is compared with nothing.
+
+  A repair's `version` lies above the `version` of the file at the
+  configured path, under `--prior` and under `--uncompared`, wherever that
+  file's values read:
+  `refused: it has version 6, and a repair takes a version above 6, the version of directory file <path>, which it replaces`.
+
   `--prior <file>` takes `--prior-sha256 <digest>` beside it, the SHA-256
   that `install` printed for that kept copy when it made it, and both
   commands refuse a kept copy whose bytes have another. The word stands
-  for a configured file that the loop refuses. Where the configured file
-  passes its checks and follows the kept copy, by `Directory::follows`,
-  both commands refuse the word and name the comparison with the
-  configured file in its place, so an older kept copy does not stand in
-  for a newer directory. A matching digest shows the recorded copy and
-  nothing of what the running loop holds.
+  for a configured file that the running loop refuses, and both commands
+  hold the copy to that loop. They read `status.json` in the
+  configuration's `state` directory once, as a private file of the
+  service's user, through a link where one stands at the name, and print
+  of it numbers, an outcome word and digests of 64 hexadecimal digits
+  alone. They take the copy only where all of these hold:
+
+  - the document is of format 14, the first that states both members
+    and the one format that this build reads (`--version` prints
+    `family=status.json reads=14-14 writes=14-14`), of the configuration's `zone`,
+    and its `run.directory` is the configured path;
+  - its `observed_at_us` lies at most three tick periods behind the
+    command's reading of the wall clock and not ahead of it, with
+    `tick_us` from the configuration (10 s where it names none);
+  - its `directory_read` reads `refused`, and the `sha256` there is the
+    SHA-256 of the bytes at the configured path, or reads `null` where
+    no file at that path reads for the command either;
+  - its `directory_held` states the SHA-256 of the kept copy's bytes.
+
+  Every other state is refused at exit 2 with one line that opens
+  ``refused: `--prior` takes the copy of the directory that the running loop holds while it refuses its directory file, and``.
+  It goes on with `the status document <path> is absent`; with
+  `is of format <n>, and this build reads format 14 to 14` under a loop of
+  another build; with
+  `is late` and both times in microseconds; with the outcome and both
+  digests, as
+  ``the status document <path> reads `refused` and its loop holds version 5, SHA-256 <digest>; the bytes of <kept copy> have SHA-256 <digest>``,
+  where the document reads another outcome or its loop holds other bytes;
+  or with
+  `the tick of the status document <path> refused bytes of SHA-256 <digest>, and <directory file> holds bytes of SHA-256 <digest>; a document of a later tick reads the file as it stands`.
+  So an older kept copy, the copy of a refused file and any copy over a
+  file that the loop admits are refused, and the kept copy of an edit
+  that `install` made and the loop refuses is taken. The commands read no
+  unit: a document that a run wrote inside those three tick periods counts
+  where that run has ended since, so the procedure's reading of the unit
+  stays ([Editing the directory file](../runbooks/failover/README.md#editing-the-directory-file)).
 
   Both commands refuse a configured path whose parent is the state
   directory or is reached through it, by device and inode number, with
   the line `init` and `run` print for an input there
   ([State directory](#state-directory)). An absent state directory is
   compared with nothing, and one that stands and cannot be read refuses
-  the command.
+  the command. Under `--prior` an absent state directory holds no status
+  document, and the command is refused for that.
 
   Every other outcome exits 2 with one
   line on standard error: a refused command line, with the usage; a
@@ -469,7 +524,7 @@ configuration, and no command ends by that signal.
   `refused by succession (Version) over directory file <path>; ...` in the
   run's words for that refusal, the retirement rule's line,
   ``refused: `--uncompared` admits a candidate over a compared file that fails a check, and <path> holds no such file``,
-  and the refusals of `--prior` and of a first file that a start refuses.
+  and the refusals of `--prior`, of a repair's rows and version and of a first file that a start refuses.
   The running loop compares a reread file
   with the directory it last admitted, which it holds in its process.
   While the loop holds the configured file, `check` without `--prior`
@@ -478,6 +533,8 @@ configuration, and no command ends by that signal.
   a kept copy of that content through `--prior`: without it a correct
   repair of a `Reassigned` or `Rezoned` refusal reads refused, and a
   configured file that fails a check leaves every candidate uncompared.
+  The status document names that content as `directory_held`
+  ([Status output](#status-output)).
   After a restart, the content to keep is the one the run's first
   `admitted` line names. `check` of the configured path behind the rename
   compares the file with itself, so run it ahead of `install`.
@@ -524,7 +581,7 @@ configuration, and no command ends by that signal.
   first line and then what it did:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: zone 1; a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: installed as directory file /etc/kestrike-reconciler/directory/directory.json, SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c; the former file stands as /etc/kestrike-reconciler/directory/directory.json.kept.1646ccdc, SHA-256 of its bytes 1646ccdc3a0e8c5b0f1d2f0c9a6e4b7d8c5a3f2e1d0c9b8a7f6e5d4c3b2a1f0e
   ```
 
@@ -539,7 +596,8 @@ configuration, and no command ends by that signal.
   person removes; the copies a person no longer needs are removed the
   same way. `install` writes the configured name, kept copies and its
   staging name in the configured file's directory, and nothing else. It
-  opens the state directory for one read of its device and inode numbers,
+  opens the state directory for one read of its device and inode numbers
+  and, under `--prior`, for one read of `status.json`,
   sends no request and signals no process: the running loop reads the new
   file at its next tick and names it in its `admitted` line.
 
@@ -2181,7 +2239,10 @@ costs one view's reads and one write more, and an owner whose every write
 fails sends one view and one step each view period. A start whose role read
 fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
-owners' rate costs starts, the planned restarts among them.
+owners' rate costs starts, the planned restarts among them. On a shard of
+single reach it costs reads first: a view whose read of the shard record
+the table throttles closes the owner's serving window for one view period
+([On a local NVMe device](../sizing.md#on-a-local-nvme-device)).
 
 An owner writes a throttled coverage page again, and it sizes its page jobs
 by what the table answered. Where the table throttled at least half of a
@@ -2189,7 +2250,15 @@ job's writes, the writes of pages tried again behind a throttle left out,
 the next job carries as many pages as that job had answered. Where it
 throttled none of those writes, or no write of the job, the next job
 carries twice as many, up to sixteen
-(`Done::Page` in `crates/kestrike/src/host/duties.rs`). So a table at its
+(`Done::Page` in `crates/kestrike/src/host/duties.rs`). While sixteen
+throttled pages wait, a job begins no other page and writes the waiting
+pages whose hold ended, the oldest first (`Duties::cover` in the same
+file), so a write the table admits carries the page that waited longest:
+one owner offered 89 invalidates a second on 1,429 write units a second,
+its eighth of a table of 11,429, is acknowledged 17,324 of 21,362 in 240 s
+in the cases' model, 15.2 entries a page write. Sixteen pages that the
+table throttles without end hold the writes
+of every other page. So a table at its
 write limit acknowledges an owner's invalidates at the rate it admits their
 pages. DynamoDB counts a write unit for each KB of the item, so a page of
 400 KB takes 400, and a table of 40,000 write units a second admits 100
@@ -2214,8 +2283,10 @@ link inside that second at what a call of sixteen full pages asks: 8.7 MB
 of request or reply bodies, 70 Mbit/s for each starting owner, where 64
 full pages would ask 35 MB and 280 Mbit/s. A serving owner's page job
 stays at
-sixteen. Behind a pass with a throttled write, or with a read that
-returned no value, the fence waits 100 ms. Where the table refused at
+sixteen. Behind a pass with a read that returned no value the fence waits
+100 ms. Behind a pass whose reads all returned and that held a throttled
+write it waits 1 ms (`FENCE_PACE_US`), so it asks a refused page again one
+read call, one write call and 1 ms later. Where the table refused at
 least half of that pass's pages in one of those two ways, the next pass
 carries at most as many pages as that one had answered, and one where it
 had answered none; where the table refused fewer, the limit stays as it
@@ -2228,7 +2299,10 @@ calls, which is four passes over every page at two calls for each sixteen
 pages (`fence_calls`). So a fence that the table admits a page inside
 each 30 s keeps what it wrote and ends fenced, 600 s behind its first
 pass at the latest, and a fence that fences no page for 30 s ends
-refused. The
+refused. A start whose table throttles every page write asks one page a
+pass for those 30 s, one request in flight: for 430 pages that is 2,860
+store calls at 10 ms a call and 20,018 at 1 ms, half of them reads of one
+page. The
 next start fences under its own session and writes every page again, so a
 start that ended this way leaves the next one nothing.
 
@@ -2312,32 +2386,34 @@ covers its units and charges a throttled write nothing; a store call
 takes 10 ms and carries sixteen pages of 400 KB, the bound above. At the
 page count times the KB of a page, divided by 30, with no tenth more, the
 first start fences 1,024 pages of 400 KB in 29.7 s, at 13,654 units a
-second, and 2,400 pages pass the 30 s at 32,000: a start has fenced 2,351
+second, and 2,400 pages pass the 30 s at 32,000: a start has fenced 2,358
 of them by then. With the tenth, 15,020 units a second fence the 1,024 pages in
-27.0 s and 35,200 fence the 2,400 in 27.9 s. Those two starts send 2,358
-and 5,478 page writes, 2.3 a page, and read a page ahead of each: 235,800
-and 547,800 read units, 8,727 and 19,634 a second, under the six tenths.
+26.9 s and 35,200 fence the 2,400 in 27.8 s. With the reads unlimited
+those two starts send 2,899 and 5,872 page writes, 2.8 and 2.4 a page,
+and read a page ahead of each: 289,900 and 587,200 read units, 10,762 and
+21,126 a second, above the six tenths, 9,012 and 21,120; a start takes
+each read unit the table admits it.
 At 40,000 units a second the first start fences 1,024 pages of 400 KB in
-9.9 s and 2,400 in 24.6 s. A slower store asks more. At 30 ms a call the
+9.9 s and 2,400 in 24.5 s. A slower store asks more. At 30 ms a call the
 1,024 pages end in 28.3 s with the tenth, and the 2,400 pages pass the 30 s
-at 35,200 units and take two tenths over the formula, 38,400, for 28.7 s.
+at 35,200 units and take two tenths over the formula, 38,400, for 28.6 s.
 At 100 ms a call one pass over the 2,400 pages takes the 30 s by its calls
 alone, so the start ends inside them only where the table throttles no
 write of that
 pass, at 60,800 units a second in the model; the 1,024 pages pass the 30 s
-at 15,020 units, with 881 fenced by then, and take 20,481 units for
-28.5 s. Pages that a call carries 64 of gain by the wider call. With the
+at 15,020 units, with 880 fenced by then, and take 20,481 units for
+28.0 s. Pages that a call carries 64 of gain by the wider call. With the
 tenth, 1,024 pages of 100 KB end their first start in 26.5 s at 3,755
 write units a second and 2,400 such pages in 26.7 s at 8,800; at 30 ms a
-call they end in 26.9 s and 27.5 s; at 100 ms a call the 1,024 end in
-28.0 s and the 2,400 pass the 30 s with 2,384 fenced. With the
-reads unlimited the 1,024 pages of 100 KB ask 2,565 read units a second,
-above their six tenths, 2,253, and the 2,400 pages 4,772, under theirs,
-5,280; held to the six tenths those two starts end in 26.5 s and 26.8 s,
+call they end in 26.8 s and 27.5 s; at 100 ms a call the 1,024 end in
+28.1 s and the 2,400 pass the 30 s with 2,373 fenced. With the
+reads unlimited the 1,024 pages of 100 KB ask 2,758 read units a second,
+above their six tenths, 2,253, and the 2,400 pages 5,560, above theirs,
+5,280; held to the six tenths those two starts end in 26.4 s and 26.7 s,
 and for that time a start takes each read unit the table admits it. At
 4,000 units a second three shapes
 pass the 30 s: 1,024 pages of 400 KB, with 303 fenced by then, 2,400
-pages of 400 KB, 294, and 1,024 pages of 205 KB, 596. The first of them
+pages of 400 KB, 294, and 1,024 pages of 205 KB, 592. The first of them
 ends fenced inside 104 s, on its second start as on its first; with no
 write admitted from 50 s on it ends refused at 80 s, 30 s behind its last
 fenced page; and 2,400 pages of 400 KB at 1,000 units a second end refused
@@ -2462,10 +2538,16 @@ A whole file follows, this guide's one example of it, with the paths of
 [Deployment](#deployment). It states the twelve fields that every file
 holds, and in `owner` its six: a file that lacks one of them is refused
 with `missing field` and the field's name. `region`, `table`, `writer`,
-`zone` and `name` are the site's, `report_period_us` is the sealing period
-that the zone's host report producers run with, and `owner` repeats the
-bounds that the zone's owner processes run with, so the example's values
-pass the checks and are no values of a deployment. Its `pages` is the
+`zone` and `name` are the site's and `report_period_us` is the sealing
+period that the zone's host report producers run with, so the example's
+values for them pass the checks and are no values of a deployment. `owner`
+repeats the bounds that the zone's owner processes run with, in the
+owners' microseconds: the example's four times are a window of 10 s, a
+Report period of 1 s, a Report deadline of 100 ms and a clock error of
+1 ms, a set that an owner serves under while its volume answers each
+Report inside 100 ms
+([The serving bounds of an owner](../sizing.md#the-serving-bounds-of-an-owner)
+states what each of them decides). Its `pages` is the
 table's rule for a
 zone of up to 800 volumes.
 
@@ -2485,10 +2567,10 @@ zone of up to 800 volumes.
   "owner": {
     "registrant_max": 8,
     "retry_max": 2,
-    "window": 36,
-    "report_deadline": 10,
-    "report_period": 20,
-    "clock_error": 5
+    "window": 10000000,
+    "report_deadline": 100000,
+    "report_period": 1000000,
+    "clock_error": 1000
   }
 }
 ```
@@ -3430,6 +3512,46 @@ owner's host beside one further host leaves a standby its quorum where,
 among the partitions other than the owner's, three hold a possible prober,
 or two hold two each.
 
+A standby that probes a silent owner also asks, in each window, every host
+outside the owner's partition what that host hears itself (`Watch::asks` and
+`Watch::hear` in `crates/kestrike/src/failover/detect/host.rs`). A host
+answers while its own detector reads the owner alive on a healthy heartbeat
+at most a window and the jitter old, or, where its detector does not track
+the owner, while a verified heartbeat reached it that recently. A host that
+does not hear the owner sends nothing. One answer withholds the standby's
+naming of that owner for as long as a DEAD vote counts behind the answer's
+receipt, and leaves its probe cycle, its votes and its count of suspects as
+they were; a copy of an old answer adds nothing once a window and the jitter
+have passed since its ask. The DEAD votes still decide a naming. A
+host from which no answer arrives counts as nothing: the naming goes ahead
+on the votes, and the takeover's fence keeps the shard to one owner. That
+holds for a standby that is cut from every host that hears an owner. A
+standby asks the hosts that its own directory version places, so it asks a
+host that a newer version adds once it holds that version. An asked host
+answers by its own detector bounds, so the hosts of a zone run with one set
+of bounds.
+
+Four limits hold. Each was counted in runs of the agents over a simulated
+network.
+
+- **A lost owner is named up to one window later** than without the asks,
+  since a quorum that forms in a cycle's first window is judged again at
+  that window's close. Where the standby starts anew, pauses or comes to
+  suspect itself in that window, it begins again or names nobody. In the
+  runs a naming was lost for good only beside two further faults that last:
+  none of 220,000 runs with one lost host and at most one more fault lost
+  it.
+- **An answer withholds a naming for at most six and a half windows** behind
+  the turn at which the last host outside the owner's partition took the
+  owner's last heartbeat. A host that was paused takes its queue as new, so
+  its pause counts into that turn.
+- **While a zone rolls, the rule holds for an owner once its standby and one
+  host that hears it both run the new build.**
+- **With one host that hears the owner, and datagrams delayed by up to half
+  a window, a standby can still name an owner that serves:** 196 of 1,000
+  runs at sixteen hosts, where every run named it without the asks. With two
+  such hosts none did.
+
 Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
 and it recovers the loss of a whole partition by itself: two lost peers
@@ -3439,7 +3561,10 @@ whatever the count of partitions: three lost peers reach the threshold, each
 survivor that watches them suspects itself, and the shards of that partition
 wait for a person. That holds where three of the lost hosts own a shard: the
 loop names another standby in place of a lost one, and a lost host that no
-record names counts for nobody. So a zone that has to recover the loss of a
+record names counts for nobody. One placement group gives seven
+partitions, so a zone of more than fourteen hosts in one placement group
+holds a partition of three hosts, and the loss of that partition leaves its
+shards to a person. So a zone that has to recover the loss of a
 partition by itself grows by a partition of two hosts and keeps two hosts in
 each. Such a zone recovers one partition and no host beside it: while a
 further host is down that a shard's record still names, the loss of a
@@ -3649,6 +3774,23 @@ at or above them. When no copy is known to hold every raise, keep the service
 stopped: starting it over an older copy accepts that regression. `init`
 refuses a directory that holds other entries, since a run over an empty
 watermark accepts a store that has gone back to any version.
+
+While the unit runs, the unit alone writes its `watermark`, and a copy goes
+back over the file of a stopped unit alone. A running service does not
+notice that another writer wrote over its file at the file's own length, as
+`cp`, `dd conv=notrunc` and `rsync --inplace` write a copy there: a raise in
+place looks at the link count of its file, at the file that the name holds
+and at the length, and reads none of the file's bytes. The run prints no
+line on the write and its status shows nothing of it, so no alarm row fires
+for it, and a later start that loads the file takes its floor from it with
+no line. The running process still holds every mark in memory and checks
+each store result against them. A raise in place writes the slots of its
+own marks and leaves every other slot as the copy left it, and a raise that
+replaces the file whole writes the file's every mark from memory. So leave
+such a unit running, start and restart nothing, keep the file, run no
+`init`, lay no copy over it, and take the case to the escalation that step
+W1 of `docs/runbooks/failover/RB-store-degraded.md` names: the process alone
+holds the marks that the file lacks, and they end with it.
 
 A store table that is deleted and made again under its name, as a first day
 can bring, holds none of the records that the watermark of a run over the
@@ -3906,7 +4048,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 13`: the tick's `ZoneStatus`. Per zone:
+- `status.json`, `"format": 14`: the tick's `ZoneStatus`. Per zone:
   `status_schema` (the schema of the reconciler status that the build
   seals, whose zone part the document prints under `part`), `zone`
   (the zone's number), `tick`,
@@ -3915,7 +4057,9 @@ The files:
   loop's clock, `overran` (true when `ended_us - observed_us` is above
   `tick_us`), `observed_at_us` (the tick's start) on the wall clock,
   `directory_version` (the directory the tick admitted, `null` when it
-  admitted none), `census` (the census length, `null` when unread), `cap`,
+  admitted none), `directory_held` (the directory that the run's loop
+  holds behind the tick's read, `null` while the run has admitted none),
+  `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
   unread), `unit_holders` (the shard and host of each unit the tick's
   admission counted, `null` when the census was unread, as the paragraph
@@ -4090,10 +4234,17 @@ The files:
   beside the gate's members as they stand at the survey. Its members:
   - `state` and `reason`, under their variant names in
     `crates/kestrike/src/failover/rollout/gate.rs`.
-  - `hold_alarm`: true once a hold has stood for the gate's hold-alarm
-    bound. The sealed status holds the same reading as
+  - `hold_alarm`: true once the installed wave took no step for the gate's
+    hold-alarm bound, or `Held` stood on every tick that long. The sealed status holds the same reading as
     `zones.gate.hold_alarm`, label `raised` or `clear`, which the alarm
-    row `wave-held` reads and `part.gate.hold_alarm` prints.
+    row `wave-held` reads and `part.gate.hold_alarm` prints. Where the
+    owners of a build roll by themselves again and again, some pair of each
+    restarted host is dark on every tick: the wave reaches every owner,
+    never reads `Done` and raises this alarm, so compare each owner's count
+    of rolls with its count under the earlier build before you wait for
+    such a wave. In one run of another session on the gate's double, a zone
+    whose restarted owners rolled each 70 s and were dark 5 s read `Done`
+    for its first color at tick 37 and for its second at no tick of 1,200.
   - `unreleased`: the count of the gate's unreleased actions.
   - `transfers`: the count of unreleased transfers among them. The
     others are restarts.
@@ -4176,7 +4327,9 @@ The files:
   `check`, the name of the check that refused the file, or `succession`,
   the succession rule that refused it against the directory last admitted,
   in the words of an `Unobserved` row's `error`, as `Version` or
-  `Departed(Host(13))`. With `unread` it holds `kind`, the kind of the
+  `Departed(Host(13))`, and beside it `sha256`, the SHA-256 of the bytes
+  that the tick read at the path, or `null` where a check of the file
+  itself refused it ahead of the read. With `unread` it holds `kind`, the kind of the
   error at which the open of the file, the read of its metadata or the
   read of its bytes failed, as `NotFound` or `PermissionDenied`. A `check`
   reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
@@ -4200,9 +4353,22 @@ The files:
   behind the stamp and ahead of the read, is the file that this tick
   reads. A document carries `run` and `directory_read` from format 8 on,
   and a reader that requires them refuses a document of a lower format by
-  its `format`. The document is a report: the zone loop, the gates and a
+  its `format`.
+
+  The member `directory_held` states the directory that the run's loop
+  compares its next read with: `version`, the version that the loop last
+  admitted, and `sha256`, the SHA-256 of the bytes of the file that the
+  admitting tick read. On a tick that reads `admitted` it is the tick's own
+  file. On a tick that reads `refused` or `unread` it is what the last
+  admitting tick held, and it reads `null` while the run has admitted no
+  directory. The digest is the one that `sha256sum` prints for a
+  byte-for-byte copy of that file, as the copy that `install` keeps of the
+  file it replaces, and `check` and `install` hold the copy that `--prior`
+  names to it ([Commands](#commands)). A document carries `directory_held`
+  and a refusal's `sha256` from format 14 on, and those two commands refuse
+  a document of a lower format by its `format`. The document is a report: the zone loop, the gates and a
   takeover read the store and the loop's sources, and `status.sealed`, the
-  status line and the alarm rows hold neither member.
+  status line and the alarm rows hold none of the three members.
 
 
   The members `limit` and `unit_holders`: the plan admits a new start
@@ -4468,7 +4634,7 @@ member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
 `format` 10, the first builds of schema 10 write `format` 11, later
-ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and a build of schema 12 writes `format` 13: the `format` of `status.json`
+ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and the first builds of schema 12 write `format` 13 and later ones `format` 14: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 From format 13 on the document names that schema as `status_schema`, the
 number its run prints on the `status_schema=<n>` line, on every tick, a
@@ -4542,7 +4708,7 @@ and holds no start. The reader comes with the alarm catalog of the same
 build, which pins that build's status contract by path, schema and SHA-256
 (`contracts.status` of `crates/kestrike/src/failover/report/alarms.json`):
 a catalog's rows read the fields of the contract it pins. 
-An equal schema waives no check for an executable whose service opens a deploy phase: a gate reason appended to `labels.gate.reason` at an unchanged schema (`operator-hold`, `own-build`) stands in no earlier contract of that schema, a reader built from such a contract refuses each status that carries the reason, and the reader is confirmed by the SHA-256 of the status contract that the executable's build pins.
+An equal schema waives no check for an executable whose service opens a deploy phase: a gate reason appended to `labels.gate.reason` at an unchanged schema (`operator-hold`, `own-build`, `owner-ended`) stands in no earlier contract of that schema, a reader built from such a contract refuses each status that carries the reason, and the reader is confirmed by the SHA-256 of the status contract that the executable's build pins.
 A waived check
 covers the reader alone: it reads no alarm catalog at an equal schema, and
 two builds of one schema can carry two catalogs.

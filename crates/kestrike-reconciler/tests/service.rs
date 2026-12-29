@@ -1460,7 +1460,10 @@ mod init {
             "family=Report reads=9-13".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
-            format!("family=status.json writes={0}-{0}", status::FORMAT),
+            format!(
+                "family=status.json reads=14-{0} writes={0}-{0}",
+                status::FORMAT
+            ),
             format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
         ];
         let answered = |args: &[&std::ffi::OsStr]| {
@@ -1767,12 +1770,15 @@ mod check {
         assert!(admitted.stderr.is_empty(), "{}", stderr(&admitted));
 
         let over_kept = check(&config, &next, Some(&kept));
-        assert_eq!(over_kept.status.code(), Some(0), "{}", stderr(&over_kept));
+        assert_eq!(over_kept.status.code(), Some(2), "{over_kept:?}");
+        assert!(over_kept.stdout.is_empty(), "{over_kept:?}");
         assert_eq!(
-            String::from_utf8_lossy(&over_kept.stdout),
-            line(
-                &kept,
-                "version 1 -> 2; the version alone changed; 2 of at most 4096 hosts listed"
+            stderr(&over_kept),
+            format!(
+                "kestrike-reconciler: candidate {}: refused: `--prior` takes the copy of the directory that the \
+                 running loop holds while it refuses its directory file, and the status document {} is absent\n",
+                next.display(),
+                scratch.path().join("state").join("status.json").display()
             )
         );
 
@@ -1962,6 +1968,176 @@ mod check {
             (Some(1), line(&too_large)),
             "a file at the file size limit, with SIGXFSZ at its default action at the start"
         );
+    }
+
+    type Edit<'a> = &'a dyn Fn(&mut Value);
+
+    fn publish(scratch: &Scratch, read: &Value, held: &Value, age_us: u64) {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let state = scratch.path().join("state");
+        if !state.exists() {
+            fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        }
+        let document = json!({
+            "format": 14, "zone": 1, "tick": 9, "observed_at_us": wall_us() - age_us,
+            "run": { "invocation": null, "directory": scratch.path().join("directory.json") },
+            "directory_version": null, "directory_read": read, "directory_held": held,
+        });
+        let staged = state.join(".status.json.case");
+        let _ = fs::remove_file(&staged);
+        let mut options = fs::OpenOptions::new();
+        let mut file = (options.write(true).create_new(true).mode(0o600))
+            .open(&staged)
+            .unwrap();
+        file.write_all(document.to_string().as_bytes()).unwrap();
+        fs::rename(&staged, state.join("status.json")).unwrap();
+    }
+
+    #[test]
+    fn a_repair_ends_at_2_by_name_for_each_wrong_base_and_at_0_for_the_one_the_loop_holds() {
+        let scratch = Scratch::new("check-bases");
+        let config = scratch.config(|_| {});
+        let document = scratch.path().join("state").join("status.json");
+        let older = written(&scratch, "directory.json.kept.older", |d| {
+            d["version"] = json!(4);
+        });
+        let held = written(&scratch, "directory.json.kept.held", |d| {
+            d["version"] = json!(5);
+        });
+        let installed = |d: &mut Value| {
+            d["version"] = json!(6);
+            d["zone_hold"] = json!(true);
+        };
+        let stands = scratch.directory(installed);
+        let of_refused = written(&scratch, "directory.json.kept.refused", installed);
+        let repair = written(&scratch, "candidate.json", |d| d["version"] = json!(7));
+        let refusal =
+            json!({ "outcome": "refused", "check": "Disks", "sha256": sha256sum(&stands) });
+        let held_digest = sha256sum(&held);
+        let loop_holds = json!({ "version": 5, "sha256": held_digest });
+        let opens = format!(
+            "kestrike-reconciler: candidate {}: refused: `--prior` takes the copy of the directory that the \
+             running loop holds while it refuses its directory file, and the status document {} ",
+            repair.display(),
+            document.display()
+        );
+        publish(&scratch, &refusal, &loop_holds, 0);
+        let control = check(&config, &repair, Some(&held));
+        assert_eq!(control.status.code(), Some(0), "{}", stderr(&control));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: \
+             version 5 -> 7; the version alone changed; 2 of at most 4096 hosts listed\n",
+            repair.display(),
+            held.display()
+        );
+        let printed = String::from_utf8_lossy(&control.stdout).into_owned();
+        assert!(printed.starts_with(&line), "{printed}");
+        for wrong in [&older, &of_refused] {
+            let refused = check(&config, &repair, Some(wrong));
+            let line = format!(
+                "{opens}reads `refused` and its loop holds version 5, SHA-256 {held_digest}; the bytes of {} have \
+                 SHA-256 {}\n",
+                wrong.display(),
+                sha256sum(wrong)
+            );
+            assert_eq!((refused.status.code(), stderr(&refused)), (Some(2), line));
+            assert!(refused.stdout.is_empty(), "{refused:?}");
+        }
+        let before = json!({ "outcome": "refused", "check": "Disks", "sha256": "e".repeat(64) });
+        publish(&scratch, &before, &loop_holds, 0);
+        let earlier = check(&config, &repair, Some(&held));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: refused: `--prior` takes the copy of the directory that the \
+             running loop holds while it refuses its directory file, and the tick of the status document {} \
+             refused bytes of SHA-256 {}, and {} holds bytes of SHA-256 {}; a document of a later tick reads the \
+             file as it stands\n",
+            repair.display(),
+            document.display(),
+            "e".repeat(64),
+            stands.display(),
+            sha256sum(&stands)
+        );
+        assert_eq!((earlier.status.code(), stderr(&earlier)), (Some(2), line));
+        publish(&scratch, &refusal, &loop_holds, 31_000_000);
+        let late = check(&config, &repair, Some(&held));
+        assert_eq!(late.status.code(), Some(2), "{late:?}");
+        let line = stderr(&late);
+        assert!(line.starts_with(&format!("{opens}is late: ")), "{line}");
+        assert!(
+            line.ends_with(
+                "a document counts for 3 tick periods (30000000 us) behind its tick's start\n"
+            ),
+            "{line}"
+        );
+        let admitted = json!({ "outcome": "admitted", "version": 5 });
+        fs::copy(&held, &stands).unwrap();
+        publish(&scratch, &admitted, &loop_holds, 0);
+        let healthy = check(&config, &repair, Some(&of_refused));
+        assert_eq!(healthy.status.code(), Some(2), "{healthy:?}");
+        let line = stderr(&healthy);
+        let names = format!(
+            "{opens}reads `admitted` and its loop holds version 5, SHA-256 {held_digest}; "
+        );
+        assert!(line.starts_with(&names), "{line}");
+
+        let failing = scratch.directory(|d| {
+            d["version"] = json!(6);
+            d["hosts"][1]["instance"] = json!("i-0000000000000000b");
+        });
+        let uncompared = |edit: &dyn Fn(&mut Value)| {
+            let fix = written(&scratch, "candidate.json", |d| {
+                d["version"] = json!(7);
+                edit(d);
+            });
+            let mut args: Vec<&std::ffi::OsStr> = vec!["check".as_ref(), "--config".as_ref()];
+            args.extend([config.as_os_str(), "--candidate".as_ref(), fix.as_os_str()]);
+            args.push("--uncompared".as_ref());
+            binary(&args)
+        };
+        let control = uncompared(&|_| {});
+        assert_eq!(control.status.code(), Some(0), "{}", stderr(&control));
+        let rule = format!(
+            "kestrike-reconciler: candidate {}: refused: under `--uncompared` a candidate keeps every host that \
+             directory file {} lists, with its row and its keys, and changes only the host that the file's error \
+             names; ",
+            repair.display(),
+            failing.display()
+        );
+        let error = "; the error reads: refused: DuplicateInstance(Host(12)): host 12 names the instance of a \
+                     lower-numbered host\n";
+        let rows: [(Edit<'_>, &str); 2] = [
+            (
+                &|d| {
+                    d["hosts"][0]["instance"] = json!("i-0000000000000000c");
+                    d["hosts"][1]["instance"] = json!("i-0000000000000000b");
+                },
+                "it changes the instance of host 11",
+            ),
+            (
+                &|d| {
+                    for list in ["hosts", "report_keys", "request_keys"] {
+                        d[list].as_array_mut().unwrap().pop();
+                    }
+                },
+                "it leaves out host 12",
+            ),
+        ];
+        for (edit, names) in rows {
+            let refused = uncompared(edit);
+            assert_eq!(
+                (refused.status.code(), stderr(&refused)),
+                (Some(2), format!("{rule}{names}{error}"))
+            );
+        }
+        let unraised = uncompared(&|d| d["version"] = json!(6));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: refused: it has version 6, and a repair takes a version above 6, \
+             the version of directory file {}, which it replaces\n",
+            repair.display(),
+            failing.display()
+        );
+        assert_eq!((unraised.status.code(), stderr(&unraised)), (Some(2), line));
     }
 
     #[test]
@@ -3012,6 +3188,109 @@ mod install {
         assert_eq!(log().matches(": admitted: ").count(), 1, "{}", log());
     }
 
+    fn in_time(run: impl Fn() -> Output) -> Output {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let output = run();
+            if !stderr(&output).contains(" is late: ") || Instant::now() > until {
+                return output;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_repair_goes_in_under_the_copy_of_the_file_the_running_loop_holds_and_under_no_older_copy()
+    {
+        let scratch = Scratch::new("install-held");
+        let mut child = spawn(&scratch, "directory");
+        await_line(&scratch, 0, |_| true);
+        let site = Site {
+            config: scratch.path().join("config.json"),
+            configured: scratch.path().join("directory.json"),
+            lock: scratch.write("lock", ""),
+            scratch,
+        };
+        let log = || fs::read_to_string(site.scratch.path().join("stderr")).unwrap();
+        let await_log = |line: &str, child: &mut ServiceChild| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !log().contains(line) {
+                assert!(Instant::now() < until && child.running(), "{}", log());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let older = PathBuf::from(site.kept(0));
+        let second = site.scratch.write(NEW, &text(&raised));
+        let held_digest = sha256sum(&second);
+        let installed = site.install(&second, &held_digest);
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        await_log(": admitted: version 1 -> 2; ", &mut child);
+        let outside = text(&|directory| {
+            directory["version"] = json!(3);
+            directory["hosts"][0]["instance"] = json!("i-0000000000000000f");
+        });
+        site.scratch.write("directory.json", &outside);
+        let refused_digest = sha256sum(&site.configured);
+        let printed = status_lines(&site.scratch).len();
+        let refused = await_line(&site.scratch, printed + 1, |line| {
+            line.contains("states=Unobserved:2")
+        });
+        let document = document_at(&site.scratch, refused);
+        assert_eq!(
+            document["directory_read"],
+            json!({ "outcome": "refused", "succession": "Reassigned(Host(11))", "sha256": refused_digest }),
+            "{document}"
+        );
+        assert_eq!(
+            document["directory_held"],
+            json!({ "version": 2, "sha256": held_digest }),
+            "{document}"
+        );
+        let repair = text(&|directory| {
+            raised(directory);
+            directory["version"] = json!(4);
+        });
+        let repair = site.scratch.write("directory.json.repair", &repair);
+        let older_digest = sha256sum(&older);
+        let under = |copy: &Path, digest: &str| {
+            let copy = copy.to_str().unwrap().to_owned();
+            let tail = ["--prior", &copy, "--prior-sha256", digest];
+            in_time(|| site.check(&repair, &tail))
+        };
+        let wrong = under(&older, &older_digest);
+        assert_eq!(wrong.status.code(), Some(2), "{wrong:?}");
+        let names = format!(
+            "reads `refused` and its loop holds version 2, SHA-256 {held_digest}; the bytes of {} have SHA-256 \
+             {older_digest}\n",
+            older.display()
+        );
+        assert!(stderr(&wrong).ends_with(&names), "{}", stderr(&wrong));
+        let right = under(&second, &held_digest);
+        assert_eq!(right.status.code(), Some(0), "{}", stderr(&right));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: \
+             version 2 -> 4; the version alone changed; 2 of at most 4096 hosts listed\n",
+            repair.display(),
+            second.display()
+        );
+        assert!(out(&right).starts_with(&line), "{}", out(&right));
+        let digest = sha256sum(&repair);
+        let installed = in_time(|| {
+            let mut command = site.command(&repair, &digest);
+            command.args(["--prior".as_ref(), second.as_os_str()]);
+            command.args(["--prior-sha256", &held_digest]);
+            command.output().unwrap()
+        });
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert!(out(&installed).starts_with(&line), "{}", out(&installed));
+        await_log(
+            ": admitted: version 2 -> 4; 2 of at most 4096 hosts listed\n",
+            &mut child,
+        );
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+    }
+
     #[test]
     fn a_shard_added_under_the_default_cap_is_named_with_the_cap_that_stays() {
         let scratch = Scratch::new("install-cap");
@@ -3797,7 +4076,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(13));
+            assert_eq!(document["format"], json!(14));
             assert_eq!(document["status_schema"], json!(SCHEMA), "{document}");
             assert_eq!(
                 document["unit_holders"].as_array().map(Vec::len),
@@ -3944,6 +4223,11 @@ mod runs {
         let scratch = Scratch::new("directory");
         let mut child = spawn(&scratch, "directory");
         let first = await_line(&scratch, 0, |_| true);
+        let file = scratch.path().join("directory.json");
+        let digest = |version: u64| json!({ "version": version, "sha256": sha256sum(&file) });
+        let first_held = digest(1);
+        let document = document_at(&scratch, first);
+        assert_eq!(document["directory_held"], first_held, "{document}");
         scratch.write("directory.json", "{}");
         let broken = await_line(&scratch, first + 1, |line| {
             line.contains("states=Unobserved:2")
@@ -3951,9 +4235,11 @@ mod runs {
         let document = document_at(&scratch, broken);
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
-        let syntax = json!({ "outcome": "refused", "check": "Syntax" });
+        let empty_object = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+        assert_eq!(sha256sum(&file), empty_object);
+        let syntax = json!({ "outcome": "refused", "check": "Syntax", "sha256": empty_object });
         assert_eq!(document["directory_read"], syntax, "{document}");
-        let file = scratch.path().join("directory.json");
+        assert_eq!(document["directory_held"], first_held, "{document}");
         let line_of = |document: &Value, text: &str| {
             let (tick, file) = (&document["tick"], file.display());
             let line = format!("kestrike-reconciler: tick {tick}: directory file {file}: {text}");
@@ -3962,6 +4248,7 @@ mod runs {
         };
         line_of(&document, "missing field `format` at line 1 column 2");
         scratch.directory(|directory| directory["version"] = json!(2));
+        let second_held = digest(2);
         let admitted = await_line(&scratch, broken + 1, |line| {
             line.contains("states=Initial:1,Unobserved:1")
         });
@@ -3969,6 +4256,7 @@ mod runs {
         assert_eq!(document["directory_version"], json!(2), "{document}");
         let second = json!({ "outcome": "admitted", "version": 2 });
         assert_eq!(document["directory_read"], second, "{document}");
+        assert_eq!(document["directory_held"], second_held, "{document}");
         let fresh = (json!(2), json!("Initial"), json!("Fresh"));
         assert_eq!(classes(&document), [unread(1), fresh], "{document}");
         let named = format!(
@@ -4007,8 +4295,10 @@ mod runs {
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(document["inflight"], Value::Null, "{document}");
         assert_eq!(document["verdicts"], Value::Null, "{document}");
-        let version = json!({ "outcome": "refused", "succession": "Version" });
+        let version =
+            json!({ "outcome": "refused", "succession": "Version", "sha256": sha256sum(&file) });
         assert_eq!(document["directory_read"], version, "{document}");
+        assert_eq!(document["directory_held"], second_held, "{document}");
         let rule = "the loop admits that listing and its report and request keys at its `version`, or a higher \
                     `version` that keeps every host it listed, with its instance and zone, and every retired host \
                     retired";
@@ -4027,6 +4317,7 @@ mod runs {
         let document = behind_change();
         let absent = json!({ "outcome": "unread", "kind": "NotFound" });
         assert_eq!(document["directory_read"], absent, "{document}");
+        assert_eq!(document["directory_held"], second_held, "{document}");
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         line_of(&document, "No such file or directory (os error 2)");
         scratch.directory(|directory| {
@@ -4034,15 +4325,16 @@ mod runs {
             directory["zone"] = json!(2);
         });
         let document = behind_change();
-        let foreign = json!({ "outcome": "refused", "check": "Zone" });
+        let foreign = json!({ "outcome": "refused", "check": "Zone", "sha256": sha256sum(&file) });
         assert_eq!(document["directory_read"], foreign, "{document}");
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         line_of(&document, "zone 2, the configuration's zone is 1");
         fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
         let document = behind_change();
-        let shared = json!({ "outcome": "refused", "check": "Shared" });
+        let shared = json!({ "outcome": "refused", "check": "Shared", "sha256": null });
         assert_eq!(document["directory_read"], shared, "{document}");
+        assert_eq!(document["directory_held"], second_held, "{document}");
         let private =
             "a key file must belong to this process's user and grant no group or other permission";
         line_of(&document, private);

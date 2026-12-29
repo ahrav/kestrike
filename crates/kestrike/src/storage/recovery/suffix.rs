@@ -8,8 +8,8 @@
 //!   write completion, and carries at most [`runs`](SuffixLog::runs) consecutive blocks. Each block names
 //!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
 //!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
-//!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued, and the next command carries
-//!   all its blocks from the same LSN, so every write attempt of a block carries the same unit bytes.
+//!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued. Each resend writes the failed
+//!   command's exact LSN range, preserving each block's unit bytes across attempts.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -162,6 +162,12 @@ thread_local! {
     /// the settled record still reads, as a release of that history by elapsed time would allow.
     pub(crate) static FLOORLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SEALED_CUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `HELD_RUN` caps blocks per write command on this thread; zero disables the cap.
+    static HELD_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `sealed_cut` returns the cut that the last [`SuffixLog::seal_cut`] on this thread returned.
@@ -509,7 +515,19 @@ impl SuffixLog {
     }
 
     pub fn runs(&mut self, most: usize, wait_ns: u64) {
+        #[cfg(test)]
+        let most = match HELD_RUN.get() {
+            0 => most,
+            held => most.min(held),
+        };
         self.run = (most, wait_ns);
+    }
+
+    /// [`runs`](Self::runs) uses the calling thread's latest `hold_runs` value as its per-command block cap; zero
+    /// disables the cap.
+    #[cfg(test)]
+    pub fn hold_runs(most: usize) {
+        HELD_RUN.set(most);
     }
 
     pub fn ask(&mut self) {
@@ -950,7 +968,10 @@ impl SuffixLog {
                 return None;
             }
         }
-        let most = (self.run.0.clamp(1, COMMAND_BLOCKS as usize)).max(whole);
+        let most = match whole {
+            0 => self.run.0.clamp(1, COMMAND_BLOCKS as usize),
+            failed => failed,
+        };
         let mut taken = 0;
         for (sealed, unit) in (self.sealed.iter_mut().zip(units)).take(most) {
             let turns = taken > 0 && j > 0 && sealed.lsn.is_multiple_of(j);
@@ -990,7 +1011,7 @@ impl SuffixLog {
     }
 
     /// If `lsn` matches `outstanding`, `failed` keeps the command's blocks and payloads queued for retry. The next
-    /// successful `take_within` carries all of those blocks (RESEND-WHOLE).
+    /// successful `take_within` carries the failed command's exact LSN range (RESEND-WHOLE).
     pub fn failed(&mut self, lsn: u64) {
         if self.outstanding == Some(lsn) {
             self.outstanding = None;
