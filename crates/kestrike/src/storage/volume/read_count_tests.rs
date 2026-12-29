@@ -79,7 +79,6 @@ fn a_read_command_counts_each_block_its_range_crosses_and_a_repeat_counts_again(
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(false);
     let leases: Vec<_> = (1..=7)
         .map(|n| publish(&storage, &mut dev, n, THREE_UNITS))
         .collect();
