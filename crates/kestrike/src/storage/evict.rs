@@ -128,6 +128,11 @@ pub(crate) const SELECT_PER_VISIT: usize = VISIT_VISITS + VISIT_VALIDATIONS + VI
 /// The selection part of the least allowance that makes one decision.
 pub(super) const NO_HAND_BACK: u64 = u64::MAX;
 
+fn count_one(total: &AtomicU64) {
+    let count = total.load(Ordering::Relaxed);
+    total.store(count.saturating_add(1), Ordering::Relaxed);
+}
+
 pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
 
 /// The final mark try: one gate attempt and one update.
@@ -392,6 +397,7 @@ impl<P: Platform> Storage<P> {
                 let victim = AllocationId::new(SlotIndex(slot), back as u32);
                 if tables.owner(slot) == victim && tables.queue().is_member(slot) {
                     tables.queue().set_hand(slot as u32);
+                    count_one(&self.maintain.hand_backs);
                 }
             }
             let (funded, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
@@ -462,7 +468,10 @@ impl<P: Platform> Storage<P> {
             && matches!(framed.commit, Some(Commit::History | Commit::Contended))
         {
             match self.hand_back(live, victim, budget) {
-                Ok(true) => ahead = victim.slot().0 as u32,
+                Ok(true) => {
+                    ahead = victim.slot().0 as u32;
+                    count_one(&self.maintain.hand_backs);
+                }
                 Ok(false) => {}
                 Err(error) => {
                     report.hand_gate = Some(error);
@@ -708,7 +717,10 @@ impl<P: Platform> Storage<P> {
             Err(RemoveError::Contended) => Commit::Contended,
             Err(RemoveError::Poisoned) => Commit::Poisoned,
             Err(RemoveError::Corrupt) => Commit::Corrupt,
-            Err(RemoveError::History) => Commit::History,
+            Err(RemoveError::History) => {
+                count_one(&self.maintain.refused);
+                Commit::History
+            }
             Err(RemoveError::BudgetExhausted) => {
                 unreachable!("the commit bundle covers every step a commit takes")
             }
