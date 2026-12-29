@@ -44,7 +44,15 @@ fn production_delivery(
     limit: usize,
     push: &mut dyn FnMut(u64, u16),
 ) -> usize {
-    staging.deliver(limit, push)
+    staging.deliver(limit, raw(push))
+}
+
+/// `raw` hands `push` the NVMe status word of each terminal it takes.
+fn raw(push: &mut dyn FnMut(u64, u16)) -> impl FnMut(u64, DeviceStatus) + '_ {
+    move |token, status| match status {
+        DeviceStatus::Nvme(word) => push(token, word),
+        other => unreachable!("a command of one transfer ends with its NVMe status: {other:?}"),
+    }
 }
 
 fn drain_by(slots: &mut Slots, limit: usize, delivery: Delivery) -> Vec<(u64, u16)> {
@@ -105,7 +113,7 @@ fn only_certified_terminals_deliver_and_a_burst_past_the_sink_waits() {
 fn negative_control_a_delivery_that_ignores_certification_hands_over_held_terminals() {
     certified_terminals_deliver_oldest_first_and_once(|staging, limit, push| {
         staging.certify();
-        staging.deliver(limit, push)
+        staging.deliver(limit, raw(push))
     });
 }
 
@@ -397,7 +405,7 @@ fn a_delivery_whose_push_unwinds_behind_a_terminal_reports_that_terminal_once_an
     );
     assert_eq!(
         pushed,
-        [(200, 0x0001)],
+        [(200, DeviceStatus::Nvme(0x0001))],
         "premise: the push took the oldest terminal before it unwound"
     );
     assert_eq!(

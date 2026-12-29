@@ -737,6 +737,10 @@ impl<'a> Aheads<'a> {
         self.iter().filter_map(|ahead| ahead.token)
     }
 
+    pub(super) fn command_of(&self, token: CommandToken) -> Option<Command> {
+        (self.iter().find(|ahead| ahead.token == Some(token))).map(|ahead| ahead.command)
+    }
+
     /// The command ahead whose outstanding token is `token`.
     pub(super) fn find(&mut self, token: CommandToken) -> Option<&mut Ahead<'a>> {
         self.iter_mut().find(|ahead| ahead.token == Some(token))
@@ -803,6 +807,8 @@ pub(super) enum Stage<'a> {
     Reading,
     /// A command's bytes arrived and are being verified.
     Verifying(Verifying<'a>),
+    Rewrite(Option<Buffer<'a>>),
+    Verified(Buffer<'a>),
     /// The outcome is decided and its `Done` is not yet delivered.
     Ending(ReadStatus),
     /// `Done` was delivered; the record frees when its commands' terminals arrived.
@@ -815,6 +821,27 @@ pub(super) enum Place {
     Ready,
     Waiting,
     Outside,
+}
+
+impl<'a> ReadRecord<'a> {
+    pub(super) fn rewrite_buffer(&mut self) -> Option<Buffer<'a>> {
+        let Self { stage, .. } = self;
+        match stage {
+            Stage::Rewrite(held) => held.take(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn verified_buffer(&mut self) -> Option<Buffer<'a>> {
+        let Self { stage, .. } = self;
+        match std::mem::replace(stage, Stage::Ending(ReadStatus::Complete)) {
+            Stage::Verified(buffer) => Some(buffer),
+            other => {
+                *stage = other;
+                None
+            }
+        }
+    }
 }
 
 impl ReadRecord<'_> {
@@ -984,12 +1011,12 @@ impl ReadRecord<'_> {
     /// The set a tick leaves the operation in: the ready set for bytes to verify, an outcome to deliver or, once the volume `closed`, a next command to end `Quiesced`; the waiting set for a kept grant whose command found no room. A `Stage::Next` record whose submit unwound waits for the proven stop.
     pub(super) fn place(&self, closed: bool) -> Place {
         match self.stage {
-            Stage::Verifying(_) | Stage::Ending(_) => Place::Ready,
+            Stage::Verifying(_) | Stage::Verified(_) | Stage::Ending(_) => Place::Ready,
             Stage::Ended if self.lends() => Place::Ready,
             Stage::Next if self.unmapped => Place::Outside,
             Stage::Next if closed => Place::Ready,
             Stage::Next if self.granted => Place::Waiting,
-            Stage::Next | Stage::Reading | Stage::Ended => Place::Outside,
+            Stage::Next | Stage::Reading | Stage::Rewrite(_) | Stage::Ended => Place::Outside,
         }
     }
 
@@ -1208,24 +1235,43 @@ impl<'a> Verifying<'a> {
         upto: u32,
         tables: &mut ChunkTables<'_>,
     ) -> Option<(Range<u64>, ValidatedChunk<'a>)> {
-        let first = command.first;
-        if upto <= first {
-            return None;
-        }
-        let (range, bytes) = command.handed_off(layout, upto);
-        let offset = expected.position.offset;
-        let chunk = ValidatedChunk {
-            range: bytes,
-            buffer: self.done.into_held().into_buffer(),
-            window_len: layout.chunk_len(),
-        };
-        let verified = &tables.crcs[first as usize..upto as usize];
-        debug_assert_eq!(verified.len(), chunk.windows());
-        debug_assert!(verified.len() <= tables.windows);
-        tables.window_crcs[chunk.buffer_index() * tables.windows..][..verified.len()]
-            .copy_from_slice(verified);
-        Some((offset + range.start..offset + range.end, chunk))
+        exposed(
+            self.done.into_held().into_buffer(),
+            command,
+            layout,
+            expected,
+            upto,
+            tables,
+        )
     }
+}
+
+#[inline(always)]
+pub(super) fn exposed<'a>(
+    buffer: Buffer<'a>,
+    command: &Command,
+    layout: &RecordLayout,
+    expected: &ExpectedHeader,
+    upto: u32,
+    tables: &mut ChunkTables<'_>,
+) -> Option<(Range<u64>, ValidatedChunk<'a>)> {
+    let first = command.first;
+    if upto <= first {
+        return None;
+    }
+    let (range, bytes) = command.handed_off(layout, upto);
+    let offset = expected.position.offset;
+    let chunk = ValidatedChunk {
+        range: bytes,
+        buffer,
+        window_len: layout.chunk_len(),
+    };
+    let verified = &tables.crcs[first as usize..upto as usize];
+    debug_assert_eq!(verified.len(), chunk.windows());
+    debug_assert!(verified.len() <= tables.windows);
+    tables.window_crcs[chunk.buffer_index() * tables.windows..][..verified.len()]
+        .copy_from_slice(verified);
+    Some((offset + range.start..offset + range.end, chunk))
 }
 
 /// Bounded proofs that the read command planning chain hands off only bytes

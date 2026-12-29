@@ -620,10 +620,6 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
         self.0.stop()
     }
 
-    fn holds(&self, bdf: &str) -> bool {
-        self.0.holds(bdf)
-    }
-
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
         self.0.detach(undone)
     }
@@ -1120,7 +1116,7 @@ pub(super) fn served_alone(
 pub(super) const SPDK: crate::storage::SpdkConfig = crate::storage::SpdkConfig {
     queue_depth: 10,
     queue_pairs: 1,
-    timeout_io_us: 30_000_000,
+    timeout_io_us: Some(30_000_000),
     timeout_admin_us: 30_000_000,
     slice: None,
 };

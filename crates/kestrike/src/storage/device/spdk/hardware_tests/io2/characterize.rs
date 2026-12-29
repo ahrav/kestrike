@@ -27,7 +27,7 @@ use super::admission::admitted;
 use super::cell_form::{device, fitted, path_of, refused, unresolved};
 use super::measure::{
     AdmittedDir, GUARDED_ELSEWHERE, aliased_input, colliding_input, load, locked_input, reread,
-    reserved, reserved_input, serial_named, stepped, unmarked,
+    reserved, reserved_input, serial_named, serial_reader, stepped, unmarked,
 };
 use super::relay::{CAPTURED, SUFFIX, clipped, renamed};
 use super::tenure::identity;
@@ -1347,6 +1347,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
         return Err(refusal.to_owned());
     }
     let serial = serial_named(var)?;
+    let var = &serial_reader(var, serial.as_deref());
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let Checked {
         inputs,

@@ -314,6 +314,22 @@ pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVol
 }
 
 impl ZoneView {
+    fn records_foreign(&self) -> bool {
+        let read = (self.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
+        let mut bound = read
+            .flat_map(|records| {
+                let live = records.active.live_attaches();
+                live.filter_map(|(_, host)| records.active.latest(host)?.1.instance)
+            })
+            .peekable();
+        if bound.peek().is_none() {
+            return false;
+        }
+        let hosts = self.directory.hosts().iter();
+        let listed: BTreeSet<InstanceId> = hosts.map(|entry| entry.instance).collect();
+        !bound.any(|instance| listed.contains(&instance))
+    }
+
     /// Given an `Ok` volume listing, `listing` returns the first matching row's attachments if all rows matching
     /// `volume` agree up to attachment order, each attachment ID parses as an `InstanceId`, and every matching
     /// `InUse` row lists at least one attachment.
@@ -354,6 +370,11 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn records_foreign(&self) -> Option<bool> {
+        let view = self.zone.as_ref().ok().filter(|_| self.answered)?;
+        Some(view.records_foreign())
+    }
+
     /// The source that left the whole zone unobserved: the directory, or the census.
     pub fn unobserved(&self) -> Option<Source> {
         match &self.zone {
