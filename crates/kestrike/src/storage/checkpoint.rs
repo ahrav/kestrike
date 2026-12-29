@@ -76,6 +76,7 @@ use super::recovery::suffix::widest_span;
 use super::recovery::{CaptureEntry, CaptureError};
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
+use super::tail_page::ReadPlaces;
 pub use super::volume::PlacementRefusal;
 use super::volume::place;
 
@@ -857,6 +858,11 @@ pub fn publish<S: Store, L: WatermarkLog>(
         .copied()
         .skip_while(|suffix| suffix.end <= cut.cut())
         .collect();
+    debug_assert!(
+        kept.iter().all(|suffix| suffix.session == session),
+        "a Publish keeps an earlier tenure's suffix: cut {} of {kept:?}",
+        cut.cut()
+    );
     if raises
         && let Some(last) = kept.last_mut()
         && last.session == session
@@ -2057,6 +2063,10 @@ impl SlotReader {
         self.budget = (data_units > 1).then(|| retries.saturating_add(1));
         self.until = until;
         self
+    }
+
+    pub(in crate::storage) fn reading_places(&mut self, places: std::sync::Arc<ReadPlaces>) {
+        self.decode.reading_places(places);
     }
 
     pub(in crate::storage) fn expire(&mut self, now: u64) {

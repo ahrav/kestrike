@@ -180,6 +180,7 @@ pub(super) struct Metadata<'a> {
     pub(super) warm_layout: Option<crate::failover::records::Layout>,
     /// A warm bootstrap's state from its stage on.
     pub(super) warm: Option<Box<super::warm::Warm>>,
+    pub(super) places: Option<std::sync::Arc<super::super::tail_page::ReadPlaces>>,
     /// The finished load and coverage a test assumes for a warm bootstrap, staged at the root gate's pass.
     #[cfg(test)]
     pub(super) assumed: Option<Box<Assumed>>,
@@ -640,6 +641,7 @@ impl<'a> Metadata<'a> {
             reading: None,
             warm_layout: None,
             warm: None,
+            places: None,
             #[cfg(test)]
             assumed: None,
             #[cfg(test)]

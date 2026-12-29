@@ -38,6 +38,7 @@ use super::super::geometry::DIRECT_UNITS;
 use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
+use super::super::tail_page::ReadPlaces;
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
@@ -53,6 +54,13 @@ use super::suffix::BOUND_VERSION;
 pub struct Hole {
     pub lsn: u64,
     pub cause: BlockHole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Member {
+    pub allocation: u64,
+    pub session: u64,
+    pub unit: u64,
 }
 
 /// What a replay found beside its live entries. A caller installs the entries only once the report is
@@ -563,7 +571,7 @@ pub fn replay(
     let (entries, levels, mut report, _, wide) = records(
         BlockWrite::Atomic,
         reader,
-        (layout, limits),
+        (layout, limits, None),
         entries,
         cut,
         ancestry,
@@ -584,7 +592,7 @@ pub fn replay(
 pub fn patch(
     write: BlockWrite,
     reader: (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
+    (layout, limits, places): (&Layout, &LoadLimits, Option<&ReadPlaces>),
     cut: u64,
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
@@ -592,7 +600,7 @@ pub fn patch(
     let (entries, levels, mut report, checked, wide) = records(
         write,
         reader,
-        (layout, limits),
+        (layout, limits, places),
         Vec::new(),
         cut,
         ancestry,
@@ -646,6 +654,10 @@ const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
 // count `e`.
 const _: () = assert!(EXTENT * (PART_HEADER + INSERT_FIXED) >= RECORD * LOCATOR);
 const _: () = assert!(
+    size_of::<u64>() * RECORD >= 3 * size_of::<Member>() * (PART_HEADER + INSERT_FIXED),
+    "the eight bytes of an INSERT's place are charged for its `Member` in a vector that grows"
+);
+const _: () = assert!(
     WIDE_EXTENT * (PART_HEADER + INSERT_FIXED) <= RECORD * LOCATOR,
     "`bytes` charges an INSERT's payload bytes at `RECORD / (PART_HEADER + INSERT_FIXED)` or more, which covers \
      `RECORD` and `WIDE_EXTENT` for each extent of an INSERT of any extent count"
@@ -696,7 +708,7 @@ type Records = (
 fn records(
     write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
-    (layout, limits): (&Layout, &LoadLimits),
+    (layout, limits, places): (&Layout, &LoadLimits, Option<&ReadPlaces>),
     mut entries: Vec<CaptureEntry>,
     cut: u64,
     ancestry: &[Suffix],
@@ -707,6 +719,7 @@ fn records(
     let mut checked = Checked::new();
     let mut levels = vec![entries.len()];
     let mut wide_at = Vec::new();
+    let mut members = Vec::new();
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for (level, suffix) in ancestry.iter().enumerate() {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
@@ -814,6 +827,12 @@ fn records(
                     failed.get_or_insert((BlockHole::Content, limited, Some(start)));
                     continue;
                 }
+                let named = inserted.as_ref().zip(place).filter(|_| places.is_some());
+                members.extend(named.map(|(entry, unit)| Member {
+                    allocation: entry.allocation,
+                    session: entry.session,
+                    unit,
+                }));
                 let wide = |entry: &CaptureEntry| entry.extents.len() > limits.extents;
                 #[cfg(test)]
                 let first = first.filter(|_| !planted(Plant::SkipHoles));
@@ -890,6 +909,14 @@ fn records(
         }
         checked.extend(range);
         levels.push(entries.len());
+    }
+    if let Some(places) = places {
+        let gone = load.excluded.iter();
+        let mut gone: Vec<_> = gone.map(|gone| (gone.allocation, gone.session)).collect();
+        gone.sort_unstable();
+        let kept = |member: &Member| (member.allocation, member.session);
+        members.retain(|member| gone.binary_search(&kept(member)).is_err());
+        places.replayed(members);
     }
     Ok((entries, levels, load, checked, wide_at))
 }

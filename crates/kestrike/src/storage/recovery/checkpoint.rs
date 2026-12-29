@@ -86,6 +86,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
+use super::super::tail_page::{ReadPlaces, TailPlace};
 use super::capture::CaptureEntry;
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
@@ -1972,6 +1973,9 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
             Fate::Superseded if KEEP_SUPERSEDED.with(std::cell::Cell::get) => Fate::Kept,
             fate => fate,
         };
+        if let (Fate::Excluded, Some(places)) = (fate, &context.places) {
+            places.excluded(entry.identity.allocation);
+        }
         if misfit || fate != Fate::Kept {
             dropped.resize(chunk.entries.len().div_ceil(64), 0);
             dropped[at / 64] |= 1 << (at % 64);
@@ -2158,8 +2162,9 @@ struct Context {
     checked: Result<(RecordPricer, u64), LoadRefusal>,
     hasher: KeyHasher,
     routing: std::sync::OnceLock<Option<KeyHasher>>,
-    /// `marks` records whether a row of the slot may carry a read mark.
-    marks: std::sync::OnceLock<bool>,
+    /// A successful `routing.set(stated)` with `marks == false` sets `unmarked` to true, indicating that every row in the slot is free of read marks.
+    unmarked: std::sync::atomic::AtomicBool,
+    places: Option<Arc<ReadPlaces>>,
     destinations: usize,
     slots: u64,
     units: u64,
@@ -2504,7 +2509,7 @@ impl ReplayJob {
         let replayed = patch(
             context.write,
             (context.crc, context.checkpoint.shard, context.reader),
-            (&self.prefix, &context.limits),
+            (&self.prefix, &context.limits, context.places.as_deref()),
             self.cut,
             &self.ancestry,
             |lsn, unit| match self.unit(lsn) {
@@ -2890,6 +2895,30 @@ struct Rest {
 }
 
 impl SlotDecode {
+    pub(in crate::storage) fn reading_places(&mut self, places: Arc<ReadPlaces>) {
+        let Some(replay) = self.replay.take() else {
+            unreachable!("a decode takes its places ahead of its first job");
+        };
+        let ReplayJob {
+            context,
+            prefix,
+            cut,
+            ancestry,
+            blocks,
+        } = *replay;
+        drop(context);
+        Arc::get_mut(&mut self.context)
+            .expect("no job of the decode has started")
+            .places = Some(places);
+        self.replay = Some(Box::new(ReplayJob {
+            context: Arc::clone(&self.context),
+            prefix,
+            cut,
+            ancestry,
+            blocks,
+        }));
+    }
+
     /// A decode of the `units` units of `checkpoint` and of the suffixes `ancestry` from `cut` over the delta region of
     /// `prefix`, for a reader of session `reader`, guarded by `limits`, over `destinations` destinations whose keys
     /// route by `hasher`, one per enabled shard in enabled-shard order; `None` for zero `units`, `units` above
@@ -2924,7 +2953,8 @@ impl SlotDecode {
             checked: checked(limits),
             hasher,
             routing: std::sync::OnceLock::new(),
-            marks: std::sync::OnceLock::new(),
+            unmarked: std::sync::atomic::AtomicBool::new(false),
+            places: None,
             destinations,
             slots,
             units: payload,
@@ -3189,8 +3219,10 @@ impl SlotDecode {
         #[cfg(test)]
         let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
         let stated = pair.map(KeyHasher::keyed);
-        let _ = self.context.routing.set(stated);
-        let _ = self.context.marks.set(marks);
+        if self.context.routing.set(stated).is_ok() {
+            let unmarked = &self.context.unmarked;
+            unmarked.store(!marks, std::sync::atomic::Ordering::Release);
+        }
         (self.settled, self.pair) = (true, pair);
     }
 
@@ -3705,7 +3737,7 @@ impl Context {
             tally.form(form_word, 0);
             Ok(0)
         } else {
-            let marks = self.marks.get().is_none_or(|marks| *marks);
+            let marks = !self.unmarked.load(std::sync::atomic::Ordering::Acquire);
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
             let mask = payload[5];
             let Some(form) = Form::of(u32::from(payload[4])) else {
@@ -3754,6 +3786,15 @@ impl Context {
             if !whole {
                 rows.truncate(from);
                 return Err(content);
+            }
+            if let (Form::Placed, Some(places)) = (form, &self.places) {
+                let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
+                for row in packed.chunks_exact(stride) {
+                    let word = |at: usize| u64::from_le_bytes(row[at..at + 8].try_into().unwrap());
+                    if let Some(place) = TailPlace::new(word(72) >> PLACE_SHIFT) {
+                        places.row(word(32), place);
+                    }
+                }
             }
             tally.rows += filled as u64;
             tally.compact |= matches!(form, Form::Compact);

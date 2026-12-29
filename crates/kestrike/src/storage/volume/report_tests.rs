@@ -466,6 +466,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 slot_superseded: 9,
                 slot_withheld: 10,
                 omitted: 11,
+                omitted_places: 0,
                 expired: 18,
                 installed: 12,
                 cause,

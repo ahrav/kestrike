@@ -1266,7 +1266,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
         let (live, _, patch, _) = super::delta_replay::patch(
             crate::storage::device::BlockWrite::Atomic,
             reader,
-            (&layout(blocks), &super::delta_replay_tests::limits()),
+            (&layout(blocks), &super::delta_replay_tests::limits(), None),
             cut,
             &chain,
             |lsn, unit| region.read(lsn, unit),
