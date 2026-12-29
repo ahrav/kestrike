@@ -288,17 +288,13 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
     let Value::Object(members) = value else {
         return None;
     };
-    let unwaited;
-    let value = match members.iter().position(|(key, _)| key == WAITS) {
-        None => value,
-        Some(at) => {
-            number(&members[at].1)?;
-            let mut others = members.clone();
-            others.remove(at);
-            unwaited = Value::Object(others);
-            &unwaited
-        }
-    };
+    let (waits, others): (Vec<_>, Vec<_>) = (members.iter().cloned())
+        .partition(|(key, _)| key == WAITS || key == "record_waits");
+    for (_, count) in &waits {
+        number(count)?;
+    }
+    let unwaited = Value::Object(others);
+    let value = &unwaited;
     let Value::Object(members) = value else {
         return None;
     };
