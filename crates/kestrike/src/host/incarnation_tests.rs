@@ -5033,11 +5033,12 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
         let world = World::fresh();
         if let Some(bump) = bump {
             // The role read takes two store requests, the sequence's step 1 two more and its enrollment one:
-            // the sixth is the bump.
+            // the sixth is the bump. The acquisition settles a lost reply of that bump by itself, and each read
+            // of its settlement gives no record here (`lose_first_bump`), so the reply stays unknown.
             for _ in 1..6 {
                 world.store.schedule(Arm::Pass);
             }
-            world.store.schedule(bump);
+            fresh_tests::lose_first_bump(&world.store, bump);
         }
         let link: &'static Link = Box::leak(Box::default());
         let holder = *inputs().holder();
