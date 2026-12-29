@@ -165,7 +165,7 @@ pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
 pub const SCHEMA: u16 = 14;
-pub const READS: (u16, u16) = (9, 14);
+pub const READS: (u16, u16) = (9, 15);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -218,6 +218,7 @@ const HEADER_LEN: usize = 48;
 const HOST_10: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD + 1 + 9;
 const HOST_11: usize = HOST_10 + 9;
 const HOST_LEN: usize = HOST_11 + 9;
+const HOST_15: usize = HOST_LEN + 9;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
@@ -244,7 +245,7 @@ const fn entry_len(schema: u16) -> Option<usize> {
         10 => Some(ENTRY_10),
         11 => Some(ENTRY_11),
         12 => Some(ENTRY_12),
-        13 | 14 => Some(ENTRY_13),
+        13..=15 => Some(ENTRY_13),
         _ => None,
     }
 }
@@ -254,6 +255,7 @@ const fn host_len(schema: u16) -> Option<usize> {
         9 | 10 => Some(HOST_10),
         11 => Some(HOST_11),
         12..=14 => Some(HOST_LEN),
+        15 => Some(HOST_15),
         _ => None,
     }
 }
@@ -276,7 +278,8 @@ const _: () = {
         let newest = match entry_len(schema) {
             Some(len) => {
                 let newest = entry_schema(len);
-                schema <= newest && matches!(entry_len(newest), Some(shared) if shared == len)
+                let written = schema <= newest || schema > SCHEMA;
+                written && matches!(entry_len(newest), Some(shared) if shared == len)
             }
             None => false,
         };
@@ -304,7 +307,8 @@ const _: () = assert!(
         && HOST_10 == 256
         && HOST_11 == 265
         && HOST_LEN == 274
-        && MAX_LEN == 78_562
+        && HOST_15 == 283
+        && MAX_LEN == 78_571
 );
 const _: () = assert!(
     MAX_LEN <= 81_920
@@ -314,8 +318,8 @@ const _: () = assert!(
         && SCHEMA <= READS.1
 );
 const _: () = assert!(
-    81_920 - MAX_LEN == 3_358 && MAX_ENTRIES == 128,
-    "REPORT-BOUNDED leaves 3,358 bytes at 128 entries, 26 an entry, and stands at one fifth of the store's \
+    81_920 - MAX_LEN == 3_349 && MAX_ENTRIES == 128,
+    "REPORT-BOUNDED leaves 3,349 bytes at 128 entries, 26 an entry, and stands at one fifth of the store's \
      item limit, so an entry that grows past them needs another form"
 );
 
@@ -1573,29 +1577,29 @@ impl Tables {
     /// to equal `table.len()`. Each new schema requires one more length in every row.
     const fn at(schema: u16) -> Self {
         Self {
-            roles: first(ROLES, schema, [4, 4, 4, 4, 4, 4]),
-            states: first(&STATES, schema, [5, 5, 5, 5, 5, 5]),
-            serving: first(SERVING, schema, [5, 5, 5, 5, 5, 5]),
-            withdrawals: first(WITHDRAWALS, schema, [18, 18, 19, 19, 19, 19]),
-            refusals: first(REFUSALS, schema, [11, 11, 11, 11, 11, 11]),
-            enumerations: first(ENUMERATIONS, schema, [6, 6, 6, 6, 6, 6]),
-            watermarks: first(WATERMARKS, schema, [6, 6, 6, 6, 6, 6]),
-            exits: first(EXITS, schema, [15, 16, 16, 17, 17, 17]),
-            registrants: first(REGISTRANTS, schema, [10, 10, 10, 10, 10, 10]),
-            holds: first(HOLDS, schema, [4, 4, 4, 4, 4, 4]),
-            readiness: first(READINESS, schema, [7, 7, 7, 7, 7, 7]),
-            metadata: first(METADATA, schema, [16, 16, 16, 16, 16, 16]),
-            load_refusals: first(LOAD_REFUSALS, schema, [12, 12, 12, 12, 12, 12]),
-            kinds: first(KINDS, schema, [4, 4, 4, 4, 4, 4]),
-            outcomes: first(OUTCOMES, schema, [3, 3, 3, 3, 3, 3]),
-            checks: first(CHECKS, schema, [48, 48, 48, 48, 48, 49]),
-            nexts: first(NEXTS, schema, [4, 4, 4, 4, 4, 4]),
-            stores: first(STORE_CLASSES, schema, [13, 13, 13, 13, 13, 13]),
-            phases: first(PHASES, schema, [8, 8, 8, 8, 8, 8]),
-            endings: first(ENDINGS, schema, [8, 10, 10, 10, 10, 10]),
-            damages: first(DAMAGES, schema, [5, 5, 5, 5, 5, 5]),
-            health: first(HEALTH, schema, [2, 2, 2, 2, 2, 2]),
-            clock_trust: first(CLOCK_TRUST, schema, [2, 2, 2, 2, 2, 2]),
+            roles: first(ROLES, schema, [4, 4, 4, 4, 4, 4, 4]),
+            states: first(&STATES, schema, [5, 5, 5, 5, 5, 5, 5]),
+            serving: first(SERVING, schema, [5, 5, 5, 5, 5, 5, 5]),
+            withdrawals: first(WITHDRAWALS, schema, [18, 18, 19, 19, 19, 19, 19]),
+            refusals: first(REFUSALS, schema, [11, 11, 11, 11, 11, 11, 11]),
+            enumerations: first(ENUMERATIONS, schema, [6, 6, 6, 6, 6, 6, 6]),
+            watermarks: first(WATERMARKS, schema, [6, 6, 6, 6, 6, 6, 6]),
+            exits: first(EXITS, schema, [15, 16, 16, 17, 17, 17, 17]),
+            registrants: first(REGISTRANTS, schema, [10, 10, 10, 10, 10, 10, 10]),
+            holds: first(HOLDS, schema, [4, 4, 4, 4, 4, 4, 4]),
+            readiness: first(READINESS, schema, [7, 7, 7, 7, 7, 7, 7]),
+            metadata: first(METADATA, schema, [16, 16, 16, 16, 16, 16, 16]),
+            load_refusals: first(LOAD_REFUSALS, schema, [12, 12, 12, 12, 12, 12, 12]),
+            kinds: first(KINDS, schema, [4, 4, 4, 4, 4, 4, 4]),
+            outcomes: first(OUTCOMES, schema, [3, 3, 3, 3, 3, 3, 3]),
+            checks: first(CHECKS, schema, [48, 48, 48, 48, 48, 49, 49]),
+            nexts: first(NEXTS, schema, [4, 4, 4, 4, 4, 4, 4]),
+            stores: first(STORE_CLASSES, schema, [13, 13, 13, 13, 13, 13, 13]),
+            phases: first(PHASES, schema, [8, 8, 8, 8, 8, 8, 8]),
+            endings: first(ENDINGS, schema, [8, 10, 10, 10, 10, 10, 10]),
+            damages: first(DAMAGES, schema, [5, 5, 5, 5, 5, 5, 5]),
+            health: first(HEALTH, schema, [2, 2, 2, 2, 2, 2, 2]),
+            clock_trust: first(CLOCK_TRUST, schema, [2, 2, 2, 2, 2, 2, 2]),
         }
     }
 }
@@ -1617,13 +1621,15 @@ pub(crate) const fn tables(schema: u16) -> &'static Tables {
     const TWELVE: Tables = Tables::at(12);
     const THIRTEEN: Tables = Tables::at(13);
     const FOURTEEN: Tables = Tables::at(14);
+    const FIFTEEN: Tables = Tables::at(15);
     match schema {
         9 => &NINE,
         10 => &TEN,
         11 => &ELEVEN,
         12 => &TWELVE,
         13 => &THIRTEEN,
-        _ => &FOURTEEN,
+        14 => &FOURTEEN,
+        _ => &FIFTEEN,
     }
 }
 
@@ -2377,7 +2383,7 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
     match schema {
         9 => take_entries::<ENTRY_9, 9>(rest.as_chunks().0, entries)?,
         10 => take_entries::<ENTRY_10, 10>(rest.as_chunks().0, entries)?,
-        11..=14 => {
+        11..=15 => {
             let (bytes, rest) = rest.split_first_chunk().ok_or(ReportError::Length)?;
             report.host.other_version_frames = take_count(bytes)?;
             match schema {
@@ -2389,7 +2395,13 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
                     match schema {
                         12 => take_entries::<ENTRY_12, 12>(rest.as_chunks().0, entries)?,
                         13 => take_entries::<ENTRY_13, 13>(rest.as_chunks().0, entries)?,
-                        _ => take_entries::<ENTRY_13, 14>(rest.as_chunks().0, entries)?,
+                        14 => take_entries::<ENTRY_13, 14>(rest.as_chunks().0, entries)?,
+                        _ => {
+                            let (bytes, rest) =
+                                rest.split_first_chunk().ok_or(ReportError::Length)?;
+                            take_count(bytes)?;
+                            take_entries::<ENTRY_13, 15>(rest.as_chunks().0, entries)?;
+                        }
                     }
                 }
             }
@@ -3190,11 +3202,12 @@ impl Writer {
             w.at == HEADER_LEN + HOST_10,
             "the fields cover the host part"
         );
-        let behind = [host.other_version_frames, host.other_version_statuses];
+        let behind = [host.other_version_frames, host.other_version_statuses, None];
         let counts = match host_len(schema) {
             Some(HOST_10) => 0,
             Some(HOST_11) => 1,
-            _ => 2,
+            Some(HOST_LEN) => 2,
+            _ => 3,
         };
         let mut rest = rest;
         for count in &behind[..counts] {
