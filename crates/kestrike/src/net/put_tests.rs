@@ -11501,7 +11501,7 @@ fn serving_and_fill_paths_hold_no_store_client() {
 
 impl Scene<'_, '_> {
     /// The frames of `kind` the owner sent toward `peer`, taken off the link undelivered.
-    fn sent_of(&mut self, peer: usize, kind: Kind) -> Vec<Header> {
+    pub(super) fn sent_of(&mut self, peer: usize, kind: Kind) -> Vec<Header> {
         let crc = Crc32c::detect();
         let mut sent = Vec::new();
         self.nets[peer]
