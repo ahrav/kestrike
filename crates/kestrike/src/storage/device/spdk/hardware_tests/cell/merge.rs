@@ -776,6 +776,24 @@ struct Written {
     refill: Option<Keyed<Carried>>,
 }
 
+type Second = (Option<u32>, Option<u64>, Option<u64>, u64);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Seconds {
+    load: Vec<Second>,
+    steady: Vec<Second>,
+    saturation: Vec<Second>,
+    #[serde(default)]
+    restart: Option<Vec<Second>>,
+    #[serde(default)]
+    refill: Option<Vec<Second>>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Shaped {
@@ -1185,6 +1203,7 @@ struct Record {
     opens: Vec<Value>,
     gets_reported_from_draining: Keyed<Drained>,
     payload_writes: Keyed<Written>,
+    drive_seconds: Keyed<Seconds>,
     #[serde(deserialize_with = "stated")]
     restart_wait_us: Option<u64>,
     #[serde(deserialize_with = "stated")]

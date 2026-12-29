@@ -4131,10 +4131,22 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let behind = format!(
         r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_product":null,"shape_run":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
+    let mut beside = end.record.clone();
+    let seconds = (beside.as_object_mut().unwrap()).remove("drive_seconds");
+    assert_eq!(beside.to_string(), format!("{ahead}{NONE_DRAINED}{behind}"));
+    let seconds = seconds.expect("the record states drive_seconds");
+    let phases: Vec<&str> = (seconds.as_object().unwrap().keys())
+        .map(String::as_str)
+        .collect();
     assert_eq!(
-        end.record.to_string(),
-        format!("{ahead}{NONE_DRAINED}{behind}")
+        phases,
+        ["load", "refill", "restart", "saturation", "steady"]
     );
+    let written = |phase: &str| -> u64 {
+        let listed = seconds[phase].as_array().unwrap().iter();
+        listed.map(|second| second[3].as_u64().unwrap()).sum()
+    };
+    assert!(written("load") > 0 && written("refill") > 0);
     let escaped = end.record.to_string().contains('\\');
     assert!(
         !escaped,
@@ -4554,7 +4566,9 @@ fn the_record_line_stays_within_7904_bytes_with_every_count_and_both_patch_sets_
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }
-    let bound = 4096 + 2 * PATCH_SET.len() + added;
+    let seconds = format!("\"drive_seconds\":{},", amended.record["drive_seconds"]);
+    assert_eq!(line.matches(&seconds).count(), 1, "{seconds}");
+    let bound = 4096 + 2 * PATCH_SET.len() + added + seconds.len();
     assert!(line.len() <= bound, "{}", line.len());
 }
 

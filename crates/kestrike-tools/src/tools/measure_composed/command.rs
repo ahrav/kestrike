@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::NAME;
 use super::member::{MEMBER, Member, Split, YOUNG_KEYS, split};
+use super::spells::spells;
 use super::tape::{self, Refusal, mutation};
 use super::third::{
     ACKED, Composed, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number, text,
@@ -32,6 +33,7 @@ const CELL_RECORD_FORM: u64 = 1;
 pub const USAGE: &str = "usage: measure-composed tape --workload FILE --seed N
        measure-composed judge --workload FILE --samples FILE --composed FILE [--targets FILE]
        measure-composed record --workload FILE --samples FILE --composed FILE --record FILE
+       measure-composed spells --record FILE
 On the measurement road this tool stands behind measure-tape and ahead of measure-symbols:
 docs/agents/tools.md, section The measurement road.
 FILE of --workload is a composed workload file: a workload file as measure-tape reads it whose last member is
@@ -122,6 +124,31 @@ evicted, replaces (its acknowledged replaces), removals (its held keys), refused
 its name), read_commands and write_commands (the record's counts for the phase), hit_bytes and fill_bytes (the
 summed bytes of the phase's hit gets and of its acknowledged fills in the samples file; for a phase of fills 0
 and the line's fill_bytes) and elapsed_us.
+spells reads the cell's record file cell-record alone, and of it the member drive_seconds: for each phase a
+list of the phase's seconds, counted from the timed loop's reading ahead of its first poll of the drive, each
+second a list of four. writes_out_least is the least count of write commands that stood out at the driver as
+a poll of the second began. write_at_drive_us is the median time of the write commands that a poll of the
+second saw end, each from the loop's last reading ahead of its submission to the reading ahead of that poll,
+stated as the lowest value of its step: a step holds one value below 32 and is at most a thirty-second of its
+lowest value wide from there on. poll_gaps_us is the sum of the gaps between two polls that end in the second,
+of those gaps alone whose step reaches past half the phase's median, the lower median of the phase's
+write_at_drive_us. written_bytes is the bytes of the write commands that the drive ended whole in the second.
+A second states null for a member it lacks: the first and the third where it holds no poll, the second where
+no timed write ended in it, and the third as well where no second of the phase holds a median. A second is
+slow where its written_bytes are under 0.8 of the lower median of the phase's seconds. A second in which no
+write command ended, its write_at_drive_us null and its written_bytes 0, is no slow second and shows nothing:
+the owner of a paced phase may send no write for a second, so such a second counts in no spell and stands
+among the other seconds between two stretches, also where writes stood out through it. Slow seconds with 30
+or fewer other seconds between them are one spell, and a spell holds 3 slow seconds or more. spells prints
+SPELLS and the count of the record's spells, then for each spell one SPELL line (the drive's serial as the
+record's full.drive.serial states it, or null for a record with no member full; its phase; its first and last
+slow second; the count of its slow seconds; the two medians; and one word) and one SECOND line for each of its
+slow seconds. A record is of one owner and one drive, so a caller that reads several records tells their
+spells apart by the serial. A second is shown where its writes_out_least is 4 or more, its write_at_drive_us is 1.5 times
+the phase's median or more and its poll_gaps_us is under 100000; its line ends with shown, or with unshown and
+the names of the members that fail. A spell's word is shown where each of its slow seconds is shown, and
+unshown otherwise. spells refuses a record with no drive_seconds, one whose member is no object of lists, a
+second of another form, and a member full that states no drive.serial as a text.
 A workload, targets or record file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to
 2 GiB, of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge and
 record write theirs once they have read their files.
@@ -145,6 +172,9 @@ enum Word {
         workload: PathBuf,
         samples: PathBuf,
         composed: PathBuf,
+        record: PathBuf,
+    },
+    Spells {
         record: PathBuf,
     },
 }
@@ -184,6 +214,12 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
                 workload: path("--workload", workload)?,
                 samples: path("--samples", samples)?,
                 composed: path("--composed", composed)?,
+                record: path("--record", record)?,
+            })
+        }
+        Some((word, rest)) if word == "spells" => {
+            let [record] = input::flags(rest, ["--record"])?;
+            Ok(Word::Spells {
                 record: path("--record", record)?,
             })
         }
@@ -1047,6 +1083,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             let mut samples = read(samples, SAMPLES_MAX_BYTES)?;
             let line = recorded(&workload, &mut samples, &composed, &record)?;
             Ok(line.into_bytes())
+        })(),
+        Word::Spells { record } => (|| {
+            let record = read(record, FILE_MAX_BYTES)?;
+            Ok(spells(&record)?.into_bytes())
         })(),
     };
     let text = match text {

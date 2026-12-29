@@ -114,6 +114,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         peaks: Vec::new(),
         drained: Vec::new(),
         written: Vec::new(),
+        drive_seconds: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
         concurrency: 2,
@@ -2914,7 +2915,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 53] = [
+const RECORD_KEYS: [&str; 54] = [
     "form",
     "run",
     "cycle",
@@ -2943,6 +2944,7 @@ const RECORD_KEYS: [&str; 53] = [
     "opens",
     "gets_reported_from_draining",
     "payload_writes",
+    "drive_seconds",
     "restart_wait_us",
     "cut",
     "teardown",
@@ -3036,18 +3038,20 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         unit_refused(&pair, 1, named);
     }
     let counts = "gets_reported_from_draining";
-    let unwritten: [fn(&mut Value); 6] = [
+    let unwritten: [fn(&mut Value); 8] = [
         |record| record["other"] = 1.into(),
         |record| record["unsynced"] = Value::Null,
         |record| record["gets_reported_from_draining"]["open"] = json!({"hit": 0, "other": 0}),
         |record| record["gets_reported_from_draining"]["load"]["late"] = 0.into(),
         |record| record["payload_writes"]["open"] = json!({"commands": 0, "members": 0}),
         |record| record["payload_writes"]["load"]["late"] = 0.into(),
+        |record| record["drive_seconds"]["open"] = json!([]),
+        |record| record["drive_seconds"]["load"] = json!([[0, 0, 0, 0, 0]]),
     ];
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 35] = [
+    let typed: [(&str, Value); 39] = [
         ("rustc", 1.into()),
         ("install_patches", 1.into()),
         ("commit_patches", Value::Null),
@@ -3074,6 +3078,13 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         ("payload_writes", json!([])),
         ("payload_writes", json!({"load": {"commands": 0}})),
         ("payload_writes", Value::Null),
+        ("drive_seconds", json!([])),
+        ("drive_seconds", json!({"load": [[0, 0, 0]]})),
+        (
+            "drive_seconds",
+            json!({"load": [[0, 0, 0, null]], "steady": [], "saturation": []}),
+        ),
+        ("drive_seconds", Value::Null),
         ("cut", 1.into()),
         ("limit", json!({})),
         ("restart_wait_us", "0".into()),

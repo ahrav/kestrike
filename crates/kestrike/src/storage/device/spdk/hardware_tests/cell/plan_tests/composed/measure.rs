@@ -276,6 +276,8 @@ attach_budget_bytes; and commands, the read commands and the payload write comma
 name. The marks are the measuring cell's and not the product's, which keeps free every slot that its keys do
 not take. measure-composed record prints a run's one record from the workload file, cell-samples,
 cell-composed and cell-record.
+cell-record's drive_seconds holds, beside the lists of the sampled phases, one list for each phase of fills that
+ran, under fills-load, fills-back or fills-reads.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
 
 fn usage(why: &str) -> i32 {

@@ -78,6 +78,9 @@ pub(super) mod rules;
 mod rules_tests;
 pub(super) mod said;
 pub(super) mod samples;
+pub(super) mod seconds;
+#[cfg(test)]
+mod seconds_tests;
 pub(super) mod shape;
 #[cfg(test)]
 mod shape_tests;

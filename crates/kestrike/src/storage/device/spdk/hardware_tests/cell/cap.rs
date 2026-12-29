@@ -1,5 +1,6 @@
 //! [`Capped`] is a [`Disk`] that forwards each method to an inner driver and reports a byte limit as its capacity.
 
+use super::seconds::Out;
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
     IO_UNIT, QuiesceStatus, RefusalReason, ReportError, ReservationCommand, ReservationLimits,
@@ -11,6 +12,7 @@ pub(crate) struct Capped<D> {
     disk: D,
     bytes: u64,
     stopped: bool,
+    out: Out,
     #[cfg(test)]
     pub(crate) unlisted: bool,
 }
@@ -34,6 +36,7 @@ impl<D: Disk> Capped<D> {
             disk,
             bytes,
             stopped: false,
+            out: Out::default(),
             #[cfg(test)]
             unlisted: false,
         })
@@ -85,7 +88,11 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     ) -> Result<(), SubmitRefusal> {
         self.admit(device)?;
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        unsafe { self.disk.submit_write(token, device, memory) }
+        unsafe { self.disk.submit_write(token, device, memory) }?;
+        (self.out).sent(token, device.byte_len(), || {
+            self.disk.geometry().queue_depth
+        });
+        Ok(())
     }
 
     unsafe fn submit_write_list(
@@ -101,7 +108,11 @@ unsafe impl<D: Disk> Disk for Capped<D> {
             return Err(SubmitRefusal { reason, code: None });
         }
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
-        unsafe { self.disk.submit_write_list(token, device, pieces) }
+        unsafe { self.disk.submit_write_list(token, device, pieces) }?;
+        (self.out).sent(token, device.byte_len(), || {
+            self.disk.geometry().queue_depth
+        });
+        Ok(())
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -125,7 +136,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.disk.pick_completions(sink);
+        self.out.polled(&mut self.disk, sink);
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {

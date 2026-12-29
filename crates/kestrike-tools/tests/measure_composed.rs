@@ -393,3 +393,43 @@ fn both_words_read_a_workload_file_named_by_a_descriptor_of_the_process_that_sta
     assert_eq!(judge(&by_descriptor), by_path);
     drop(held);
 }
+
+#[test]
+fn spells_prints_a_record_s_spells_and_prints_nothing_for_a_record_it_refuses() {
+    let scratch = Scratch::within(scratch_root(), "measure-composed");
+    let normal = ["[8,9984,0,3276800]"; 5].join(",");
+    let slow = ["[8,19968,0,1638400]"; 3].join(",");
+    let seconds = format!("{{\"refill\":[{normal},{slow},{normal}]}}");
+    let stated = scratch.0.join("stated.json");
+    let text = format!(
+        "{{\"full\":{{\"drive\":{{\"serial\":\"vol0simulated\",\"namespace\":\"1\"}}}},\"drive_seconds\":{seconds}}}\n"
+    );
+    fs::write(&stated, text).expect("the record is written");
+    let spells = |record: &Path| ran("measure-composed", &["spells", "--record", named(record)]);
+    let printed = "SPELLS 1\n\
+        SPELL serial=\"vol0simulated\" phase=refill first=5 last=7 slow_seconds=3 median_second_bytes=3276800 median_write_us=9984 shown\n\
+        SECOND phase=refill second=5 written_bytes=1638400 writes_out_least=8 write_at_drive_us=19968 poll_gaps_us=0 shown\n\
+        SECOND phase=refill second=6 written_bytes=1638400 writes_out_least=8 write_at_drive_us=19968 poll_gaps_us=0 shown\n\
+        SECOND phase=refill second=7 written_bytes=1638400 writes_out_least=8 write_at_drive_us=19968 poll_gaps_us=0 shown\n";
+    assert_eq!(
+        spells(&stated),
+        (Some(0), printed.to_owned(), String::new())
+    );
+    let bare = scratch.0.join("bare.json");
+    fs::write(&bare, "{\"form\":1}\n").expect("the record is written");
+    let refused =
+        "measure-composed: the record: the member drive_seconds is missing or of another form\n";
+    assert_eq!(spells(&bare), (Some(1), String::new(), refused.to_owned()));
+    let absent = scratch.0.join("absent.json");
+    let (code, lines, said) = spells(&absent);
+    assert_eq!((code, lines.as_str()), (Some(1), ""));
+    assert!(
+        said.starts_with(&format!("measure-composed: {absent:?}: ")),
+        "{said}"
+    );
+    let said = format!("measure-composed: --record is missing\n{USAGE}\n");
+    assert_eq!(
+        ran("measure-composed", &["spells"]),
+        (Some(2), String::new(), said)
+    );
+}

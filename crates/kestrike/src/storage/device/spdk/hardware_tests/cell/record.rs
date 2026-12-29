@@ -8,6 +8,7 @@ use super::journal::{Journaled, Opening, Word};
 use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM, Opened};
 use super::phases::{Busy, End, PHASES, Ran};
+use super::seconds::Second;
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -374,6 +375,13 @@ fn ended_with(
             (phase.to_owned(), counts)
         })
         .collect();
+    let mut seconds: serde_json::Map<String, Value> = (attached.listed().iter())
+        .map(|&phase| (phase.to_owned(), json!([])))
+        .collect();
+    for (phase, phased) in ran.map_or(&[][..], |ran| &ran.drive_seconds) {
+        let stated = phased.iter().map(Second::stated).collect();
+        seconds.insert((*phase).to_owned(), Value::Array(stated));
+    }
     let judged: Option<Unjudged> = verdict.and_then(Result::err);
     let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
     let record = json!({
@@ -426,6 +434,7 @@ fn ended_with(
         "exit": exit,
     });
     let mut record = record;
+    record["drive_seconds"] = json!(seconds);
     record["clock"] = json!(attached.clock);
     record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);

@@ -16,6 +16,7 @@ use super::cell::phases::{
     spent,
 };
 use super::cell::samples::{Samples, unwritten};
+use super::cell::seconds::{self, Second};
 use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, forward, placed};
 use super::file::{Figures, Lines, Phased};
@@ -100,6 +101,7 @@ pub(super) struct Runner<'r, C> {
     peaks: Vec<Option<u32>>,
     drained: Vec<(&'static str, Drained)>,
     written: Vec<(&'static str, Written)>,
+    drive_seconds: Vec<(&'static str, Vec<Second>)>,
     busy: Vec<(&'static str, Busy)>,
     fills: Fills,
     end: End,
@@ -137,6 +139,7 @@ struct Looped {
     cpu: [Option<u64>; 2],
     drained: Drained,
     written: Written,
+    seconds: Vec<Second>,
     compared: Option<Compared>,
     counts: Option<(Tally, u64)>,
     reads: u64,
@@ -406,13 +409,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let Some(lines) = self.lines.as_mut() else {
             let tape = (rows, classes);
             let mut take = |sample: Sample| samples.take(sample);
+            seconds::begin();
             let ahead = processor();
             let ran = placed(&mut local, &mut turn_clock, tape, mode, bounds, &mut take);
+            let seconds = seconds::end();
             return Looped {
                 ran,
                 cpu: spent(ahead, processor()),
                 drained: local.drained(),
                 written: local.written(),
+                seconds,
                 compared: local.pool.map(|_| local.compared()),
                 counts: None,
                 reads: 0,
@@ -433,6 +439,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 cpu: [None; 2],
                 drained: Drained::default(),
                 written: Written::default(),
+                seconds: Vec::new(),
                 compared: None,
                 counts: None,
                 reads: 0,
@@ -468,8 +475,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             }
         };
         let tape = (rows, classes);
+        seconds::begin();
         let ahead = processor();
         let ran = placed(&mut ops, &mut turn_clock, tape, mode, bounds, &mut take);
+        let seconds = seconds::end();
         Looped {
             ran: match ops.unread() {
                 true => Err(Cut::new("clock")),
@@ -478,6 +487,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             cpu: spent(ahead, processor()),
             drained: ops.ops.drained(),
             written: ops.ops.written(),
+            seconds,
             compared: ops.ops.pool.map(|_| ops.ops.compared()),
             counts: Some((ops.tally.clone(), ops.evicted())),
             reads: ops.reads(),
@@ -534,6 +544,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             cpu: [cpu_ns, owner_cpu_ns],
             drained,
             written,
+            seconds,
             compared: counted,
             counts,
             reads,
@@ -541,6 +552,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             missed,
         } = looped;
         self.commands.push((span.phase, [reads, written.commands]));
+        self.drive_seconds.push((span.phase, seconds));
         if self.lines.is_some() && matches!(mode, Mode::Open { .. }) {
             self.missed.push((span.phase, missed));
         }
@@ -945,6 +957,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         peaks: Vec::new(),
         drained: Vec::new(),
         written: Vec::new(),
+        drive_seconds: Vec::new(),
         busy: Vec::new(),
         fills,
         end,
@@ -975,6 +988,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
             peaks: runner.peaks,
             drained: runner.drained,
             written: runner.written,
+            drive_seconds: runner.drive_seconds,
             restart_wait_us: None,
             busy: runner.busy,
             concurrency: plan.shape.concurrency,

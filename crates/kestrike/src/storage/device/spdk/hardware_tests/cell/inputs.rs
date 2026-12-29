@@ -427,7 +427,8 @@ states under phases the names of the phases whose timed loop ran to its closing 
 five of a run that ran to its end, load, steady and saturation of a run that ended behind its saturation,
 and fewer for a run that was cut ahead of a phase's closing line; in the record of a run under
 KESTRIKE_CELL_ENDS=saturation,
-gets_reported_from_draining and payload_writes hold those three phases' keys and no key of restart or refill.
+gets_reported_from_draining, payload_writes and drive_seconds hold those three phases' keys and no key of restart
+or refill.
 Optional: KESTRIKE_CELL_CLOCK, the clock provider of each tenure's volume: segment, which is also what an
 unset variable reads, or scripted. Another word, an empty one included, is refused at the input check. Under
 scripted the volume attaches the cases' clock, which reports each reading trusted, its storage's tick stands
@@ -813,6 +814,14 @@ that ended in error or mismatched that way counts under other and cuts nothing.
 RECORD counts under payload_writes, for each of the five phases, the payload write commands the volume submitted
 in the phase's timed loop and the segments they carried, as commands and members; a phase that did not run reads
 0 for both.
+RECORD states under drive_seconds, for each of the five phases, one list for each second of the phase's timed
+loop, counted from the loop's reading ahead of its first poll of the driver. A second's list holds four members:
+the least count of write commands outstanding at the driver when a poll of the second began; the median time,
+in microseconds, of the write commands whose end a poll of the second saw; the sum, in microseconds, of the
+gaps between two polls that end in the second and are longer than half the phase's median of those times; and
+the bytes of the write commands that the driver ended whole. null stands for a member the second lacks. A phase
+that did not run, or whose loop sent no write command, reads an empty list. measure-composed spells reads the
+member.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
 Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no

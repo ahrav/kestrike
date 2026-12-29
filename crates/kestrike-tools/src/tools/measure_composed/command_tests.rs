@@ -620,8 +620,20 @@ fn the_words_take_their_flags_and_refuse_a_missing_or_unknown_one() {
             targets: None
         })
     );
+    let spells = arguments(&words(&["spells", "--record", "r.json"]));
+    assert_eq!(
+        spells,
+        Ok(Word::Spells {
+            record: "r.json".into()
+        })
+    );
     let refused = |given: &[&str]| arguments(&words(given)).unwrap_err();
     assert_eq!(refused(&[]), "the word is missing");
+    assert_eq!(refused(&["spells"]), "--record is missing");
+    assert_eq!(
+        refused(&["spells", "--record", "r", "--samples", "s"]),
+        "unknown argument \"--samples\""
+    );
     assert_eq!(refused(&["samples"]), "unknown word \"samples\"");
     assert_eq!(refused(&["tape", "--workload", "w"]), "--seed is missing");
     assert_eq!(refused(&["tape", "--seed", "1"]), "--workload is missing");

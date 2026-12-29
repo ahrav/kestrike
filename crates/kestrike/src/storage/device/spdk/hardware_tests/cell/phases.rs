@@ -19,6 +19,7 @@ use super::owner::{
     clean_stop_journaled, idle, open, stop, warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
+use super::seconds::Second;
 use super::tape::Tape;
 use super::timed::{Bounds, Ends, Mode, Row, Turns, forward, placed};
 use super::tools::{POLL, readable, threaded, until};
@@ -91,6 +92,7 @@ pub(crate) struct Ran {
     pub(crate) drained: Vec<(&'static str, Drained)>,
     /// `written` records per-phase counts of submitted payload write commands and the members they carried, in execution order.
     pub(crate) written: Vec<(&'static str, Written)>,
+    pub(crate) drive_seconds: Vec<(&'static str, Vec<Second>)>,
     /// `restart_wait_us` is the restart gate's wait in microseconds on a gated run: from the wait's opening reading, which follows the clean stop and the release of its storages, to the restart's first reading. It is `None` on an ungated run and on a run cut ahead of that first reading.
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
@@ -225,6 +227,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
     written: Vec<(&'static str, Written)>,
+    drive_seconds: Vec<(&'static str, Vec<Second>)>,
     restart_wait_us: Option<u64>,
     busy: Vec<(&'static str, Busy)>,
     pool: Option<&'r Pool>,
@@ -968,6 +971,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         };
         let apart = self.gets.map(|gets| [gets, self.fills]);
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
+        super::seconds::begin();
         let ahead = processor();
         let ran = placed(
             &mut ops,
@@ -977,6 +981,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             (bounds, apart),
             &mut |sample| samples.take(sample),
         );
+        let seconds = super::seconds::end();
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         let written = ops.written();
@@ -990,6 +995,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         }
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
+        self.drive_seconds.push((span.phase, seconds));
         self.journals.read(span.phase, tenure.volume().storage());
         let ended = match ran {
             Ok((end_us, turns)) => {
@@ -1328,6 +1334,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             peaks: Vec::new(),
             drained: Vec::new(),
             written: Vec::new(),
+            drive_seconds: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
             concurrency: plan.shape.concurrency,
@@ -1354,6 +1361,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         step,
         drained: Vec::new(),
         written: Vec::new(),
+        drive_seconds: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
         pool,
@@ -1375,6 +1383,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         peaks: runner.peaks,
         drained: runner.drained,
         written: runner.written,
+        drive_seconds: runner.drive_seconds,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
         concurrency: plan.shape.concurrency,

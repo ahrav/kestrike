@@ -1726,6 +1726,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn turn(&mut self, at_us: u64) {
         self.read_us = Some(at_us);
+        super::seconds::turn(at_us);
         if let Some((_, arrival)) = self.pool.and_then(Pool::arriving) {
             arrival.turn(at_us);
         }

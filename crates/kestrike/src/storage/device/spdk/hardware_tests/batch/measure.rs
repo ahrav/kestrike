@@ -258,6 +258,7 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
                     peaks: Vec::new(),
                     drained: Vec::new(),
                     written: Vec::new(),
+                    drive_seconds: Vec::new(),
                     restart_wait_us: None,
                     busy: Vec::new(),
                     concurrency: batch.shape.concurrency,
