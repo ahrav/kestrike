@@ -2303,3 +2303,104 @@ fn a_tenure_of_single_reach_whose_store_is_away_writes_no_block_of_its_metadata_
         );
     }
 }
+
+#[test]
+fn a_restart_over_a_volume_record_of_16384_delta_blocks_loads_warm_by_its_record_and_serves_each_object_put_ahead_of_a_power_cut()
+ {
+    use super::{get, journal_at_rest, put_for};
+    use crate::net::{Outcome as Fetched, UploadOutcome};
+
+    const OBJECTS: u64 = 64;
+    roll_tests::reset();
+    let keys = 16_384;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: keys,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let recorded = laid(keys, 16_384);
+    let fresh = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    assert_ne!(
+        fresh.layout(),
+        recorded,
+        "premise: a new volume lays out more"
+    );
+    let plan = recorded_on(&config, Some(DeviceKind::Nvme), &recorded).expect("the record plans");
+    assert_eq!(delta_blocks(&plan.layout()), 16_387);
+    let record = VolumeRecord {
+        layout: recorded,
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let key = |n: u64| {
+        let mut key = [0x52_u8; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        key
+    };
+    let object = vec![0x5A_u8; 1024];
+    let (mut upload, mut published, mut waited) = (None, 0_u64, 0_u32);
+    let mut cut = None::<Volume>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if cut.is_some() {
+            return;
+        }
+        if published < OBJECTS {
+            let client = &mut round.clients[0];
+            let fill = (&object[..], 86_400_000);
+            let outcome = put_for(client, &mut upload, (key(published), 0), fill, round.now).0;
+            if outcome == Some(UploadOutcome::Published) {
+                published += 1;
+            }
+            return;
+        }
+        waited += 1;
+        if journal_at_rest(round) || waited == 1_000 {
+            round.control.cut(7);
+            cut = Some(volume.copied());
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let device = || (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let (bytes, serving) = (config.volume_bytes, (1, Some(LAB)));
+    single_reach_served(
+        device(),
+        &plan,
+        bytes,
+        (Role::Fresh, &volume),
+        serving,
+        script,
+    );
+    assert_eq!(published, OBJECTS);
+    let cut = cut.expect("the power was cut behind the PUTs");
+
+    let again = recorded_on(&config, Some(DeviceKind::Nvme), &recorded);
+    let again = again.expect("the record plans at the restart");
+    let (mut fetch, mut next, mut complete, mut installed) = (None, 0_u64, 0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        installed = round.installed;
+        if next == OBJECTS {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let client = &mut round.clients[0];
+        let Some((outcome, bytes)) = get(client, &mut fetch, key(next), round.now) else {
+            return;
+        };
+        let whole = matches!(outcome, Fetched::Complete) && bytes == object;
+        (complete, next) = (complete + u64::from(whole), next + 1);
+    };
+    let restart = (Role::Restart, &cut);
+    let exit = single_reach_served(device(), &again, bytes, restart, serving, script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        (installed, complete),
+        (OBJECTS, OBJECTS),
+        "the restart installs each object warm and serves it"
+    );
+}
