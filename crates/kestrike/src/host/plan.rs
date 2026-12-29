@@ -1713,6 +1713,10 @@ impl Plan {
         self.budgets
     }
 
+    pub fn recovery_share(&self) -> HostShare {
+        self.storage.volume().recovery.io
+    }
+
     /// For attach kinds that keep tails, the tuple gives the kept-bytes table capacity followed by the volume
     /// slot count.
     pub fn kept_tails(&self) -> Option<(usize, usize)> {
@@ -2369,7 +2373,9 @@ pub mod sizing;
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
 #[cfg(test)]
-pub(crate) use tests::{planned_pace, planned_shape, planned_suffix, start_refusal};
+pub(crate) use tests::{
+    cpus, planned_pace, planned_shape, planned_suffix, shared_by, start_refusal,
+};
 #[cfg(test)]
 #[path = "plan_owners_tests.rs"]
 mod owners_tests;

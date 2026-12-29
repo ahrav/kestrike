@@ -73,6 +73,9 @@ const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
 #[path = "drive.rs"]
 pub(super) mod drive;
+#[cfg(any(test, kestrike_lab))]
+#[path = "held.rs"]
+pub(crate) mod held;
 
 /// A running driver samples its controller's PCI removal flag once per `PICKS_PER_REMOVAL_READ` picks with room in
 /// the sink.
