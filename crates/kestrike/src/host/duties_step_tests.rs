@@ -473,6 +473,15 @@ fn duties_that_step_at_the_period_alone_stop_at_their_first_reservation() {
 
 #[test]
 fn a_step_due_by_need_goes_out_ahead_of_a_proved_pass_s_publish() {
+    a_needed_step_goes_ahead_of_a_proved_pass(false);
+}
+
+#[test]
+fn a_needed_step_whose_period_has_passed_goes_out_ahead_of_a_proved_pass_s_publish() {
+    a_needed_step_goes_ahead_of_a_proved_pass(true);
+}
+
+fn a_needed_step_goes_ahead_of_a_proved_pass(overdue: bool) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, Some(policy_every(1_000_000)), 1 << 40);
         let storage = stage.storage;
@@ -528,6 +537,9 @@ fn a_step_due_by_need_goes_out_ahead_of_a_proved_pass_s_publish() {
                     .unwrap();
                 if held && !released && proving && needed {
                     assert!(duties.viewing.is_some(), "a held view keeps the lane");
+                    if overdue {
+                        duties.step_at = now;
+                    }
                     duties.lane.inline_mut().release_all();
                     released = true;
                 }
