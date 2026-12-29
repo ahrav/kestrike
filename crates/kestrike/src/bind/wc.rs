@@ -101,8 +101,9 @@ pub enum WcError {
     Kernel(KernelFault),
     /// The configuration assigns `CONFIG_IOMMUFD` or
     /// `CONFIG_VFIO_DEVICE_CDEV`, or omits the backend this host's VFIO mode
-    /// uses; `iommu` when the IOMMU class that selects the mode is
-    /// unreadable.
+    /// uses; `iommu` when the IOMMU class that selects the mode cannot be
+    /// read or stands under a mount, or the mount table cannot be read or
+    /// fails its check.
     Interface(&'static str),
     /// This module's file is unreadable, its digest differs, or it declares no `srcversion` or another one.
     Module(String),
@@ -110,7 +111,7 @@ pub enum WcError {
     Loaded(String),
     /// No prefetchable memory BAR, or the PAT table shows no write-combining mapping covering it.
     Mapping,
-    /// The PAT table is unreadable, the architecture offers no evidence of a mapping's memory type, or the device is not on `vfio-pci`.
+    /// The mount table cannot be read or fails its check, a mount covers the device's `resource` file or the PAT table, the PAT table is unreadable, the architecture offers no evidence of a mapping's memory type, or the device is not on `vfio-pci`.
     Unverifiable,
 }
 
@@ -647,13 +648,14 @@ impl Host {
     ///
     /// - `Kernel`: the release is unreadable or differs from the manifest's,
     ///   a mount of the mount table [covers](Self::procfs_covered) the
-    ///   release, which then prints the mount's text, or the mount table is
-    ///   unreadable, or the configuration file is unreadable or its digest
-    ///   differs.
+    ///   release, which then prints the mount's text, or the mount table
+    ///   cannot be read or fails its check, or the configuration file is
+    ///   unreadable or its digest differs.
     /// - `Interface` with the symbol: the configuration assigns
     ///   `CONFIG_IOMMUFD` or `CONFIG_VFIO_DEVICE_CDEV`.
-    /// - `Interface("iommu")`: the IOMMU class that selects the mode is
-    ///   unreadable.
+    /// - `Interface("iommu")`: the IOMMU class that selects the mode cannot
+    ///   be read or stands under a mount, or the mount table cannot be read
+    ///   or fails its check.
     /// - `Interface` with the backend symbol: a guest IOMMU requires
     ///   `CONFIG_VFIO_IOMMU_TYPE1` built in or as a module; operation
     ///   without a guest IOMMU requires `CONFIG_VFIO_NOIOMMU` built in.
@@ -757,9 +759,10 @@ impl Host {
     /// module whose `initstate` cannot be observed, for any cause but its
     /// absence, fails as a loaded one; so does one whose `initstate` is
     /// missing under a mount of another type the mount table lists over it,
-    /// or missing while the mount table cannot be read. An approved module
-    /// whose `srcversion` a mount covers (`Host::sysfs_covered`), or is read
-    /// beside an unreadable mount table, fails as one that reports no
+    /// or missing while the mount table cannot be read or fails its check.
+    /// An approved module whose `srcversion` a mount covers
+    /// (`Host::sysfs_covered`), or is read beside a mount table that cannot
+    /// be read or fails its check, fails as one that reports no
     /// `srcversion`.
     pub fn check_wc_loaded(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let module = |name: &str| self.sys.join("module").join(name);
@@ -768,7 +771,7 @@ impl Host {
         // `initstate` exists for every loaded module, including one with no `srcversion` attribute, so it judges the unapproved VFIO modules.
         // Only its observed absence shows a module unloaded: a stat that fails any other way leaves the module unobserved, and it counts as loaded.
         // A covering mount shows its own directory, not the kernel's, so a missing entry under one observes nothing.
-        // Only the mount table shows such a mount, so a missing entry beside an unreadable table observes nothing either.
+        // Only the mount table shows such a mount, so a missing entry beside a table that cannot be read or fails its check observes nothing either.
         let loaded = |name: &str| {
             let initstate = module(name).join("initstate");
             let Some(mounts) = mounts.as_ref() else {
@@ -779,7 +782,7 @@ impl Host {
                 Err(error) => error.kind() != std::io::ErrorKind::NotFound,
             }
         };
-        // A mount over a module's `srcversion` shows its own text, so the attribute counts only where a readable mount table shows no cover.
+        // A mount over a module's `srcversion` shows its own text, so the attribute counts only where a mount table that reads and passes its check shows no cover.
         let srcversion = |name: &str| {
             let path = module(name).join("srcversion");
             mounts
@@ -815,10 +818,10 @@ impl Host {
     ///
     /// `Mapping` for an unreadable `resource` file, no prefetchable BAR, or no covering write-combining entry;
     /// `Loaded` as [`check_wc_loaded`](Self::check_wc_loaded) on aarch64;
-    /// `Unverifiable` for a device off `vfio-pci`, an unreadable mount
-    /// table, a `resource` file or a PAT table a mount of the mount table
-    /// covers (`Host::shown`), an unreadable PAT table, or an architecture
-    /// with no evidence.
+    /// `Unverifiable` for a device off `vfio-pci`, a mount table that cannot
+    /// be read or fails its check, a `resource` file or a PAT table a mount
+    /// of the mount table covers (`Host::shown`), an unreadable PAT table,
+    /// or an architecture with no evidence.
     pub fn check_wc_mapping(&self, bdf: &str, manifest: &WcManifest) -> Result<(), WcError> {
         self.check_wc_mapping_by(bdf, manifest, MappingEvidence::HOST)
     }
