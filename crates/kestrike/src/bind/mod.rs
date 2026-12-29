@@ -451,6 +451,8 @@ mod owner_budgets_tests;
 #[cfg(test)]
 mod peer_station_tests;
 #[cfg(test)]
+mod proxy_lookup_tests;
+#[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;

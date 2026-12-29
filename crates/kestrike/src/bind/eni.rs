@@ -334,6 +334,25 @@ const IP_DEVICE: [&str; 5] = ["-json", "-details", "-N", "-batch", "-"];
 /// proxy listing names no device, so one that prints more refuses each
 /// bind of an ENI in the network namespace.
 const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
+/// `ip IP_LOOKUPS` asks the kernel for one proxy entry with each command
+/// on its standard input ([`without_proxy`]). `-force` makes the tool run
+/// each command whatever became of those before it, so one run answers for
+/// every hop of a read, and end with a failure where one of them failed.
+/// The other options are those of [`IP_NEIGHBORS`], so an entry the kernel
+/// finds prints as one of the proxy listing.
+const IP_LOOKUPS: [&str; 6] = ["-4", "-json", "-N", "-force", "-batch", "-"];
+/// What `ip` prints for a proxy entry the kernel answered with `ENOENT`:
+/// the message the kernel sends with that answer, behind `Error: ` and
+/// closed with a full stop by the tool. The kernel gives the message at
+/// one place, `neigh_get` of `net/core/neighbour.c`, for this answer
+/// alone, in the same words at 5.6, 5.10, 5.14, 6.1, 6.6, 6.12, 6.16 and
+/// 6.18; an ordinary entry it does not find reads `Neighbour entry not
+/// found`. An `ip` built with libmnl prints that message in the place of
+/// the error's own text, and one built without it the error's text alone.
+/// No other wording shows an entry absent: a host whose kernel words the
+/// message otherwise, or whose `ip` prints none, refuses each bind of an
+/// ENI with `neighbors`.
+const NO_PROXY_ENTRY: &str = "Error: Proxy neighbour entry not found.";
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses, and
 /// runs of one program a settled listing run takes
@@ -455,7 +474,8 @@ pub(crate) const DISCOVERY_LIMIT: Duration = Duration::from_secs(15);
 /// When each round reads the neighbor table again, by time since its
 /// solicitations went out: the earliest instant at which a read feeds its
 /// listings, the proxy listing first and the ordinary one right behind
-/// it. A read whose instant the reads before it ran past feeds at once. A
+/// it, with the lookup of the hops' proxy entries behind both. A read whose
+/// instant the reads before it ran past feeds at once. A
 /// round that leaves a hop unresolved ends when its last read finishes,
 /// no earlier than the last offset. A hop that answers before the first
 /// offset resolves at that read.
@@ -2096,9 +2116,12 @@ impl Host {
     /// its solicitations, stopping once every hop resolves. One read serves
     /// every hop: hops all resolved at the first read take one read, and hops
     /// resolved at the first read after the solicitations take two. A read
-    /// is two listings (`read_neighbors`): the proxy entries, a settled
-    /// listing run of two runs of `ip` at the least, and the ordinary
-    /// entries, one run.
+    /// is two listings and a lookup (`read_neighbors`): the proxy entries, a
+    /// settled listing run of two runs of `ip` at the least, the ordinary
+    /// entries, one run, and the kernel's answer for the proxy entry of each
+    /// hop, one run for all of them. A hop has its MAC only where the lookup
+    /// of the read that gave it, and of every read behind that one, found no
+    /// proxy entry of the hop.
     ///
     /// Flushing an entry and soliciting change the ENI's neighbor state. A
     /// bind refused before its record writes no driver attribute but can
@@ -2114,8 +2137,10 @@ impl Host {
     /// namespace is not the process's or cannot be shown to be, which is
     /// checked once ahead of the first listing, when a listing cannot be
     /// read, as a proxy listing of which no two runs in a row print the
-    /// same array cannot, when its
-    /// output or one entry of either listing, of any address, stands
+    /// same array cannot, when the lookup of a hop's proxy entry ends in
+    /// anything but that entry or the kernel's not-found, when the device's
+    /// interface index cannot be read or changes across a read, when a
+    /// listing's output or one entry of either listing, of any address, stands
     /// outside the closed form that `bind/listing.rs` states, as an entry
     /// whose `dst` is no IPv4 address does, or
     /// when the device's name is one `batch`
@@ -2139,7 +2164,7 @@ impl Host {
             }
         }
         let unresolved = |hops: &[Hop]| hops.iter().any(|hop| hop.mac.is_none());
-        read_neighbors(kernel, &eni.netdev, &mut hops, kernel.now())?;
+        read_neighbors(self, kernel, eni, &mut hops, kernel.now())?;
         let stale: Vec<String> = hops
             .iter()
             .filter(|hop| hop.stale)
@@ -2167,7 +2192,7 @@ impl Host {
             }
             let solicited = kernel.now();
             for after in READS {
-                read_neighbors(kernel, &eni.netdev, &mut hops, solicited + after)?;
+                read_neighbors(self, kernel, eni, &mut hops, solicited + after)?;
                 if !unresolved(&hops) {
                     break;
                 }
@@ -2188,8 +2213,9 @@ impl Host {
 }
 
 /// Reads every proxy entry of the network namespace, then every neighbor
-/// entry on `netdev` in any state (`nud all`), and updates each unresolved
-/// hop of `hops` from its ordinary entries. Each listing comes from an
+/// entry on the device of `eni` in any state (`nud all`), then asks the
+/// kernel for the proxy entry of each hop of `hops`, and updates each
+/// unresolved hop from its ordinary entries. Each listing comes from an
 /// `ip IP_NEIGHBORS` of its own as JSON and is read as members, in the
 /// closed form of [`listing`]: a name that holds a space or spells a word
 /// of the tool is one string of one member. `ip` lists proxy entries only
@@ -2217,23 +2243,49 @@ impl Host {
 /// in another network namespace can make two runs lose the same entry
 /// with no trace in either: the kernel counts the entries of every
 /// namespace of a bucket toward the index it resumes a listing by and
-/// prints those of the caller's namespace alone. The ordinary
-/// listing is
-/// a plain listing run right behind it ([`Kernel::list_at`], whose
-/// instant `at` has passed by then): no wait stands between the two
-/// listings, which are still no one snapshot of the two tables. An
-/// ordinary entry changes its state while its hop resolves, so two
+/// prints those of the caller's namespace alone. So the listing shows
+/// entries that stand and shows none absent. That a hop has no proxy
+/// entry the kernel says itself, asked for the hop's one entry by its
+/// address and the device ([`without_proxy`]): behind both listings, and
+/// so no earlier than `at`, and ahead of the first MAC the read takes, the
+/// read asks for every hop, those an earlier read resolved among them, and
+/// refuses where the answer for one of them is anything else. A lookup
+/// that finds no entry takes back none that the listing printed. The
+/// ordinary listing is a plain listing run right behind the proxy listing
+/// ([`Kernel::list_at`], whose instant `at` has passed by then): no wait
+/// stands between the two listings and the lookup, which are still no one
+/// snapshot of the two tables. An ordinary entry changes its state while its hop resolves, so two
 /// runs of that listing need not agree, and an entry it leaves out leaves
 /// its hop unresolved. A hop with a proxy entry refuses before an
 /// ordinary entry could resolve it, and a proxy entry that a later read of
-/// the same resolution lists refuses a hop an earlier read resolved. A
-/// proxy entry added behind a read's proxy listing is not seen by that
-/// read, and one added behind the resolution's last read by none. The
+/// the same resolution lists or finds refuses a hop an earlier read
+/// resolved. A lookup tells of its own instant: a proxy entry added behind
+/// a read's lookup is not seen by that read, and one added behind the
+/// resolution's last lookup by none. The
 /// proxy listing is asked by no device: the kernel holds a proxy entry of
 /// no device for every device, and a listing asked by a device leaves it
-/// out. A proxy entry refuses its hop where it names `netdev` or no
-/// device, and one that names another device is held to its row and
-/// passed over. A hop
+/// out. A proxy entry refuses its hop where it names the ENI's device or
+/// no device, and one that names another device is held to its row and
+/// passed over.
+///
+/// The ordinary listing and the lookup name the ENI by its device's name.
+/// The read takes the interface index of the device of that name, on the
+/// ENI's PCI function ([`Host::netdev_index_on`]), ahead of the ordinary
+/// listing and again behind the lookup, and refuses where one of the two
+/// gives none, as for a name the device holds as an alternative name
+/// alone, or where they differ. A name stands for one device at a time,
+/// so between two equal readings both programs asked for the ENI's
+/// device, unless the name left it and came back in between.
+///
+/// Each program of a read has the tool runner's 30 seconds (`LIMITS` in
+/// `tool.rs`) from its own start: the proxy listing's runs together, the
+/// ordinary listing, the lookup, and the second lookup of one hop on the
+/// way to a refusal. A read that takes a MAC therefore ends within its
+/// wait and 90 seconds, and one that refuses within its wait, 120 seconds
+/// and the 5 seconds that a run it stops is awaited, beside the start of
+/// each run.
+///
+/// A hop
 /// absent from both listings stays
 /// unresolved, as does one whose
 /// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or in the
@@ -2249,19 +2301,22 @@ impl Host {
 /// output of both listings is held to the form ahead of any entry's
 /// judgment: an unreadable listing, as one that `ip` flags as interrupted
 /// is, since each is a listing run, and as a proxy listing is whose runs
-/// settled on no array,
+/// settled on no array, a lookup that ends in anything but the entry or
+/// the not-found of each hop, a device that gives no index or two,
 /// an output outside the form, an entry outside its row, an entry of the
 /// proxy listing without the member `proxy`, an address that two entries
 /// of one listing hold, or a `netdev`
 /// that `batch` cannot pass as one word
 /// returns `Unverifiable("neighbors")`.
 fn read_neighbors(
+    host: &Host,
     kernel: &dyn Kernel,
-    netdev: &str,
+    eni: &Eni,
     hops: &mut [Hop],
     at: Instant,
 ) -> Result<(), EniError> {
     let unreadable = || EniError::Unverifiable("neighbors");
+    let netdev = eni.netdev.as_str();
     let proxies = batch([["neigh", "show", "proxy"]]).ok_or_else(unreadable)?;
     let entries = batch([["neigh", "show", "dev", netdev, "nud", "all"]]).ok_or_else(unreadable)?;
     // The proxy listing's runs share the deadline of its first run, counted from that run's start,
@@ -2276,6 +2331,10 @@ fn read_neighbors(
     let proxies = (kernel.start_settled_listing("ip", &IP_NEIGHBORS, None))
         .and_then(|ip| ip.feed(&proxies).finish())
         .map_err(|_| unreadable())?;
+    // The ordinary listing and the lookup name the device, and the index read on both sides of
+    // them shows that the name stood for the ENI.
+    let index = || (host.netdev_index_on(netdev, &eni.bdf)).ok_or_else(unreadable);
+    let device = index()?;
     let entries = kernel
         .list_at("ip", &IP_NEIGHBORS, &entries, at)
         .map_err(|_| unreadable())?;
@@ -2283,17 +2342,25 @@ fn read_neighbors(
     let [entries] = listing::arrays(&entries).map_err(|_| unreadable())?;
     let proxies = listing::proxies(&proxies).map_err(|_| unreadable())?;
     let entries = listing::neighbors(&entries, netdev).map_err(|_| unreadable())?;
-    // A proxy entry of no device answers on every device, and one of another device on none of
-    // this one's addresses.
-    let answers = |entry: &&listing::Neighbor<'_>| entry.device.is_none_or(|named| named == netdev);
-    for entry in proxies.iter().filter(answers).chain(&entries) {
+    // A proxy entry refuses its hop whether or not an earlier read of the same resolution gave the
+    // hop its MAC: one the listing shows here, and one the kernel finds for the hop below.
+    let asked: Vec<Ipv4Addr> = hops.iter().map(|hop| hop.address).collect();
+    let refuses = |entry: &&listing::Neighbor<'_>| {
+        answers_on(entry, netdev) && asked.contains(&entry.address)
+    };
+    if let Some(entry) = proxies.iter().find(refuses) {
+        return Err(EniError::Neighbor(entry.address));
+    }
+    without_proxy(kernel, netdev, &asked)?;
+    if index()? != device {
+        return Err(unreadable());
+    }
+    for entry in &entries {
         let address = entry.address;
         let Some(hop) = hops.iter_mut().find(|hop| hop.address == address) else {
             continue;
         };
         let refused = || EniError::Neighbor(address);
-        // A proxy entry refuses its hop whether or not an earlier entry, or an earlier read of
-        // the same resolution, gave the hop its MAC.
         if entry.proxy {
             return Err(refused());
         }
@@ -2319,6 +2386,94 @@ fn read_neighbors(
         }
     }
     Ok(())
+}
+
+/// Whether the kernel answers for `entry`, a proxy entry, on the device
+/// `netdev`: an entry of no device answers on every device, and one of
+/// another device on none of this one's addresses.
+fn answers_on(entry: &listing::Neighbor<'_>, netdev: &str) -> bool {
+    entry.device.is_none_or(|named| named == netdev)
+}
+
+/// Asks the kernel for the proxy entry of each of `hops` that it answers
+/// for on the device `netdev`, and returns `Ok` only where it answered for
+/// every one that no such entry stands. One run of `ip IP_LOOKUPS` makes
+/// one request for each hop, by the hop's address and the device
+/// (`RTM_GETNEIGH` with `NTF_PROXY`, no dump), which the kernel answers
+/// from one walk of the address's bucket under the table's lock: with the
+/// entry of the device or of none, and with `ENOENT` where neither stands,
+/// so an entry of another device alone reads as not found. An answer is
+/// the table's at its own instant and excludes no later entry.
+///
+/// A hop is shown absent by its own two lines on the run's standard error
+/// alone, [`NO_PROXY_ENTRY`] and the tool's line for the hop's command,
+/// and that text holds those lines, in the hops' order, and nothing else.
+/// The first hop that is not shown absent refuses, for its entry where a
+/// run printed it. A run in which one command failed hands out no output,
+/// so that hop is asked once more alone; that second run admits nothing,
+/// and a not-found in it refuses as every other answer does.
+///
+/// Each run stays inside the tool runner's bounds (`LIMITS` in
+/// `tool.rs`): 30 seconds from its start and 1 MiB of each stream. A hop
+/// shown absent takes 63 bytes or fewer, up to the 99,999th, so a run
+/// answers for at least 16,644 hops, more than the ordinary listing has
+/// room for the entries of ([`IP_NEIGHBORS`]): the bound refuses no
+/// resolution that the listing would let resolve.
+///
+/// # Errors
+///
+/// `Neighbor` for the first hop with an entry, where the kernel printed
+/// that one entry; `Unverifiable("neighbors")` for every other end: a run
+/// that fails to start or passes a bound, another text on its standard
+/// error, such as that of a device the host lacks, of a refused or of an
+/// unknown request, an output outside the form, and an entry of another
+/// address or of another device.
+pub(super) fn without_proxy(
+    kernel: &dyn Kernel,
+    netdev: &str,
+    hops: &[Ipv4Addr],
+) -> Result<(), EniError> {
+    let unreadable = || EniError::Unverifiable("neighbors");
+    let asked: Vec<String> = hops.iter().map(Ipv4Addr::to_string).collect();
+    let ask = |asked: &[String]| {
+        let lookup = |hop| ["neigh", "get", "proxy", hop, "dev", netdev];
+        let input = batch(asked.iter().map(|hop| lookup(hop.as_str())));
+        let input = input.ok_or(io::ErrorKind::InvalidInput)?;
+        kernel.list("ip", &IP_LOOKUPS, &input)
+    };
+    let answer = ask(&asked);
+    let told = match &answer {
+        Ok(_) => String::new(),
+        // The runner answers a run that ended with a failure with its whole standard error.
+        Err(error) if error.kind() == io::ErrorKind::Other => error.to_string(),
+        Err(_) => return Err(unreadable()),
+    };
+    let (mut rest, mut unshown) = (told.as_str(), None);
+    for at in 0..asked.len() {
+        let absent = format!("{NO_PROXY_ENTRY}\nCommand failed -:{}\n", at + 1);
+        match rest.strip_prefix(&absent) {
+            Some(behind) => rest = behind,
+            None => unshown = unshown.or(Some(at)),
+        }
+    }
+    if !rest.is_empty() {
+        return Err(unreadable());
+    }
+    let Some(at) = unshown else {
+        return Ok(());
+    };
+    let printed = match answer {
+        Ok(printed) if asked.len() == 1 => printed,
+        _ => ask(&asked[at..=at]).map_err(|_| unreadable())?,
+    };
+    let [entries] = listing::arrays(&printed).map_err(|_| unreadable())?;
+    let entries = listing::proxies(&entries).map_err(|_| unreadable())?;
+    match &entries[..] {
+        [entry] if entry.address == hops[at] && answers_on(entry, netdev) => {
+            Err(EniError::Neighbor(hops[at]))
+        }
+        _ => Err(unreadable()),
+    }
 }
 
 /// The lines of `text`, each up to a newline or the text's end, from one

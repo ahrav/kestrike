@@ -1,0 +1,328 @@
+//! A bind's neighbor read asks the kernel for each hop's proxy entry by its key.
+//!
+//! The proxy listing of a read shows entries that stand; two listings that agree can both lack one. So each read
+//! looks every hop up once more, by its address on the ENI's device, and takes a MAC only where the kernel answered
+//! that no such entry stands. The cases resolve next hops through `Host::next_hops` on the fake kernel, whose proxy
+//! listing a case scripts apart from the entries its lookups find, or script how a lookup's run ends. The last case
+//! runs the lookup itself through the system kernel and the host's own `ip`. The case of a whole bind, whose two
+//! listing runs both lost the entry, stands with those of the listings (`interrupted_listing_tests.rs`).
+
+use std::fs;
+use std::io;
+use std::net::Ipv4Addr;
+use std::path::Path;
+
+use super::eni::{Eni, EniError, without_proxy};
+use super::fake_neighbors::{Entry, READ, json, not_found};
+use super::fixture::{
+    ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, neighbor_entry, not_run,
+    spawn_quiet,
+};
+use super::host::{Kernel, SysfsKernel};
+use super::listing;
+
+/// Three addresses of the ENI's subnet, each its own next hop.
+const HOPS: [Ipv4Addr; 3] = [
+    Ipv4Addr::new(10, 0, 1, 9),
+    Ipv4Addr::new(10, 0, 1, 10),
+    Ipv4Addr::new(10, 0, 1, 11),
+];
+const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 1, 1);
+
+/// The MAC of the reachable entry of `hop`, an address of the ENI's
+/// subnet, and that MAC as `ip` prints it.
+fn mac(hop: Ipv4Addr) -> ([u8; 6], String) {
+    let last = hop.octets()[3];
+    (
+        [0x0a, 0, 0, 0, 1, last],
+        format!("0a:00:00:00:01:{last:02x}"),
+    )
+}
+
+/// A host whose ENI has a reachable entry for each of `hops` and whose
+/// proxy listing prints no entry in any run, whatever entries stand.
+fn unlisted(hops: &[Ipv4Addr]) -> (Fixture, FakeKernel, Eni) {
+    let fixture = Fixture::new(512);
+    let entries: String = (hops.iter())
+        .map(|hop| neighbor_entry(&hop.to_string(), Some(&mac(*hop).1), "REACHABLE"))
+        .collect();
+    fs::write(fixture.root.join("neigh/ens6"), entries).unwrap();
+    let kernel = FakeKernel::new(&fixture.host);
+    (kernel.outputs.borrow_mut()).insert(READ[0].to_owned(), Some("[]\n".to_owned()));
+    let eni = fixture.host.resolve_eni(&FakeMetadata::new(), ENI).unwrap();
+    (fixture, kernel, eni)
+}
+
+/// Gives the ENI's device a proxy entry of each of `hops` under `root`.
+fn proxied(root: &Path, hops: &[Ipv4Addr]) {
+    let entry = |hop: &Ipv4Addr| Entry::at(&hop.to_string()).flag("proxy").line();
+    fs::create_dir_all(root.join("proxy")).unwrap();
+    fs::write(
+        root.join("proxy/ens6"),
+        hops.iter().map(entry).collect::<String>(),
+    )
+    .unwrap();
+}
+
+/// The input of one run of lookups of `hops` on the ENI's device.
+fn lookup(hops: &[Ipv4Addr]) -> String {
+    (hops.iter())
+        .map(|hop| format!("neigh get proxy {hop} dev ens6\n"))
+        .collect()
+}
+
+/// A lookup's one accepted absence is the kernel's not-found for the
+/// hop's own command. The hop has a reachable entry and the listing shows
+/// no proxy entry, so a read that took any other end of the lookup as
+/// absence would resolve the hop. Each row is one end of the run: another
+/// text on standard error behind a failed exit, such a text ahead of,
+/// inside or behind the not-found, a part of the not-found alone, the
+/// not-found of another command or of the ordinary table, a success that
+/// printed no entry of the hop, and a run that was stopped or never
+/// started. Each refuses the read with `neighbors`, with nothing
+/// solicited. The two controls are the not-found, which leaves the hop its
+/// MAC, and the entry itself, which refuses the hop by name.
+#[test]
+fn a_lookup_that_ends_in_anything_but_the_hop_s_not_found_or_its_entry_refuses_the_read() {
+    let [hop, ..] = HOPS;
+    let resolved = |end: io::Result<String>| {
+        let (fixture, kernel, eni) = unlisted(&[hop]);
+        kernel.lookup_ends.borrow_mut().push_back(end);
+        let answer = fixture.host.next_hops(&kernel, &eni, &[hop]);
+        assert_eq!(kernel.solicits.borrow().len(), 0, "{answer:?}");
+        answer
+    };
+    let failed = |said: &str| Err(io::Error::other(said.to_owned()));
+    let absent = not_found(1);
+    let (words, number) = absent.split_once('\n').unwrap();
+    assert_eq!(resolved(failed(&absent)), Ok(vec![(hop, mac(hop).0)]));
+    let entry = "{\"dst\":\"10.0.1.9\",\"dev\":\"ens6\",\"proxy\":null}";
+    assert_eq!(
+        resolved(Ok(format!("[{entry}]\n"))),
+        Err(EniError::Neighbor(hop))
+    );
+    let said = [
+        String::new(),
+        format!("Cannot find device \"ens6\"\n{number}"),
+        format!("Error: Unknown device ifindex.\n{number}"),
+        format!("Error: Neighbour entry not found.\n{number}"),
+        format!("RTNETLINK answers: Operation not permitted\n{number}"),
+        format!("RTNETLINK answers: Operation not supported\n{number}"),
+        format!("RTNETLINK answers: No such file or directory\n{number}"),
+        format!("{words}\n"),
+        number.to_owned(),
+        not_found(2),
+        format!("Message truncated\n{absent}"),
+        format!("{words}\nMessage truncated\n{number}"),
+        format!("{absent}Message truncated\n"),
+        format!("{absent}{}", not_found(2)),
+    ];
+    let printed = [
+        String::new(),
+        "[]\n".to_owned(),
+        format!("[{entry}]"),
+        format!("[{entry}]\n[{entry}]\n"),
+        format!("[{entry},{}]\n", entry.replace("1.9", "1.10")),
+        format!("[{}]\n", entry.replace("1.9", "1.10")),
+        format!("[{}]\n", entry.replace("ens6", "ens7")),
+        format!("[{}]\n", entry.replace(",\"proxy\":null", "")),
+        "10.0.1.9 dev ens6 proxy \n".to_owned(),
+    ];
+    let kinds = [
+        io::ErrorKind::TimedOut,
+        io::ErrorKind::FileTooLarge,
+        io::ErrorKind::InvalidData,
+        io::ErrorKind::NotFound,
+    ];
+    let ends = (said.iter().map(|said| failed(said)))
+        .chain(printed.map(Ok))
+        .chain(kinds.map(|kind| Err(kind.into())));
+    for end in ends {
+        let shown = format!("{end:?}");
+        assert_eq!(
+            resolved(end),
+            Err(EniError::Unverifiable("neighbors")),
+            "{shown}"
+        );
+    }
+}
+
+/// One run looks up every hop of the read, and the first hop whose entry
+/// it finds is the one refused. A hop that is absent fails its command,
+/// and the run with it, so neither the run's exit nor one not-found tells
+/// of the others: a read that took either for every hop would resolve all
+/// three. The found hop is looked up once more alone, since a failed run
+/// hands out no entry. In the last row that hop's entry is gone by the
+/// second lookup. No lookup showed the entry and the first one did not
+/// show it absent, so the read refuses with `neighbors`.
+#[test]
+fn a_lookup_of_several_hops_names_the_first_hop_with_an_entry() {
+    let [_, second, third] = HOPS;
+    let twice = [lookup(&HOPS), lookup(&[second])];
+    let gone = not_found(1) + &not_found(3);
+    let rows = [
+        (
+            vec![second],
+            None,
+            Err(EniError::Neighbor(second)),
+            &twice[..],
+        ),
+        (
+            vec![second, third],
+            None,
+            Err(EniError::Neighbor(second)),
+            &twice[..],
+        ),
+        (
+            HOPS.to_vec(),
+            None,
+            Err(EniError::Neighbor(HOPS[0])),
+            &[lookup(&HOPS), lookup(&HOPS[..1])][..],
+        ),
+        (
+            vec![],
+            None,
+            Ok(HOPS.map(|hop| (hop, mac(hop).0)).to_vec()),
+            &twice[..1],
+        ),
+        (
+            vec![],
+            Some(gone),
+            Err(EniError::Unverifiable("neighbors")),
+            &twice[..],
+        ),
+    ];
+    for (held, scripted, answer, lookups) in rows {
+        let (fixture, kernel, eni) = unlisted(&HOPS);
+        proxied(&fixture.root, &held);
+        let end = scripted.map(|said| Err(io::Error::other(said)));
+        kernel.lookup_ends.borrow_mut().extend(end);
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &HOPS),
+            answer,
+            "{held:?}"
+        );
+        assert_eq!(kernel.lookups.borrow()[..], *lookups, "{held:?}");
+    }
+}
+
+/// Every read looks up every hop, behind the read's wait. The first read
+/// resolves the first hop from its reachable entry and leaves the gateway,
+/// which is solicited. In the wait of the next read the first hop gains a
+/// proxy entry that no listing shows, and that read refuses the hop. A
+/// read that looked up the unresolved hop alone, or that made its lookup
+/// ahead of its wait, would resolve the gateway there and answer with both
+/// MACs, as the control without the entry does.
+#[test]
+fn a_later_read_s_lookup_refuses_a_hop_that_an_earlier_read_resolved() {
+    let [hop, ..] = HOPS;
+    let both = lookup(&[hop, GATEWAY]);
+    let lookups = [both.clone(), both, lookup(&[hop])];
+    for (arrives, answer, lookups) in [
+        (true, Err(EniError::Neighbor(hop)), &lookups[..]),
+        (
+            false,
+            Ok(vec![(hop, mac(hop).0), (GATEWAY, mac(GATEWAY).0)]),
+            &lookups[..2],
+        ),
+    ] {
+        let (fixture, kernel, eni) = unlisted(&[hop]);
+        (kernel.answers.borrow_mut()).insert(GATEWAY, "0a:00:00:00:01:01");
+        let root = fixture.root.clone();
+        (kernel.on_settle.borrow_mut()).push(Box::new(move || {
+            if arrives {
+                proxied(&root, &[hop]);
+            }
+        }));
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop, GATEWAY]),
+            answer,
+            "with a proxy entry: {arrives}"
+        );
+        assert_eq!(kernel.lookups.borrow()[..], *lookups, "{arrives}");
+        assert_eq!(*kernel.solicits.borrow(), ["10.0.1.1 dev ens6"]);
+    }
+}
+
+/// The two listings and the lookup name the ENI by its device's name, so
+/// the name has to stand for the ENI across them: the read takes the
+/// device's interface index, on the ENI's PCI function, ahead of the
+/// ordinary listing and again behind the lookup. In each row the name
+/// passes to another device while `ip` lists the ordinary entries: it gets
+/// another index, moves to another function or leaves. The lookup then
+/// asked another device, whose not-found tells nothing of the ENI, and the
+/// read refuses with `neighbors`. A read that took the index once, on
+/// either side, would resolve the hop in one of the first two rows. The
+/// control changes nothing and resolves the hop.
+#[test]
+fn a_device_that_changes_between_the_listing_and_the_lookup_s_end_refuses_the_read() {
+    let [hop, ..] = HOPS;
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 4] = [
+        ("no change", |_| ()),
+        ("another index", |device| {
+            fs::write(device.join("ifindex"), "9\n").unwrap();
+        }),
+        ("another function", |device| {
+            fs::remove_file(device.join("device")).unwrap();
+            let other = Path::new("../../../bus/pci/devices/0000:00:05.0");
+            std::os::unix::fs::symlink(other, device.join("device")).unwrap();
+        }),
+        ("no device", |device| {
+            fs::rename(device, device.with_file_name("ens9")).unwrap();
+        }),
+    ];
+    for (what, change) in changes {
+        let (fixture, kernel, eni) = unlisted(&[hop]);
+        let device = fixture.host.sys.join("class/net").join(ENI_NETDEV);
+        assert_eq!(
+            fixture.host.netdev_index_on(ENI_NETDEV, ENI_BDF),
+            Some(6),
+            "premise: the ENI's device stands at its index"
+        );
+        let changed = Box::new(move || change(&device));
+        kernel
+            .during_run
+            .replace(Some((READ[1].to_owned(), changed)));
+        let answer = match what {
+            "no change" => Ok(vec![(hop, mac(hop).0)]),
+            _ => Err(EniError::Unverifiable("neighbors")),
+        };
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[hop]),
+            answer,
+            "{what}"
+        );
+        assert!(
+            kernel.during_run.borrow().is_none(),
+            "premise: the change fell into the ordinary listing: {what}"
+        );
+        assert_eq!(*kernel.lookups.borrow(), [lookup(&[hop])], "{what}");
+    }
+}
+
+/// The lookup itself, through the system kernel and the host's own `ip`,
+/// against this kernel: two addresses set aside for documentation have no
+/// proxy entry on the loopback device, and each lookup's not-found is told
+/// as one; a device the host lacks refuses with `neighbors`. The case
+/// holds the words this kernel and this `ip` print for a not-found to
+/// those the read takes, and shows that a run whose every command failed
+/// is read to its end. It cannot show an entry that the kernel finds: one
+/// has to be added first, which takes `CAP_NET_ADMIN` in a network
+/// namespace. A host with no `ip` that a bind admits runs no body.
+#[test]
+fn the_host_s_own_ip_tells_a_not_found_from_a_device_the_host_lacks() {
+    // `spawn_quiet` keeps the case's children from holding copies of another case's descriptors.
+    let quiet = spawn_quiet();
+    let version = SysfsKernel.list("ip", &["-V"], "");
+    if !matches!(&version, Ok(line) if listing::admitted(line).is_ok()) {
+        return not_run("this host has no ip that a bind admits");
+    }
+    let hops = [
+        Ipv4Addr::new(198, 51, 100, 1),
+        Ipv4Addr::new(198, 51, 100, 2),
+    ];
+    let answers = ["lo", "ks-no-device"].map(|netdev| without_proxy(&SysfsKernel, netdev, &hops));
+    drop(quiet);
+    assert_eq!(answers, [Ok(()), Err(EniError::Unverifiable("neighbors"))]);
+}

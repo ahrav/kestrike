@@ -114,6 +114,15 @@ pub(super) fn json(table: &str) -> String {
     format!("[{}]\n", entries.join(","))
 }
 
+/// What `ip -force -batch -` of iproute2 6.2.0 to 6.10.0, built with libmnl,
+/// writes to its standard error for the command `number` of its input, a
+/// `neigh get proxy` that the kernel answered with `ENOENT`: the kernel's
+/// message, in the words it has from 5.6 to 6.18, then the command's
+/// number.
+pub(super) fn not_found(number: usize) -> String {
+    format!("Error: Proxy neighbour entry not found.\nCommand failed -:{number}\n")
+}
+
 /// The lines of a neighbor table that holds `entries`, in order.
 pub(super) fn table(entries: &[Entry]) -> String {
     entries.iter().map(Entry::line).collect()

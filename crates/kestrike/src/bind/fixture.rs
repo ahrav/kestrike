@@ -1723,6 +1723,15 @@ pub(super) struct FakeKernel {
     /// Each run asked for with a standard-output bound of its own, in
     /// order: the place of its process in `processes` and the bound.
     pub(super) wide: RefCell<Vec<(usize, usize)>>,
+    /// The commands of each run of keyed proxy lookups a neighbor read
+    /// started, one a line, in order. Such a run stands here alone, in none of `starts`,
+    /// `processes` and `runs`, and takes no `run_cost`: those tell of a
+    /// read's two listings.
+    pub(super) lookups: RefCell<Vec<String>>,
+    /// What the next runs of keyed proxy lookups end with, one per run in
+    /// order, before the fixture's proxy entries answer one again
+    /// ([`looked_up`](Self::looked_up)).
+    pub(super) lookup_ends: RefCell<VecDeque<io::Result<String>>>,
     /// Each solicitation, as `<hop> dev <netdev>`.
     pub(super) solicits: RefCell<Vec<String>>,
     /// The MAC each hop answers a solicitation with.
@@ -1910,6 +1919,8 @@ impl FakeKernel {
             starts: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
             wide: RefCell::new(Vec::new()),
+            lookups: RefCell::new(Vec::new()),
+            lookup_ends: RefCell::new(VecDeque::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
             on_settle: RefCell::new(Vec::new()),
@@ -2000,6 +2011,51 @@ impl FakeKernel {
             }
             _ => None,
         }
+    }
+
+    /// The end of a run of `ip` with `-force -batch -` that is fed `input`,
+    /// one keyed proxy lookup a line, as the runner hands it to the binder:
+    /// what a case scripted in `lookup_ends` for the run, or the answer of
+    /// the fixture's proxy entries, which a listing that a case scripted
+    /// need not show. As the kernel does, a lookup finds the entry of its
+    /// address in `proxy/<netdev>` or among those of no device, and passes
+    /// over the entry of another device. `ip` prints one array for each
+    /// entry found and [`fake_neighbors::not_found`] for each lookup with
+    /// none, runs every line, and ends with a failure where one line failed:
+    /// the runner then answers with the standard error alone.
+    fn looked_up(&self, input: &str) -> io::Result<String> {
+        let commands = input.lines().map(|line| format!("{}\n", line.trim_end()));
+        self.lookups.borrow_mut().push(commands.collect());
+        if let Some(end) = self.lookup_ends.borrow_mut().pop_front() {
+            return end;
+        }
+        let root = &self.host.root;
+        let (mut printed, mut said) = (String::new(), String::new());
+        for (at, command) in input.lines().enumerate() {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            let ["neigh", "get", "proxy", hop, "dev", netdev] = words[..] else {
+                panic!("{command:?} is no keyed proxy lookup");
+            };
+            let own = format!("{{\"dst\":\"{hop}\"");
+            let held = |table: &str| -> io::Result<Option<String>> {
+                let table = neighbor_table(&root.join(table))?;
+                Ok((table.lines().find(|entry| entry.starts_with(&own))).map(str::to_owned))
+            };
+            let of_device = held(&format!("proxy/{netdev}"))?
+                .map(|entry| fake_neighbors::of_device(&entry, netdev));
+            let found = match of_device {
+                Some(entry) => Some(entry),
+                None => held(fake_neighbors::PROXIES_OF_NO_DEVICE)?,
+            };
+            match found {
+                Some(entry) => printed += &fake_neighbors::json(&entry),
+                None => said += &fake_neighbors::not_found(at + 1),
+            }
+        }
+        if said.is_empty() {
+            return Ok(printed);
+        }
+        Err(io::Error::other(said))
     }
 
     /// Removes `hop`'s entry from `netdev`'s neighbor file, reporting whether it had one.
@@ -2178,8 +2234,10 @@ impl Fed for CountedAnswer<'_> {
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
-        let started = std::iter::once(program).chain(args.iter().copied());
-        (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        if !args.contains(&"-force") {
+            let started = std::iter::once(program).chain(args.iter().copied());
+            (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        }
         if self.at_finish.get() {
             return Ok(run_once_finished(self, program, args, None));
         }
@@ -2320,8 +2378,13 @@ impl Kernel for FakeKernel {
     /// fed no line prints what a case scripted in `outputs` for the
     /// program and its options alone, with no command behind them, and
     /// nothing where no case did: a real tool fed no command prints
-    /// nothing.
+    /// nothing. `-force -batch -`, which runs every line, is a neighbor
+    /// read's run of keyed proxy lookups
+    /// ([`looked_up`](FakeKernel::looked_up)).
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
+        if args.contains(&"-force") {
+            return self.looked_up(input);
+        }
         let (options, commands): (&[&str], Vec<&str>) = match args {
             [options @ .., "-batch", "-"] => (options, input.lines().collect()),
             _ => (args, vec![""]),
