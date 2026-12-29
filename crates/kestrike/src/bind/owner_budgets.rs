@@ -35,8 +35,9 @@
 //!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
 //!   contains the caller's other permitted processors, each of which a locked entry names.
 //! - PROCESS-JUDGED: [`OwnerBudgets::admits`] performs a read-only admission check under [`TABLE_LOCK`] for a
-//!   process of several owners. It counts neither the bytes nor the processor of an ended entry under a name of that
-//!   process, whose files its own next start gives back.
+//!   process of several owners. It counts the bytes of each ended entry whose files stand, those of the process's
+//!   own earlier start among them, and takes such an entry's processor as free. So the process asks it behind the
+//!   lift that gives its earlier start's files back.
 //! - KEPT-COUNTED: [`OwnerBudgets::grow`] adds bytes to the caller's entry under [`TABLE_LOCK`].
 
 use std::cell::RefCell;
@@ -562,7 +563,7 @@ impl OwnerBudgets {
         let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
         let Standing {
             owners: standing, ..
-        } = standing(&table, &[]).map_err(&at)?;
+        } = standing(&table, "").map_err(&at)?;
         if summed(&standing, kept) > u128::from(total) {
             return Err(BudgetsRefusal::Kept {
                 host: total,
@@ -586,8 +587,8 @@ impl OwnerBudgets {
         Ok(())
     }
 
-    /// `admits` checks whether a process of the owners `names` can start when each owner passes its name, `bytes` and
-    /// `seating` to [`OwnerBudgets::enter`]. An ended entry under one of `names` counts against every other start.
+    /// `admits` checks whether a process of `owners` owners can start when each owner passes `bytes` and
+    /// `seating` to [`OwnerBudgets::enter`].
     ///
     /// # Errors
     ///
@@ -601,25 +602,22 @@ impl OwnerBudgets {
     pub fn admits(
         host: &Host,
         locks: &Path,
-        names: &[&Path],
+        owners: u8,
         bytes: u64,
         seating: &Seating<'_>,
     ) -> Result<(), BudgetsRefusal> {
-        let owners = u8::try_from(names.len()).unwrap_or(u8::MAX);
         let total = memory(host)?;
         let at = refused(locks);
         let short = |short| BudgetsRefusal::Owners { owners, short };
         let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
-        let names: Vec<String> = names.iter().map(|name| entry_name(name)).collect();
         let Standing {
-            owners: standing,
-            processors,
-            own,
+            owners: mut standing,
+            mut processors,
+            ended,
             ..
-        } = standing(&table, &names).map_err(&at)?;
-        let held = standing.into_iter().zip(processors).zip(own);
-        let (mut standing, mut processors): (Vec<_>, Vec<_>) =
-            held.filter(|(_, own)| !own).map(|(held, _)| held).unzip();
+        } = standing(&table, "").map_err(&at)?;
+        // The owners that the judgment adds stand behind the table's entries and count as running.
+        let running = |at: usize| !ended.get(at).copied().unwrap_or(false);
         let process = u128::from(bytes) * u128::from(owners);
         if summed(&standing, 0) + process > u128::from(total) {
             return Err(short(Short::Memory {
@@ -631,10 +629,12 @@ impl OwnerBudgets {
         let shares = (0..owners).map(|index| share(seating.permitted, owners, index));
         let shares: Vec<BTreeSet<u32>> = shares.map(|own| own.into_iter().collect()).collect();
         let unnamed = |own: &BTreeSet<u32>, processors: &[Option<u32>]| {
+            let named = |processor: u32| {
+                let mut named = processors.iter().enumerate();
+                named.any(|(at, named)| running(at) && *named == Some(processor))
+            };
             let free = own.iter().copied();
-            let free: Vec<u32> = free
-                .filter(|processor| !processors.contains(&Some(*processor)))
-                .collect();
+            let free: Vec<u32> = free.filter(|processor| !named(*processor)).collect();
             let cores = free.iter().copied();
             let cores = cores.filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE);
             (cores.collect::<Vec<u32>>(), free)
@@ -648,7 +648,10 @@ impl OwnerBudgets {
                 permitted: own.len(),
                 free: free.len(),
                 cores: cores.len(),
-                standing: names.zip(processors.iter().copied()).collect(),
+                standing: (names.zip(processors.iter().copied()).enumerate())
+                    .filter(|(at, _)| running(*at))
+                    .map(|(_, held)| held)
+                    .collect(),
             }
         };
         for (index, own) in (0..owners).zip(&shares) {
@@ -713,7 +716,7 @@ impl OwnerBudgets {
             processors,
             ended,
             ..
-        } = standing(&table, &[]).map_err(at)?;
+        } = standing(&table, "").map_err(at)?;
         let counted = owners.into_iter().zip(processors).zip(ended);
         Ok(counted
             .map(|(((name, bytes), processor), ended)| Counted {
@@ -734,7 +737,7 @@ impl OwnerBudgets {
         wait: Duration,
     ) -> Result<Self, BudgetsRefusal> {
         let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
-        let name = entry_name(owner);
+        let name = owner.as_os_str().as_bytes().escape_ascii().to_string();
         let longest = format!("{bytes} \"{}\" {name}\n", u32::MAX);
         let at = refused(locks);
         if name.is_empty() || !u64::try_from(longest.len()).is_ok_and(|len| len <= ENTRY_BYTES) {
@@ -756,7 +759,7 @@ impl OwnerBudgets {
             taken,
             ended,
             own,
-        } = standing(&table, std::slice::from_ref(&name)).map_err(&at)?;
+        } = standing(&table, &name).map_err(&at)?;
         // WHAT-STANDS-COUNTS: an ended entry under this start's own name counts against every other start.
         let counted = standing.iter().zip(&own).filter(|(_, own)| !**own);
         let counted: Vec<(String, u64)> = counted.map(|(held, _)| held.clone()).collect();
@@ -827,11 +830,6 @@ pub fn share(permitted: &[u32], owners: u8, index: u8) -> Vec<u32> {
     let own = permitted.into_iter().skip(usize::from(index));
     let step = usize::from(owners.max(1));
     own.step_by(step).filter(|_| index < owners).collect()
-}
-
-/// The name of `owner` as its entry's line spells it.
-fn entry_name(owner: &Path) -> String {
-    owner.as_os_str().as_bytes().escape_ascii().to_string()
 }
 
 fn memory(host: &Host) -> Result<u64, BudgetsRefusal> {
@@ -1165,11 +1163,11 @@ struct Standing {
     processors: Vec<Option<u32>>,
     taken: Vec<u32>,
     ended: Vec<bool>,
-    /// Whether the entry is an ended one under a name `standing` was given.
+    /// Whether the entry is an ended one under the name `standing` was given.
     own: Vec<bool>,
 }
 
-fn standing(table: &HeldDirectory, starts: &[String]) -> Result<Standing, Failed> {
+fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
     let named = std::cell::Cell::new(false);
     let mut numbers = Vec::new();
     let mut beside = Vec::new();
@@ -1204,7 +1202,7 @@ fn standing(table: &HeldDirectory, starts: &[String]) -> Result<Standing, Failed
             let ended = |stated: Option<Stated>, beside: Option<&File>| {
                 let stated = stated.zip(beside);
                 let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
-                    named.set(starts.contains(&owner));
+                    named.set(owner == start);
                     let text = Host::fitting(beside, HELD_BYTES).ok().flatten();
                     let owner = match text.and_then(|text| read_held(&text)) {
                         Some(dir) if stands(&dir) => {

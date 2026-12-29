@@ -487,7 +487,7 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         both,
         "premise: the two owners stand on {taken:?}: {seats:?}"
     );
-    let beside = OwnerBudgets::admits(host, &locks, &[Path::new("/s")], 1, &seating(taken));
+    let beside = OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken));
     assert!(
         matches!(
             beside,
@@ -499,13 +499,15 @@ fn each_owner_enters_the_host_s_table_once_and_keeps_its_processor_and_its_bytes
         "between two starts of an owner its entry holds its processor: {beside:?}"
     );
     drop(places);
-    OwnerBudgets::admits(host, &locks, &[Path::new("/s")], 1, &seating(taken))
+    OwnerBudgets::admits(host, &locks, 1, 1, &seating(taken))
         .expect("the entries end with the process's places");
 }
 
 /// The process lays its ranges' directories on its first thread, and each owner enters the host's table on its own.
+/// Its next start is admitted behind the lift that gives the files back. A lift that leaves them leaves their memory
+/// taken, and an admission that passed over them would refuse the second owner behind the first one's start.
 #[test]
-fn the_entries_of_an_ended_process_count_against_another_start_while_its_ranges_files_stand_and_not_against_its_own()
+fn the_entries_of_an_ended_process_count_against_every_start_while_its_ranges_files_stand_and_against_none_behind_them()
  {
     let setup = Setup::new();
     let host = setup.host();
@@ -552,17 +554,23 @@ fn the_entries_of_an_ended_process_count_against_another_start_while_its_ranges_
         OwnerBudgets::enter(host, &locks, name, 1, &seating)
     };
     let refused = other().expect_err("the host's memory holds the ended process alone");
-    let said = refused.to_string();
-    for owner in 0..2 {
-        let range = held.range(owner).unwrap().made().unwrap().path();
-        let ended = format!("(ended, its files stand under {})", range.display());
-        assert!(said.contains(&ended), "{said}");
+    let next = two.admitted(host, &locks, &seating, Ok(()));
+    let next = next.expect_err("the process's next start asks the memory that its files hold");
+    for said in [refused.to_string(), next.to_string()] {
+        for owner in 0..2 {
+            let range = held.range(owner).unwrap().made().unwrap().path();
+            let ended = format!("(ended, its files stand under {})", range.display());
+            assert!(said.contains(&ended), "{said}");
+        }
     }
-    two.admitted(host, &locks, &seating, Ok(())).expect(
-        "the process's own next start takes the bytes and the processors of its ended entries",
-    );
+    stated(host, 2 * cost.memory(), 1_000);
+    two.admitted(host, &locks, &seating, Ok(()))
+        .expect("the memory holds both, and no thread runs on an ended entry's processor");
+    stated(host, cost.memory(), 1_000);
     held.clear_behind(true).unwrap();
-    other().expect("no file stands, so the ended entries count nothing");
+    two.admitted(host, &locks, &seating, Ok(()))
+        .expect("no file stands, so the ended entries count nothing");
+    other().expect("nor against another start");
 }
 
 struct Lone {

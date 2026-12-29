@@ -200,6 +200,8 @@ impl Several {
         })
     }
 
+    /// The process asks this behind the lift of an earlier start's mark: files that still stand count, and the
+    /// refusal names them ahead of the process's first owner.
     pub fn admitted(
         &self,
         host: &Host,
@@ -213,9 +215,8 @@ impl Several {
             arena: cost.arena,
             ..*seating
         };
-        let states = self.owners.iter().map(|planned| &*planned.config.state);
-        let names: Vec<&Path> = states.collect();
-        OwnerBudgets::admits(host, locks, &names, cost.budgets, &seating).map_err(Unfit::Host)?;
+        OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)
+            .map_err(Unfit::Host)?;
         Ok(Admitted { cost })
     }
 
