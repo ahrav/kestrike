@@ -748,7 +748,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             whole_unit,
             one_copy,
-            rewrite: counts,
+            rewrite: false,
             rewrites: super::rewrite::Rewrites::new(),
             fill_waits: false,
             touches: counts.then(|| {
