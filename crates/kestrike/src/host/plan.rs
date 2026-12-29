@@ -1485,6 +1485,7 @@ impl Plan {
         self.layout
     }
 
+    /// The start's allowance includes the bytes for the pool's lists of slots by place.
     pub fn place_bytes(&self) -> usize {
         self.storage.place_bytes()
     }

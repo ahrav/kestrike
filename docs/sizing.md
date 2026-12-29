@@ -253,7 +253,9 @@ from the layout's entries, `keys_max` and 64 more:
   (`suffix_queue` in `crates/kestrike/src/storage/device/shape.rs`). The
   lists take 8 bytes an entry
   and 4 bytes for each 256 payload units, and the volume's attach allocates
-  them. The recovery's input bytes hold the warm load's guard, so this
+  them. A warm load of a volume that joins its writes reads the order of
+  its eviction list from these lists, 262,144 members a tick, and asks no
+  further memory for that order. The recovery's input bytes hold the warm load's guard, so this
   budget follows the volume's units as well.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for

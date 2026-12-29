@@ -38,7 +38,7 @@ use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
 use super::reserve::Restored;
 use super::seeded::SplitMix64;
-use super::tables::SlotIndex;
+use super::tables::{Ordered, SlotIndex, Walk};
 use super::test_platform::TestPlatform;
 use super::word;
 use super::{AllocationId, ExtentLease};
@@ -477,6 +477,20 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     drop(capture);
+    let (mut walk, mut steps) = (Walk::default(), 0);
+    while tables.order_by_place(live, &mut walk, 32) != Ordered::Whole {
+        steps += 1;
+        assert_eq!(
+            tables.queue().members().len(),
+            restored.len(),
+            "step {steps} ends with every member linked"
+        );
+    }
+    assert!(
+        steps > restored.len() / (32 + 256),
+        "{steps} steps over {} members",
+        restored.len()
+    );
     // The lowest longest gap between the held extents is where the allocator goes on, and the queue runs from the
     // first member behind that gap's start to the last member before it, by first unit.
     let ends = held.iter().map(|&(_, end)| end);
