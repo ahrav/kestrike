@@ -195,7 +195,9 @@ pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
 
 /// The figures of the owner's report that `RECORD` states, by name and each as [`PutReport`](crate::net::PutReport) holds
 /// it. All are counted from the owner's start but for `room_waiters` and `record_waiters`, the fills that wait now, and
-/// `lends`, whether a fill of one extent takes the device's buffers by reference. Both forms name the same ones.
+/// `lends`, which the owner sets once at its start: whether its receive pool holds the data packets that its put
+/// configuration asks for lending. It says nothing of what the device then does with a fill's packets. Both forms name the
+/// same ones.
 pub(super) const REPORTED: &[&str] = &[
     "failed_publish",
     "failed_receive",

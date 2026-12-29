@@ -282,7 +282,8 @@ fn judged(text: &str) -> String {
 /// serving turns.
 ///
 /// At both ends of the span the owner's report holds the figures that the form names and no other. The start commit's are
-/// null, all of them, and this tree's none. No fill was refused for its class, since none was small to this tree's owner.
+/// null, all of them, and this tree's none. No fill was refused for its class, since none was small to this tree's owner,
+/// and the report reads `lends` true.
 #[test]
 fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_counts() {
     let tape = gets(20_000, (0..550).map(|nth| nth * 37 % (KEYS + 20)));
@@ -331,6 +332,7 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         let names: Vec<&String> = figures.as_object().unwrap().keys().collect();
         assert_eq!(names, host_form::REPORTED);
         assert_eq!(figures["refused_class"], json!(small_puts.map(|_| 0)));
+        assert_eq!(figures["lends"], json!(small_puts.map(|_| true)));
         let nulls = names.iter().filter(|name| figures[name.as_str()].is_null());
         assert_eq!(nulls.count(), small_puts.map_or(names.len(), |_| 0));
     }

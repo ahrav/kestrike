@@ -175,6 +175,7 @@ fn a_span_of_fills_states_no_bound_and_prints_no_row() {
 ///
 /// - a cut, whose text `RECORD` states;
 /// - a pass that started inside the load;
+/// - a report that reads `lends` false at one of the span's ends;
 /// - a request that was refused or that failed, a get and a fill alike;
 /// - a report that counts one more fill refused for its class at the end of the span than at its opening, or one more that
 ///   came ahead of the owner's start;
@@ -208,6 +209,12 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
             ended(|span| span.load.as_mut().unwrap().passes_ahead = 1),
             &one,
             "load",
+            None,
+        ),
+        (
+            ended(|span| span.reported[0]["lends"] = json!(false)),
+            &one,
+            "lends",
             None,
         ),
         (

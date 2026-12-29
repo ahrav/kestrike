@@ -77,9 +77,10 @@ pub(super) struct Spanned {
 
 impl Spanned {
     /// The word of why the span prints no line whatever the judge says: it was cut, a pass started inside the load ahead of
-    /// it, one of its requests was refused or failed, the owner's report counts a fill refused for its class between the span's ends, its reads bound no share, or
-    /// the time that the storage showed in flight falls under the share. The bound keeps no line of a hit span back. A span
-    /// of fills, for which no time is shown and no premise is proven, prints no line.
+    /// it, the owner's report reads `lends` false at one of its ends, one of its requests was refused or failed, that report
+    /// counts a fill refused for its class between the ends, its reads bound no share, or the time that the storage showed
+    /// in flight falls under the share. The bound keeps no line of a hit span back. A span of fills, for which no time is
+    /// shown and no premise is proven, prints no line.
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let counts = &self.counts;
         let ends = [
@@ -91,6 +92,13 @@ impl Spanned {
         match &self.flight {
             _ if self.cut.is_some() => Some("cut"),
             _ if self.load.is_none_or(|load| load.passes_ahead > 0) => Some("load"),
+            _ if self
+                .reported
+                .iter()
+                .any(|figures| figures["lends"] == false) =>
+            {
+                Some("lends")
+            }
             _ if self.reported_void() => Some("requests"),
             _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
             Err(_) => Some("passes"),
