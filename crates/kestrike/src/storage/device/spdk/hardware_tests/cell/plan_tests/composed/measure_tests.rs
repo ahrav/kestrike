@@ -1468,3 +1468,32 @@ super::cell::binding::head_form! {
         assert_ne!(fixture, stored, "the fixture's share is no plan's");
     }
 }
+
+#[test]
+fn the_measure_s_entry_clears_the_helpers_wait_on_its_thread_ahead_of_its_command_and_a_case_s_thread_keeps_the_default()
+ {
+    let waits = || crate::storage::volume::WAIT_RECOVERY.with(std::cell::Cell::get);
+    let entered = std::thread::spawn(move || {
+        let default = waits();
+        super::measure::polled();
+        (default, waits())
+    });
+    assert_eq!(entered.join().ok(), Some((true, false)));
+    assert!(waits(), "the case's thread starts its pools under the wait");
+
+    let source = include_str!("measure.rs");
+    let entry = source.split("\nfn measure() {\n").nth(1);
+    let body = entry.and_then(|rest| rest.split("\n}\n").next());
+    let order = body.map(|body| (body.find("    polled();\n"), body.find("command(&var)")));
+    assert!(
+        matches!(order, Some((Some(cleared), Some(command))) if cleared < command),
+        "{order:?}"
+    );
+    let cleared = "WAIT_RECOVERY.with(|wait| wait.set(false))";
+    assert_eq!(source.matches(cleared).count(), 1);
+    let started = include_str!("../../../../../../volume/helpers.rs");
+    let taken = "            wait: WAIT.with(std::cell::Cell::get),\n";
+    assert_eq!(started.matches(taken).count(), 1);
+    let waited = "        if self.wait && self.running > 0 {\n";
+    assert_eq!(started.matches(waited).count(), 1);
+}
