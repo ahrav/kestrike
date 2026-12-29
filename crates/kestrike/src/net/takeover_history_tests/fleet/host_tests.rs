@@ -10232,7 +10232,7 @@ fn flipped_under_the_loss_fence_alone(report: &Report) {
         none,
         0,
         vec![H3, H1],
-        2 * settle + 3 * tick,
+        2 * settle + 4 * tick,
     );
     assert_eq!(lone_loss_fence_rows(report), alone, "{}", report.summary());
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());

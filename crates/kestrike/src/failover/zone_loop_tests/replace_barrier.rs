@@ -278,7 +278,7 @@ fn a_parked_flip_commit_meets_the_relisting_s_barrier_and_the_shard_flips_behind
     let turns = turns_to_flip(&mut cell, &lost);
     let flip = turns.last().unwrap();
     assert!(
-        flip.at >= relisted + 10 * S + 2 * SETTLE_US,
+        flip.at >= relisted + 2 * TICK_US + 2 * SETTLE_US,
         "{}",
         flip.at.saturating_sub(relisted)
     );
@@ -350,7 +350,7 @@ fn a_second_loop_s_parked_flip_commit_meets_the_relisting_s_barrier() {
     let turns = turns_to_flip(&mut cell, &lost);
     let flip = turns.last().unwrap();
     assert!(
-        flip.at >= relisted + 10 * S + 2 * SETTLE_US,
+        flip.at >= relisted + 2 * TICK_US + 2 * SETTLE_US,
         "{}",
         flip.at.saturating_sub(relisted)
     );
@@ -1177,7 +1177,7 @@ fn a_shard_or_receipt_version_moved_alone_between_the_two_listings_drops_the_fir
         let turns = turns_to_flip(&mut cell, &lost);
         let flip = turns.last().unwrap();
         assert!(
-            flip.at >= moved + SETTLE_US,
+            flip.at >= moved + TICK_US + SETTLE_US,
             "{key:?}: {}",
             flip.at.saturating_sub(moved)
         );
@@ -1405,8 +1405,9 @@ fn relisting_behind_a_shed_gone_row(stated: bool) {
             let unknown = Err(ReconcileError::Store(StoreError::Unknown));
             assert_eq!(flipped_by_peer, unknown, "peer {peer}");
         } else {
+            turn(&mut cell);
             let kept = cell.zone.fence_kept(shard(1)).flatten();
-            let kept = kept.expect("the fence keeps a first listing");
+            let kept = kept.expect("the next survey dates the fence's first listing");
             while cell.now_us < kept + SETTLE_US {
                 turn(&mut cell);
             }
@@ -1545,7 +1546,11 @@ fn version_moves_in_each_settle_period_raise_fence_at_the_bound_and_the_flip_fol
             waited.at
         );
     }
-    assert!(flip.at >= alarmed + SETTLE_US, "{}", flip.at - alarmed);
+    assert!(
+        flip.at >= alarmed + 2 * TICK_US + SETTLE_US,
+        "{}",
+        flip.at - alarmed
+    );
     flipped_once(&cell, &lost);
 }
 
@@ -1888,7 +1893,7 @@ fn the_stored_settle_origin_counts_a_detach_whose_binding_the_displaced_record_d
     let turns = turns_to_flip(&mut cell, &lost);
     let flip = turns.last().unwrap();
     assert!(
-        flip.at >= returned + 2 * SETTLE_US,
+        flip.at >= returned + TICK_US + 2 * SETTLE_US,
         "the first listing behind the dropped binding's detach: {}",
         flip.at.saturating_sub(returned)
     );
@@ -1932,7 +1937,7 @@ fn a_second_loop_s_detach_of_the_relisted_owner_between_two_listings_holds_the_f
     assert_eq!(flips, [lost.generation.get()]);
     let flip_at = cell.now_us - TICK_US;
     assert!(
-        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US,
         "the flip {} behind the second loop's detach",
         flip_at.saturating_sub(detached)
     );
@@ -1978,7 +1983,7 @@ fn a_fence_made_in_the_tick_of_a_peer_s_barrier_behind_its_detach_holds_the_flip
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
-        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US,
         "the flip {} behind the second loop's detach",
         flip_at.saturating_sub(detached)
     );
@@ -2033,7 +2038,7 @@ fn a_fence_made_in_a_step_that_outlasts_its_tick_behind_a_peer_s_detach_holds_th
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
-        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US,
         "the flip {} behind the peer's detach",
         flip_at.saturating_sub(detached)
     );
@@ -4121,7 +4126,7 @@ fn flip_behind_a_peer_s_detach_by(
 #[test]
 fn a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_holds_the_flip_a_tick_and_two_settle_periods_behind_it()
  {
-    let bound = |detached: u64| detached + TICK_US + 2 * SETTLE_US;
+    let bound = |detached: u64| detached + 2 * TICK_US + 2 * SETTLE_US;
     let (detached, flip_at, _) = flip_behind_a_peer_s_detach(None);
     assert!(
         flip_at >= bound(detached),
@@ -4631,7 +4636,7 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     let fence = Verdict::Alarm(Reason::Fence);
     assert!(behind.iter().any(|(past, _)| !past), "{behind:?}");
     assert!(!behind.contains(&(false, fence)), "{behind:?}");
-    assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
+    assert!(flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US);
 }
 
 fn unbound_peer_in_another_zone(unconfirmed: bool) -> (Cell, Host) {

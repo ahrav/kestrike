@@ -155,7 +155,9 @@ pub(crate) struct Fencing {
     witness: Displacement,
     from_us: Option<u64>,
     last: Option<Sent>,
-    kept: Option<(u64, Vec<String>)>,
+    /// The first clean listing: the time of the next survey, `None` until that survey starts, and every identifier
+    /// the listing returned.
+    kept: Option<(Option<u64>, Vec<String>)>,
     sent: BTreeMap<InstanceId, u64>,
     evidence: Option<Target>,
     bar_due: bool,
@@ -243,6 +245,8 @@ impl Fencing {
         from.is_some_and(|from| at.saturating_sub(from) >= fence_us)
     }
 
+    /// At a survey's start: raises a pending origin to a tick behind `now_us`, stamps the last request's return
+    /// (REQUEST-RETURNED) and gives a kept first listing that has no time `now_us`.
     pub(super) fn stamp(&mut self, now_us: u64, tick_us: u64) {
         if std::mem::take(&mut self.pending) {
             self.origin = self.origin.max(now_us.saturating_add(tick_us));
@@ -250,6 +254,9 @@ impl Fencing {
         if let Some(last) = &mut self.last {
             let returned = last.returned_at(now_us);
             self.from_us.get_or_insert(returned);
+        }
+        if let Some((at, _)) = &mut self.kept {
+            at.get_or_insert(now_us);
         }
     }
 
@@ -1774,19 +1781,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Fenced::Stop(settling);
         }
         let ids = surveyed.unwrap_or_default().to_vec();
-        let Some(first) = fencing.kept.clone() else {
-            fencing.kept = Some((at, ids));
+        let Some((dated, first)) = fencing.kept.clone() else {
+            fencing.kept = Some((None, ids));
             return Fenced::Stop(settling);
         };
-        if at.saturating_sub(first.0) < settle_us {
+        let Some(dated) = dated.filter(|&dated| at.saturating_sub(dated) >= settle_us) else {
             return Fenced::Stop(settling);
-        }
+        };
         let timing = Settle {
             requested,
             settle: settle_us,
         };
         Fenced::Settled {
-            first,
+            first: (dated, first),
             second: (at, ids),
             timing,
         }
@@ -2140,7 +2147,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Whether the fence of `shard` keeps a first listing, and the time it holds the listing under.
     pub(crate) fn fence_kept(&self, shard: Shard) -> Option<Option<u64>> {
         let fencing = self.fences.get(&shard)?;
-        fencing.kept.as_ref().map(|(at, _)| Some(*at))
+        fencing.kept.as_ref().map(|(at, _)| *at)
     }
 
     pub(crate) fn fence_origin(&self, shard: Shard) -> Option<u64> {
