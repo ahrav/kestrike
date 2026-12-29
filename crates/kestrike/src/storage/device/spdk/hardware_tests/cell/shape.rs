@@ -66,6 +66,9 @@ pub(crate) struct Values {
     pub(crate) write_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
+    /// `kept_tails` reports whether the host's plan configures kept tails for the volume's kind, regardless of the place count.
+    #[serde(skip)]
+    pub(crate) kept_tails: bool,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -85,6 +88,7 @@ impl Values {
             read_buffers: None,
             write_buffers: None,
             fills: None,
+            kept_tails: false,
         }
     }
 
@@ -228,6 +232,7 @@ impl Record {
                 read_buffers: None,
                 write_buffers: None,
                 fills: None,
+                kept_tails: false,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -249,6 +254,7 @@ impl Record {
             values: Values {
                 read_buffers,
                 write_buffers,
+                kept_tails: super::binding::keeps(kind),
                 ..record.values
             },
             ..record

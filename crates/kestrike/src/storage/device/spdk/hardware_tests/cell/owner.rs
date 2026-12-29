@@ -475,6 +475,10 @@ impl Shape {
         (validated.engine_budget().charge(total)).map_err(|error| {
             format!("storage: {:?}", crate::storage::InitError::Envelope(error))
         })?;
+        let validated = match values.kept_tails {
+            true => crate::host::plan::keeping(config, validated, &index, total).1,
+            false => validated,
+        };
         Ok((layout, validated, index))
     }
 

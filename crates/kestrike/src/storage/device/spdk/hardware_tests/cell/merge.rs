@@ -1394,6 +1394,7 @@ impl Shaped {
             read_buffers: None,
             write_buffers: None,
             fills: None,
+            kept_tails: false,
         }
     }
 

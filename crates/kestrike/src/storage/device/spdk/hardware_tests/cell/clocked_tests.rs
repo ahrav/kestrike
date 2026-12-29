@@ -288,6 +288,32 @@ fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
 }
 
 #[test]
+fn a_measure_with_no_shape_record_keeps_the_tails_the_plan_keeps_for_its_kind() {
+    use super::shape::Record;
+    for (word, keeps) in [("nvme", true), ("ebs", false), ("hdd", false)] {
+        let mut shape = plan().shape;
+        shape.record = Record::selected(word).unwrap();
+        let (_, storage, _) = shape.plan(false).unwrap();
+        let volume = storage.volume();
+        let places = if keeps { volume.slot_count } else { 0 };
+        assert_eq!(
+            (volume.kept_tails, volume.slot_count > 0),
+            (places, true),
+            "{word}: a place for each slot of a kind whose plan keeps tails"
+        );
+        let stated = shape.record.as_ref().map(|record| record.values().kept_tails);
+        assert_eq!(stated, Some(keeps), "{word}");
+    }
+    let mut shape = plan().shape;
+    let members = binding::selected("nvme").unwrap();
+    shape.record = Some(Record::parse(members.to_string().as_bytes()).unwrap());
+    let kept = |shape: &super::owner::Shape| shape.plan(false).unwrap().1.volume().kept_tails;
+    assert_eq!(kept(&shape), 0, "a shape record's file names no kept tails");
+    shape.record = None;
+    assert_eq!(kept(&shape), 0, "the rig's own bounds");
+}
+
+#[test]
 fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_own_as_equal_objects() {
     use super::clocked::Clocked;
     use super::owner::CellRig;

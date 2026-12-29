@@ -2259,6 +2259,11 @@ pub(crate) fn puts(kind: &str) -> Option<u32> {
     DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
+/// `keeps` reports whether the plan configures kept tails, regardless of the place count.
+pub(crate) fn keeps(kind: &str) -> bool {
+    DeviceKind::parse(kind).is_some_and(|kind| plan_of(kind).kept_tails().is_some())
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }

@@ -806,7 +806,8 @@ fn watermarked(
     Ok((config, validated))
 }
 
-fn keeping(
+/// `keeping` reserves two pages beyond `total` and sizes `volume.kept_tails` at one place per `KEPT_PLACE_BYTES` of remaining budget, capped at `storage.volume().slot_count`. It returns the candidate only if the count is positive, the configuration validates, and the engine budget accepts the recomputed charge including `index`; otherwise it returns `(configured, storage)`.
+pub(crate) fn keeping(
     configured: StorageConfig,
     storage: ValidatedConfig,
     index: &ValidatedIndex,
