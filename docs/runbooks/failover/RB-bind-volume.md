@@ -2661,6 +2661,8 @@ What the read does not see:
   `kestrike-owner` that ends
   `the process keeps its custody: the host's IOMMU contains its devices, so end the process` is a custody notice as well: that program's
   `run` writes it, once, as it parks, by a park of its own and not through the storage side's `hold`.
+  Its act is the line's own and stands in the place of step 4's stop: end that process, as
+  [RB-hold-device](RB-hold-device.md#an-owner-that-prints-no-stop-is-shown-of) states.
   The soak's line of its park's act,
   `kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt`,
   is a custody notice as well: the soak leaves it for its park, which writes it ahead of the park's own
