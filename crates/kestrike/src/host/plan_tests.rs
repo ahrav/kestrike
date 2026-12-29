@@ -3298,7 +3298,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     ..shape
                 };
                 let policy = shape.shapes(policy).expect("the plan's run and walk");
-                let spare = Cut::provided(storage.most_members(config.n_max), &headroom);
+                let members = storage.most_members(config.n_max);
+                let spare = Cut::provided(members, members.min(config.q_cap), &headroom);
                 (duties.set_capturing(policy, headroom, spare))
                     .expect("the duties take the plan's policy");
             }
@@ -4620,7 +4621,9 @@ fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_build
     let plan = planned(&most).expect("the largest sizing plans");
     let mut side = EngineBudget::new(BUDGET);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
-    assert_eq!(side.used(), 104 * 1_835_008 + 34_032);
+    // The side list holds the removals that the region's 16,387 blocks record, 55 a block, which are fewer than
+    // the layout's 1,835,008 entries.
+    assert_eq!(side.used(), 104 * (16_387 * 55) + 34_032);
     at_its_journals_bound(most.keys_max, true);
 }
 
@@ -8071,7 +8074,8 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     let read = read.expect("an estimate inside its type");
     let warm = 1_835_008 * 136 + 2 * (1 << 26) + 2 * 262_144;
     let mut side = EngineBudget::new(BUDGET);
-    // The side list is the plan's own policy, an entry for each of the layout's entries.
+    // The side list is the plan's own policy: an entry for each removal that the region's 16,387 blocks record,
+    // 55 a block, which are fewer than the layout's entries.
     let widest = plan.capture;
     let bounds = (
         widest.n_max,
@@ -8079,16 +8083,16 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         widest.q_cap,
         widest.extent_words,
     );
-    assert_eq!(bounds, (1_835_008, 1_835_008, 1_835_008, 1_835_008));
+    assert_eq!(bounds, (1_835_008, 1_835_008, 901_285, 901_285));
     CapturePolicy::new(widest, 0, &mut side).expect("the largest side list alone");
     let sum = read + warm + side.used();
     // Every block of the one suffix is charged, 736,324,131 bytes, where the records of 1,027 were: the sum with
-    // both guards at their limit stands under three halves of the least allowance, and the plan's allowance adds
-    // the coverage's share and the arena to it.
+    // both guards at their limit stands under three halves of the least allowance, inside 128 MiB of it, and the
+    // plan's allowance adds the coverage's share and the arena to it.
     assert_eq!(blocks, 16_387);
     let bound = 3 * BUDGET / 2;
     assert!(sum <= bound, "{read} + {warm} + {}", side.used());
-    assert!(bound - sum < 32 << 20, "{sum}");
+    assert!(bound - sum < 128 << 20, "{sum}");
 }
 
 fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
@@ -10586,8 +10590,16 @@ fn a_volume_of_a_whole_drive_plans_and_the_start_s_allowance_holds_its_guard_thr
     let guard = (entries / 64 + 21_332_416) * 8;
     assert_eq!(input(&full), guard + 2 * 262_144);
     let lists = full.place_bytes();
-    let start = 353 * entries + 3 * guard + lists
-        ..=375 * entries + (1 << 29) + 3 * guard + 3 * guard / 32 + lists + lists / 32;
+    // The side list holds the 901,285 removals that the region records, and no entry for the others: 104 bytes
+    // and a thirty-second of them for each, between 107 and 108.
+    let unsaved = entries - 901_285;
+    let start = 353 * entries - 108 * unsaved + 3 * guard + lists
+        ..=375 * entries - 107 * unsaved
+            + (1 << 29)
+            + 3 * guard
+            + 3 * guard / 32
+            + lists
+            + lists / 32;
     assert!(start.contains(&full.allowance()), "{}", full.allowance());
     let pass = 188 * entries..=200 * entries + (1 << 20);
     assert!(pass.contains(&full.headroom()), "{}", full.headroom());
@@ -10617,7 +10629,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
-    assert_eq!(most.budgets(), 3_061_871_940 + lane);
+    assert_eq!(most.budgets(), 2_961_730_148 + lane);
     let plan = keyed(1_835_008, 303_971_680).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_680);
     let start = plan.allowance() as u64;
@@ -10658,16 +10670,16 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // The start's allowance passes one GiB at these sizings: it holds a full delta region and the coverage's
     // share beside the entries' terms.
     let lane: [u64; 4] = match cfg!(target_arch = "x86_64") {
-        true => [8, 8, 9, 9],
+        true => [8, 9, 8, 8],
         false => [0; 4],
     };
     assert_eq!(
         found,
         [
-            1_719_589_060 + lane[0],
-            1_713_543_201 + lane[1],
-            1_709_054_521 + lane[2],
-            1_709_054_521 + lane[3]
+            1_619_447_268 + lane[0],
+            1_613_484_206 + lane[1],
+            1_641_202_058 + lane[2],
+            1_641_202_058 + lane[3]
         ]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
@@ -10689,8 +10701,10 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
         let entries = keys as usize + 64;
         let (allowance, headroom) = (plan.allowance(), plan.headroom());
         // The startup allowance's upper bound reserves 1 GiB for fixed charges and roughly 1/16 extra for
-        // per-entry charges.
-        let start = 353 * entries..=375 * entries + (1 << 30);
+        // per-entry charges. The side list holds the 901,285 removals that the region records and no entry for
+        // the others: 104 bytes and a thirty-second of them for each, between 107 and 108.
+        let unsaved = entries - 901_285;
+        let start = 353 * entries - 108 * unsaved..=375 * entries - 107 * unsaved + (1 << 30);
         assert!(start.contains(&allowance), "{keys}: {allowance}");
         let pass = 188 * entries..=200 * entries + (1 << 20);
         assert!(pass.contains(&headroom), "{keys}: {headroom}");

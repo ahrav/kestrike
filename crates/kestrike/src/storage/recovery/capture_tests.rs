@@ -777,6 +777,70 @@ fn the_side_list_mark_is_set_at_the_overflow_alone() {
     c.finish();
     assert!(c.side_kept().is_empty());
 }
+/// A side list whose two bounds hold the 55 removals that a region of one block records above a cut overflows only
+/// behind a removal the suffix did not record, which leaves the pass unpublishable: the overflow abandons the pass
+/// and leaves the mark clear. A list one entry or one word short of that, and the same list over a log that never
+/// opened, mark the overflow.
+#[test]
+fn an_overflow_of_a_side_list_that_holds_its_region_s_removals_leaves_the_mark_clear() {
+    let limits = super::suffix::SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 2,
+        uncertified: 1 << 20,
+        rest_ns: 50_000_000,
+    };
+    let overflowed = |opened: bool, (entries, words): (usize, usize)| {
+        let mut c = Capture::default();
+        if opened {
+            c.suffix = super::suffix_tests::opened((limits, 1), (0, 1), 0);
+        }
+        let cap = SideCap { entries, words };
+        c.start((100, CaptureEpoch::default()), 64, 60, 64, true, cap)
+            .unwrap();
+        for slot in 0..=entries {
+            c.removed(1 + slot as u64, entry(slot, 1, slot as u64));
+        }
+        (c.side_len(), c.side_overflowed())
+    };
+    let abandoned = Err(CaptureError::Abandoned);
+    assert_eq!(overflowed(true, (55, 55)), (abandoned, Ok(false)));
+    assert_eq!(overflowed(true, (54, 55)), (abandoned, Ok(true)));
+    assert_eq!(overflowed(true, (55, 54)), (abandoned, Ok(true)));
+    assert_eq!(overflowed(false, (55, 55)), (abandoned, Ok(true)));
+}
+/// A policy covers a pass's removals with a side-list entry for each member of the snapshot, or, once it states its
+/// tenure's region, with one for each removal that region records, 55 a block: 1,191 blocks record 65,505 and
+/// 1,192 record 65,560.
+#[test]
+fn a_policy_that_states_its_region_covers_with_the_removals_that_region_records() {
+    let covers = |q_cap: usize, blocks: u64| {
+        let sized = CaptureConfig {
+            q_cap,
+            decision_ns: 1,
+            max_removals_per_second: 1,
+            ..config()
+        };
+        let policy = CapturePolicy::new(sized, 0, &mut engine()).unwrap();
+        policy.recording(blocks).covers_snapshot()
+    };
+    let rows = [
+        (65_536, 0, true),
+        (65_535, 0, false),
+        (65_535, 1_192, false),
+        (65_535, 1_191, true),
+        (55, 1, true),
+        (54, 1, false),
+        (54, 0, false),
+    ];
+    for (q_cap, blocks, covered) in rows {
+        assert_eq!(
+            covers(q_cap, blocks),
+            covered,
+            "{q_cap} entries, {blocks} blocks"
+        );
+    }
+}
 /// `capture_side_overflowed` returns `Ok(true)` when a removal abandons the named pass by exceeding either side-list bound. It returns `Ok(false)` while the pass accepts removals or if `submit_capture_unit` panics and abandons the pass. A mismatched counter yields `Superseded`; a matching counter yields `Idle` after `finish`.
 #[test]
 fn the_storage_reads_the_side_list_mark_of_the_pass_its_caller_names() {

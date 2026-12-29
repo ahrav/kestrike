@@ -2602,6 +2602,21 @@ fn capturing_duties_refuse_a_storage_with_no_index_and_name_no_checkpoint() {
     assert_eq!(of(false, true), None);
 }
 
+/// The admission takes a side list below the snapshot's members from a policy that states its tenure's region,
+/// where the list holds the removals that region records: 55 for a region of one block. One entry fewer, and the
+/// same list under no stated region, refuse `SideList`.
+#[test]
+fn the_admission_takes_a_side_list_of_the_removals_its_policy_s_region_records() {
+    let of = |q_cap: usize, blocks: u64| {
+        let policy = policy_sized(1_000_000, (1 << 12, 1 << 12), q_cap).recording(blocks);
+        CaptureRefusal::of(&policy, EngineBudget::unlimited(), (false, true))
+    };
+    assert_eq!(of(55, 1), None);
+    assert_eq!(of(54, 1), Some(CaptureRefusal::SideList));
+    assert_eq!(of(55, 0), Some(CaptureRefusal::SideList));
+    assert_eq!(of(1 << 12, 0), None);
+}
+
 /// On a storage with no sequence arena, a FILL whose body passes `EXTENT_PAYLOAD` bytes refuses
 /// `Layout(MultipleExtents)` even under a body cap past it, and the capturing tenure publishes its other FILLs and
 /// restarts warm: the restart serves object 9.

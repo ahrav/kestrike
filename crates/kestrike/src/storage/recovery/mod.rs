@@ -73,7 +73,7 @@ pub use capture::{
     SideMark, Unvisited,
 };
 mod capture_policy;
-pub use capture_policy::{CaptureConfig, CapturePolicy};
+pub use capture_policy::{CaptureConfig, CapturePolicy, recorded_most};
 mod load_guard;
 #[cfg(kani)]
 mod load_guard_kani;

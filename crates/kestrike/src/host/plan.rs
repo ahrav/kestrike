@@ -210,7 +210,7 @@ use crate::storage::{
     PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig, RecoveryLimits,
     ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock, ShapeRefusal,
     Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
-    ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
+    ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks, recorded_most,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -576,14 +576,17 @@ fn layout(keys: u64, largest: u64, spare: u32, most: u64) -> Result<Layout, Stri
 }
 
 /// The capture policy's configuration for a storage of `slots` object slots, whose index admits an entry for
-/// each. The slot bound is the pool's own count, which a pass's start holds the pool to. A pass checkpoints the
-/// published objects, of which the index admits `slots`, and the side list holds an entry and a word for each
-/// of them, so the duties' rule that the side list covers a pass's snapshot holds and no removal ahead of a
-/// pass's cursor overflows it. A pass is due on the time ceiling, for a publication the suffix asks or a cold
+/// each, over a delta region of `region` blocks. The slot bound is the pool's own count, which a pass's start
+/// holds the pool to. A pass checkpoints the published objects, of which the index admits `slots`, and the side
+/// list holds an entry and a word for each of them, or for each removal that the tenure's suffix records above
+/// one cut where those are fewer ([`recorded_most`]): a removal that the suffix did not record makes its pass
+/// unpublishable, so the duties' rule on the side list holds and no removal ahead of the cursor overflows the
+/// list of a pass that can still publish. A pass is due on the time ceiling, for a publication the suffix asks or a cold
 /// open owes, which the duties count as the byte trigger, and where a roll asks its start. The duties feed the
 /// byte trigger no changed
 /// bytes, so it stands at its type's bound.
-fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
+fn capture(slots: usize, region: u64, (paced, pressed): (u64, u64)) -> CaptureConfig {
+    let side = recorded_most(region).map_or(slots, |recorded| recorded.min(slots));
     CaptureConfig {
         n_max: slots,
         slot_bound: slots,
@@ -593,8 +596,8 @@ fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
         fast_unit_ns: unit_ns(pressed),
         decision_ns: 1,
         max_removals_per_second: 1,
-        q_cap: slots,
-        extent_words: slots,
+        q_cap: side,
+        extent_words: side,
     }
 }
 
@@ -1422,7 +1425,7 @@ impl Plan {
             true => keeping(configured, storage, &index, total),
             false => (configured, storage),
         };
-        let capture = capture(slots, pass);
+        let capture = capture(slots, region, pass);
         let mut side = EngineBudget::new(usize::MAX);
         let sized = CapturePolicy::new(capture, 0, &mut side);
         sized.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
@@ -1795,6 +1798,7 @@ impl Plan {
             walk_slots: self.walk_slots,
             defer_blocks: delta_blocks(&self.layout) / SLOTS,
             stated_blocks: self.stated_blocks_a_second(),
+            region_blocks: delta_blocks(&self.layout),
         };
         Serving {
             plane: Some(plane),

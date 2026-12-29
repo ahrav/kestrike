@@ -6,7 +6,7 @@
 //!
 //! # Side-list bound
 //!
-//! The side list holds at most `cap.entries` entries and `cap.words` extent words. A removal that needs saving and would exceed either bound abandons the pass and leaves the saved entries in place. The overflowing removal also marks the pass, and [`Capture::side_overflowed`] reads the mark; an abandonment for any other cause leaves it clear. Every later `batch`, `advance`, `take_saved` and `submission_allowed` fails `Abandoned` until `finish`.
+//! The side list holds at most `cap.entries` entries and `cap.words` extent words. A removal that needs saving and would exceed either bound abandons the pass and leaves the saved entries in place. The overflowing removal also marks the pass, and [`Capture::side_overflowed`] reads the mark; an abandonment for any other cause leaves it clear. An overflow of a list whose bounds hold every removal the tenure's suffix records above one cut leaves the mark clear as well: the removals of a pass that can still publish are recorded, so that list overflows only in a pass an unrecorded removal released. Every later `batch`, `advance`, `take_saved` and `submission_allowed` fails `Abandoned` until `finish`.
 //!
 //! # Publication
 //!
@@ -25,6 +25,7 @@
 use crate::net::ownership::Shard;
 
 use super::super::allocation::AllocationId;
+use super::capture_policy::recorded_most;
 use super::checkpoint::SideList;
 
 /// Whether the planted defect that drops the side-list bound is set; false outside tests.
@@ -449,17 +450,20 @@ impl Capture {
     ///
     /// Call before the member's units are released, so `entry.extents` still describes units no other slot owns.
     ///
-    /// When the side list already holds `cap.entries` entries, or `entry`'s extent words would take it past `cap.words`, the pass is abandoned instead and later progress calls fail `Abandoned`.
+    /// When the side list already holds `cap.entries` entries, or `entry`'s extent words would take it past `cap.words`, the pass is abandoned instead and later progress calls fail `Abandoned`. The abandonment marks the pass overflowed unless both bounds hold the removals that the tenure's suffix records above one cut ([`recorded_most`] of the log's region): such a list overflows only behind a removal the suffix did not record, which leaves the pass unpublishable whatever the list holds.
     pub fn removed(&mut self, insert_step: u64, entry: CaptureEntry) {
         if !self.needs_save(insert_step, entry.slot()) {
             return;
         }
+        let region = self.suffix.region_blocks();
         let Ok(pass) = self.active_mut() else {
             return;
         };
         let words = pass.saved.rows().saturating_add(entry.extents.len());
         if (pass.saved.len() == pass.cap || words > pass.word_cap) && !uncapped_side_list() {
-            (pass.abandoned, pass.overflowed) = (true, true);
+            let bound = pass.cap.min(pass.word_cap);
+            let covered = recorded_most(region).is_some_and(|most| bound >= most);
+            (pass.abandoned, pass.overflowed) = (true, !covered);
         } else if pass.saved.push(&entry).is_err() {
             pass.abandoned = true;
         }

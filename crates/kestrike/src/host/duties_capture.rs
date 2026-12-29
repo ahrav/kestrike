@@ -47,7 +47,11 @@
 //!   `min(n_max, slot_bound)` entries, the most members of one pass's snapshot. An owner removes up to
 //!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits the policy's
 //!   `walk_slots` a turn, [`UNIT_ENTRIES`] or [`WALK_SLOTS_MOST`], so removals ahead of the cursor can reach every member
-//!   of the snapshot.
+//!   of the snapshot. A policy that states the delta region of its tenure's suffix is admitted as well where its
+//!   side list holds the removals that region records above one cut
+//!   ([`recorded_most`](crate::storage::recorded_most)): a removal the suffix did not record leaves its pass
+//!   unpublishable, so no pass that can still publish saves more, and the storage leaves the side-list mark of
+//!   such a list clear.
 //! - `WalkShare`: a walk takes a batch of at most [`WALK_BATCH`] slots between two samples of the storage clock and
 //!   then rests 19 times the time between those samples. The 19:1 rest-to-work ratio targets 5% of the owner's
 //!   thread time. A rest lasts at most [`WALK_REST_MOST_US`] microseconds.
@@ -335,7 +339,8 @@ pub enum CaptureRefusal {
     /// entries, run over an older checkpoint, could restore an entry whose units a later fill reused.
     /// [`Duties::capturing`] returns `SequenceArena` at the start of the tenure, before the tenure serves.
     SequenceArena,
-    /// The policy's side list holds fewer than `min(n_max, slot_bound)` entries (`SideListCoversSnapshot`).
+    /// The policy's side list holds fewer than `min(n_max, slot_bound)` entries, and fewer than the removals its
+    /// stated region records where it states one (`SideListCoversSnapshot`).
     /// INVALIDATEs ahead of the cursor can overflow an undersized side list. On overflow, the walk abandons the
     /// pass before publishing a checkpoint.
     SideList,
@@ -437,15 +442,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// call: the duties come back with no policy, and the caller ends the tenure before it serves. So a tenure that
     /// publishes checkpoints caches no object past one extent's payload: its FILLs of such an object refuse
     /// `Layout(MultipleExtents)`. `capturing` returns [`CaptureRefusal::SideList`] when the policy's side list holds
-    /// fewer than `min(n_max, slot_bound)` entries, and [`CaptureRefusal::Budget`] if the initial reservation for
-    /// the walk's copy exceeds `budget`.
+    /// fewer than `min(n_max, slot_bound)` entries and fewer than the removals its stated region records, and
+    /// [`CaptureRefusal::Budget`] if the initial reservation for the walk's copy exceeds `budget`.
     pub fn capturing(
         mut self,
         policy: CapturePolicy,
         budget: EngineBudget,
     ) -> Result<Self, Box<Uncaptured<'l, S, L, P>>> {
         let members = self.lane.storage().most_members(policy.n_max());
-        let spare = Cut::provided(members, &budget);
+        let spare = Cut::provided(members, members.min(policy.side_cap().entries), &budget);
         match self.set_capturing(policy, budget, spare) {
             Ok(()) => Ok(self),
             Err(cause) => Err(Box::new(Uncaptured {

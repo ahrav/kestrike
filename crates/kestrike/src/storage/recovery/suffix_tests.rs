@@ -4083,3 +4083,61 @@ fn a_build_that_reads_run_forms_0_to_2_reads_a_command_of_256_blocks_as_a_conten
         "the distances a form 2 reader refuses"
     );
 }
+
+/// The REMOVE records a log of `blocks` delta blocks admits above the cut it seals behind `ahead` INSERT records,
+/// with every block of the region in its queue, and the cut.
+fn removes_above_a_cut(blocks: u64, ahead: usize) -> (usize, u64) {
+    let limits = SuffixLimits {
+        queue_blocks: blocks as usize + 2,
+        ..LIMITS
+    };
+    let mut log = opened((limits, blocks), (0, blocks), 0);
+    for slot in 0..ahead {
+        log.append(0, &insert(slot, slot as u64))
+            .expect("a record ahead of the cut");
+    }
+    let cut = log.seal_cut();
+    let mut admitted = 0;
+    while log
+        .append(
+            0,
+            &remove(&wide(admitted, admitted as u64, 1), Cause::Invalidate),
+        )
+        .is_ok()
+    {
+        admitted += 1;
+    }
+    (admitted, cut)
+}
+
+/// A side list of [`recorded_most`](super::capture_policy::recorded_most) entries holds every removal that a
+/// tenure's suffix records above one cut: a log admits no more REMOVE records above a cut it sealed than that
+/// count of its region's blocks, whatever stands ahead of the cut.
+///
+/// The counts are worked by hand. A block's payload holds 3,970 bytes behind its first part's offset, and a
+/// REMOVE record of 57 bytes takes 73 with its part header. The first block holds 54 records and, behind a part
+/// header, the first 12 bytes of a 55th. Each of the next three holds the rest of the record its neighbour began,
+/// 53 whole records and 12 bytes more of the next record than the block before it. The fifth holds the last 9
+/// bytes of such a record and 54 whole records, so 55 records end in it, and the sixth starts as the first did.
+/// Five blocks take 271 records. Eight take 433, one more than 54 a block, so a bound that counts the whole
+/// records of a block and leaves out the one that ends there is one short. Behind a cut at the second block,
+/// seven blocks take 379.
+#[test]
+fn a_log_admits_above_a_cut_no_more_removes_than_the_side_list_of_its_region_holds() {
+    use super::capture_policy::recorded_most;
+    assert_eq!(recorded_most(0), None);
+    assert_eq!(recorded_most(1), Some(55));
+    assert_eq!(recorded_most(8), Some(440));
+    assert_eq!(removes_above_a_cut(1, 0), (54, 0));
+    assert_eq!(removes_above_a_cut(5, 0), (271, 0));
+    assert_eq!(removes_above_a_cut(8, 0), (433, 0));
+    assert_eq!(removes_above_a_cut(8, 3), (379, 1));
+    for (blocks, ahead) in [(2, 0), (5, 1), (16, 0), (16, 40), (64, 7)] {
+        let (admitted, cut) = removes_above_a_cut(blocks, ahead);
+        let most = recorded_most(blocks - cut).expect("a block above the cut");
+        assert!(
+            admitted <= most && admitted + 55 > 54 * (blocks - cut) as usize,
+            "{admitted} removes above the cut {cut} of {blocks} blocks, against {most}"
+        );
+    }
+}

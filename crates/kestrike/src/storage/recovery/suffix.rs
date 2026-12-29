@@ -586,6 +586,11 @@ impl SuffixLog {
         self.region.2
     }
 
+    /// The region's `J` blocks, `0` for a log that never opened; a close keeps them.
+    pub fn region_blocks(&self) -> u64 {
+        self.region.0
+    }
+
     #[cfg(test)]
     pub fn capacity(&self) -> u64 {
         self.capacity

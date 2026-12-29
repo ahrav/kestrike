@@ -297,7 +297,7 @@ lifts the largest object.
 On local NVMe drives those two ways buy two zones of different size:
 200,000,000 objects of 1,000 bytes take 110 owners of 1,831,821 keys on 110
 drives, with 550 CPUs and 590 GB of memory for their starts, or 20 owners of
-10,004,096 keys on 20 drives, with 100 CPUs and 211 GB. The first owner lays
+10,004,096 keys on 20 drives, with 100 CPUs and 198 GB. The first owner lays
 out a volume of 16 GiB, and the second one of 64 GiB under an `engine_bytes`
 of 1,557,237,088. No device has run an owner of 10,004,096 keys. On a
 simulated drive one filled, served 20,000 gets a second and published 1,000
@@ -338,22 +338,28 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 93,000, 1,418,056,909 at 1,000,000
-and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 93,000, 1,406,710,395 at 1,000,000
+and 1,615,008,929 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 93,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,640,822,380 bytes more for their starts
-than under that charge, and 219 such owners 75,405,003,615.
+28 owners of 1,000,000 keys ask 9,323,119,988 bytes more for their starts
+than under that charge, and 219 such owners 72,920,117,049.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
 chunks of 65,536 bytes, which hold 744 entries each and take 24 bytes of a
-list, and 88 bytes an entry for the side list. The headroom and the allowance
+list, and 88 bytes for each entry of the side list. The side list holds an
+entry for each of the layout's entries, or for each of the 901,285 removals
+that a delta region of 16,387 blocks records where those are fewer, 55 a
+block: a removal that the tenure's suffix did not record makes its pass
+unpublishable, so no pass that can still publish saves more
+(`recorded_most` in `crates/kestrike/src/storage/recovery/capture_policy.rs`).
+The headroom and the allowance
 charge these bytes already, so no budget and no largest `keys_max` moves with
 them. What moves is the memory in use, which stands at its most from the
 start, on a waiting standby as well: 232,848 bytes at 1,024 keys,
-177,391,280 at 1,000,000 and 320,184,128 at 1,817,612, of which the copy
+168,081,320 at 1,000,000 and 239,541,720 at 1,817,612, of which the copy
 takes 160,228,640. An owner of an earlier build allocated the copy as
 its residents grew, and the side list at each pass for the residents of that
 pass.
@@ -362,8 +368,8 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,110,337,888 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 8,497 MB, the capture's headroom 3,881,394,861 bytes
-and the sum about 16,673 MB.
+allowance is about 6,448 MB, the capture's headroom 3,881,394,861 bytes
+and the sum about 14,624 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -574,8 +580,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,719,589,060 bytes and the three
-  budgets hold 3,061,766,340 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,619,447,268 bytes and the three
+  budgets hold 2,961,624,548 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -1432,10 +1438,12 @@ record, so a return to that build takes a new volume, which starts cold.
 
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to
   the prefix and, for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB,
-  2,277,516,648 bytes to the most a start charges, since a warm start is
-  charged the records of every block of a full region: on `hdd`
-  3,741,285,240 bytes over 65,539 blocks where 16,387 take 1,463,768,592,
-  and on `nvme` 3,718,264,704 where they take 1,440,748,056. The three
+  2,288,863,162 bytes to the most a start charges, since a warm start is
+  charged the records of every block of a full region, and the capture's
+  side list an entry for each of the owner's 1,007,080 entries where the
+  shorter region's records hold it to 901,285: on `hdd`
+  3,741,285,240 bytes over 65,539 blocks where 16,387 take 1,452,422,078,
+  and on `nvme` 3,718,264,704 where they take 1,429,401,542. The three
   budgets of an owner of 16,384 such keys sum to 4,704,275,766 bytes on
   `hdd` and 4,691,908,356 on `nvme`, where 2,426,759,118 on `hdd` and
   2,415,919,104 on `nvme` held a region of 16,387 blocks. A start whose host reports less memory available than that
@@ -1840,7 +1848,8 @@ block, once the blocks left to the capacity are at most the margin and half
 of what the pass lets in, and where the clock gives no
 reading. While a walk rests, each removal of a resident that it has yet to
 reach takes an entry of the pass's side list, which holds one for every key
-slot. Its
+slot, or for every removal that the delta region records where those are
+fewer. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
@@ -2704,7 +2713,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,691,440 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 29,571,862,090 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

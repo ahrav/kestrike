@@ -751,7 +751,9 @@ impl Cut {
         Self::default()
     }
 
-    pub(crate) fn provided(members: usize, budget: &EngineBudget) -> Self {
+    /// A cut with the chunks of a copy of `members` members and a side list of `side` entries reserved, as far as
+    /// `budget` and the allocator hold them, and each page of both written.
+    pub(crate) fn provided(members: usize, side: usize, budget: &EngineBudget) -> Self {
         let mut cut = Self::new();
         let chunk = CHUNK * size_of::<u64>() + size_of::<Vec<u64>>();
         let held = budget.limit().saturating_sub(budget.used()) / chunk;
@@ -764,7 +766,7 @@ impl Cut {
                 cut.chunks.push(chunk);
             }
         }
-        if cut.saved.reserve(members).is_ok() {
+        if cut.saved.reserve(side).is_ok() {
             touch(&mut cut.saved.words);
         }
         cut

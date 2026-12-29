@@ -465,8 +465,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
         super::super::CUT_AN_ENTRY,
         grouped(crate::storage::checkpoint::PER_UNIT as u64)
     ));
-    let pass = |entries: usize| (entries.div_ceil(744) * (65_536 + 24), 88 * entries);
-    let mut given = Cut::provided(4_160, &EngineBudget::unlimited());
+    // A block of 4,096 bytes holds 3,980 bytes behind its header of 116, and 3,953 of those behind the first part's
+    // offset of 10, its header of 16 and its one byte; a REMOVE record with its part header takes 73, so 54 follow
+    // that part and 55 records end in the block. The region's 16,387 blocks hold 901,285.
+    let recorded = 16_387 * 55;
+    assert_eq!(super::super::recorded_most(16_387), Some(recorded));
+    let pass = |entries: usize| {
+        let side = 88 * entries.min(recorded);
+        (entries.div_ceil(744) * (65_536 + 24), side)
+    };
+    page.states(&format!(
+        "88 bytes for each entry of the side list. The side list holds an entry for each of the layout's entries, \
+         or for each of the {} removals that a delta region of 16,387 blocks records where those are fewer, 55 a \
+         block",
+        grouped(recorded as u64)
+    ));
+    let mut given = Cut::provided(4_160, 4_160, &EngineBudget::unlimited());
     let room = given.side_list().capacity() * size_of::<u64>();
     assert_eq!((given.bytes(), room), pass(4_160));
     let taken = [
@@ -3561,10 +3575,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "The longer region adds {} bytes to the prefix and, for an owner of {} keys of 1,024 bytes on 64 GiB, {} \
          bytes to the most a start charges, since a warm start is charged the records of every block of a full \
-         region: on `hdd` {} bytes over {} blocks where {} take {}, and on `nvme` {} where they take {}.",
+         region, and the capture's side list an entry for each of the owner's {} entries where the shorter \
+         region's records hold it to {}: on `hdd` {} bytes over {} blocks where {} take {}, and on `nvme` {} \
+         where they take {}.",
         grouped(prefix(false) - prefix(true)),
         grouped(million),
         grouped(more),
+        grouped(u64::from(local(million, hdd, false).layout().entries)),
+        grouped(16_387 * 55),
         grouped(charged(hdd, false)),
         grouped(longer),
         grouped(delta),

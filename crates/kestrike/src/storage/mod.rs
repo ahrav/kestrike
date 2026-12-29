@@ -1385,7 +1385,7 @@ pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
     EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits, LoadRefusal,
     MetadataOutcome, Session, SessionRefusal, SideList, SideMark, Slot, TileRefusal, Unvisited,
-    guarded_load, load_guard,
+    guarded_load, load_guard, recorded_most,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{Head, HeadSlots};

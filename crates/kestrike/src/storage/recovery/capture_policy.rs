@@ -6,7 +6,7 @@
 //!
 //! # Pacing and the boost
 //!
-//! Side-list pressure switches submissions from the paced interval to the fast interval. A capacity covering `n_max` keeps the paced interval because a whole snapshot of one-extent members fits the side list.
+//! Side-list pressure switches submissions from the paced interval to the fast interval. A capacity covering `n_max` keeps the paced interval because a whole snapshot of one-extent members fits the side list. A writer that takes the side list ahead of its first unit, and so passes `unit_due` no side entries, keeps the paced interval under every capacity.
 //!
 //! # Sizing
 //!
@@ -17,6 +17,7 @@
 use super::super::geometry::EXTENT_LIMIT;
 use super::super::ledger::EngineBudget;
 use super::capture::{CaptureEntry, CaptureError};
+use super::delta::removes_a_block;
 use crate::failover::records::UNIT_ENTRIES;
 /// `CapturePolicy::new` validates `CaptureConfig` before constructing a policy.
 #[derive(Debug, Clone, Copy)]
@@ -37,7 +38,7 @@ pub struct CaptureConfig {
     pub decision_ns: u64,
     /// Removal rate the side-list reserve is sized for.
     pub max_removals_per_second: u64,
-    /// `q_cap` counts side-list entries. A capacity of `min(n_max, slot_bound)` entries covers one pass's snapshot where `extent_words` holds every member's extents.
+    /// `q_cap` counts side-list entries. A capacity of `min(n_max, slot_bound)` entries covers one pass's snapshot where `extent_words` holds every member's extents, and a capacity of [`recorded_most`] entries of the tenure's region covers every removal of a pass that can still publish.
     pub q_cap: usize,
     /// Side-list capacity in extent words; at least `min(q_cap, n_max)`, one word per entry.
     pub extent_words: usize,
@@ -61,6 +62,15 @@ pub struct CapturePolicy {
     walk_slots: u32,
     defer_blocks: u64,
     stated_blocks: u64,
+    // The delta blocks of the tenure's suffix region, 0 for a policy that states none.
+    region_blocks: u64,
+}
+/// The most removals that a tenure's suffix records above one cut in a delta region of `blocks` blocks, `None` for no block and for a count past `usize`.
+///
+/// A pass's start seals the open block, so every record above its cut ends in a block at or above the cut. A suffix admits an append only where its last block lies below its capacity, the region's blocks above a floor that is the tenure's start or the cut of a checkpoint the store names, and each of those lies at or below the cut of a pass that runs behind it. So the blocks above a running pass's cut number at most `blocks`. At most [`removes_a_block`] records end in one block, and a record removes at most one member.
+pub fn recorded_most(blocks: u64) -> Option<usize> {
+    let most = blocks.checked_mul(removes_a_block())?;
+    usize::try_from(most).ok().filter(|most| *most > 0)
 }
 impl CaptureConfig {
     /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
@@ -144,6 +154,7 @@ impl CapturePolicy {
             walk_slots: UNIT_ENTRIES as u32,
             defer_blocks: 0,
             stated_blocks: 0,
+            region_blocks: 0,
         })
     }
     /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
@@ -169,6 +180,11 @@ impl CapturePolicy {
     /// `carrying` sets the most journal blocks a second that the volume's stated rates carry. A policy from `new` holds 0, for a volume that states none.
     pub fn carrying(mut self, stated_blocks: u64) -> Self {
         self.stated_blocks = stated_blocks;
+        self
+    }
+    /// `recording` sets the delta blocks of the region the tenure's suffix records its removals in. A policy from `new` holds 0, for a tenure that states no region.
+    pub fn recording(mut self, region_blocks: u64) -> Self {
+        self.region_blocks = region_blocks;
         self
     }
     /// Adds `bytes` toward `byte_trigger`, saturating. Bytes changed during a pass count toward the next one.
@@ -309,8 +325,10 @@ impl CapturePolicy {
     pub fn defer_blocks(&self) -> u64 {
         self.defer_blocks
     }
+    /// Whether no removal overflows the side list of a pass that can still publish: the list holds an entry for every member of one pass's snapshot, or, under a stated region, one for every removal the suffix records above one cut ([`recorded_most`]). A removal the suffix did not record makes its pass unpublishable, so a pass that overflows the second bound could not publish.
     pub fn covers_snapshot(&self) -> bool {
         self.config.covers_snapshot()
+            || recorded_most(self.region_blocks).is_some_and(|most| self.config.q_cap >= most)
     }
     /// The side-list capacity handed to `Capture::start`: `q_cap` entries and `extent_words` words.
     pub fn side_cap(&self) -> super::SideCap {

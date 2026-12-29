@@ -1183,13 +1183,18 @@ pub struct PassShape {
     /// The most journal blocks a second that the volume's stated rates carry, 0 for a volume that states none
     /// ([`CapturePolicy::carrying`]).
     pub stated_blocks: u64,
+    /// The delta blocks of the region the tenure's suffix records in, 0 for a tenure that states none
+    /// ([`CapturePolicy::recording`]).
+    pub region_blocks: u64,
 }
 
 impl PassShape {
     pub(super) fn shapes(self, policy: CapturePolicy) -> Result<CapturePolicy, CaptureError> {
         let policy = policy.in_runs(self.run_units)?.walking(self.walk_slots)?;
         let policy = policy.deferring(self.defer_blocks);
-        Ok(policy.carrying(self.stated_blocks))
+        Ok(policy
+            .carrying(self.stated_blocks)
+            .recording(self.region_blocks))
     }
 }
 
@@ -1731,7 +1736,8 @@ pub enum Stopped<Z, T> {
 /// in [`Ending::unpublished`].
 ///
 /// If the capture side list holds fewer than `min(n_max, slot_bound)` entries
-/// ([`CaptureConfig::covers_snapshot`]), `incarnate` refuses the open before [`begin`] with fault
+/// ([`CaptureConfig::covers_snapshot`]) and fewer than the removals that the pass shape's region records
+/// ([`CapturePolicy::covers_snapshot`]), `incarnate` refuses the open before [`begin`] with fault
 /// `capture SideList` and returns the client and transport as it does for refused periods.
 pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     (gate, standby): (&HostGate, StandbyGate),
@@ -1839,7 +1845,8 @@ where
             };
         }
         let spare = (serving.capture.as_ref()).map_or_else(Cut::new, |(config, headroom, _)| {
-            Cut::provided(attachment.storage.most_members(config.n_max), headroom)
+            let members = attachment.storage.most_members(config.n_max);
+            Cut::provided(members, members.min(config.q_cap), headroom)
         });
         let sources = Sources {
             client: &mut client,
