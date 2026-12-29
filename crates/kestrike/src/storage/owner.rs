@@ -77,6 +77,12 @@ pub struct PlacementReport {
     pub pages_verified: usize,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct LeftOut {
+    pub(super) runs: Vec<(u64, u64)>,
+    pub(super) units: u64,
+}
+
 /// What the live volume reports about itself, read from its control mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolReport {
@@ -153,6 +159,7 @@ pub(super) struct Pool {
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
     pub(super) sweep_owed: AtomicUsize,
+    pub(super) holds: std::sync::atomic::AtomicU16,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
     /// first install, and clears it under the pool gate at its readiness
@@ -268,6 +275,7 @@ pub struct Storage<P: Platform> {
     pub(super) metadata_commands: u32,
     /// `write_join` limits bytes per joined write command; 0 disables joining.
     pub(super) write_join: u32,
+    pub(super) hold_full: bool,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,
     /// The recovery helpers' bounds for that volume's load attempts.
@@ -289,6 +297,11 @@ pub struct Storage<P: Platform> {
     pub(super) close: CloseCursor,
     /// Budgeted maintenance's root gate and cursors, outside every mapping.
     pub(super) maintain: super::maintain::MaintainCursor,
+    /// The units and the slots of the storage's rest, stored and loaded under the pool gate, outside every mapping.
+    pub(super) rest: [AtomicU64; 2],
+    /// The words of the return rule, read without the gate, outside every mapping.
+    pub(super) returns: super::recovery::ReturnWords,
+    pub(super) left: std::sync::Mutex<LeftOut>,
     /// The finalization cursor, outside every mapping.
     pub(super) finalize: FinalizeCursor,
 }
@@ -827,8 +840,9 @@ impl Pool {
         }
         // SAFETY: as for `descriptor`; the tables were initialized with it.
         let result = unsafe { self.image.tables.try_lock(&self.control) };
-        if result.is_err() {
-            self.telemetry_failed_try();
+        match result {
+            Ok(_) => self.count_hold(),
+            Err(_) => self.telemetry_failed_try(),
         }
         result
     }
@@ -839,13 +853,25 @@ impl Pool {
     #[inline(always)]
     pub(super) fn try_lock_quiet(&self) -> Result<PoolAccess<'_>, GateError> {
         // SAFETY: as for `try_lock`.
-        unsafe { self.image.tables.try_lock(&self.control) }
+        let result = unsafe { self.image.tables.try_lock(&self.control) };
+        if result.is_ok() {
+            self.count_hold();
+        }
+        result
     }
 
     /// Waiting gate access for reports (polls with backoff); `None` if poisoned.
     pub(super) fn lock(&self) -> Option<PoolAccess<'_>> {
         // SAFETY: as for `try_lock`.
         unsafe { self.image.tables.lock(&self.control) }
+    }
+
+    /// The caller holds the pool gate across the load and store, so increments to [`holds`](Self::holds) cannot
+    /// interleave.
+    #[inline(always)]
+    fn count_hold(&self) {
+        let holds = self.holds.load(Ordering::Relaxed);
+        self.holds.store(holds.wrapping_add(1), Ordering::Relaxed);
     }
 
     /// Both ledgers and the run index's drops under one waiting hold; `None` if poisoned.
@@ -942,6 +968,12 @@ impl Pool {
         unsafe { self.image.tables.versions(&self.control) }
     }
 
+    #[inline(always)]
+    pub(super) fn kept(&self) -> super::kept::Kept<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.kept(&self.control) }
+    }
+
     /// Every slot's membership step word, in slot order.
     #[inline(always)]
     pub(super) fn steps(&self) -> &[AtomicU64] {
@@ -968,6 +1000,12 @@ impl Pool {
     pub(crate) fn journal_words(&self) -> &super::recovery::JournalWords {
         // SAFETY: as for `try_lock`; the shared words hold only atomics.
         unsafe { self.image.tables.journal_words(&self.control) }
+    }
+
+    /// Call `note_room` after returning room to the pool.
+    #[inline(always)]
+    pub(crate) fn note_room(&self) {
+        (self.journal_words().returned).store(true, Ordering::Release);
     }
 
     /// Every slot's record, in slot order.

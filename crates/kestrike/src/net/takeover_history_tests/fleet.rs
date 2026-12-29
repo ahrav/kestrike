@@ -67,8 +67,8 @@
 //! the fleet publishes each round (`plane`): a record view every `DUTY_VIEW_US`, an attachment listing every five views,
 //! the owner's drop of the ended pairs its reclaim returns, the
 //! tenure open's Confirm and suffix reservation, suffix steps and the coverage write of each held INVALIDATE. A
-//! tenure that attached cold publishes a checkpoint at its open, one that loaded a named checkpoint publishes when
-//! its suffix makes a publication due, and a tenure whose capture start finds no free checkpoint slot rolls: its
+//! tenure that attached cold publishes a checkpoint at its open, and a tenure whose capture start finds no free
+//! checkpoint slot rolls: its
 //! duties end `Rerun(Planned)` and its process restarts the shard in place. The
 //! workload helpers that wait for a FILL, an INVALIDATE's acknowledgement or the duties' open step the tenure's owner
 //! and duties inside one fleet round while the other actors wait. Each turn also reads the tenure's recovery line once
@@ -1640,8 +1640,11 @@ pub(crate) struct Recovered {
     pub(crate) sweep: Option<(u32, u32)>,
     pub(crate) share: HostShare,
     pub(crate) peak_bytes: u64,
-    /// The read bytes the device double accepted from the attach until the client session opened.
+    /// `read_bytes` counts the bytes of the load's reads that the device double accepted since the attach.
     pub(crate) read_bytes: u64,
+    /// `pass_bytes` counts the bytes of the capture pass's read-backs that the device double accepted since the
+    /// attach: each read of a range that one earlier write of the same attach covers whole.
+    pub(crate) pass_bytes: u64,
     /// The share windows in which the owner's recovery limiter refused a charge (`io_saturated_windows`).
     pub(crate) saturated: u64,
 }
@@ -1902,6 +1905,17 @@ pub(crate) struct FaultedDuty {
     pub(crate) withdrawal: Option<crate::failover::serving::Cause>,
 }
 
+/// `Opened` pairs the checkpoint restored at activation with a checkpoint captured during the resulting tenure.
+/// `omitted` counts objects captured in `restored`, invalidated before activation, and excluded by the publisher,
+/// up to `u32::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Opened {
+    pub(crate) shard: crate::net::ownership::Shard,
+    pub(crate) restored: crate::failover::records::NamedCheckpoint,
+    pub(crate) named: crate::failover::records::NamedCheckpoint,
+    pub(crate) omitted: u32,
+}
+
 /// Every committed version of each shard record, each activation, and the volume counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Evidence {
@@ -1926,6 +1940,7 @@ pub(crate) struct Evidence {
             Option<u64>,
         )>,
     >,
+    pub(crate) opened: Vec<Opened>,
     /// Every committed version of each volume record the store holds, by volume, oldest first with its store
     /// version: the store double keeps each version a volume-record write commits, and the report reads them without
     /// a store request.
@@ -2974,13 +2989,14 @@ struct Seen {
     route: Option<HighWater>,
 }
 
-/// One tenure's attach on its host: the share its storage holds and its load, the larger of its storage's peak
-/// window bytes and the read bytes its device double accepted.
+/// `Charge` records the storage share and byte counts for one tenure's attach on its host. `load` is the larger of
+/// peak window bytes and load-read bytes; `pass` counts capture-pass read-back bytes ([`device_reads`]).
 #[derive(Debug, Clone, Copy)]
 struct Charge {
     host: Host,
     share: HostShare,
     load: u64,
+    pass: u64,
 }
 
 struct Cell {
@@ -3766,6 +3782,63 @@ impl Cell {
         recorded
             .map(|&(named, cut)| (named, rows(cut), landed(cut)))
             .collect()
+    }
+
+    /// `opened` returns one row for each recorded capture whose publisher activated from a recorded cut and whose
+    /// capture precedes the first subsequent `Publish`, `Invalidate`, or `Evict` event, if any.
+    fn opened(&self) -> Vec<Opened> {
+        use super::Event;
+        let events = &self.world.events;
+        let mut rows = Vec::new();
+        for &(named, cut) in &self.world.cuts {
+            let publisher = super::tenure_of(named.session);
+            let recorded = |event: &Event| matches!(event, Event::Cut { cut: of } if *of == cut);
+            let Some(at) = events.iter().position(recorded) else {
+                continue;
+            };
+            let activation = |event: &Event| matches!(event, Event::Activate { tenure, .. } if *tenure == publisher);
+            let Some(activated) = events[..at].iter().rposition(activation) else {
+                continue;
+            };
+            let Event::Activate {
+                cut: Some(source), ..
+            } = &events[activated]
+            else {
+                continue;
+            };
+            let source = *source;
+            let Some(&(restored, _)) = self.world.cuts.iter().find(|(_, of)| *of == source) else {
+                continue;
+            };
+            let change = |event: &Event| {
+                matches!(
+                    event,
+                    Event::Publish { .. } | Event::Invalidate { .. } | Event::Evict { .. }
+                )
+            };
+            if events[activated..at].iter().any(change) {
+                continue;
+            }
+            let held = |n: u8| {
+                let row = |event: &Event| matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, source));
+                events.iter().any(row)
+            };
+            let covered = |n: u8| {
+                let removal =
+                    |event: &Event| matches!(event, Event::Invalidate { n: of, .. } if *of == n);
+                events[..activated].iter().any(removal)
+            };
+            let omitted = (self.world.objects.iter().map(|object| object.n))
+                .filter(|&n| held(n) && covered(n) && self.excludes(publisher, n))
+                .count();
+            rows.push(Opened {
+                shard: self.placement.shard,
+                restored,
+                named,
+                omitted: u32::try_from(omitted).unwrap_or(u32::MAX),
+            });
+        }
+        rows
     }
 
     /// The recoveries the history oracle accounts for. A cold activation on a replacement volume names no cut, so
@@ -4611,18 +4684,33 @@ impl<'w> Slots<'w> {
     }
 }
 
-/// The read bytes the tenure's device double accepted since its attach.
-fn device_reads(serving: &Serving<'_>) -> u64 {
+/// `device_reads` returns two sums of the read bytes the tenure's device double accepted since its attach: the
+/// load's reads, then the read-backs of a capture pass. A read-back is a read of a range that one earlier write
+/// of the same attach covers whole.
+fn device_reads(serving: &Serving<'_>) -> (u64, u64) {
+    use crate::storage::Operation;
+    use crate::storage::device::sim::Captured;
     let capture = serving.control.capture();
-    let reads = capture.events.iter().filter_map(|event| match event {
-        crate::storage::device::sim::Captured::Submitted {
-            operation: crate::storage::Operation::Read,
-            device,
-            ..
-        } => Some(u64::from(device.byte_len())),
-        _ => None,
-    });
-    reads.sum()
+    let mut written = Vec::new();
+    let (mut load, mut back) = (0_u64, 0_u64);
+    for event in &capture.events {
+        let Captured::Submitted {
+            operation, device, ..
+        } = event
+        else {
+            continue;
+        };
+        let bytes = u64::from(device.byte_len());
+        let within = |write: &crate::storage::DeviceRange| {
+            write.start() <= device.start() && device.end() <= write.end()
+        };
+        match operation {
+            Operation::Write => written.push(*device),
+            Operation::Read if written.iter().any(within) => back = back.saturating_add(bytes),
+            Operation::Read => load = load.saturating_add(bytes),
+        }
+    }
+    (load, back)
 }
 
 type Live<'w> = Vec<Option<Serving<'w>>>;
@@ -6225,10 +6313,12 @@ impl<'c> Fleet<'c> {
         if outcome != MetadataOutcome::Open || short.is_some() {
             let serving = live[at].take().expect("the recovered tenure");
             let cell = &mut self.cells[at];
+            let (read, pass) = device_reads(&serving);
             let charge = Charge {
                 host,
                 share: share_of(serving.storage),
-                load: (serving.owner.recovery_report().io_peak_bytes).max(device_reads(&serving)),
+                load: (serving.owner.recovery_report().io_peak_bytes).max(read),
+                pass,
             };
             // The close counts the flip request the authority carries. A bring-up that parks `Retire` with no such
             // request, over a volume of another build's format, is the shard's request as well.
@@ -6611,8 +6701,7 @@ impl<'c> Fleet<'c> {
     /// ceiling (`Duties::finish`), which no run reaches under the standing policy, so the record would name no
     /// checkpoint of the tenure; the drawn cycles restart no host of a volume loss's zone behind the loss, so no
     /// drawn run loads from that record. A tenure that loaded a named checkpoint takes [`standing_policy`], whose
-    /// time ceiling no run reaches, so it publishes only when its suffix makes a publication due or its warm
-    /// load left a replacement checkpoint owed (`Duties::start`). With the roll cap, a capture start that finds
+    /// time ceiling exceeds every run's duration. With the roll cap, a capture start that finds
     /// no free checkpoint slot makes the tenure's roll due (`Duties::bound_refused`): a roll that starts and
     /// runs to its end ends the duties `Rerun(Planned)`, and the process's next incarnation restarts the shard
     /// in place. A tenure that owes a replacement checkpoint, or whose record names no checkpoint when no slot
@@ -7129,6 +7218,11 @@ impl<'c> Fleet<'c> {
             histories,
             shard_versions,
             captures: self.cells.iter().map(Cell::captures).collect(),
+            opened: (self.cells.iter().enumerate())
+                .filter(|(at, _)| !self.capturing.contains(at) && !self.plain.contains(at))
+                .filter(|_| !self.config.scenario.plans())
+                .flat_map(|(_, cell)| cell.opened())
+                .collect(),
             volume_histories,
             pair_reads: Vec::new(),
             activations,
@@ -7460,6 +7554,10 @@ impl<'c> Fleet<'c> {
                     let on = cell.charges.iter().filter(|charge| charge.host == of.host);
                     on.map(|charge| charge.load).max()
                 };
+                let passes = |cell: &Cell| {
+                    let on = cell.charges.iter().filter(|charge| charge.host == of.host);
+                    on.map(|charge| charge.pass).max()
+                };
                 HostUse {
                     host: of.host,
                     roles: match repairs {
@@ -7474,6 +7572,7 @@ impl<'c> Fleet<'c> {
                         .map(|charge| charge.share)
                         .collect(),
                     peak_bytes: self.cells.iter().filter_map(loads).sum(),
+                    pass_bytes: self.cells.iter().filter_map(passes).sum(),
                 }
             })
             .collect()
@@ -7642,10 +7741,9 @@ fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
 const STANDING_CEILING_NS: u64 = 1 << 50;
 
 /// The capture policy of a tenure that opens at `now_us` over a checkpoint its load restored: a time ceiling of
-/// [`STANDING_CEILING_NS`] from its open, so no pass is due by time inside a run and the tenure publishes only for
-/// a publication its suffix makes due, for a replacement checkpoint its warm load left owed or for a planned
-/// exit. A cold tenure of the drawn cycles in a cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes
-/// it as well ([`Fleet::duties_of`]): its open makes its first pass due, and no later pass is due by time.
+/// [`STANDING_CEILING_NS`] from its open, which exceeds every run's duration. A cold tenure of the drawn cycles
+/// in a cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes it as well ([`Fleet::duties_of`]): its
+/// open makes its first pass due, and no later pass is due by time.
 fn standing_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(STANDING_CEILING_NS, now_us.saturating_mul(1_000))
 }

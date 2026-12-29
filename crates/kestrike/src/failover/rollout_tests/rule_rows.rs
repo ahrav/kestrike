@@ -321,6 +321,113 @@ fn control_the_suffix_bound_s_row_taken_out_admits_the_older_build_beside_one_th
     }
 }
 
+const RUN: Family = Family::SuffixRun;
+
+fn run_row(reads: (u32, u32), version: u32) -> FormatSet {
+    let writes = (version, version);
+    with_row(FormatSet::current(), RUN, Versions { reads, writes })
+}
+
+fn run_readers() -> [(&'static str, FormatSet); 4] {
+    [
+        ("the landed writer of run form 2", run_row((0, 2), 2)),
+        ("the landed reader of run forms 0 to 2", run_row((0, 2), 0)),
+        ("a reader of run forms 0 to 1", run_row((0, 1), 0)),
+        ("a reader of single blocks", run_row((0, 0), 0)),
+    ]
+}
+
+const SHORT_READ: &str =
+    "a wave was admitted beside a build that reads a shorter command than the other build writes";
+
+fn run_failures() -> Vec<String> {
+    let long = run_row((0, 3), 3);
+    let (present, target) = (
+        FormatRefusal::PresentReads(RUN),
+        FormatRefusal::TargetReads(RUN),
+    );
+    let mut pairs = Vec::new();
+    for (name, less) in run_readers() {
+        let as_present = format!("the writer of run form 3 as present: {name}");
+        let as_target = format!("the writer of run form 3 as target: {name}");
+        pairs.push((as_present, long, less, target));
+        pairs.push((as_target, less, long, present));
+    }
+    unrefused(&pairs, SHORT_READ)
+}
+
+#[test]
+fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_this_build()
+ {
+    let this = run_row((0, 3), 2);
+    assert_eq!(
+        FormatSet::current(),
+        this,
+        "this build reads run forms 0 to 3 and writes form 2"
+    );
+    assert!(!RUN.loop_rule());
+    let long = run_row((0, 3), 3);
+    for (name, less) in run_readers() {
+        for rollback in [false, true] {
+            assert_eq!(
+                compatible(&long, &less, rollback),
+                Err(FormatRefusal::TargetReads(RUN)),
+                "{name} as target, rollback {rollback}"
+            );
+            assert_eq!(
+                compatible(&less, &long, rollback),
+                Err(FormatRefusal::PresentReads(RUN)),
+                "{name} as present, rollback {rollback}"
+            );
+        }
+    }
+    assert_eq!(run_failures(), Vec::<String>::new());
+    let [(_, landed), (_, reader), ..] = run_readers();
+    let pairs = [
+        (this, long, "this build under the writer of run form 3"),
+        (long, this, "the writer of run form 3 under this build"),
+        (this, landed, "this build under the landed writer"),
+        (landed, this, "the landed writer under this build"),
+        (this, reader, "this build under the landed reader"),
+        (reader, this, "the landed reader under this build"),
+    ];
+    for (present, target, pair) in pairs {
+        for (command, kind) in commands() {
+            let rollback = kind == "rollback";
+            assert_eq!(
+                compatible(&present, &target, rollback),
+                Ok(()),
+                "{kind}: {pair}"
+            );
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert_eq!(outcome.details, [None], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+}
+
+#[test]
+fn control_the_suffix_run_s_row_taken_out_admits_a_writer_of_run_form_3_beside_each_build_that_reads_less()
+ {
+    let failures = with_plant(Plant::HostRowOut(RUN), run_failures);
+    let expected: Vec<String> = (run_readers().iter())
+        .flat_map(|(name, _)| {
+            ["present", "target"].into_iter().flat_map(move |role| {
+                ["start", "rollback"].map(|kind| {
+                    format!("{SHORT_READ}: {kind} with the writer of run form 3 as {role}: {name}")
+                })
+            })
+        })
+        .collect();
+    assert_eq!(expected.len(), 16);
+    assert_eq!(failures, expected);
+    for other in [BOUND, Family::Probe] {
+        let kept = with_plant(Plant::HostRowOut(other), run_failures);
+        assert_eq!(kept, Vec::<String>::new(), "{other:?}");
+    }
+}
+
 type Arrange = fn(&mut World, &Action);
 
 fn graded_behind(saved: bool, arrange: Arrange) -> Grade {

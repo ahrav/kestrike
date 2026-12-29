@@ -391,6 +391,8 @@ impl<'w> Mutations<'w> {
         (n, payload): (u8, &[u8]),
     ) -> Option<Result<(), String>> {
         match fill(owner, storage, &mut self.filling, (n, payload)) {
+            // A fill refused for room while a retired slot awaits its return waits for the next round.
+            None if self.filling.is_none() && storage.awaits_certified() => None,
             None if self.filling.is_none() => Some(Err("fill begin or reservation".to_owned())),
             None => {
                 let failed = (self.filling.as_ref())
@@ -535,7 +537,7 @@ fn live<'w>(
                     asked = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = asked.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     if waits.get() {
                         early.push((*n, got(outcome, bytes)));
@@ -548,7 +550,7 @@ fn live<'w>(
                     pending = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = pending.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     match got(outcome, bytes) {
                         Ok(bytes) => _ = served.insert(*n, bytes),
@@ -802,6 +804,7 @@ impl World {
         let volume = (self.volume.0.clone(), self.volume.1.clone());
         let (registry, store) = (self.registry.clone(), self.volume.0.clone());
         let ledger = (&mut self.held, &mut self.choices);
+        let _reserve = (plan.keys == *KEYS.end()).then(super::step_tests::plan_reserve_in_small);
         let opened = tapped(&tap, || {
             inline(|| {
                 staged_unsettled_as(identity, (volume, registry), link, |staged| match staged {

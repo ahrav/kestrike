@@ -129,13 +129,14 @@ fn launched() -> Launched {
         workload_sha256: "ab".to_owned(),
         shape_sha256: "cd".to_owned(),
         compare: "whole",
+        executable_sha256: "ef".to_owned(),
     }
 }
 
 fn record_of(samples: &str) -> String {
     let digest = crate::sha256::hex(samples.as_bytes());
     format!(
-        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"samples_sha256\":\"{digest}\"}}\n"
+        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"executable_sha256\":\"ef\",\"samples_sha256\":\"{digest}\"}}\n"
     )
 }
 
@@ -162,7 +163,25 @@ fn an_exit_0_with_a_clean_samples_file_passes_and_one_with_none_is_unknown() {
         refusal.contains("unknown") && refusal.ends_with(wanted),
         "{refusal}"
     );
-    fs::remove_file(scratch.0.join(CELL_RECORD)).expect("removed");
+    let other = CLEAN.replace("\"kind\":\"ebs\"", "\"kind\":\"nvme\"");
+    kept(&scratch.0, &other);
+    let refusal = judged(&launched(), &scratch.0, passed).expect_err("another kind's samples");
+    let wanted = "cell-samples: line 1 of the samples file: a header of another launch";
+    assert!(
+        refusal.contains("unknown") && refusal.ends_with(wanted),
+        "{refusal}"
+    );
+    let (record, aside) = (scratch.0.join(CELL_RECORD), scratch.0.join("aside"));
+    fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+    fs::rename(&record, &aside).expect("moved");
+    std::os::unix::fs::symlink(&aside, &record).expect("linked");
+    let refusal = judged(&launched(), &scratch.0, passed).expect_err("a linked record");
+    let wanted = "cell-record: it is no regular file";
+    assert!(
+        refusal.contains("unknown") && refusal.ends_with(wanted),
+        "{refusal}"
+    );
+    fs::remove_file(&record).expect("removed");
     let refusal = judged(&launched(), &scratch.0, passed).expect_err("no record");
     assert!(
         refusal.contains("unknown") && refusal.contains(CELL_RECORD),
@@ -646,8 +665,15 @@ fn the_kind_of_a_run_is_the_one_its_directory_s_workload_states() {
         let refusal = of(DISK_BENCH).expect_err("refused");
         assert!(refusal.contains(part), "{text}: {refusal}");
     }
-    let long = format!("{{\"kind\": \"nvme\"}}{}", " ".repeat(1 << 20));
-    fs::write(&workload, long).expect("written");
+    let stated = "{\"kind\": \"nvme\"}";
+    let padded = |bytes: usize| format!("{stated}{}", " ".repeat(bytes - stated.len()));
+    fs::write(&workload, padded(1 << 20)).expect("written");
+    assert_eq!(
+        of(DISK_BENCH),
+        Ok(Kind::Nvme),
+        "a file of the limit's bytes"
+    );
+    fs::write(&workload, padded((1 << 20) + 1)).expect("written");
     let refusal = of(DISK_BENCH).expect_err("refused");
     assert!(refusal.contains("passes 1048576 bytes"), "{refusal}");
 }
@@ -1043,12 +1069,16 @@ env | grep -E '^KESTRIKE_(CELL_|ALLOW_NO_IOMMU=)' | LC_ALL=C sort > "$state/envi
 readlink "/proc/$$/fd/0" > "$state/input"
 digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
 if [ -e "$plan/samples" ]; then
-  cp "$plan/samples" "$state/cell-samples"
-  printf '{"form":1,"exit":%s,"compare":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"samples_sha256":"%s"}\n' \
+  {
+    printf '{"form":1,"kind":"%s","seed":%s,"workload_sha256":"%s","run":"%s"}\n' \
+      "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$KESTRIKE_CELL_RUN"
+    tail -n +2 "$plan/samples"
+  } > "$state/cell-samples"
+  printf '{"form":1,"exit":%s,"compare":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"executable_sha256":"%s","samples_sha256":"%s"}\n' \
     "$(cat "$plan/exit")" "$(cat "$plan/compare" 2> /dev/null || echo "$KESTRIKE_CELL_COMPARE")" \
     "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" \
     "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$(digest "$(cat "$plan/shape" 2> /dev/null || echo "$KESTRIKE_CELL_SHAPE")")" \
-    "$(digest "$state/cell-samples")" > "$state/cell-record"
+    "$(cat "$plan/executable" 2> /dev/null || digest "$0")" "$(digest "$state/cell-samples")" > "$state/cell-record"
   if [ -e "$plan/unsampled" ]; then rm "$state/cell-samples"; fi
 fi
 if [ -e "$plan/hold" ]; then
@@ -1274,7 +1304,9 @@ fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_nev
     };
     assert_eq!(first.expect("the first line reads"), cell.first_line(state));
     assert!(state.join("arguments").is_file(), "the measure ran");
-    assert_eq!(text(state.join("cell-samples")), CLEAN);
+    let rows = |samples: &str| samples.split_once('\n').map(|(_, rows)| rows.to_owned());
+    let stand = rows(&text(state.join("cell-samples")));
+    assert_eq!(stand, rows(CLEAN), "the rows behind the launch's header");
     let reason = shown(err);
     let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
     assert_eq!(reason, wanted);
@@ -1442,6 +1474,7 @@ fn a_run_whose_record_states_another_run_or_shape_is_unknown() {
     for (name, text, fault) in [
         ("run", "check-1-2-3\n", "the record is of another run"),
         ("shape", "/dev/null\n", "the record is of another shape"),
+        ("executable", "ab\n", "the record is of another executable"),
     ] {
         let cell = Cell::new("other-record");
         cell.plan(0, Some(CLEAN));

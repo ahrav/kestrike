@@ -15,7 +15,7 @@
 //! | `applyId(p)` | the store double's release of its one parked write, which must be that Publish |
 //! | `ackId(p)` | a read of the shard record and the retry of that Publish, whose acknowledged write settles the set |
 //! | `drop(k, "evict")` | `Storage::evict_step`, which must take the key's entry, then slot service |
-//! | `tombDone(t)` | volume ticks until the log's durable prefix passes the removal record's block, then slot service |
+//! | `tombDone(t)` | volume ticks until the log's durable prefix passes the removal record's block, then slot service, under which the slot waits on |
 //!
 //! The tenure attaches cold over fresh media and publishes through a store double whose shard record names it owner and
 //! names no checkpoint, the model's start. A minted publication proof makes the tenure's suffix required, so behind the
@@ -34,8 +34,11 @@
 //!   opening.
 //! - The parked writes, each by the capture whose Publish it is, its slot and its expected version against the stored
 //!   one, and the captures the store's versions name, which are the committed Publishes.
-//! - The free and the quarantined row slots with the lowest free one, and the free and the quarantined payload units as
-//!   one set, by the units their fills took. The volume's units that no slot holds are the allocator's free set.
+//! - The free and the quarantined row slots with the lowest free one, and the free and the quarantined payload units,
+//!   by the units their fills took. A payload unit that no slot holds is free. One is quarantined while a retired slot
+//!   holds it whose removal record's block is durable and not below the volume's certified end: the slot waits for a
+//!   certified end past that block, which no driven step writes. The volume's units that no slot holds are the
+//!   allocator's free set.
 //! - Bytes. A payload unit reads as its fill's record, and each payload unit of the volume that no fill took holds the
 //!   zero bytes of fresh media. The units a capture staged hold their staged bytes, which decode to one entry for each
 //!   of the model's two rows that names a payload. Each of the region's first two blocks holds zero bytes until the
@@ -45,8 +48,8 @@
 //!   each written slot, by the LSN its pass sealed and its two row writes.
 //! - Each removal record as durable or pending, by its block's LSN against the log's durable prefix and by the count of
 //!   queued blocks, with the entry the eviction returned. The record itself is read once its block has landed. The
-//!   journal's next position is the log's head, plus one while its open block holds a record. A
-//!   pending record's slot waits for its block under slot service, and none waits behind `tombDone`.
+//!   journal's next position is the log's head, plus one while its open block holds a record. The removal's slot
+//!   waits under slot service behind `drop` and behind `tombDone`.
 //! - The coverage pages, which are empty and unsaturated: no driven step acknowledges an invalidation.
 //! - A refused capture, by the start's refusal for want of a free slot.
 //!
@@ -89,8 +92,8 @@ use crate::storage::warm_sim::{
     storage as tenure_storage, whole_block_records,
 };
 use crate::storage::{
-    AllocationId, CacheVersion, CaptureEntry, CaptureError, EngineBudget, IO_UNIT, Storage,
-    UnitDone, finish_test_capture,
+    AllocationId, CacheVersion, CaptureEntry, CaptureError, EngineBudget, IO_UNIT, SlotIndex,
+    SlotState, Storage, UnitDone, finish_test_capture,
 };
 
 use tenure_tests::{Tenure, budget};
@@ -163,6 +166,8 @@ enum Driver {
     RetryUnapplied,
     /// A `capture` step does not read this written unit back.
     ReadBackDropped(u32),
+    /// A `tombDone` step raises the volume's certified end to the durable prefix, with no write of the store.
+    DurableCertified,
 }
 
 /// The model's `M`: a write of a payload, a row or a tombstone.
@@ -369,7 +374,14 @@ impl Replay {
                     (durable > lsn).then_some(())
                 };
                 (tenure.ticked(durable)).ok_or("the removal record's block stays pending")?;
-                holds("a retired slot waits behind tombDone", tenure.serve() == 0)
+                if self.driver == Driver::DurableCertified {
+                    tenure.dev.volume.certify_to(lsn + 1);
+                }
+                let waits = tenure.serve() == 1;
+                holds(
+                    "tombDone: the retired slot does not wait for a certified end",
+                    waits,
+                )
             }
         }
     }
@@ -665,8 +677,9 @@ impl Replay {
         )
     }
 
-    /// The payload units no slot holds against the model's free and quarantined ones, and each unit's bytes against the
-    /// write the model says it holds.
+    /// The payload units no slot holds against the model's free ones, those a retired slot holds behind its durable
+    /// removal record against the model's quarantined ones, and each unit's bytes against the write the model says it
+    /// holds.
     fn units_agree(&self, tenure: &Tenure<'_, '_>, st: &State) -> Result<(), String> {
         let mut extents = Vec::new();
         let unlisted = tenure.storage.held_extents_into(&mut extents);
@@ -674,9 +687,21 @@ impl Replay {
         let held: BTreeSet<u64> = held.collect();
         let owned = (self.fills.values()).filter(|filled| held.contains(&filled.fact.device_unit));
         let owned: BTreeSet<i64> = owned.map(|filled| filled.unit).collect();
-        let returned = st.free.union(&st.quar).copied();
-        let returned: BTreeSet<i64> = returned.filter(|unit| *unit < PAYLOADS).collect();
         let unowned = (0..PAYLOADS).filter(|unit| !owned.contains(unit));
+        let durable = tenure.storage.with_suffix(|log| log.durable());
+        let durable = durable.map_err(|error| format!("suffix {error:?}"))?;
+        let certified = tenure.dev.volume.certified_to();
+        let waiting = self.removals.values().filter(|(victim, lsn)| {
+            let state = tenure.storage.slot_state(SlotIndex(victim.slot_index()));
+            let retired = state.is_some_and(|(state, _)| state == SlotState::Retired);
+            retired && (certified..durable).contains(lsn)
+        });
+        let waiting: BTreeSet<i64> = (waiting)
+            .filter_map(|(victim, _)| self.fills.values().find(|filled| filled.id == *victim))
+            .map(|filled| filled.unit)
+            .collect();
+        let payloads =
+            |units: &BTreeSet<i64>| -> BTreeSet<i64> { units.range(..PAYLOADS).copied().collect() };
         let [units, free] = tenure.payload_units();
         let payload = prefix()..prefix() + units as u64;
         let fills = |held: &HeldExtent| {
@@ -692,8 +717,14 @@ impl Replay {
             .clone()
             .all(|unit| freed(unit) != held.contains(&unit));
         holds("allocator's free units", apart)?;
-        let apart = st.free.is_disjoint(&st.quar) && returned == unowned.collect();
-        holds("free payload units", apart)?;
+        holds(
+            "free payload units",
+            payloads(&st.free) == unowned.collect(),
+        )?;
+        holds(
+            "quarantined payload units",
+            waiting.is_subset(&owned) && payloads(&st.quar) == waiting,
+        )?;
         let took = |unit: u64| self.fills.values().any(|f| f.fact.device_unit == unit);
         let blank = { payload }.all(|unit| took(unit) || tenure.blank(unit as u32));
         holds("unwritten payload units", blank)?;
@@ -945,6 +976,17 @@ fn set(members: &[i64]) -> Value {
     serde_json::json!({ "#set": members })
 }
 
+/// A slot that returned at its removal's durable block would leave no slot that waits, where the model holds the unit
+/// in quarantine.
+#[test]
+fn a_driver_that_certifies_each_durable_block_fails_at_the_tombstone_s_completion() {
+    let run = run("tombCompleted");
+    assert_eq!(
+        replay(run, run.json, Driver::DurableCertified).unwrap_err(),
+        "state 7: tombDone: the retired slot does not wait for a certified end"
+    );
+}
+
 /// A driver that never retries a Publish whose reply was lost leaves it pending behind the store's commit, and one that
 /// leaves either of a stage's two units unread has its Publish refused.
 #[test]
@@ -1047,12 +1089,16 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         ("warmTakeover", "state 1: free payload units", |trace| {
             *st(trace, 1, "free") = set(&[1, 3, 4, 5, 6, 7, 8, 9, 10]);
         }),
-        ("tombLost", "state 6: free payload units", |trace| {
+        ("tombLost", "state 6: quarantined payload units", |trace| {
             *st(trace, 6, "quar") = set(&[0]);
         }),
-        ("tombCompleted", "state 7: free payload units", |trace| {
-            *st(trace, 7, "quar") = set(&[]);
-        }),
+        (
+            "tombCompleted",
+            "state 7: quarantined payload units",
+            |trace| {
+                *st(trace, 7, "quar") = set(&[]);
+            },
+        ),
         ("warmTakeover", "state 1: unit 0", |trace| {
             *at(trace, 1, ("img", 0)) = int(0);
         }),
