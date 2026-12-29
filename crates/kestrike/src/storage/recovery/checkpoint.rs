@@ -3400,10 +3400,6 @@ impl SlotDecode {
         replayed.report.withhold(differing);
     }
 
-    /// The next job, none once a helper failed a job ([`fail`](Self::fail)) or the decode failed as
-    /// [`landed`](Self::landed) states: the replay once every suffix LSN
-    /// landed, else a destination whose guard is home and unsealed and that has a stitched window to apply or, once
-    /// every unit stitched and the patch landed, its seal.
     /// When `landed` adopts the second read, the deferred window becomes available to `stitch()`.
     #[must_use]
     pub fn work(&mut self) -> Option<Work> {
