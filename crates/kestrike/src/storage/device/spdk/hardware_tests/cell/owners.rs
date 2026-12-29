@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::loads::{Answer, End, Planned, Times};
+use super::ops::Op;
 use super::shipped::{Control, Report};
 use crate::bind::supervise::POLICY;
 use crate::failover::report::Ended;
@@ -96,6 +98,7 @@ pub(super) struct Part {
     pub(super) lives: Vec<Report>,
     pub(super) served: Served,
     pub(super) refused_as: BTreeMap<String, u64>,
+    pub(super) device_refused: u64,
 }
 
 fn sum(parts: &[Part], of: impl Fn(&Served) -> u64) -> u64 {
@@ -119,6 +122,7 @@ pub(super) fn record(over: Over, shared_medium: &str, parts: &[Part]) -> Result<
                 "hits": part.served.hits,
                 "refused": part.served.refused,
                 "refused_as": part.refused_as,
+                "device_refused": part.device_refused,
                 "other": part.served.other,
             },
         }));
@@ -138,5 +142,106 @@ pub(super) fn record(over: Over, shared_medium: &str, parts: &[Part]) -> Result<
             "refused": sum(parts, |served| served.refused),
             "other": sum(parts, |served| served.other),
         },
+    }))
+}
+
+pub(super) struct Offered<'p> {
+    pub(super) begin: u64,
+    pub(super) lead: usize,
+    pub(super) sends: &'p [Planned],
+    pub(super) answers: &'p [Answer],
+}
+
+impl Offered<'_> {
+    fn counted(&self) -> impl Iterator<Item = (&Planned, &Answer)> {
+        self.sends.iter().zip(self.answers).skip(self.lead)
+    }
+
+    fn from(&self, paced: bool, send: &Planned, answer: &Answer) -> u64 {
+        match paced {
+            true => self.begin.saturating_add(send.at),
+            false => answer.sent,
+        }
+    }
+
+    fn span(&self, paced: bool) -> Option<(u64, u64)> {
+        let began = |(send, answer)| self.from(paced, send, answer);
+        let begin = self.counted().map(began).min()?;
+        let end = self.counted().map(|(_, answer)| answer.end).max()?;
+        Some((begin, end))
+    }
+}
+
+fn ended(op: Op, answer: &Answer) -> bool {
+    match op {
+        Op::Get => answer.end_kind == End::Hit,
+        Op::Fill => answer.end_kind == End::Stored,
+        Op::Invalidate => false,
+    }
+}
+
+fn figure(span_ns: u64, times: &mut Times) -> (u64, Value) {
+    let ended = times.count() as u128 * 1_000_000_000 / u128::from(span_ns);
+    let per_second = u64::try_from(ended).unwrap_or(u64::MAX);
+    let stated = json!({
+        "count": times.count(),
+        "per_second": per_second,
+        "p50_ns": times.quantile(500),
+        "p90_ns": times.quantile(900),
+        "p99_ns": times.quantile(990),
+    });
+    (per_second, stated)
+}
+
+fn shared(op: Op, paced: bool, (begin, end): (u64, u64), owners: &[Offered<'_>]) -> Option<Value> {
+    let mut each = Vec::with_capacity(owners.len());
+    for owner in owners {
+        let mut times = Times::default();
+        let inside = |(send, answer): &(&Planned, &Answer)| {
+            send.op == op && ended(op, answer) && (begin..=end).contains(&answer.end)
+        };
+        for (send, answer) in owner.counted().filter(inside) {
+            let from = owner.from(paced, send, answer);
+            times.take(answer.end.saturating_sub(from)).then_some(())?;
+        }
+        each.push(times);
+    }
+    let mut pooled = Times::pooled(&each.iter().collect::<Vec<_>>())?;
+    let span = end - begin;
+    let stated: Vec<(u64, Value)> = (each.iter_mut()).map(|times| figure(span, times)).collect();
+    let least = (stated.iter().enumerate()).min_by_key(|(_, (rate, _))| *rate);
+    let least = least.map(|(owner, (rate, stated))| {
+        json!({"owner": owner, "per_second": rate, "p99_ns": stated["p99_ns"]})
+    });
+    Some(json!({
+        "owners": stated.iter().map(|(_, stated)| stated).collect::<Vec<_>>(),
+        "sum": figure(span, &mut pooled).1,
+        "least": least,
+    }))
+}
+
+pub(super) fn phase(name: &str, paced: bool, owners: &[Offered<'_>]) -> Result<Value, String> {
+    let mut spans = Vec::with_capacity(owners.len());
+    for (owner, offered) in owners.iter().enumerate() {
+        if offered.answers.len() != offered.sends.len() {
+            return Err(format!(
+                "{name}: owner {owner} holds {} answers to {} sends",
+                offered.answers.len(),
+                offered.sends.len()
+            ));
+        }
+        let span = offered.span(paced);
+        spans.push(span.ok_or_else(|| format!("{name}: owner {owner} counted no send"))?);
+    }
+    let begin = spans.iter().map(|span| span.0).max();
+    let end = spans.iter().map(|span| span.1).min();
+    let window = begin.zip(end).filter(|(begin, end)| begin < end);
+    let window = window.ok_or_else(|| format!("{name}: the owners share no window"))?;
+    let unheld = || format!("{name}: no memory for the phase's times");
+    Ok(json!({
+        "phase": name,
+        "window": {"begin_ns": window.0, "end_ns": window.1},
+        "hits": shared(Op::Get, paced, window, owners).ok_or_else(unheld)?,
+        "fills": shared(Op::Fill, paced, window, owners).ok_or_else(unheld)?,
     }))
 }
