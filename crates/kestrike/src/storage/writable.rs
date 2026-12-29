@@ -22,7 +22,6 @@
 //! An object of several extents streams each extent's record in order, each extent's locator read from its sequence's block under a quiet pool gate try, a later extent's once the previous extent's header segment was accepted; a busy gate refuses `TableFull`.
 //! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of the volume's write command length: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
 //! The first segment's buffer holds the header's bytes and the extent's first payload bytes and stays staged until the extent's last payload byte arrives; each later segment's buffer submits once it is full or the record is complete, so the fill holds at most two buffers outside the table.
-//! Attach requires at least `sum(F[s]) + 1` receive-write buffers, so while every live fill holds its first segment's buffer one more is left for some fill's later segment, and that segment's terminal returns it.
 //! Copying folds each chunk's crc32c, over its record-aligned window, with the volume's mechanism, and stores it in the first buffer's chunk table.
 //! For an input of at least `DERIVE_MIN` bytes that [`WritableFill::receive_verified`] takes with its verified crc32c, the fill copies each run of the input within one chunk that is at least as long as the input after it and derives that run's register from the crc32c; the chunk checksums it stores are the ones the fold stores.
 //! When an extent's last payload byte arrives the fill encodes its header, carrying the key, the allocation's slot and incarnation, the volume's session, the object's cache version, the extent's index and payload offset and the whole lengths, with its context and header crc32c, into the first buffer and submits that buffer last: its chunk table needs every checksum.
@@ -119,7 +118,7 @@ use super::row::FillFailure;
 use super::volume::{Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
-/// Refusals of [`FillAttempt::reserve_storage`]; every variant consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed.
+/// Refusals of a FILL's reservation. Every variant that [`FillAttempt::reserve_storage`], [`FillAttempt::promise_storage`] or [`PlacingFill::reserve_storage`] returns consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed. The two history causes are the answers of [`Storage::admits_fill_record`], which a placement of several extents asks ahead of its shard hold, and `HistoryFull` is the answer of [`Storage::admits_prepare`] as well, which a PUT's first PREPARE asks ahead of its claim, alone: those calls hold no attempt and claim nothing, so their caller ends the attempt or the placement it holds, and no storage-level fill returns either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillReserveError {
     Withdrawn,
@@ -158,6 +157,10 @@ pub enum FillReserveError {
     IndexFull,
     /// Fewer than two lease credits are free, so the publisher's lease or the terminal read right has none; the attempt holds no place and no credit, and its extent was disposed of.
     LeaseLimit,
+    /// At the shard hold of a placement of several extents alone: the tenure's suffix log is required and has not opened, or the widest record for the fill's count of extents, a REPLACE, would end at or past the log's reserved end or its certified end plus the uncertified allowance, where that end lies below the log's capacity. A PUT's first PREPARE reads each of these states as the journal's room and refuses nothing under this cause. The tenure's open, or the end of the capture pass that holds the log, clears the first; behind an open that stopped ahead of the log's opening, nothing clears it for the rest of the tenure. A store step that raises the end clears the others, and the duties submit a step only while the tenure's open reads opened: behind an open that stopped, both ends stand for the rest of the tenure.
+    HistoryUnready,
+    /// The widest record for the fill's count of extents, a REPLACE, would end at or past the bound of the tenure's suffix log, at a PUT's first PREPARE or at the shard hold of a placement of several extents, or, at such a shard hold alone, at or past the capacity the log holds, which a PREPARE reads as the journal's room. The bound is `J` blocks from the log's start for a log that does not turn, the capacity it had, where that lies higher, for one whose ring ended, and `LSN_LIMIT + 1` for a log that turns (`SuffixLog::exhausted`). A new tenure clears the bound of a log that does not turn or whose ring ended; nothing clears the bound of a log that turns. A store step clears the capacity once a settled checkpoint publication raised the floor, while the tenure's open reads opened: on a log that turns each such floor raises the capacity to the floor plus `J`, and on one that does not, only while the floor stood below the log's start.
+    HistoryFull,
 }
 
 impl From<ReserveError> for FillReserveError {
@@ -844,6 +847,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Some(ReceiveError::of_submit(refusal, volume.is_lost()))
     }
 
+    pub(crate) fn tag_writes<D: Disk>(&self, volume: &mut Volume<'s, 'a, P, D>, tag: u32) -> bool {
+        let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage));
+        let tagged = staging.zip(u16::try_from(tag).ok());
+        tagged.is_some_and(|(staging, tag)| volume.tag_write(staging.set, tag))
+    }
+
     /// Write commands of this fill awaiting their terminals on `volume`; zero
     /// before staging or on another volume.
     pub(crate) fn outstanding_commands<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> u32 {
@@ -972,7 +981,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if self.staging.is_none() {
             let locator = self.locate(0).ok_or(ReceiveError::TableFull)?;
             let first = volume
-                .acquire_write_buffer()
+                .acquire_fill_buffer(locator.len_units())
                 .map_err(|_| ReceiveError::PoolExhausted)?;
             let id = self.reservation.id();
             let units = self.object.units();

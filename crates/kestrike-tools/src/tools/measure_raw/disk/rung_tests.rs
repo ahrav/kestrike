@@ -12,11 +12,12 @@ fn job(load: Load) -> Job {
         name: "drive-0-4096".to_owned(),
         word: "rung.img".to_owned(),
         load,
-        block: 4096,
+        block: Block::One(4096),
         depth: 4,
         queues: 2,
         region: 33_554_432,
         timed: Some((1, 1)),
+        rates: None,
         cpus: vec![20, 21],
     }
 }
@@ -234,7 +235,10 @@ fn an_output_that_is_not_the_job_s_is_refused_by_name() {
             "its trim side served",
         ),
     ];
-    for (output, cause) in cases {
+    let (first, later) = text.split_at(text.rfind("{\"groupid\"").expect("a second queue"));
+    let later = later.replacen("\"error\": 0", "\"error\": 5", 1);
+    let later = (format!("{first}{later}"), "queue 1: it ended with error 5");
+    for (output, cause) in cases.into_iter().chain([later]) {
         assert_ne!(output, text, "{cause}: the case changes the output");
         let refusal = taken(&output, &mixed).expect_err(cause);
         assert!(refusal.contains(cause), "{cause}: {refusal}");
@@ -295,7 +299,7 @@ fn a_pass_moves_each_whole_block_of_its_region() {
     let issued = text.replace("\"total_ios\": 1000", "\"total_ios\": 999");
     let refusal = taken(&issued, &pass).expect_err("a pass has no warm-up");
     assert!(refusal.contains("differ by 1, above its 0"), "{refusal}");
-    let short = text.replace(&(4096 * 1000).to_string(), &(4096 * 999).to_string());
+    let short = text.replace("\"io_bytes\": 4096000", "\"io_bytes\": 4091904");
     let refusal = taken(&short, &pass).expect_err("a pass short of a block");
     assert!(refusal.contains("and not its whole region"), "{refusal}");
 }
@@ -351,13 +355,59 @@ fn the_edges_that_fio_s_clock_and_its_last_bin_set_are_read_as_they_are() {
         refusal.contains("queue 0: its read side ran 998 ms"),
         "{refusal}"
     );
-    let last = text.replace(
+    let one = Job {
+        queues: 1,
+        ..job(Load::Read)
+    };
+    let slow = made(&one).replace(
         "\"700\": 0, \"90\": 1000",
         "\"90\": 980, \"17112760320\": 20",
     );
-    let group = &taken(&last, &read).expect("a slow drive")[0];
+    let within = |elapsed_s| {
+        let elapsed = Duration::from_secs(elapsed_s);
+        groups(slow.as_bytes(), std::slice::from_ref(&one), elapsed)
+    };
+    let refusal = within(16).expect_err("a latency longer than its run");
+    assert!(refusal.contains("a latency of 17112760320 ns"), "{refusal}");
+    let group = &within(17).expect("a slow drive")[0];
     let figures = [50, 90, 99].map(|percent| group.sides[0].percentile_ns(percent));
     assert_eq!(figures, [Some(90), Some(90), None]);
+}
+
+#[test]
+fn a_drawn_side_moves_no_more_and_no_less_than_its_sizes_allow() {
+    let drawn = Job {
+        block: Block::Drawn {
+            options: vec![("bssplit", "4096/50:16384/50".to_owned())],
+            sizes: (4_096, 16_384),
+        },
+        ..job(Load::Read)
+    };
+    let of = |bytes: u64| {
+        let text = made(&drawn).replace("\"io_bytes\": 4096000", &format!("\"io_bytes\": {bytes}"));
+        taken(&text, &drawn).map(drop)
+    };
+    assert_eq!(of(996 * 4_096), Ok(()));
+    assert_eq!(of(1_004 * 16_384), Ok(()));
+    for bytes in [996 * 4_096 - 1, 1_004 * 16_384 + 1] {
+        let refusal = of(bytes).expect_err("no such draw");
+        assert!(refusal.contains("requests of 4096 to 16384"), "{refusal}");
+    }
+}
+
+#[test]
+fn a_paced_side_completes_no_more_than_its_rate_gives_from_fio_s_start() {
+    let paced = |rate: u64| Job {
+        rates: Some([rate, 0, 0]),
+        ..job(Load::Read)
+    };
+    let read = |job: &Job| taken(&made(job), job).map(drop);
+    assert_eq!(read(&paced(498)), Ok(()));
+    let refusal = read(&paced(497)).expect_err("a rate that fio did not hold");
+    assert!(
+        refusal.contains("completed 1000 requests, above the 998"),
+        "{refusal}"
+    );
 }
 
 #[test]

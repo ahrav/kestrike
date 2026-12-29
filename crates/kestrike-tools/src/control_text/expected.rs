@@ -370,7 +370,7 @@ fn literals(source: &str) -> impl Iterator<Item = (Lexeme, usize, usize)> {
 /// `source`, the nearest first. White space and comments between two attributes are passed
 /// over. An inner attribute, a literal and every other code end the run, and so does a literal
 /// between a `#` and the list behind it, which then make no attribute.
-fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>> {
+pub(crate) fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     loop {
         let end = code[..at].trim_end_matches(is_white).len();

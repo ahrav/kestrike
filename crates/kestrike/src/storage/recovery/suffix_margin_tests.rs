@@ -13,6 +13,7 @@ const LIMITS: SuffixLimits = SuffixLimits {
     queue_blocks: 64,
     oldest_ns: 1_000_000_000,
     uncertified: 1 << 40,
+    rest_ns: 50_000_000,
 };
 
 const FORMS: [BlockWrite; 2] = [BlockWrite::Atomic, BlockWrite::Sealed];
