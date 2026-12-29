@@ -17,8 +17,8 @@
 //! - ROW-OR-EXIT-1: a run ends with exit 0 only where it printed the row. Every other end behind the bind prints no line
 //!   of a measure and publishes a `RECORD` that states why.
 //! - ONE-CALL: the judge reads the workload file and the sealed copy of the samples, and no targets file, in a run of any
-//!   class. A candidate's run reads the targets file for its own row alone, and is refused ahead of the bind where the
-//!   file holds none, since a row's id that a run printed ahead of its append is refused for good.
+//!   class. A candidate's run reads the targets file for the measure's own rows alone, and is refused ahead of the bind
+//!   where the file lacks one, since a row's id that a run printed ahead of its append is refused for good.
 
 use std::ffi::OsString;
 use std::path::Path;

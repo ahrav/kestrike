@@ -1,7 +1,7 @@
 //! The split of a targets file for a judge run of the measure.
 
 use super::super::io2::relay::{CAPTURED, Copied, NONE, REPEATED, RETIRED, SUFFIX as CAPTURE};
-use super::rows::{HIT, ROWS, copy_of, id};
+use super::rows::{FILL, HIT, ROWS, copy_of, id};
 
 /// The hit row of the measure with a figure that a double rounds, an integer past a double's 53 bits and an escaped text.
 const OWN: &str = r#""measure": "below", "value": 0.10500000000000000001, "n": 18446744073709551615, "limit": {"terms": [], "why": "a \"rate\""}"#;
@@ -14,12 +14,12 @@ fn row(id: &str, members: &str) -> String {
     format!("{{\"id\": \"{id}\", {members}}}")
 }
 
-/// The copy for the hit row holds that row alone, under the judge's name and with each figure as the file spells it, out
-/// of a file that holds each id of the kind's sealed rows, a row of another module and rows whose ids stand near the
+/// The copy for a row of the measure holds that row alone, under the judge's name and with each figure as the file spells
+/// it, out of a file that holds each id of the kind's sealed rows, a row of another module and rows whose ids stand near the
 /// measure's own. So it routes no sealed id, and the io2 module's two copies of the same file hold the same bytes with
-/// the measure's row in it as without. A copy that asks no row holds none.
+/// a row of the measure in it as without. A copy that asks no row holds none.
 #[test]
-fn the_split_routes_the_hit_row_s_id_and_no_sealed_id() {
+fn the_split_routes_each_row_of_the_measure_and_no_sealed_id() {
     let sealed = NONE.iter().map(|name| format!("io2.{name}"));
     let twins = CAPTURED.iter().map(|name| format!("io2.{name}{CAPTURE}"));
     let near = [
@@ -40,6 +40,21 @@ fn the_split_routes_the_hit_row_s_id_and_no_sealed_id() {
         r#""n":18446744073709551615,"limit":{"terms":[],"why":"a \"rate\""}}]}"#
     );
     assert_eq!(copy, expected);
+    let both = file(
+        &[
+            others.as_slice(),
+            &[own, row("io2.fill-latency-p99-duties-capture", OWN)],
+        ]
+        .concat(),
+    );
+    for (name, other) in [(HIT, FILL), (FILL, HIT)] {
+        let copy = String::from_utf8(copy_of(&both, &[name]).unwrap()).unwrap();
+        assert_eq!(
+            copy,
+            expected.replace(HIT, name),
+            "{other} is no row of its copy"
+        );
+    }
     let without = file(&others);
     for rows in [copy_of(&whole, &[]), copy_of(&without, &ROWS)] {
         assert_eq!(rows.unwrap(), br#"{"kind":"io2","targets":[]}"#);

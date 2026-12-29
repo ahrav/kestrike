@@ -18,8 +18,10 @@ use super::super::io2::relay::Copied;
 pub(super) const SUFFIX: &str = "-duties-capture";
 /// The judge's name of the row that the hit span hands over: the 99th percentile of a hit, in milliseconds.
 pub(super) const HIT: &str = "hit-latency-p99";
+/// The judge's name of the row that the fill span hands over: the 99th percentile of an acknowledged fill, in milliseconds.
+pub(super) const FILL: &str = "fill-latency-p99";
 /// The rows of the measure, by the judge's names. Each span asks its own of them.
-pub(super) const ROWS: [&str; 1] = [HIT];
+pub(super) const ROWS: [&str; 2] = [HIT, FILL];
 
 /// The id of `row`, one of [`ROWS`], in a targets file of `kind`.
 pub(super) fn id(kind: &str, row: &str) -> String {

@@ -151,8 +151,8 @@ fn a_volume_of_another_serial_than_the_caller_named_is_refused_ahead_of_the_run_
     }
 }
 
-/// A candidate's run is admitted where the targets file holds the measure's own row beside others, and refused where it
-/// holds none, where it is another kind's, and where it does not read.
+/// A candidate's run is admitted where the targets file holds both of the measure's own rows beside others, and refused by
+/// the id of the first row that it lacks, where it is another kind's, and where it does not read.
 #[test]
 fn a_candidate_s_targets_file_holds_the_measure_s_own_row_or_refuses_the_run() {
     let row = |id: &str| json!({"id": id, "measure": "below", "value": 1.5});
@@ -161,19 +161,18 @@ fn a_candidate_s_targets_file_holds_the_measure_s_own_row_or_refuses_the_run() {
         json!({"kind": kind, "targets": rows}).to_string()
     };
     let (own, sealed) = ("io2.hit-latency-p99-duties-capture", "io2.hit-latency-p99");
-    assert_eq!(
-        targeted(file("io2", &[sealed, own]).as_bytes(), "io2"),
-        Ok(())
-    );
-    let absent = format!(
-        "KESTRIKE_CELL_TARGETS: no row {own}: a candidate's run prints no id ahead of its append"
-    );
-    assert_eq!(
-        targeted(file("io2", &[sealed]).as_bytes(), "io2"),
-        Err(absent.clone())
-    );
+    let fill = "io2.fill-latency-p99-duties-capture";
+    let held = |ids: &[&str]| targeted(file("io2", ids).as_bytes(), "io2");
+    let absent = |id: &str| {
+        Err(format!(
+            "KESTRIKE_CELL_TARGETS: no row {id}: a candidate's run prints no id ahead of its append"
+        ))
+    };
+    assert_eq!(held(&[sealed, own, fill]), Ok(()));
+    assert_eq!(held(&[sealed, fill]), absent(own));
+    assert_eq!(held(&[sealed, own]), absent(fill));
     let other = file("ebs", &["ebs.hit-latency-p99-duties-capture"]);
-    assert_eq!(targeted(other.as_bytes(), "io2"), Err(absent));
+    assert_eq!(targeted(other.as_bytes(), "io2"), absent(own));
     let unread = targeted(b"[]", "io2").unwrap_err();
     assert!(unread.starts_with("KESTRIKE_CELL_TARGETS: "), "{unread}");
 }
