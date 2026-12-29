@@ -249,6 +249,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
         }],
         "working": {
             "in_flight_share_percent": 95,
+            "watched": ["poll", "watch", "duties", "watch"],
             "turn_us": 5_000,
             "view_us": 50_000,
             "store_deadline_us": 5_000,

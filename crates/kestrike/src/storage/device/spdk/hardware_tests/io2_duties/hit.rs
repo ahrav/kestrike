@@ -8,6 +8,10 @@
 //! - NO-FILL: a get that misses ends the span ahead of the fill that would answer it, so the span changes no membership
 //!   and its hits share the owner with the passes alone.
 //! - ENDS-INSIDE: the span closes at a reading behind the end of its last request, so each of its samples ends inside it.
+//! - ONE-READING: the front is stepped in both calls of a serving turn, so a request ends at the client's first read behind
+//!   the owner's send of its reply. The passes and the storage's word are read behind the duties' turn alone, once in each
+//!   serving turn: the bound's allowance is of a whole serving turn, which two readings would cut in two, and the storage
+//!   ends a pass inside the duties' turn, where a second question would show it a part of a turn longer.
 //! - SHIPPED-POLL: a span opens only on a thread whose helpers' pools are polled as a shipped build polls them. The
 //!   default of a test build waits at a poll for a running job, and a span over it would time that wait.
 //! - ONE-PHASE: the samples file holds the span's requests as the phase `steady`, from which the judge reads the row. The
@@ -98,7 +102,7 @@ impl<'r> HitSpan<'r> {
         })
     }
 
-    /// One turn of the watch. `clock` never goes back. Returns whether the span is over, from which on a call does
+    /// One call of the watch. `clock` never goes back. Returns whether the span is over, from which on a call does
     /// nothing. A cut ends it, and stands in what the span leaves.
     pub(super) fn turn(
         &mut self,
@@ -138,6 +142,10 @@ impl<'r> HitSpan<'r> {
             self.counts = self.front.counts();
         }
         let ended = ended?;
+        // The call ahead of the duties' turn reads what the owner just sent and no more: see ONE-READING.
+        if !turn.behind {
+            return Ok(());
+        }
         let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
         self.passes.turn(at_us, turn);
         self.stage = match self.stage {

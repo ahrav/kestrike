@@ -55,10 +55,12 @@ const RUN: Run = Run {
     flights: 8,
 };
 
-/// What a run left, with the instants at which the owner's report named another capture.
+/// What a run left, with the instants at which the owner's report named another capture, and the ones of the watch's
+/// second call in each serving turn, the call behind the duties' turn.
 struct Ran {
     left: Left,
     namings: Vec<u64>,
+    turns: Vec<u64>,
 }
 
 /// Loads the keys of `shape` and plays `rows` as a hit span over one tenure of the simulated rig. The tenure ends clean
@@ -105,10 +107,15 @@ fn played(
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, shape);
     let (mut namings, mut named) = (Vec::new(), None);
+    let (mut turns, mut behind) = (Vec::new(), false);
     let (stop, mut first) = (AtomicBool::new(false), None);
     let records = owner_records(&setup);
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
         let since = first.get_or_insert_with(Instant::now);
+        assert_eq!(turn.behind, std::mem::replace(&mut behind, !turn.behind));
+        if turn.behind {
+            turns.push(now_us());
+        }
         let checkpoint = turn.checkpoint();
         if checkpoint != std::mem::replace(&mut named, checkpoint) {
             namings.push(now_us());
@@ -121,6 +128,7 @@ fn played(
     Ran {
         left: span.left(),
         namings,
+        turns,
     }
 }
 
@@ -166,6 +174,10 @@ fn judged(text: &str) -> String {
 /// Each row of the span hits. Its sample holds the tape's time, counted from the opening, and ends inside the phase. The
 /// storage's answers show a pass in flight for more than the bound says, and not for the whole span, which holds two gaps
 /// at least. The bound stands under 97 percent, since it counts four gaps of 100 ms or more.
+///
+/// The tenure calls the watch twice in each serving turn, first ahead of the duties' turn and then behind it, and the
+/// span asks the storage for the pass in the second call alone: inside the span it asked no more often than there were
+/// serving turns.
 #[test]
 fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_counts() {
     let tape = gets(20_000, (0..550).map(|nth| nth * 37 % (KEYS + 20)));
@@ -174,7 +186,7 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         pace_ms: Some(1_250),
         ..RUN
     };
-    let left = played(&mixed(KEYS), &rows, run).left;
+    let Ran { left, turns, .. } = played(&mixed(KEYS), &rows, run);
     let (span, text) = (&left.span, left.samples.text());
     println!("{:?}, {} passes used", span.flight, left.used);
     assert_eq!(span.withheld(), None, "{span:?}");
@@ -211,6 +223,10 @@ fn a_span_over_passes_back_to_back_prints_the_hit_row_with_its_bound_and_its_cou
         .map(|row| begin_us + row.offset_us.unwrap())
         .collect();
     assert_eq!(intended, tape);
+    let end_us = begin_us + flight.length_us;
+    let inside = turns.iter().filter(|&&at| at >= begin_us && at <= end_us);
+    let inside = inside.count() as u64;
+    assert!(shown.asked <= inside + 1, "{} of {inside}", shown.asked);
 }
 
 /// A span of a second prints no line, each time for another cause, and its end keeps the counts:
@@ -271,7 +287,7 @@ fn a_span_opens_behind_the_load_s_last_fill_though_passes_were_named_ahead_of_it
     let mut rows = gets(1_000, (0..300).map(|nth| LOADED - 1 - nth));
     rows.iter_mut().for_each(|row| row.request.class = 0);
     let one = Run { flights: 1, ..RUN };
-    let Ran { left, namings } = played(&sized, &rows, one);
+    let Ran { left, namings, .. } = played(&sized, &rows, one);
     let text = left.samples.text();
     let loaded_us = edge(text, "load", "end_us");
     let ahead = namings.iter().filter(|&&at_us| at_us < loaded_us).count();
