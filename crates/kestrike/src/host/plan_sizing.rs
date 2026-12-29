@@ -27,7 +27,7 @@ pub struct Sizing {
     pub placed_bytes: u64,
     /// The most objects of `placed_bytes` at rest.
     pub rest: u64,
-    /// `journal` gives the pressed journal rate in blocks per second for each `DeviceKind`.
+    /// The pressed journal rate of each device kind, in blocks per second.
     pub journal: [(DeviceKind, u64); 3],
 }
 
