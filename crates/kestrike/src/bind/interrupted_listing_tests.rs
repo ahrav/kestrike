@@ -76,7 +76,7 @@ use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
 use super::eni::{EniError, SHOWS6};
 use super::eni_tests::table_reads;
 use super::fake_links::{self, Link};
-use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE};
+use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
 use super::fake_routes::{self, Route, Rule};
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, one_answer,
@@ -2485,16 +2485,13 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
     });
 }
 
-/// Has the first run of lookups of a bind of `fixture`'s ENI ask another
-/// device: inside that run the ENI's device gives its name to the
-/// fixture's other ENA device and takes it back, the host's count of
-/// uevents moves by the four renames, and the run answers each of the
-/// bind's two hops with the not-found of the device that held the name.
-fn renamed_inside_the_lookup(fixture: &Fixture, kernel: &FakeKernel) {
-    kernel.show_absent(2, 1);
+/// A change inside a run of a bind of `fixture`'s ENI: the ENI's device
+/// gives its name to the fixture's other ENA device and takes it back,
+/// and the host's count of uevents moves by the four renames.
+fn renamed_and_back(fixture: &Fixture) -> impl FnOnce() + 'static {
     let net = fixture.host.sys.join("class/net");
     let counter = fixture.host.sys.join("kernel/uevent_seqnum");
-    let renamed = Box::new(move || {
+    move || {
         for (from, to) in [
             ("ens6", "ens9"),
             ("ens5", "ens6"),
@@ -2507,9 +2504,54 @@ fn renamed_inside_the_lookup(fixture: &Fixture, kernel: &FakeKernel) {
             .and_then(|count| count.trim().parse().ok())
             .expect("premise: the fixture holds a count of uevents");
         fs::write(&counter, format!("{}\n", count + 4)).expect("premise: the count is written");
-    });
+    }
+}
+
+/// Has the first run of lookups of a bind of `fixture`'s ENI ask another
+/// device: the name passes to that device and back inside the run
+/// ([`renamed_and_back`]), and the run answers each of the bind's two
+/// hops with the not-found of the device that held the name.
+fn renamed_inside_the_lookup(fixture: &Fixture, kernel: &FakeKernel) {
+    kernel.show_absent(2, 1);
     let during = format!("neigh get proxy {} dev ens6", PEERS[0]);
+    let renamed = Box::new(renamed_and_back(fixture));
     kernel.during_run.replace(Some((during, renamed)));
+}
+
+/// The MAC under which the fixture's other ENA device holds the first
+/// peer's next hop, in the case that lists its entries under the ENI's
+/// name.
+const OTHER_DEVICE_S: &str = "0a:00:00:00:05:09";
+
+/// Has the ordinary listing of the first read of a bind of `fixture`'s
+/// ENI be another device's: the name passes to that device and back
+/// inside the listing's run ([`renamed_and_back`]), and the listing
+/// prints the first peer's next hop as that device holds it, reachable
+/// under a MAC of its own.
+fn renamed_inside_the_listing(fixture: &Fixture, kernel: &FakeKernel) {
+    let table = fixture.root.join("neigh/ens6");
+    let renamed = renamed_and_back(fixture);
+    let listed = Box::new(move || {
+        renamed();
+        let other = (Entry::at("10.0.1.9").lladdr(OTHER_DEVICE_S))
+            .state("REACHABLE")
+            .line();
+        let entries = fs::read_to_string(&table).expect("premise: the ENI's entries are read");
+        let entries: String = (entries.lines())
+            .map(|line| match line.contains("\"dst\":\"10.0.1.9\"") {
+                true => other.clone(),
+                false => format!("{line}\n"),
+            })
+            .collect();
+        assert!(
+            entries.contains(OTHER_DEVICE_S),
+            "premise: the ENI held an entry of the hop for the other device's to stand in for"
+        );
+        fs::write(&table, entries).expect("premise: the other device's entries are written");
+    });
+    kernel
+        .during_run
+        .replace(Some((READ[1].to_owned(), listed)));
 }
 
 /// Two runs of the proxy listing that agree do not show a proxy entry
@@ -2548,6 +2590,15 @@ fn renamed_inside_the_lookup(fixture: &Fixture, kernel: &FakeKernel) {
 /// refused with `neighbors`, before any driver write and with no record.
 /// A bind that held the name to its two index readings alone would take
 /// the hop's MAC and succeed.
+///
+/// In the seventh row the other device holds the ENI's name while `ip`
+/// lists the ordinary entries, and the listing is that device's: the hop
+/// reads reachable under that device's MAC. No proxy entry stands, and
+/// the lookup shows each hop absent. The name is the ENI's again at the
+/// read's second reading of the index, the count of uevents moved, and
+/// the bind is refused with `neighbors`, before any driver write and with
+/// no record. A bind that held the name to its two index readings alone
+/// would record the other device's MAC for the hop and succeed.
 #[test]
 fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refused_by_its_lookup() {
     let id = "bind::interrupted_listing_tests::\
@@ -2591,6 +2642,13 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
                 Err(format!("{renamed:?}")),
                 1,
             ),
+            (
+                "no-proxy-entry",
+                PROXIED,
+                NONE_LISTED,
+                Err(format!("{renamed:?}")),
+                1,
+            ),
         ];
         let mut ended = Vec::new();
         let (mut shown, mut expected) = (Vec::new(), Vec::new());
@@ -2601,8 +2659,10 @@ fn a_bind_whose_proxy_listing_s_agreeing_runs_both_lack_the_hop_s_entry_is_refus
                 let proxied = Entry::at("10.0.1.9").flag("proxy").line();
                 fs::write(fixture.root.join(file), proxied)
                     .expect("premise: the hop's proxy entry is written");
-                if row == 5 {
-                    renamed_inside_the_lookup(fixture, kernel);
+                match row {
+                    5 => renamed_inside_the_lookup(fixture, kernel),
+                    6 => renamed_inside_the_listing(fixture, kernel),
+                    _ => (),
                 }
                 Some(Torn::swapping(
                     fixture,
