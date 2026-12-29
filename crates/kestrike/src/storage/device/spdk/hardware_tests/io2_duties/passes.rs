@@ -57,7 +57,8 @@ pub(super) const GAP_US: u64 = {
 pub(super) struct Flight {
     /// The span's microseconds on the watch's clock.
     pub(super) length_us: u64,
-    /// The captures named inside the span, each by a Publish that was adopted inside it.
+    /// The captures named inside the span, each by a Publish that was adopted inside it. One more can have been adopted
+    /// ahead of the close and named behind it.
     pub(super) adopted: u64,
     /// The time that the span's turns took past [`TURN_US`] each.
     pub(super) late_us: u64,
@@ -120,7 +121,8 @@ pub(super) enum Requests {
     /// Gets of loaded keys, which move no suffix log.
     Hits,
     /// Fills among them. The witness asks nothing in such a span: a suffix step that lost its try to the question can leave
-    /// an end of the log where a fill meets it and is refused.
+    /// an end of the log where a fill meets it and is refused. The watch's reading of the owner's report tries the same
+    /// mutex in each serving turn of such a span as well.
     Fills,
 }
 
@@ -164,8 +166,8 @@ impl Passes {
             && let Some(witness) = &mut span.witness
             && let Err(refused) = witness.turn(at_us, turn.storage, named.unwrap_or(0))
         {
-            let why = format!("the storage's captures ended, {refused:?}");
-            span.broken.get_or_insert(why);
+            let why = || format!("the storage's captures ended, {refused:?}");
+            span.broken.get_or_insert_with(why);
         }
         if self.read(at_us, named, counts) {
             turn.owed.set(true);
@@ -197,7 +199,10 @@ impl Passes {
             };
         }
         if let Some(span) = self.span.as_mut().filter(|span| !span.named) {
-            span.late_us += turn_us.saturating_sub(TURN_US);
+            // The turn that ends at the closing reading is counted ahead of the close, and no turn behind it reaches in.
+            if span.end_us.is_none() {
+                span.late_us += turn_us.saturating_sub(TURN_US);
+            }
             if moved {
                 let why = format!("the duties' counts moved to {counts:?}");
                 span.broken.get_or_insert(why);
@@ -236,6 +241,7 @@ impl Passes {
     /// Opens a span of `requests` at the last reading, in the place of the one before, and returns that instant. The
     /// caller asks [`opens`](Self::opens) first.
     pub(super) fn open(&mut self, requests: Requests) -> u64 {
+        let unmet = self.opens() != Ok(true);
         self.span = Some(Open {
             begin_us: self.at_us,
             end_us: None,
@@ -244,7 +250,7 @@ impl Passes {
             witness: (requests == Requests::Hits).then(|| Witness::begun(self.at_us)),
             shown: None,
             named: false,
-            broken: None,
+            broken: unmet.then(|| "the span opened at a reading that takes none".to_owned()),
         });
         self.at_us
     }
@@ -268,8 +274,9 @@ impl Passes {
     ///
     /// # Errors
     ///
-    /// The text says why the reads bound no share: no span opened or closed, a count moved, a capture was not named, none
-    /// was named behind the close, or the storage's captures ended.
+    /// The text says why the reads bound no share: the duties hold no capture policy or the watch took no reading, no span
+    /// opened or closed, one opened at a reading that takes none, a count moved, a capture was not named, none was named
+    /// behind the close, or the storage's captures ended.
     pub(super) fn flight(&self) -> Result<Flight, String> {
         self.opens()?;
         let span = (self.span.as_ref()).ok_or("no span opened behind a named pass")?;
