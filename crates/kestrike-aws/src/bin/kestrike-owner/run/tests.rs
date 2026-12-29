@@ -945,8 +945,9 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
     let (status, lines) = several_run(&two, &drive, two_cpus, &table);
     let cost = "kestrike-owner: run: 2 owners of the mapped nvme device 0000:00:1f.0 take 146800640 bytes of \
                 arena on 70 hugepages of 2 MiB, 4831838208 bytes of budgets, 8198 blocks of delta region, 56 \
-                units a capture pass and 6 processors\n";
-    let short = "kestrike-owner: run: this start's 2 owners take 6 processors, 3 an owner";
+                units a capture pass and 8 processors\n";
+    let short =
+        "kestrike-owner: run: owner 0 of this start's 2 owners takes 4 processors of its share";
     let named = lines
         .strip_prefix(cost)
         .is_some_and(|rest| rest.starts_with(short));
