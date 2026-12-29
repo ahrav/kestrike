@@ -3503,8 +3503,8 @@ that show one changed tenure, which stops the wave's advance and opens no act he
 this host with service between them.
 
 An owner that serves with `entries.roll_active` true on two reports of its host sealed more than 10 s apart, at one
-`entries.tenure`, is neither. The gate counts that owner's host in flight while the flag reads true, so the owner's own restart waits `busy`, a wave waits `Verifying` with `busy` or `host-cap`, no
-alarm fires, and a `Rollback` restarts that owner no more than a `Start` does. The two samples show the host busy at
+`entries.tenure`, is neither. The gate counts that owner's host in flight while the flag reads true, so the owner's own restart waits `busy`, a wave waits `Verifying` with `busy` or `host-cap`, `wave-held`
+is the one alarm for it, and a `Rollback` restarts that owner no more than a `Start` does. The two samples show the host busy at
 both, and they can be two rolls: a roll resumes in place, keeps its tenure and starts again behind a view of the record,
 and a requested restart shows the same flag under its own deadline. Leave `{wave_hosts}` as it
 is, stop no serving owner for it, and escalate to `{escalation_owner}` with the host, the shard and both reports.
