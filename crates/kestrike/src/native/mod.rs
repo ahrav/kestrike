@@ -179,9 +179,9 @@
 //!   of the start's network function by the start's caller, as a hosted
 //!   start makes it; a device claim of the caller's stage
 //!   ([`CallerStage::claim`]) is none, and a start that holds one is given
-//!   the stop, which then reads its controller as well as its ENI and
-//!   writes the controller only where the stage says that it holds that
-//!   claim ([`CallerStage::holds`]). A caller that claims over the network
+//!   the stop, which reads and writes no controller: the volume's controller
+//!   is shown off by its own disable, read back, and the registration's count
+//!   of its lease holds the release until then. A caller that claims over the network
 //!   function's record alone and starts over an inventory that records a
 //!   controller leaves that controller to its caller's stage: under the
 //!   claim the release makes no stop of it.

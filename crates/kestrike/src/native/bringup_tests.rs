@@ -365,8 +365,8 @@ pub(super) struct Script {
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
     volume: Cell<bool>,
-    /// What the release handed the stop of the allowed functions as the caller's stage's hold of the recorded controller, where the release called that stop.
-    handed: Cell<Option<bool>>,
+    /// Whether the release called the stop of the allowed functions.
+    allowed: Cell<bool>,
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
@@ -998,15 +998,10 @@ impl Stages<TestPlatform> for Scripted {
         stop_port(port)
     }
 
-    fn stop_allowed(
-        &mut self,
-        _: &Environment,
-        mappings: &Mappings,
-        controller: bool,
-    ) -> Result<(), String> {
+    fn stop_allowed(&mut self, _: &Environment, mappings: &Mappings) -> Result<(), String> {
         // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
         let refused = self.script.down(ReleaseStage::PortStop);
-        self.script.handed.set(Some(controller));
+        self.script.allowed.set(true);
         let inventory = self::mappings(self.script.volume.get());
         assert_eq!(
             allowed_devices(mappings),
@@ -1292,11 +1287,6 @@ impl CallerStage<TestPlatform> for Caller {
             self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);
         }
         Ok(())
-    }
-
-    fn holds(&self, bdf: &str) -> bool {
-        let claimed = self.claiming.as_ref().filter(|_| self.claimed.is_some());
-        claimed.is_some_and(|(_, nvme)| nvme.bdf == bdf)
     }
 
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Refused> {
@@ -2148,8 +2138,8 @@ fn a_refused_registration_stops_the_function_the_probe_enabled() {
 /// caller's stop where the caller attached. The script's log holds the ask
 /// at that place, the release names the port's stop there and runs to its
 /// end with the arena's one unmap, and the function's bus mastering reads
-/// off. The script's stop of the allowed functions is not called, so it is
-/// handed no hold: under a claim the stage speaks of the network function
+/// off. The script's stop of the allowed functions is not called:
+/// under a claim the stage speaks of the network function
 /// alone.
 ///
 /// The case rejects a release that makes no stop under a claim, which
@@ -2216,8 +2206,8 @@ fn a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_
         assert_eq!(left, stopped, "{stage:?}");
         let asks = process.script.counted.clears();
         assert_eq!(asks, 1, "{stage:?}: the function is asked once");
-        let handed = process.script.handed.get();
-        assert_eq!(handed, None, "{stage:?}: no stop of the allowed functions");
+        let allowed = process.script.allowed.get();
+        assert!(!allowed, "{stage:?}: no stop of the allowed functions");
         assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
     }
@@ -2400,101 +2390,6 @@ fn a_claimed_function_whose_stop_is_not_shown_holds_the_release_at_the_port_s_st
         claimed(process);
     };
     held_at_the_port_s_stop(unheld, None, Step::Ask);
-}
-
-/// The release hands the stop of the allowed functions the word of the
-/// caller's own stage on the recorded controller, over an inventory that
-/// records the volume, on the arm of a refused caller's attach. A stage
-/// that claimed nothing holds none, so the stop is handed no hold and writes
-/// no controller. The scripted caller's stage that took its controller's
-/// device claim ahead of the environment, as an owner's stage does, holds
-/// it at the stop, and the stop is handed that hold. A release that takes
-/// every recorded controller for the start's own hands a hold for the
-/// stage that claimed nothing and fails here. A third start, refused at
-/// its registration over the same inventory, runs with a stage that
-/// brings its device and does not say what it holds: the trait's own
-/// answer holds nothing, so the stop is handed no hold. A trait whose own
-/// answer is a hold hands that start one and fails here. The client's `()`
-/// stage brings no device, so its start over this inventory ends ahead of
-/// every stage and reaches no stop.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn the_release_hands_the_stop_the_caller_s_hold_of_the_recorded_controller() {
-    for claims in [false, true] {
-        let mut process = Process::new();
-        let inventory = mappings(true);
-        let nvme = inventory
-            .nvme
-            .clone()
-            .expect("the inventory records the volume");
-        process.script.volume.set(true);
-        process.inventory = inventory;
-        // The stage reads its controller on a host of its own, which shows the recorded pair at the recorded address.
-        let owner = crate::bind::authority_tests::Setup::new();
-        let function = owner.host().pci(&nvme.bdf);
-        std::fs::write(function.join("vendor"), format!("{:#06x}\n", nvme.pci.0)).unwrap();
-        std::fs::write(function.join("device"), format!("{:#06x}\n", nvme.pci.1)).unwrap();
-        if claims {
-            process.caller.claiming = Some((owner.host().clone(), nvme));
-        }
-        let (ended, _) = process.served(Some(Stage::CallerAttach), None);
-        assert_eq!(ended.body.err(), Some(planted(Stage::CallerAttach)));
-        assert_eq!(process.caller.claimed.is_some(), claims, "premise");
-        let handed = process.script.handed.get();
-        assert_eq!(handed, Some(claims), "the stage claimed: {claims}");
-    }
-
-    // A stage that brings its device and does not say what it holds: the trait's own answer holds nothing.
-    struct Unsaid;
-    impl CallerStage<TestPlatform> for Unsaid {
-        type Error = std::convert::Infallible;
-
-        fn brings_device(&self) -> bool {
-            true
-        }
-
-        fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
-            Ok(())
-        }
-
-        fn check(
-            &mut self,
-            _: &ArenaRegistration<'_>,
-            _: &BufferArena<TestPlatform>,
-        ) -> Result<(), Self::Error> {
-            Ok(())
-        }
-
-        fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
-            Ok(None)
-        }
-
-        fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
-            Ok(())
-        }
-    }
-    let mut process = Process::new();
-    process.script.volume.set(true);
-    process.script.fail.set(Some(Stage::Registration));
-    let ended = run(
-        &mut process.stages,
-        &config(),
-        &mappings(true),
-        None,
-        None,
-        process.supervisor.clone(),
-        None,
-        TestPlatform::heap(4096),
-        &mut EngineBudget::unlimited(),
-        &mut Unsaid,
-        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
-    );
-    assert!(matches!(ended.body, Err(StartError::Registration(_))));
-    let handed = process.script.handed.get();
-    assert_eq!(handed, Some(false), "a stage that does not say");
 }
 
 /// The control of record `b-refused-start-stops-its-probed-functions`: over

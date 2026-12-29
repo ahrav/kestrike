@@ -36,9 +36,9 @@ use super::lines::kept_panic;
 /// that cannot be read. A release that ran to its end through the port's stop shows each stop proven, the
 /// caller's ahead of the port's, and so does a held release whose stages hold the port's stop and the
 /// registration's undo. A start refused at its environment's stage or at its registration registered
-/// nothing, so its release has no undo to run: there the port's stop stage is the stop of each function the
-/// environment was allowed, and a release held behind it, at the environment's finish or at the arena's
-/// release, shows each stop proven.
+/// nothing, so its release has no undo to run: there the port's stop stage is the stop of the network function,
+/// no controller was attached, and a release held behind that stage, at the environment's finish or at the
+/// arena's release, shows each stop proven.
 pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     let ahead = match &ended.body {
         Err(StartError::Environment(refused)) => !refused.probed(),
