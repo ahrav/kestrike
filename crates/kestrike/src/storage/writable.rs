@@ -953,7 +953,11 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// Submitting a staged segment issues its write; the recovery owner decides whether completion establishes persistence.
     /// [`completion_is_durable`](super::device::completion_is_durable) decides from Identify evidence only whether a device is eligible for a profile in which completion may stand for persistence.
     pub fn is_ready<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
-        self.stated == self.checked && !self.refuted && self.progress(volume).is_ready()
+        self.stated == self.checked
+            && !self.refuted
+            && (self.staging.as_ref())
+                .filter(|_| volume.serves(self.storage))
+                .is_some_and(|staging| volume.write_ready(staging.set))
     }
 
     /// Copies the next `input` bytes of the payload into staged buffers and submits every segment that became full, each extent's header segment last, once that extent's payload arrived; returns the bytes taken.
