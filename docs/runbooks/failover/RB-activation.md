@@ -770,7 +770,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 ### Step 5: Operator commands exist for the gated steps
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change, but one behind step 13's signature for which the Applies to row does not select this step.
+- **Precondition:** the change, but one behind step 13's signature for which the Applies to row does not select this step; or a switch of the alarm catalog's SHA-256 or of the alarm evaluator's build, which enters at this step's check of the pair.
 - **Target proof:** each runbook step that reads `TBD - BLOCKS EXECUTION`.
 - **Action:** for each such step, confirm that the change names the command, its access and its approvers, and
   that the runbook is revised to name them. Confirm also that an alarm row or a named monitor opens each procedure
@@ -852,7 +852,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   SHA-256 or the evaluator to another build, a reload and a rollback among them, enters this check again, with
   or without a change that the Entry conditions row's other sentences name. Before the switch, verify on the
   exact candidate pair that the candidate evaluator loads the catalog as shipped, fires `owner-stalled` on the
-  row's control and stays silent on its clean twin, and fires each row that states `again` over the histories
+  row's control and stays silent on its clean twin, and fires `surveys-late` and each row that states `again` over the histories
   of its check as this Action states them, the history of each guard among them, and bind that evidence to both
   identities.
   Where the check
@@ -861,13 +861,13 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   entry displaces none of this step's provisions for a named monitor and waives no step of 11 to 13 that
   applies to a change the switch comes with.
   At a switch the candidate pair passes the check itself: a named monitor stands in for the stall row only
-  where no pair was verified, and for no load of the catalog and no firing of an `again` row.
+  where no pair was verified, and for no load of the catalog and no firing of `surveys-late` or of an `again` row.
   The act of a switch is `TBD - BLOCKS EXECUTION`: this tree defines neither which act is the switch nor the
   one publication that is bound to both checked identities, and each pair that can run between the first act
   and the last is a candidate pair of its own. Nor does it define how the candidate pair is run apart from the
   deployed evaluator with the build that ran and the catalog it loaded read back, which read behind the switch
   shows that each running evaluator runs the checked pair, or who checks the record of a switch taken alone
-  and where it is kept. The check, the kept pair and the record are those of each evaluator with each catalog
+  where no signature of step 13 stands, and where that record is kept. The check, the kept pair and the record are those of each evaluator with each catalog
   it loads, and a record of this step that names another pair, a signed one among them, is no evidence for the
   candidate pair. This check is a condition of a switch and not the whole of it: it shows nothing of a plateau
   at a served count of zero, of the runs, the baselines
@@ -970,7 +970,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   with the status it fired on; its firings of each row of `again` 0 over the histories of its check, each with the status it fired on;
   for each switch of the catalog's SHA-256 or of the evaluator's build, the candidate pair's two identities
   with its load of the catalog, its firing on the control, its silence on the clean twin and its firings over
-  the histories of each row's `again` check, taken before the
+  the histories of `surveys-late` and of each row's `again` check, taken before the
   switch, and the pair the deployment kept where the check failed or stayed unknown;
   the publishers read for an entry of `unsupported` in phase `starting`, `standby` or `closing`, with what each
   can publish; the stall row's window with its basis as the Action states it: six reports, an assumed number
