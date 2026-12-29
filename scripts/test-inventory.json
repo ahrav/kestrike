@@ -6639,6 +6639,7 @@
             "storage::device::table_charge_tests::a_table_with_reservations_charges_its_slots_and_reservation_slots_together",
             "storage::device::table_charge_tests::a_table_without_reservations_charges_what_its_slots_allocate_at_each_depth",
             "storage::device::table_charge_tests::negative_control_a_charge_without_the_reservation_slots_misses_their_allocation",
+            "storage::device::table_charge_tests::the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word",
             "storage::device::table_charge_tests::the_table_s_assembly_calls_no_method_of_its_driver_and_allocates_nothing",
             "storage::device::table_tests::a_closed_or_lost_table_reads_no_single_reach_statement_from_its_driver",
             "storage::device::table_tests::a_driver_that_defines_no_drained_reads_false_behind_a_pick_its_device_drained",

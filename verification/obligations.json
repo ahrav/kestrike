@@ -9458,6 +9458,7 @@
         "storage::device::spdk::reach_tests::the_recording_wrapper_forwards_its_scripted_driver_s_loss_and_word",
         "storage::device::table_tests::the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word",
         "storage::device::table_tests::the_silent_wrapper_forwards_its_simulated_device_s_loss_and_word",
+        "storage::device::table_charge_tests::the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word",
         "storage::device::spdk::hardware_tests::the_dry_driver_keeps_the_default_loss_answers",
         "storage::device::spdk::hardware_tests::gated::hold_tests::the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word",
         "storage::device::spdk::hardware_tests::gated::hold_tests::the_unwinding_double_keeps_the_default_loss_answers",
