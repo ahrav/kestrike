@@ -10,6 +10,7 @@ use super::inputs::Reader;
 use super::loads::{
     self, Answer, Ask, Beside, Flags, Load, Pace, Peer as _, Planned, Said, Stated, Tenure, Waits,
 };
+use super::loads_tape::{Marked, Played, Plays, Round, Sections, samples};
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
@@ -46,6 +47,7 @@ pub(crate) struct Turned {
     zeroed: Option<u64>,
     answers: Option<PathBuf>,
     said: Said,
+    plays: Option<Plays>,
 }
 
 const YOUNG: &str = "YOUNG_KEYS";
@@ -55,6 +57,7 @@ const ZEROED: &str = "ZEROED";
 const ANSWERS: &str = "ANSWERS";
 const TRIMMED: &str = "SINCE_TRIM_BYTES";
 const BESIDE: &str = "BESIDE_RELEASE";
+const PLAYS: &str = "PLAYS";
 
 fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     let word =
@@ -92,6 +95,9 @@ fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         zeroed: count(ZEROED)?,
         answers: word(ANSWERS).map(PathBuf::from),
         said: Said::checked(trimmed, Some(beside))?,
+        plays: (word(PLAYS))
+            .map(|said| Plays::worded(&said).ok_or_else(|| refused(PLAYS, Plays::RULE)))
+            .transpose()?,
     }))
 }
 
@@ -171,10 +177,20 @@ impl loads::Peer for Dialed<'_, '_> {
 pub(super) fn beside<R: Send>(
     control: &Control,
     laid: (Far, Receiver<Wire>),
-    (load, asks, mut attended): (&mut Load, &[Ask<'_>], Beside<'_>),
+    (load, asks, attended): (&mut Load, &[Ask<'_>], Beside<'_>),
     seats: &Seats,
     owner: impl FnOnce() -> Result<R, String>,
 ) -> Result<Tenure<R>, String> {
+    played(control, laid, (load, asks, attended), seats, (owner, false)).map(|(tenure, _)| tenure)
+}
+
+pub(super) fn played<R: Send>(
+    control: &Control,
+    laid: (Far, Receiver<Wire>),
+    (load, asks, mut attended): (&mut Load, &[Ask<'_>], Beside<'_>),
+    seats: &Seats,
+    (owner, keep): (impl FnOnce() -> Result<R, String>, bool),
+) -> Result<(Tenure<R>, Vec<Round>), String> {
     let (bodies, classes) = (load.bodies().to_vec(), load.classes().to_vec());
     let (told, telling) = sync_channel::<()>(1);
     let over = AtomicBool::new(false);
@@ -191,7 +207,8 @@ pub(super) fn beside<R: Send>(
                 false => aside.apply_current(),
             };
             std::thread::scope(|scope| {
-                let mut peer = Dialed {
+                let marked = Marked::over(control);
+                let peer = Dialed {
                     control,
                     scope,
                     laid: Some(laid),
@@ -200,12 +217,13 @@ pub(super) fn beside<R: Send>(
                     cpus,
                     peer: None,
                 };
+                let mut peer = Played::over(&marked, peer, keep);
                 let waits = Waits {
                     clock: &loads::clock,
                     wait_ns: WAIT_NS,
                 };
                 let mut phases = Vec::new();
-                let on = (control, ended as &dyn Fn() -> Result<(), String>);
+                let on = (&marked, ended as &dyn Fn() -> Result<(), String>);
                 let ran = loads::phased(
                     on,
                     &mut peer,
@@ -217,21 +235,23 @@ pub(super) fn beside<R: Send>(
                 );
                 Flags::stop(control);
                 let _ = telling.recv();
+                let (peer, rounds) = peer.done();
                 let stopped = peer.stop();
                 let placed = placed.map_err(|error| format!("the load's seat: {error}"));
-                (phases, ran.and(placed).and(stopped).err())
+                (phases, rounds, ran.and(placed).and(stopped).err())
             })
         });
         let ending = Ending(told, &over);
         let report = owner();
         drop(ending);
         let loaded = loading.join();
-        let (phases, cut) = loaded.map_err(|_| "the load's thread panicked".to_owned())?;
-        Ok(Tenure {
+        let (phases, rounds, cut) = loaded.map_err(|_| "the load's thread panicked".to_owned())?;
+        let tenure = Tenure {
             report,
             phases,
             cut,
-        })
+        };
+        Ok((tenure, rounds))
     })
 }
 
@@ -314,6 +334,12 @@ pub(super) fn seated(
     })
 }
 
+struct Lives {
+    lived: Vec<(Tenure<Report>, bool)>,
+    asked: usize,
+    samples: Option<Samples>,
+}
+
 type Asked<'g> = (&'g Phases, &'g Tape, Option<&'g mut Step>);
 
 fn turn(
@@ -321,7 +347,7 @@ fn turn(
     bench: &mut Bound<'_, '_>,
     (phases, tape, mut step): Asked<'_>,
     var: Var<'_>,
-) -> Result<Vec<(Tenure<Report>, bool)>, String> {
+) -> Result<Lives, String> {
     let (env, bytes) = (bench.env, bench.bytes);
     let cpus = phases
         .shape
@@ -375,10 +401,17 @@ fn turn(
     let largest = classes.iter().map(Class::staged).max().unwrap_or(0);
     let pool = Pool::drawn(tape.header().seed, largest, RUN_BYTES)
         .ok_or("the load: no memory for the bodies")?;
-    let gets: Vec<_> = (tape.open().iter())
-        .filter(|row| row.request.op == super::ops::Op::Get)
-        .copied()
-        .collect();
+    let sections = turned
+        .plays
+        .map(|plays| Sections::of(tape, phases.saturation_s, plays));
+    let sections = sections.transpose()?;
+    let gets: Vec<_> = match sections {
+        Some(_) => tape.saturation().to_vec(),
+        None => (tape.open().iter())
+            .filter(|row| row.request.op == super::ops::Op::Get)
+            .copied()
+            .collect(),
+    };
     let load = Load::new(tape.load(), &gets, classes, pool, Compare::Whole)?;
     let mut load = match turned.young_keys {
         Some(keys) => load.youngest(keys)?,
@@ -399,8 +432,15 @@ fn turn(
         false => fresh.extend(&turned.asks),
     }
     let warm = [Ask::Hits { pace, sends }];
-    let mut lives = Vec::new();
-    for (incarnation, asks) in [(1, &fresh[..]), (2, &warm[..])] {
+    let named = sections.as_ref().map(Sections::asks);
+    let taped: Option<Vec<Ask<'_>>> =
+        (named.as_ref()).map(|named| named.iter().map(|&(_, ask)| ask).collect());
+    let planned = match &taped {
+        Some(taped) => vec![(1, taped.as_slice())],
+        None => vec![(1, &fresh[..]), (2, &warm[..])],
+    };
+    let (asked, mut lives, mut sampled) = (planned.len(), Vec::new(), None);
+    for (incarnation, asks) in planned {
         let control = Control::default();
         let (card, far, wires) = Card::laid(&plan);
         let (mut started, mut unstopped) = (Vec::new(), false);
@@ -414,21 +454,28 @@ fn turn(
             limit_ns: phases.limit_us.saturating_mul(1_000),
             answers: kept.as_deref(),
         };
-        let tenure = beside(
+        let owner = || {
+            let grounds = (&store, &marks);
+            let driven = drive(&custody, &plan, grounds, &card, &control, incarnation);
+            (started, unstopped) = (driven.started, driven.unstopped);
+            driven.report
+        };
+        let laid = (far, wires);
+        let loaded = (&mut load, asks, attended);
+        let tenure = played(
             &control,
-            (far, wires),
-            (&mut load, asks, attended),
+            laid,
+            loaded,
             plan.seats(),
-            || {
-                let grounds = (&store, &marks);
-                let driven = drive(&custody, &plan, grounds, &card, &control, incarnation);
-                (started, unstopped) = (driven.started, driven.unstopped);
-                driven.report
-            },
+            (owner, named.is_some()),
         );
         bench.started.extend(started);
         bench.unstopped |= unstopped;
-        let mut tenure = tenure?;
+        let (mut tenure, rounds) = tenure?;
+        if let Some(named) = &named {
+            let to = (tape.header(), phases.run.as_str(), phases.samples_limit);
+            sampled = Some(samples(to, named, load.classes(), &rounds)?);
+        }
         if let Ok(report) = &tenure.report {
             logged(report, &mut tenure.phases);
         }
@@ -443,7 +490,11 @@ fn turn(
             break;
         }
     }
-    Ok(lives)
+    Ok(Lives {
+        lived: lives,
+        asked,
+        samples: sampled,
+    })
 }
 
 /// Fails each phase but the lay whose journal the owner states closed at its begin or its end.
@@ -502,10 +553,12 @@ pub(crate) fn ran(
         let lives = turn(&turned, bench, (phases, tape, step), var)?;
         Ok((turned, lives))
     });
+    let mut sampled = None;
     let cut = match lived {
         Ok((turned, lives)) => {
-            let mut whole = lives.len() == 2;
-            for (at, (tenure, clean)) in lives.into_iter().enumerate() {
+            sampled = lives.samples;
+            let mut whole = lives.lived.len() == lives.asked;
+            for (at, (tenure, clean)) in lives.lived.into_iter().enumerate() {
                 let (passed, stated) = said(&turned, at + 1, tenure);
                 whole &= clean && passed;
                 let stated = stated.to_string();
@@ -516,7 +569,7 @@ pub(crate) fn ran(
         Err(why) => Some(Cut::new(why)),
     };
     Some(Ran {
-        samples: Samples::bounded(phases.samples_limit),
+        samples: sampled.unwrap_or_else(|| Samples::bounded(phases.samples_limit)),
         opens: Vec::new(),
         peaks: Vec::new(),
         drained: Vec::new(),

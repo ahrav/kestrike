@@ -64,6 +64,16 @@ mod ledger_tests;
 pub(super) mod loads;
 #[cfg(test)]
 mod loads_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the command that runs the shipped owner in the cell alone plays a tape"
+    )
+)]
+pub(super) mod loads_tape;
+#[cfg(test)]
+mod loads_tape_tests;
 pub(super) mod measure;
 #[cfg(test)]
 mod measure_steps_tests;
