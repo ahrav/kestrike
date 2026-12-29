@@ -70,6 +70,16 @@ impl<'a, D: Disk> LentRun<'_, 'a, D> {
     pub(crate) fn list(&mut self, piece: NicHold<'a>) -> Result<(), NicHold<'a>> {
         self.table.list(self.run, piece).map_err(|(piece, _)| piece)
     }
+
+    pub(crate) fn list_padded(&mut self, piece: NicHold<'a>) -> Result<(), NicHold<'a>> {
+        self.table
+            .list_padded(self.run, piece)
+            .map_err(|(piece, _)| piece)
+    }
+
+    pub(crate) fn drain(&mut self) -> std::vec::Drain<'_, NicHold<'a>> {
+        self.run.drain()
+    }
 }
 
 impl Lending<'_> {

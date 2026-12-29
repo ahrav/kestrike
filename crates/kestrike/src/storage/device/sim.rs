@@ -613,6 +613,9 @@ fn slot(op: Operation) -> usize {
     usize::from(op == Operation::Write)
 }
 
+/// The device records accepted-write counts for the first [`RUNG`] doorbell rings.
+const RUNG: usize = 16;
+
 /// A completion waiting for a pick, with its provenance and delivery gate.
 #[derive(Debug, Clone, Copy)]
 struct Posted {
@@ -701,6 +704,8 @@ struct Core {
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
     accepted: [usize; 2],
     delivered: [usize; 2],
+    /// The count of accepted writes at each of the first [`RUNG`] doorbell rings, in ring order, and the count of rings.
+    rung: ([usize; RUNG], usize),
     /// Injected completions delivered over the device's life.
     delivered_injections: usize,
     /// Submit refusals over the device's life, by origin, model first.
@@ -1084,6 +1089,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         named_writes: 0,
         accepted: [0; 2],
         delivered: [0; 2],
+        rung: ([0; RUNG], 0),
         delivered_injections: 0,
         refused: [0; 2],
         ordinals: 0,
@@ -2298,6 +2304,15 @@ unsafe impl Disk for SimDisk {
     fn ring(&mut self) -> u32 {
         let kept = |command: &&Command| command.unrung;
         let kept = self.0.borrow().pending.iter().filter(kept).count();
+        let writes = self.0.borrow().accepted[slot(Operation::Write)];
+        {
+            let mut core = self.0.borrow_mut();
+            let rings = core.rung.1;
+            if let Some(at) = core.rung.0.get_mut(rings) {
+                *at = writes;
+            }
+            core.rung.1 += 1;
+        }
         SimDisk::ring(self);
         u32::try_from(kept).unwrap_or(u32::MAX)
     }
@@ -2451,6 +2466,16 @@ impl SimControl {
     /// Commands of `op` the device accepted, over its life.
     pub(crate) fn accepted(&self, op: Operation) -> usize {
         self.0.borrow().accepted[slot(op)]
+    }
+
+    /// The count of accepted writes at each doorbell ring, in ring order.
+    ///
+    /// # Panics
+    ///
+    /// If the device was rung more than [`RUNG`] times.
+    pub(crate) fn rung(&self) -> Vec<usize> {
+        let rung = self.0.borrow().rung;
+        rung.0[..rung.1].to_vec()
     }
 
     /// Completions the device produced for `op` commands and the driver delivered to its caller, over its life.

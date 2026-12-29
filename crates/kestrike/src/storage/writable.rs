@@ -1011,7 +1011,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Errors
     ///
-    /// The count of pieces taken before the refused one, that piece, and its refusal as [`lend`](Self::lend) gives it. Later pieces stay in `pieces`.
+    /// On refusal, `lend_offer` returns the number of pieces taken before the refused piece, the refused piece, and the refusal from [`lend`](Self::lend).
     ///
     /// # Panics
     ///
@@ -1024,6 +1024,22 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
         self.admitted = false;
         let mut taken = 0;
+        if let Some(counts) = self.later_first(volume) {
+            taken = self.lend_rest(volume, pieces, counts, budget)?;
+        }
+        match self.lend_in_order(volume, pieces, budget) {
+            Ok(more) => Ok(taken + more),
+            Err((more, piece, refusal)) => Err((taken + more, piece, refusal)),
+        }
+    }
+
+    fn lend_in_order<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        pieces: &mut I,
+        budget: &mut WorkBudget,
+    ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
+        let mut taken = 0;
         let mut next = pieces.next();
         while let Some((piece, checksum)) = next {
             if let Err((piece, refusal)) = self.lend_piece(volume, piece, checksum, budget) {
@@ -1035,6 +1051,161 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Ok(taken)
     }
 
+    /// `later_first` returns the remaining piece counts for the first and second segments, respectively, when a two-segment fill qualifies for lending ahead.
+    fn later_first<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<(usize, usize)> {
+        let ahead = self.ahead == Some(true) && !self.refuted;
+        let staging = self.staging.as_ref().filter(|_| ahead)?;
+        self.lends(volume)?;
+        let (layout, segment) = (&self.extent.layout, Cut::of(volume).bound(0));
+        let received = self.received - self.extent.offset;
+        let two = layout.record_len() > segment && layout.record_len() <= 2 * segment;
+        let starts = layout
+            .chunk(staging.chunk)
+            .is_some_and(|range| range.start == received);
+        let first = matches!(staging.first, First::Filling(_))
+            && staging.index == 0
+            && staging.current.is_none()
+            && staging.lent[1].len == 0
+            && layout.header_bytes() as u64 + received < segment;
+        if !(two && starts && first && layout.chunk_count() as usize <= SUMS) {
+            return None;
+        }
+        let later = (segment / u64::from(layout.chunk_len()) - layout.first_window()) as u32;
+        let counts = (later - staging.chunk, layout.chunk_count() - later);
+        Some((counts.0 as usize, counts.1 as usize))
+    }
+
+    #[inline(never)]
+    fn lend_rest<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        pieces: &mut I,
+        (prefix, later): (usize, usize),
+        budget: &mut WorkBudget,
+    ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
+        let Some(first) = pieces.next() else {
+            return Ok(0);
+        };
+        if let Err(refusal) = self.receive_piece(volume, &[], None, budget) {
+            return Err((0, first.0, refusal));
+        }
+        self.admitted = true;
+        let mut parked: [Option<(NicHold<'a>, u32)>; SUMS] = [const { None }; SUMS];
+        parked[0] = Some(first);
+        let mut pulled = 1;
+        while pulled < prefix + later {
+            let Some(piece) = pieces.next() else {
+                break;
+            };
+            parked[pulled] = Some(piece);
+            pulled += 1;
+        }
+        let parked = &mut parked[..pulled];
+        let sent =
+            pulled == prefix + later && self.send_later(volume, &mut parked[prefix..], budget);
+        let mut rest = parked.iter_mut().filter_map(Option::take);
+        let taken = self.lend_in_order(volume, &mut rest, budget)?;
+        if !sent {
+            return Ok(taken);
+        }
+        let extent = self.extent;
+        let layout = &extent.layout;
+        let Some(staging) = self.staging.as_mut() else {
+            unreachable!("the first fragment staged the fill")
+        };
+        self.received = extent.offset + layout.payload_len();
+        staging.index = 1;
+        staging.chunk = layout.chunk_count();
+        staging.chunk_end = layout.payload_len();
+        self.admitted = false;
+        let whole = (layout.payload_len(), true, true);
+        let flushed = flush(
+            staging,
+            &mut self.reservation,
+            &self.record,
+            volume,
+            &extent,
+            whole,
+            budget,
+        );
+        self.submit_refused = flushed.is_err();
+        Ok(taken + later)
+    }
+
+    fn send_later<D: Disk>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        later: &mut [Option<(NicHold<'a>, u32)>],
+        budget: &mut WorkBudget,
+    ) -> bool {
+        let unit = IO_UNIT as u32;
+        let layout = self.extent.layout;
+        let Some(staging) = self.staging.as_mut() else {
+            return false;
+        };
+        let First::Filling(first) = &mut staging.first else {
+            return false;
+        };
+        let chunk = layout.chunk_count() - later.len() as u32;
+        let plain = later.iter().enumerate().all(|(n, slot)| {
+            let span = slot.as_ref().map(|(piece, _)| u64::from(piece.span().1));
+            let chunk = layout.chunk(chunk + n as u32);
+            chunk.is_some_and(|range| Some(range.end - range.start) == span)
+        });
+        let Ok(buffer) = volume.acquire_write_buffer() else {
+            return false;
+        };
+        let Some(mut run) = volume.lent_run(staging.set, 1).filter(|_| plain) else {
+            return false;
+        };
+        let (mut bytes, mut payload) = (0, 0);
+        for n in 0..later.len() {
+            let stopped = self.storage.closed().load(Ordering::Relaxed)
+                || fill::revoked(self.record.state.load(Ordering::Relaxed));
+            let Some((piece, checksum)) = later[n].take_if(|_| !stopped) else {
+                break;
+            };
+            let span = piece.span().1;
+            // The record's last piece may end inside a unit, where its hold pads it.
+            let listed = match (span.is_multiple_of(unit), n + 1 == later.len()) {
+                (true, _) => run.list(piece),
+                (false, true) => run.list_padded(piece),
+                (false, false) => Err(piece),
+            };
+            if let Err(piece) = listed {
+                later[n] = Some((piece, checksum));
+                break;
+            }
+            put_chunk_crc(first.bytes_mut(), chunk + n as u32, checksum);
+            (bytes, payload) = (bytes + span.next_multiple_of(unit), payload + span);
+        }
+        if later.iter().any(Option::is_some) {
+            for (n, hold) in run.drain().enumerate() {
+                let checksum = stored_chunk_crc(first.bytes(), chunk + n as u32);
+                later[n] = Some((hold, checksum));
+            }
+            return false;
+        }
+        if self.stated == self.checked {
+            self.check = staging.chunk;
+        }
+        self.stated += u64::from(payload);
+        #[cfg(test)]
+        LENT.set((LENT.get().0, LENT.get().1 + later.len()));
+        staging.lent[1] = Run { at: 0, len: bytes };
+        let place = (staging.set, staging.locator);
+        let segment = (buffer, &mut staging.lent[1], 1);
+        let reservation = &mut self.reservation;
+        match submit_segment(place, reservation, volume, &layout, segment, 1, budget) {
+            Ok(()) => {
+                let _ = volume.ring();
+            }
+            Err((buffer, _)) => staging.current = Some(buffer),
+        }
+        self.admitted = false;
+        true
+    }
+
     /// `lend_between` counts pieces lent within the segment in `taken` and returns the first unprocessed piece to [`lend_piece`](Self::lend_piece), or `None` at iterator exhaustion.
     /// The loop reuses the segment's lent run and checksum buffer across pieces. For admission, it rechecks only the storage cutoff and record revocation.
     fn lend_between<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
@@ -1043,7 +1214,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         pieces: &mut I,
         taken: &mut usize,
     ) -> Option<(NicHold<'a>, u32)> {
-        let unit = IO_UNIT as u32;
         let (layout, cut) = (&self.extent.layout, Cut::of(volume));
         let owed = self.admitted && self.stated != self.checked;
         let Some(staging) = self.staging.as_mut().filter(|_| owed) else {
@@ -1069,12 +1239,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             let Some((piece, checksum)) = pieces.next() else {
                 break None;
             };
-            let (offset, span) = piece.span();
+            let span = piece.span().1;
             let len = chunk_end - received;
             let between = at + len < end
                 && u64::from(span) == len
-                && offset.is_multiple_of(unit)
-                && span.is_multiple_of(unit)
                 && !self.storage.closed().load(Ordering::Relaxed)
                 && !fill::revoked(self.record.state.load(Ordering::Relaxed));
             if !between {
@@ -1820,13 +1988,14 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     let at = layout.header_bytes() as u64 + received;
     let carries = layout.chunk_count() as usize <= SUMS;
     let complete = received == layout.payload_len() && (!owed || (ahead && carries));
-    let full = at == cut.end(layout, staging.index) && staging.current.is_some();
-    if full && owed && !ahead {
+    // At `staging.index == 0`, `flush` preserves `staging.current` because the boundary belongs to the first segment.
+    let later = staging.index > 0 && at == cut.end(layout, staging.index);
+    if later && staging.current.is_some() && owed && !ahead {
         return Err(ReceiveError::Owed);
     }
-    if at == cut.end(layout, staging.index)
-        && let Some(current) = staging.current.take()
-        && let Err((current, refusal)) = submit_segment(
+    let mut sent = false;
+    if later && let Some(current) = staging.current.take() {
+        if let Err((current, refusal)) = submit_segment(
             (staging.set, staging.locator),
             reservation,
             volume,
@@ -1834,16 +2003,25 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
             (current, &mut staging.lent[1], 1),
             staging.index,
             budget,
-        )
-    {
-        staging.current = Some(current);
-        return Err(refusal);
+        ) {
+            staging.current = Some(current);
+            return Err(refusal);
+        }
+        sent = true;
     }
-    if !complete {
+    let first = match staging.first {
+        First::Submitted => None,
+        _ if !complete => None,
+        _ => Some(std::mem::replace(&mut staging.first, First::Submitted)),
+    };
+    let Some(first) = first else {
+        if sent {
+            let _ = volume.ring();
+        }
         return Ok(());
-    }
-    let first = match std::mem::replace(&mut staging.first, First::Submitted) {
-        First::Submitted => return Ok(()),
+    };
+    let first = match first {
+        First::Submitted => unreachable!("a submitted header segment is matched above"),
         First::Sealed(first) => first,
         First::Filling(mut first) => {
             let identity = RecordIdentity {
@@ -1871,7 +2049,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
             first
         }
     };
-    match submit_segment(
+    let submitted = submit_segment(
         (staging.set, staging.locator),
         reservation,
         volume,
@@ -1879,7 +2057,11 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
         (first, &mut staging.lent[0], 0),
         0,
         budget,
-    ) {
+    );
+    if sent || (submitted.is_ok() && layout.record_len() > cut.bound(0)) {
+        let _ = volume.ring();
+    }
+    match submitted {
         Ok(()) => Ok(()),
         Err((first, refusal)) => {
             staging.first = First::Sealed(first);
