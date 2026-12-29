@@ -8,8 +8,8 @@ use kestrike_tools::json::{self, Value};
 
 use crate::pre_push_checks::push::top;
 use crate::restart::{executable, shell_word};
+use crate::rust_lane::Lane;
 use crate::rust_lane::fixture::{copy_with_cpu, git_env};
-use crate::rust_lane::{Lane, led_by};
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, native_pins, new_dir, new_file, uname};
 
 pub(crate) const LLVM: &str = "LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n";
@@ -164,7 +164,7 @@ impl Scan {
             .lane(start, Path::new("scripts/rust-lane.sh"), &[kind]);
         git_env(&mut command);
         command
-            .env("PATH", led_by(Path::new("./scan-bin")))
+            .env("PATH", self.lane.led_by(Path::new("./scan-bin")))
             .env("HOME", self.lane.path("home"))
             .env("EVIDENCE", &self.evidence)
             .env("STUB_RUN", self.lane.path("build.json"))
