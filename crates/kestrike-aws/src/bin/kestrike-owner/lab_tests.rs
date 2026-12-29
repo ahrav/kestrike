@@ -1324,7 +1324,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // it does not: `init` could stage no file under it, and `reset` empties nothing for such a configuration.
     let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join("k".repeat(252));
     let rows = [
-        ("staged", Some(staged), "staging name"),
+        ("staged", Some(staged), "ends in \".tmp\" or \".displaced\""),
         (
             "entry",
             Some(entry),

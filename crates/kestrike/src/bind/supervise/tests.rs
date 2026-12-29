@@ -3115,6 +3115,26 @@ fn wall_us() -> u64 {
     u64::try_from(since.expect("a wall clock behind the epoch").as_micros()).unwrap()
 }
 
+/// The wall clock beside a reading of a clock that does not step, the two taken less than a millisecond
+/// apart: a pair that a longer stand of the thread fell into is read again, so such a stand is not read as
+/// a step of the wall clock.
+fn wall_beside_steady() -> (u64, Instant) {
+    loop {
+        let steady = Instant::now();
+        let wall = wall_us();
+        if steady.elapsed() < Duration::from_millis(1) {
+            return (wall, steady);
+        }
+    }
+}
+
+/// The boot clock in microseconds, which the shell reads for its agent's turns and so paces the seals, as
+/// a case reads it.
+fn boot_us() -> u64 {
+    let clock = BootClock::default();
+    clock.now_us().expect("a reading of the boot clock")
+}
+
 /// An early end's entry reaches the report file through a child, the status pipe, the shell's turn and the
 /// agent's seal: a stub child writes its `Starting` status and then the final status the setup fault's own
 /// builder made for its run, and exits as a fault; the next child serves and writes no status. The file
@@ -3122,16 +3142,23 @@ fn wall_us() -> u64 {
 /// host key, whose one entry is the builder's, under the phase and the label of the final status, and whose
 /// writer is the host of the store's host number. The report reads its detector 0 of 0, its producer
 /// gauge unavailable and its health bit healthy, as an agent with no sync does. Its stamp is held from
-/// below by a reading of the wall clock on the shell's thread ahead of the first start, which stands behind
-/// the agent's construction and its first seal and ahead of any status, and from above by the script's
-/// reading behind the report's read. Each of the two is taken beside a reading of a clock that does not
-/// step, so a wall clock that stepped between them is told, and the stamp is then held to no bracket: the
-/// writer repeats its last stamp behind a step back. The report's
+/// below by the higher of two readings taken on the shell's thread ahead of the first start, behind the
+/// agent's construction and its first seal and ahead of any status: the first seal's stamp, read from the
+/// file, and the wall clock, read behind it. From above it is held by the script's reading of the wall
+/// clock behind the report's read, or by the first seal's stamp where that stands higher. The writer stamps
+/// a seal with the higher of the wall clock and the stamp before it, so behind a wall clock that stepped
+/// back between the first seal and the reading behind it, a stamp that repeats the first seal's is the
+/// right one, and the bracket admits it. Each reading of the wall clock is taken less than a millisecond
+/// from a reading of a clock that does not step, so the case sees where the two clocks differ by more than
+/// 10 ms over the span between the two pairs, and holds the stamp to no bracket then. It sees no step that
+/// the wall clock made and took back inside that span, and a difference it sees is no proof of a step. The
+/// report's
 /// instance is the one the host shows of itself, which is not the one the stage's configuration names, and
 /// its build is the running executable's. A shell that took nothing
 /// from its cell, an agent built under another key, and a turn that installed no seal each leave no such
 /// report; a turn that gave its agent no wall clock stamps its seals 0, one that kept the wall clock of the
-/// agent's construction stamps them ahead of the first start, an agent that sealed the
+/// agent's construction stamps them below the reading ahead of the first start, on a wall clock that did
+/// not step back behind the construction, an agent that sealed the
 /// configuration's instance names another than the host shows, and an agent built with no build identity
 /// seals no digest. What the host shows of itself is the run's own host's: the agent's construction reads
 /// it with no fixture a case can set. On a host that shows an instance the case holds the sealed one to it;
@@ -3156,7 +3183,8 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
             let ahead = Cell::new(None);
             let first_start = |starts: usize| {
                 if starts == 0 {
-                    ahead.set(Some((wall_us(), Instant::now())));
+                    let first = sealed(&stage).map(|report| report.sealed_at_us);
+                    ahead.set(Some((first, wall_beside_steady())));
                 }
             };
             let staging = Staging {
@@ -3172,27 +3200,30 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
                 let report = until("a report that holds an entry", || {
                     sealed(stage).filter(entered)
                 });
-                read.set((report, wall_us(), Instant::now())).unwrap();
+                read.set((report, wall_beside_steady())).unwrap();
                 until("the second start", || stage.starts().get(1).cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
-            let (report, behind_us, behind) =
+            let (report, (behind_us, behind)) =
                 read.into_inner().expect("the report the script read");
             let first = run_of(&stage.starts()[0]);
             assert_eq!(report.entries, [carried(&setup_fault(&stage, first))]);
             assert_eq!(report.writer.host, Host::new(HOST).unwrap());
-            let (ahead_us, ahead) = ahead.take().expect("the reading ahead of the first start");
+            let (first_us, (ahead_us, ahead)) =
+                ahead.take().expect("the readings ahead of the first start");
+            let first_us = first_us.expect("the first seal's report ahead of the first start");
             let stamp_us = report.sealed_at_us;
             assert_ne!(stamp_us, 0);
-            // The wall clock moved between the two readings as far as the clock that does not step did,
-            // within the slew a disciplined clock is given, or it stepped.
+            // The two clocks agree on the span between the two pairs within the slew a disciplined clock
+            // is given, or the stamp is held to no bracket.
             let steady = i128::try_from(behind.duration_since(ahead).as_micros()).unwrap();
             let walked = i128::from(behind_us) - i128::from(ahead_us);
-            let stepped = (walked - steady).abs() > 10_000;
+            let differ = (walked - steady).abs() > 10_000;
+            let held = ahead_us.max(first_us)..=behind_us.max(first_us);
             assert!(
-                stepped || (ahead_us..=behind_us).contains(&stamp_us),
-                "a stamp of {stamp_us} outside {ahead_us}..={behind_us}"
+                differ || held.contains(&stamp_us),
+                "a stamp of {stamp_us} outside {held:?}"
             );
             let tracked = Members::Known { used: 0, limit: 0 };
             let host = report.host;
@@ -3230,8 +3261,12 @@ struct Handed {
     /// The sequence of the report that stood at the first child's end, read in the exit table on the
     /// shell's thread, behind the turn that reaped the child and ahead of the table's sleep.
     seen: u64,
-    /// The wall clock when the shell asked for the successor's words, read beside `at_start`.
+    /// The boot clock, which paces the agent's seals, when the shell asked for the successor's words, read
+    /// beside `at_start`.
     at_us: u64,
+    /// A reading of the boot clock behind which the seal the script saw ahead of the first child's end was
+    /// installed: the reading ahead of the script's last look at the file that did not show that seal.
+    seal_behind_us: u64,
     /// Whether the cell held no status when the shell asked for the successor's words, behind the start's
     /// turn and ahead of the launch.
     drained: bool,
@@ -3277,7 +3312,7 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
     let ahead = |starts: usize| {
         if starts == 1 {
             at_start.set(sealed(&stage));
-            at_us.set(wall_us());
+            at_us.set(boot_us());
             drained.set(cell.hold().is_none());
         }
     };
@@ -3297,9 +3332,22 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
         stage.recorded("status ", " phase=Parked");
         assert_eq!(*other_side, None, "the held cell refused each frame");
         drop(other_side);
-        let seen = until("a seal", || sealed(stage)).sequence;
-        let next = |report: &HostReport| report.sequence > seen;
-        until("the next seal", || sealed(stage).filter(next));
+        // Each look at the file stands behind a reading of the boot clock, and the reading ahead of the
+        // last look that showed no later seal stands ahead of that seal's install.
+        let mut looked_us = 0;
+        let seen = until("a seal", || {
+            looked_us = boot_us();
+            sealed(stage)
+        })
+        .sequence;
+        until("the next seal", || {
+            let ahead_us = boot_us();
+            let next = sealed(stage).filter(|report| report.sequence > seen);
+            if next.is_none() {
+                looked_us = ahead_us;
+            }
+            next
+        });
         stage.make("go");
         let second = until("the second start", || stage.starts().get(1).cloned());
         let own = format!(
@@ -3313,18 +3361,20 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
         let report = until("two seals behind the successor's first status", || {
             sealed(stage).filter(later)
         });
-        behind.set(report).unwrap();
+        behind.set((report, looked_us)).unwrap();
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
     assert_eq!(said, "");
     let first = run_of(&stage.starts()[0]);
+    let (behind, seal_behind_us) = behind.into_inner().expect("the report the script read");
     Handed {
         entry: carried(&parked(first)),
         seen: at_end.take().expect("a report at the first child's end"),
         at_us: at_us.get(),
+        seal_behind_us,
         drained: drained.get(),
         at_start: at_start.take(),
-        behind: behind.into_inner().expect("the report the script read"),
+        behind,
         told: stage.told(),
     }
 }
@@ -3351,16 +3401,20 @@ fn taken_ahead_of_the_successor(handed: &Handed) -> Result<(), String> {
 
 /// The history of a hand-over with no seal due at the successor's start ([`handed_over`] under
 /// [`PAST_THE_BACKOFF`]), which holds only where less than a report period passed between the last seal
-/// ahead of the first child's end and that start. The premise is read by the time and not by the file alone,
-/// since a shell that takes nothing ahead of a start installs no seal there, whatever fell due: the report
-/// at the start is the one that stood at the end, and the wall clock at the start reads less than a report
-/// period past that report's stamp. Where either fails, a seal fell due in between, on a host that stalled
-/// for most of a period, and the history is run again, three times at the most.
+/// ahead of the first child's end and that start. The premise is read by the boot clock, which paces the
+/// seals, and not by the file alone, since a shell that takes nothing ahead of a start installs no seal
+/// there, whatever fell due: the report at the start is the one that stood at the end, and the boot clock
+/// at the start reads less than a report period past a reading behind which the seal the script saw ahead
+/// of the end was installed. That seal's own reading of the clock stands ahead of its install by the work
+/// of its turn, which no case reads: under a shell that installs nothing at a start the premise is as near
+/// as that, and under a shell that does, the unchanged sequence tells that no seal fell due. Where either
+/// fails, a seal fell due in between, on a host that stalled for most of a period, and the history is run
+/// again, three times at the most.
 fn handed_over_early(tag: &str) -> Handed {
     for history in 1..=3 {
         let handed = handed_over(&format!("{tag}-{history}"), PAST_THE_BACKOFF);
         let early = handed.at_start.as_ref().is_some_and(|report| {
-            report.sequence == handed.seen && handed.at_us < report.sealed_at_us + STATUS_US
+            report.sequence == handed.seen && handed.at_us < handed.seal_behind_us + STATUS_US
         });
         if early {
             return handed;
@@ -3415,8 +3469,8 @@ fn a_final_status_handed_over_ahead_of_a_start_is_sealed_where_a_seal_is_due_and
     );
 }
 
-/// The control of the two judges above: a shell that leaves the agent's turn out of a start's carrying-out
-/// takes nothing between the hand-over and the successor's launch, so with a seal due the report that
+/// The control of the two judges above: a shell that leaves out the agent's turn of the tick that starts a
+/// child takes nothing between the hand-over and the successor's launch, so with a seal due the report that
 /// stands at the successor's start carries no entry of the final status, and with none due the cell still
 /// holds that status there.
 #[test]
@@ -3444,12 +3498,12 @@ fn control_a_shell_that_takes_nothing_ahead_of_a_start_fails_the_final_status_is
     );
 }
 
-/// The first backoff of [`slow_policy`], two and a half report periods.
-const SLOW_BACKOFF_US: u64 = 2 * STATUS_US + STATUS_US / 2;
+/// The first backoff of [`slow_policy`], three and a half report periods.
+const SLOW_BACKOFF_US: u64 = 3 * STATUS_US + STATUS_US / 2;
 
 /// A policy whose backoff behind an end that is not planned is [`SLOW_BACKOFF_US`] at every count of ends,
 /// inside the product's range of 1 s to 8 s, under which a shell rests behind such an end with no child
-/// for longer than two report periods.
+/// for longer than three report periods.
 fn slow_policy() -> Policy {
     let terms = Terms {
         backoff_us: SLOW_BACKOFF_US,
@@ -3459,12 +3513,15 @@ fn slow_policy() -> Policy {
     Policy::new(terms, None).unwrap()
 }
 
-/// The agent has its turns while the shell rests with no child: under a backoff of two and a half report
+/// The agent has its turns while the shell rests with no child: under a backoff of three and a half report
 /// periods, the report that stands when the shell asks for the successor's words is at least two sequences
 /// above the report that stood at the first child's end. Both are read on the shell's thread: the one at
 /// the end in the exit table, behind the turn that reaped the child and ahead of the backoff, and the one
-/// at the start behind the start's own turn. So no turn of the running child adds a sequence between the
-/// two, the start's own turn makes one seal at the most, and the other was made in the backoff. A shell
+/// at the start behind the turn of the tick that starts it. So no turn of the running child adds a sequence
+/// between the two, that tick's turn makes one seal at the most, and the other was made in the backoff. Three
+/// seals fall due in that backoff and the case asks for one of them, so a shell whose thread stands still
+/// for a period and a half of it still passes; the backoff's length is a lower bound on the time that
+/// passed and no reading of how many turns the shell had. A shell
 /// that gave its agent no turn in its rest would seal nothing for a backoff's length, and the report at the
 /// start would stand one sequence above the one at the end.
 #[test]
@@ -3522,11 +3579,14 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
 /// later turn: over a keyed stage with a directory at the report's staging name, which no install removes,
 /// every install fails. The shell says the one line of the first, ahead of its first start, runs both
 /// starts as a supervision whose installs pass does, and says no line for the installs that fail behind
-/// it in the two report periods the script waits, with no report file in the state directory. The script
-/// then removes the directory, and a report stands in the file: the seals went on being made and installed.
-/// A shell that said each failure would say a line a second, one that ended at the failure would change a
-/// start or the stop, and one that dropped its agent there, or sealed no more behind it, would never write
-/// the file.
+/// it, with no report file in the state directory. The script waits three report periods, a lower bound
+/// on the time that passes and no count of the installs tried, and then removes the directory. The report
+/// that then stands in the file tells what was tried: seals are numbered as they are made, installed or
+/// not, and none was installed before it, so its sequence of 3 or more shows two seals or more that were
+/// made and not installed, the first of them said and the others not. The seals went on being made and
+/// installed. A shell that said each failure would say a line a second, one that ended at the failure would
+/// change a start or the stop, and one that dropped its agent there, or sealed no more behind it, would
+/// never write the file.
 #[test]
 fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
     exact_child::run(
@@ -3538,11 +3598,13 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
             DirBuilder::new().mode(0o700).create(&staging).unwrap();
             let (ended, said) = supervised(&stage, &["b,x=6", "serve"], |stage| {
                 until("the second start", || stage.starts().get(1).cloned());
-                std::thread::sleep(2 * PAST_THE_PERIOD);
+                std::thread::sleep(3 * PAST_THE_PERIOD);
                 assert!(sealed(stage).is_none(), "no report file stands");
                 assert!(staging.is_dir(), "the entry at the staging name stands");
                 fs::remove_dir(&staging).unwrap();
-                until("a report behind the removal", || sealed(stage));
+                let first = until("a report behind the removal", || sealed(stage));
+                let unsaid = first.sequence >= 3;
+                assert!(unsaid, "sequence {}: one failed install", first.sequence);
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(
@@ -3561,14 +3623,68 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
     );
 }
 
+/// The time an install ahead of a start takes is no part of the run the core reads for that start's child:
+/// the core dates a start by the tick that asks for it, and that tick's reading of the boot clock stands
+/// behind the agent's turn. Over a keyed stage with a directory at the report's staging name, the agent's
+/// first seal is due at its first turn, ahead of the first start, and its install fails with one line,
+/// which the shell says from that turn. Inside that line, on the shell's thread, the case reads the boot
+/// clock until it reads a later microsecond, so no tick read ahead of the turn ties with the later reading.
+/// The first incarnation is the first start's tick, with no earlier incarnation to pass, so it reads at or
+/// above that later reading. A shell that read the tick first and gave its agent the turn behind it, on the
+/// way to the launch, would start an incarnation below it.
+#[test]
+fn an_install_ahead_of_a_start_stands_ahead_of_the_reading_that_dates_the_start() {
+    exact_child::run(
+        "bind::supervise::tests::an_install_ahead_of_a_start_stands_ahead_of_the_reading_that_dates_the_start",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-start-behind-install");
+            let at = stage.state.join(format!("{REPORT_NAME}{STAGING_SUFFIX}"));
+            DirBuilder::new().mode(0o700).create(&at).unwrap();
+            let uninstalled = "the report file was not replaced: Is a directory (os error 21)\n";
+            let behind_us = Cell::new(None);
+            let failed = |line: &[u8]| {
+                if line.ends_with(uninstalled.as_bytes()) {
+                    let read_us = boot_us();
+                    let later = std::iter::repeat_with(boot_us).find(|&us| us > read_us);
+                    behind_us.set(later);
+                }
+            };
+            let staging = Staging {
+                ahead: &|_| (),
+                cell: &StatusCell::default(),
+                exited: &exited,
+                laid: &|_, _| Vec::new(),
+                policy: policy(),
+                said: &failed,
+            };
+            let (ended, said) = ran(&stage, &["serve"], &staging, |stage| {
+                until("the start", || stage.starts().first().cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, format!("kestrike-owner: supervise: {uninstalled}"));
+            let behind_us = behind_us.get().expect("the failed install's line");
+            let first = run_of(&stage.starts()[0]).get();
+            assert!(
+                first >= behind_us,
+                "incarnation {first} below {behind_us}, read inside the install's line"
+            );
+        },
+    );
+}
+
 /// A wait's error that is no interruption ends the supervision behind the agent's turn, which takes what the
-/// turn's frames published. The child writes one frame the shell refuses and waits. Inside the shell's line
-/// for that frame, on the shell's thread, the case lets the child go on and waits for its end through a
-/// descriptor of its own, which reaps it: the child's three `Starting` statuses and its final status stand
-/// in the pipe then. The turn that said the line has three reads left, so the final status is read by the
-/// next turn, whose `poll` reads the child's descriptor ended and whose wait answers that no child stands.
-/// The supervision ends on that error with the cell empty. A shell that returned the wait's error ahead of
-/// its agent's turn would leave the final status in the cell, and a seal due in that turn unmade.
+/// turn's frames published. The child writes its start line and waits. Once a first report stands, the
+/// case puts a directory at the report's staging name, so the next due seal is not installed, and the
+/// shell says so once, from its agent's turn, which stands behind that turn's frames. Inside that line, on
+/// the shell's thread, the case lets the child go on and waits for its end through a descriptor of its own,
+/// which reaps it: the child's final status, the park of a setup fault's, stands in the pipe then, one
+/// frame, behind the frames of the turn that said the line. Every later `poll` reads the child's descriptor
+/// ended, so the turn that reads that status and publishes it is the one whose wait answers that no child
+/// stands, whatever a turn's count of reads is. The record holds the status's line, which the shell writes
+/// behind the cell's publish, so the frame was written and published, and the supervision ends on `ECHILD`
+/// with the cell empty. A shell that returned the wait's error ahead of its agent's turn would leave the
+/// final status in the cell.
 #[test]
 fn a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn() {
     exact_child::run(
@@ -3577,15 +3693,14 @@ fn a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn() {
         || {
             let stage = Stage::keyed("supervise-wait-error");
             let cell = StatusCell::default();
-            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
-                vec![
-                    ("starting", starting(&stage, incarnation, ended)),
-                    ("final", setup_fault(&stage, incarnation)),
-                ]
+            let fault = Exit::Fault("volume attach: Closed".to_owned());
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                vec![("final", setup_fault(&stage, incarnation).parked(&fault))]
             };
+            let uninstalled = "the report file was not replaced: Is a directory (os error 21)\n";
             let reaped = AtomicBool::new(false);
             let blocked = |line: &[u8]| {
-                if line.ends_with(b"is refused and dropped: Length\n") {
+                if line.ends_with(uninstalled.as_bytes()) {
                     let began = until("the start", || stage.starts().first().cloned());
                     let process = kept_threads::descriptor::of_process(began.pid).unwrap();
                     stage.make("go");
@@ -3602,17 +3717,24 @@ fn a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn() {
                 policy: policy(),
                 said: &blocked,
             };
-            let act = "b,f=short,w=go,f=starting,f=starting,f=starting,f=final,x=6";
-            let (ended, said) = ran(&stage, &[act], &staging, |_| {
+            let (ended, said) = ran(&stage, &["b,w=go,f=final,x=6"], &staging, |stage| {
+                until("the start", || stage.starts().first().cloned());
+                until("a first report", || sealed(stage));
+                let at = stage.state.join(format!("{REPORT_NAME}{STAGING_SUFFIX}"));
+                until("a directory at the report's staging name", || {
+                    DirBuilder::new().mode(0o700).create(&at).ok()
+                });
                 until("the case's reap of the child", || {
                     reaped.load(Ordering::Acquire).then_some(())
                 });
             });
-            assert!(matches!(ended, Err(Failed::Wait(_))), "{ended:?}");
-            let one_line =
-                said.lines().count() == 1 && said.ends_with("is refused and dropped: Length\n");
-            assert!(one_line, "{said}");
+            let Err(Failed::Wait(error)) = &ended else {
+                panic!("a wait's error: {ended:?}");
+            };
+            assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+            assert_eq!(said, format!("kestrike-owner: supervise: {uninstalled}"));
             assert_eq!(stage.starts().len(), 1);
+            assert_eq!(stage.told(), ["start 1", "status 1 phase=Parked"]);
             assert_eq!(
                 cell.take(),
                 None,
@@ -3631,13 +3753,49 @@ fn attempted(stage: &Stage, incarnation: Incarnation) -> Status {
     status
 }
 
+/// The final status of a restart of the run `incarnation` on a keyed stage's volume that held at a bump the
+/// store refused, as that end's own builder makes it (`host::recover::held_status`), with an entry that
+/// says `count` recovery attempts. The agent latches such a status, and a cell holds it in its second slot.
+fn held_restart(stage: &Stage, incarnation: Incarnation, count: u32) -> Status {
+    use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus};
+    use crate::failover::restart::{Check, Refused};
+    use crate::failover::retire::Target;
+    use crate::storage::store::StoreError;
+    let holder = Holder {
+        volume: stage.volume(),
+        host: Host::new(HOST).unwrap(),
+        instance: instance(),
+    };
+    let target = Target {
+        generation: ShardGeneration::new(1).unwrap(),
+        owner: holder.host,
+        attempts: 1,
+    };
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    recovery.start(RecoveryKind::Restart, 0);
+    recovery.refuse(RecoveryRefusal::from(&Refused {
+        check: Check::Bump(StoreError::Unavailable),
+        flip: None,
+        recovery: Some(target),
+    }));
+    let key = (&holder, Shard::new(1).unwrap(), (1, incarnation));
+    let exit = Exit::Held { recovery: target };
+    let mut status = crate::host::recover::held_status(key, &exit, &recovery, 5)
+        .expect("a held restart's final status");
+    let entry = status.entry.as_mut().expect("a status with an entry");
+    entry.recovery.attempts = Some(count);
+    status
+}
+
 /// A report counts a volume's recovery attempts since its writer's boot, across the supervision's
-/// children: two children in turn each write a final status whose entry says one attempt, the count of
-/// its own incarnation, and end as a fault. Each count is read in the seal that carries its entry: the
-/// exit table sleeps past the report period on the shell's thread, so a seal is due in the turn ahead of
-/// the next start, and the case reads the file there, on that thread. The report behind the first child
-/// says 1, the report behind the second says 2, and both are reports of one writer boot. A supervisor that
-/// sealed each status as it came would say 1 twice, a count that stands still while the attempts go on.
+/// children, on the path from a child's frame through the shell's turn to the report file. Two children in
+/// turn each write one status, the final status of a restart that held, whose entry says one attempt, the
+/// count of its own incarnation. The agent latches such a status, and each seal carries its entry until a
+/// later start publishes a status, however long the shell's thread stands still, so the script reads each
+/// count from the file and no clock: it waits for a report that says 1 while the first child waits, lets
+/// that child end, and waits for a report that says 2 beside the second. Both are reports of one writer
+/// boot. A supervisor that sealed each status as it came would say 1 twice, a count that stands still while
+/// the attempts go on.
 #[test]
 fn a_report_counts_the_recovery_attempts_of_its_writer_s_boot_across_children() {
     exact_child::run(
@@ -3646,67 +3804,39 @@ fn a_report_counts_the_recovery_attempts_of_its_writer_s_boot_across_children() 
         || {
             let stage = Stage::keyed("supervise-attempts");
             let cell = StatusCell::default();
-            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
-                vec![
-                    ("starting", starting(&stage, incarnation, ended)),
-                    ("final", attempted(&stage, incarnation)),
-                ]
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                vec![("final", held_restart(&stage, incarnation, 1))]
             };
-            let read = RefCell::new(Vec::new());
-            let ahead = |starts: usize| {
-                if (1..=2).contains(&starts) {
-                    read.borrow_mut().push(sealed(&stage));
-                }
-            };
-            let staging = Staging {
-                ahead: &ahead,
-                cell: &cell,
-                exited: &fault_past_the_period,
-                laid: &laid,
-                policy: policy(),
-                said: &|_| (),
-            };
-            let acts = [
-                "f=starting,f=final,b,x=6",
-                "f=starting,f=final,b,x=6",
-                "serve",
-            ];
-            let (ended, said) = ran(&stage, &acts, &staging, |stage| {
-                until("the third start", || stage.starts().get(2).cloned());
+            let read = OnceLock::new();
+            let acts = ["f=final,b,w=go,x=6", "t,f=final,b,i"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let says =
+                    |count: u32| move |report: &HostReport| attempts(report).0 == [Some(count)];
+                let first = until("a report that says one attempt", || {
+                    sealed(stage).filter(says(1))
+                });
+                stage.make("go");
+                let second = until("a report that says two attempts", || {
+                    sealed(stage).filter(says(2))
+                });
+                read.set((first, second)).unwrap();
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
-            let read = read.take();
-            let [Some(first), Some(second)] = &read[..] else {
-                panic!("a report at each of the two starts: {read:?}");
-            };
-            assert_eq!(attempts(first).0, [Some(1)]);
-            assert_eq!(attempts(second).0, [Some(2)]);
+            let (first, second) = read.into_inner().expect("the reports the script read");
             assert_eq!(first.writer, second.writer);
             assert!(first.sequence < second.sequence);
             let told = [
                 "start 1",
-                "status 1 phase=Starting",
+                "status 1 phase=Held",
                 "end 1 exit=6 label=fault",
                 "start 2",
-                "status 2 phase=Starting",
-                "end 2 exit=6 label=fault",
-                "start 3",
-                "end 3 exit=0 label=stopped",
+                "status 2 phase=Held",
+                "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
         },
     );
-}
-
-/// The exit table of a case that reads the report file on the shell's thread ahead of a start: a fault's
-/// end sleeps there past the report period, so a seal is due in the turn ahead of the successor's start,
-/// while the agent still holds the ended child's last status fresh.
-fn fault_past_the_period(code: i32, carried: Option<Ended>) -> Exited {
-    if code == 6 {
-        std::thread::sleep(PAST_THE_PERIOD);
-    }
-    exited(code, carried)
 }
 
 /// The attempt counts and the count of refused entries of `report`.
@@ -3715,156 +3845,424 @@ fn attempts(report: &HostReport) -> (Vec<Option<u32>>, Option<u64>) {
     (counts.collect(), report.host.entries_refused)
 }
 
-/// A recovery attempt is counted only from an entry the agent accepts as its status's own. Four children
-/// in turn each write one final status of the supervised volume and of their own run: the first one's
-/// entry says seven attempts and names another volume, the third one's says twenty and names another
-/// shard, and the second's and the fourth's say one attempt each and are their status's own. Each report
-/// is read on the shell's thread ahead of the next start, behind a seal that was due there. The reports
-/// behind the first and the third child hold no entry and count one refused entry, so the refused status
-/// reached the agent as it came; the report behind the second child says 1 and the one behind the fourth
-/// says 2. A supervisor that took a count ahead of the agent's judgment of its entry would say 8 and 29.
+/// A recovery attempt is counted only from an entry the agent accepts as its status's own. A sealer is
+/// given four final statuses of the supervised volume, each of a later run than the one before, one a
+/// turn, at turns a report period apart ([`sealed_turn`]): the first one's entry says seven attempts and
+/// names another volume, the third one's says twenty and names another shard, and the second's and the
+/// fourth's say one attempt each and are their status's own. The reports behind the first and the third
+/// hold no entry and count one refused entry, so the refused status reached the agent as it came; the
+/// report behind the second says 1 and the one behind the fourth says 2. A supervisor that took a count
+/// ahead of the agent's judgment of its entry would say 8 and 29.
 #[test]
 fn a_status_whose_entry_the_agent_refuses_adds_no_attempt_to_the_boot_s_count() {
-    exact_child::run(
-        "bind::supervise::tests::a_status_whose_entry_the_agent_refuses_adds_no_attempt_to_the_boot_s_count",
-        CHILD_DEADLINE,
-        || {
-            let stage = Stage::keyed("supervise-attempts-refused");
-            let cell = StatusCell::default();
-            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
-                let entered = |count: u32, edit: &dyn Fn(&mut VolumeEntry)| {
-                    let mut status = attempted(&stage, incarnation);
-                    let entry = status.entry.as_mut().expect("a status with an entry");
-                    entry.recovery.attempts = Some(count);
-                    edit(entry);
-                    status
-                };
-                let alien =
-                    |entry: &mut VolumeEntry| entry.volume = VolumeId::new("vol-0b").unwrap();
-                let apart = |entry: &mut VolumeEntry| entry.shard = Shard::new(2).unwrap();
-                vec![
-                    ("starting", starting(&stage, incarnation, ended)),
-                    ("alien", entered(7, &alien)),
-                    ("apart", entered(20, &apart)),
-                    ("final", attempted(&stage, incarnation)),
-                ]
-            };
-            let read = RefCell::new(Vec::new());
-            let ahead = |starts: usize| {
-                if (1..=4).contains(&starts) {
-                    read.borrow_mut().push(sealed(&stage));
-                }
-            };
-            let staging = Staging {
-                ahead: &ahead,
-                cell: &cell,
-                exited: &fault_past_the_period,
-                laid: &laid,
-                policy: policy(),
-                said: &|_| (),
-            };
-            let acts = [
-                "f=starting,f=alien,b,x=6",
-                "f=starting,f=final,b,x=6",
-                "f=starting,f=apart,b,x=6",
-                "f=starting,f=final,b,x=6",
-                "serve",
-            ];
-            let (ended, said) = ran(&stage, &acts, &staging, |stage| {
-                until("the fifth start", || stage.starts().get(4).cloned());
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-            assert_eq!(said, "");
-            let read: Vec<_> = (read.take().iter())
-                .map(|report| attempts(report.as_ref().expect("a report at each start")))
-                .collect();
-            let refused = (Vec::new(), Some(1));
-            let counted = |count: u32| (vec![Some(count)], Some(0));
-            assert_eq!(read, [refused.clone(), counted(1), refused, counted(2)]);
-        },
-    );
+    let stage = Stage::keyed("supervise-attempts-refused");
+    let mut over = sealer_over(&stage);
+    let entered = |incarnation: u64, count: u32, edit: &dyn Fn(&mut VolumeEntry)| {
+        let mut status = attempted(&stage, Incarnation::new(incarnation).unwrap());
+        let entry = status.entry.as_mut().expect("a status with an entry");
+        entry.recovery.attempts = Some(count);
+        edit(entry);
+        status
+    };
+    let alien = |entry: &mut VolumeEntry| entry.volume = VolumeId::new("vol-0b").unwrap();
+    let apart = |entry: &mut VolumeEntry| entry.shard = Shard::new(2).unwrap();
+    let own = |_: &mut VolumeEntry| ();
+    let refused = (Vec::new(), Some(1));
+    let counted = |count: u32| (vec![Some(count)], Some(0));
+    let turns = [
+        (entered(1, 7, &alien), refused.clone()),
+        (entered(2, 1, &own), counted(1)),
+        (entered(3, 20, &apart), refused),
+        (entered(4, 1, &own), counted(2)),
+    ];
+    for (nth, (status, read)) in (1..).zip(turns) {
+        let sealed = sealed_turn(&mut over, &stage, nth, &[status]);
+        assert_eq!(sealed, read, "turn {nth}");
+    }
 }
 
-/// An incarnation's attempt count is its highest. The first child writes a final status whose entry says
-/// five attempts, then a frame the shell refuses, and waits; the shell's line for that frame stands behind
-/// the status in the pipe's order, so once the case has seen the line and the cell reads empty, the agent
-/// has taken the status. The child then writes the same status with two attempts and ends; the second
-/// child's status says one. The report read on the shell's thread ahead of the second start says 5 and the
-/// one ahead of the third says 6. A supervisor that kept an incarnation's last count would say 2 and 3: a
-/// count that falls under one writer boot, and a sum that lost three attempts.
+/// An incarnation's attempt count is its highest. A sealer is given a final status of one run whose entry
+/// says five attempts, the same status with two, and a final status of a later run that says one, one a
+/// turn, at turns a report period apart ([`sealed_turn`]). The reports say 5, 5 and 6. A supervisor that
+/// kept an incarnation's last count would say 5, 2 and 3: a count that falls under one writer boot, and a
+/// sum that lost three attempts.
 #[test]
 fn a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_count() {
-    exact_child::run(
-        "bind::supervise::tests::a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_count",
-        CHILD_DEADLINE,
-        || {
-            let stage = Stage::keyed("supervise-attempts-lower");
-            let cell = StatusCell::default();
-            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
-                let counted = |count: u32| {
-                    let mut status = attempted(&stage, incarnation);
-                    let entry = status.entry.as_mut().expect("a status with an entry");
-                    entry.recovery.attempts = Some(count);
-                    status
-                };
-                vec![
-                    ("starting", starting(&stage, incarnation, ended)),
-                    ("five", counted(5)),
-                    ("two", counted(2)),
-                    ("final", attempted(&stage, incarnation)),
-                ]
-            };
-            let read = RefCell::new(Vec::new());
-            let ahead = |starts: usize| {
-                if (1..=2).contains(&starts) {
-                    read.borrow_mut().push(sealed(&stage));
-                }
-            };
-            let refused = AtomicBool::new(false);
-            let said = |_: &[u8]| refused.store(true, Ordering::Release);
-            let staging = Staging {
-                ahead: &ahead,
-                cell: &cell,
-                exited: &fault_past_the_period,
-                laid: &laid,
-                policy: policy(),
-                said: &said,
-            };
-            let acts = [
-                "f=starting,f=five,f=short,w=taken,f=two,b,x=6",
-                "f=starting,f=final,b,x=6",
-                "serve",
-            ];
-            let (ended, said) = ran(&stage, &acts, &staging, |stage| {
-                until("the shell's line for the refused frame", || {
-                    refused.load(Ordering::Acquire).then_some(())
-                });
-                until("the agent's take", || (!cell.waiting()).then_some(()));
-                stage.make("taken");
-                until("the third start", || stage.starts().get(2).cloned());
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-            let first = run_of(&stage.starts()[0]).get();
-            let line = format!(
-                "kestrike-owner: supervise: a frame of incarnation {first}'s status pipe is refused and \
-                 dropped: Length\n"
-            );
-            assert_eq!(said, line);
-            let read: Vec<_> = (read.take().iter())
-                .map(|report| attempts(report.as_ref().expect("a report at each start")))
-                .collect();
-            let counted = |count: u32| (vec![Some(count)], Some(0));
-            assert_eq!(read, [counted(5), counted(6)]);
-        },
-    );
+    let stage = Stage::keyed("supervise-attempts-lower");
+    let mut over = sealer_over(&stage);
+    let counted = |incarnation: u64, count: u32| {
+        let mut status = attempted(&stage, Incarnation::new(incarnation).unwrap());
+        let entry = status.entry.as_mut().expect("a status with an entry");
+        entry.recovery.attempts = Some(count);
+        status
+    };
+    let turns = [(counted(1, 5), 5), (counted(1, 2), 5), (counted(2, 1), 6)];
+    for (nth, (status, count)) in (1..).zip(turns) {
+        let sealed = sealed_turn(&mut over, &stage, nth, &[status]);
+        assert_eq!(sealed, (vec![Some(count)], Some(0)), "turn {nth}");
+    }
 }
 
-/// A report states the statuses the shell refused for their link version, each once: two children in turn
-/// write frames of another link version around their `Starting` status, two and then one. The report
-/// sealed while the first child waits reads 2 in its host part, the report sealed behind the second child's
-/// frames reads 3, a later seal of the same writer boot reads 3 again, and the cell holds no count behind the
-/// supervision. A turn that handed the agent no count of the cell's would seal 0 throughout, and one that
-/// handed a count it left in the cell would seal more with each turn.
+/// A sealer over the state directory of a keyed stage, with the directory held as its turns install into
+/// it, and an empty cell: what a case gives one status at a time, at turns whose times it sets.
+fn sealer_over(
+    stage: &Stage,
+) -> (
+    super::agent::Sealer,
+    super::super::held_directory::HeldDirectory,
+    StatusCell,
+) {
+    let (key, assignment) = fixture_pair();
+    let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL);
+    let held = super::super::held_directory::HeldDirectory::open(&stage.state);
+    (
+        sealer.expect("an agent over the stage's key and assignment"),
+        held.expect("the state directory's descriptor"),
+        StatusCell::default(),
+    )
+}
+
+/// The turn `nth` of a sealer of [`sealer_over`], one report period behind the turn before it, over a cell
+/// that is first given `statuses`: a seal is due in the turn that takes them, so the agent holds them
+/// fresh at it, by times the case sets. Returns what the report that the turn installed says
+/// ([`attempts`]).
+fn sealed_turn(
+    (sealer, state, cell): &mut (
+        super::agent::Sealer,
+        super::super::held_directory::HeldDirectory,
+        StatusCell,
+    ),
+    stage: &Stage,
+    nth: u64,
+    statuses: &[Status],
+) -> (Vec<Option<u32>>, Option<u64>) {
+    for status in statuses {
+        assert!(cell.publish(*status), "turn {nth}");
+    }
+    let turned = sealer.turn(cell, state, nth * STATUS_US);
+    assert!(turned.is_ok(), "turn {nth}: {turned:?}");
+    assert_eq!(cell.take(), None, "turn {nth} took what the cell held");
+    let report = sealed(stage).expect("a report behind each turn");
+    assert_eq!(report.sequence, nth, "a seal was due in turn {nth}");
+    attempts(&report)
+}
+
+/// The boot's attempt count is the sum, over the incarnations the agent took a status of, of the highest
+/// count the agent took. A sealer is given one status a turn through a cell, at times the case sets: a turn
+/// whose report the case reads stands one report period behind the last such turn, so a seal is due in it
+/// while the agent holds that turn's status fresh, and a turn that reads none stands an eighth of a period
+/// behind the turn before it, so no seal is due in it and the file keeps its sequence. Each count below is a
+/// literal. One incarnation's count rises and falls behind a sum that is not zero, and a third counted
+/// incarnation follows: the reports read 3, 4, 9, 9 and 10, where a supervisor that kept an incarnation's
+/// first count would say 4 for the third and one that kept the sum as the incarnation's highest would say
+/// 13 for the fifth. Then four statuses that move no count. Three the agent's receipt drops, each given
+/// where no seal is due: a sample of a tenure whose `io` fell, which says 70 attempts, and a status of an
+/// earlier tenure, which says 90, between samples of that tenure that say 1 and 2; and a late status of an
+/// earlier incarnation than one the agent took a status with no entry of, which says 40. One the agent
+/// takes and its seal leaves out: a status whose entry is its own and does not encode under its phase and
+/// exit label, which says 50 and which the report counts as one refused entry. The reports read 11, 12, no
+/// entry beside one refused, 13, no entry and 14. A supervisor that committed a count ahead of the agent's
+/// receipt and seal would say 100 where the case reads 12.
+#[test]
+fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarnation() {
+    use crate::failover::report::{
+        Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
+    let stage = Stage::keyed("supervise-attempts-taken");
+    let (mut sealer, state, cell) = sealer_over(&stage);
+    let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let counted = |incarnation: u64, count: u32| {
+        let mut status = attempted(&stage, run(incarnation));
+        let entry = status.entry.as_mut().expect("a status with an entry");
+        entry.recovery.attempts = Some(count);
+        status
+    };
+    let tenure = |epoch: u32| {
+        (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(epoch).unwrap(),
+        )
+    };
+    let serving = |incarnation: u64, epoch: u32, io: u64, count: u32| {
+        let mut entry = VolumeEntry {
+            volume,
+            shard,
+            tenure: Some(tenure(epoch)),
+            ..bare("vol-0", RecordedRole::Owner)
+        };
+        entry.recovery.attempts = Some(count);
+        Status {
+            tenure: Some(tenure(epoch)),
+            io,
+            entry: Some(entry),
+            ..Status::idle(shard, volume, (1, run(incarnation)), Phase::Serving)
+        }
+    };
+    // An entry of a held restart's recovery part under a tenure encodes with no phase on it, and under the
+    // phase `Held` only in a held shape, which the exit label `stopped` is none of.
+    let unsealed = {
+        let recovery = Recovery {
+            kind: Some(RecoveryKind::Restart),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Bump),
+            next: Some(RecoveryNext::Hold),
+            store: Some(StoreClass::Unknown),
+            attempts: Some(50),
+            age_us: None,
+        };
+        let entry = VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            tenure: Some(tenure(2)),
+            recovery,
+            ..VolumeEntry::unobserved(volume, shard)
+        };
+        Status {
+            tenure: entry.tenure,
+            entry: Some(entry),
+            ended: Some(Ended::Stopped),
+            ..Status::idle(shard, volume, (1, run(5)), Phase::Held)
+        }
+    };
+    let alone = unsealed.entry.expect("the entry").encode().map(drop);
+    assert_eq!(alone, Ok(()), "the entry encodes with no phase on it");
+    let stamped = carried(&unsealed).encode().map(drop);
+    assert!(
+        stamped.is_err(),
+        "and not under its status's phase and label"
+    );
+    let read = |count: u32| Some((vec![Some(count)], Some(0)));
+    let rows = [
+        ("the first incarnation", counted(1, 3), read(3)),
+        ("a second incarnation", counted(2, 1), read(4)),
+        ("its count rises", counted(2, 6), read(9)),
+        ("its count falls", counted(2, 2), read(9)),
+        ("a third incarnation", counted(3, 1), read(10)),
+        ("a tenure's first sample", serving(4, 4, 10, 1), read(11)),
+        ("a sample whose io fell", serving(4, 4, 9, 70), None),
+        ("an earlier tenure", serving(4, 2, 12, 90), None),
+        ("the tenure's next sample", serving(4, 4, 11, 2), read(12)),
+        (
+            "an entry no seal carries",
+            unsealed,
+            Some((vec![], Some(1))),
+        ),
+        ("the incarnation behind it", counted(6, 1), read(13)),
+        (
+            "a start with no entry",
+            starting(&stage, run(8), None),
+            Some((vec![], Some(0))),
+        ),
+        ("an earlier incarnation, late", counted(7, 40), None),
+        ("the newest incarnation's count", counted(8, 1), read(14)),
+    ];
+    let (mut now_us, mut sealed_us, mut sequence) = (0, 0, 0);
+    for (name, status, reads) in rows {
+        // A seal falls due one period behind the last one, and an eighth of a period further none does.
+        now_us = match reads {
+            Some(_) => sealed_us + STATUS_US,
+            None => now_us + STATUS_US / 8,
+        };
+        if reads.is_some() {
+            sealed_us = now_us;
+        }
+        assert!(cell.publish(status), "{name}");
+        let turned = sealer.turn(&cell, &state, now_us);
+        assert!(turned.is_ok(), "{name}: {turned:?}");
+        assert_eq!(cell.take(), None, "{name}: the turn took the status");
+        let report = sealed(&stage).expect("a report behind the first turn");
+        sequence += u64::from(reads.is_some());
+        assert_eq!(report.sequence, sequence, "{name}");
+        if let Some(reads) = reads {
+            assert_eq!(attempts(&report), reads, "{name}");
+        }
+    }
+}
+
+/// The final status of the run `incarnation` on a keyed stage's volume whose bring-up held on a warm load that
+/// ended `collided`, as that end's own builder makes it (`host::recover::held_load_status`), at a tenure of
+/// the recorded generation 2, with an entry that says `count` recovery attempts. The agent latches such a
+/// status and gives it no row: the row of an earlier tenure stays.
+fn held_load(stage: &Stage, incarnation: Incarnation, count: u32) -> Status {
+    use crate::failover::report::tests::undamaged;
+    use crate::failover::report::{Metadata, RecoveryKind, RecoveryStatus, RefusedLoad};
+    use crate::failover::retire::Target;
+    let holder = Holder {
+        volume: stage.volume(),
+        host: Host::new(HOST).unwrap(),
+        instance: instance(),
+    };
+    let target = Target {
+        generation: ShardGeneration::new(2).unwrap(),
+        owner: holder.host,
+        attempts: 1,
+    };
+    let load = RefusedLoad {
+        metadata: Metadata::Collided,
+        refusal: None,
+        cause: None,
+        class: None,
+        retention: Some(undamaged(0)),
+        served: 0,
+    };
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    recovery.start(RecoveryKind::Restart, 0);
+    recovery.complete();
+    let key = (&holder, Shard::new(1).unwrap(), (1, incarnation));
+    let exit = Exit::Held { recovery: target };
+    let mut status = crate::host::recover::held_load_status(key, (&exit, Some(load)), recovery, 5)
+        .expect("a held load's final status");
+    let entry = status.entry.as_mut().expect("a status with an entry");
+    entry.recovery.attempts = Some(count);
+    status
+}
+
+/// No report of one writer boot says a lower attempt count for an entry than a report sealed before it, a
+/// retained status's entry among them. A sealer is given the statuses of three children at times the case
+/// sets. The first child's tenure says one attempt in the report of turn 1; its next sample, which counts a
+/// refused capture start and stands where no seal is due, is in no report yet. The second child leaves one
+/// status, the final one of a hold on a collided load at a later tenure, which says one attempt of its own:
+/// the agent latches it beside the first child's row, and the report of turn 2 carries its entry with 2.
+/// The third child's `Starting` status, labelled `held` and with no entry, replaces that row, so the agent
+/// retains the first tenure's last status for the count no report carried: the report of turn 3 carries that
+/// tenure's entry with its refused capture start and, as the boot's count, 2. Behind it the latch's entry
+/// stands again, with 2. A last status that says the greatest count there is then seals with it, so a sum
+/// that saturates is a count an entry carries. A supervisor that wrote the sum into each status at its
+/// receipt would say 1 in turn 3, below the 2 of the report before it, and one that dropped the first
+/// tenure's entry would lose its refused capture start.
+#[test]
+fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_than_a_report_before_it()
+ {
+    use crate::failover::report::Captures;
+    let stage = Stage::keyed("supervise-attempts-retained");
+    let (mut sealer, state, cell) = sealer_over(&stage);
+    let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let tenure = (
+        ShardGeneration::new(1).unwrap(),
+        ActivatedEpoch::new(2).unwrap(),
+    );
+    let sample = |io: u64, refused: u64| {
+        let mut entry = VolumeEntry {
+            volume,
+            shard,
+            tenure: Some(tenure),
+            ..bare("vol-0", RecordedRole::Owner)
+        };
+        entry.recovery.attempts = Some(1);
+        entry.captures = Captures {
+            refused: Some(refused),
+            ..entry.captures
+        };
+        Status {
+            tenure: Some(tenure),
+            io,
+            entry: Some(entry),
+            ..Status::idle(shard, volume, (1, run(1)), Phase::Serving)
+        }
+    };
+    let (held, last) = (held_load(&stage, run(2), 1), sample(20, 1));
+    let mut greatest = attempted(&stage, run(4));
+    let entry = greatest.entry.as_mut().expect("a status with an entry");
+    entry.recovery.attempts = Some(u32::MAX);
+    let behind_us = STATUS_US / 8;
+    let sealing = |status: &Status, count: u32| {
+        let mut entry = carried(status);
+        entry.recovery.attempts = Some(count);
+        entry
+    };
+    let turns = [
+        (
+            "the first tenure",
+            Some(sample(10, 0)),
+            0,
+            Some((sample(10, 0), 1)),
+        ),
+        ("its refused capture start", Some(last), behind_us, None),
+        ("the held load", Some(held), 0, Some((held, 2))),
+        (
+            "the third child's start",
+            Some(starting(&stage, run(3), Some(Ended::Held))),
+            0,
+            Some((last, 2)),
+        ),
+        ("a turn with no status", None, 0, Some((held, 2))),
+        (
+            "the greatest count",
+            Some(greatest),
+            0,
+            Some((greatest, u32::MAX)),
+        ),
+    ];
+    let (mut sequence, mut writer) = (0, None);
+    for (name, status, behind_us, reads) in turns {
+        // A turn whose report is read stands one report period behind the last such turn, so a seal is due.
+        sequence += u64::from(reads.is_some());
+        if let Some(status) = status {
+            assert!(cell.publish(status), "{name}");
+        }
+        let turned = sealer.turn(&cell, &state, sequence * STATUS_US + behind_us);
+        assert!(turned.is_ok(), "{name}: {turned:?}");
+        let report = sealed(&stage).expect("a report behind the first turn");
+        assert_eq!(report.sequence, sequence, "{name}");
+        assert_eq!(
+            *writer.get_or_insert(report.writer),
+            report.writer,
+            "{name}"
+        );
+        if let Some((status, count)) = reads {
+            assert_eq!(report.entries, [sealing(&status, count)], "{name}");
+            assert_eq!(report.host.entries_refused, Some(0), "{name}");
+        }
+    }
+}
+
+/// A turn that takes two statuses counts each as the agent's receipt takes it. Behind a first incarnation
+/// that said 3 attempts, the cell holds a status of a second incarnation in its first slot, which says 2
+/// and raises the incarnation the agent holds as newest, and behind it in its second slot that
+/// incarnation's final held status, which says 5: one turn takes both. The agent takes both, and its seal
+/// carries the held status's entry from its latch, so the report reads 8, the first incarnation's 3 and the
+/// second's highest, 5; a third incarnation that says 1 then reads 9. A supervisor that judged the second
+/// status dropped behind the first would seal its entry with the 5 it came with and would say 6 for the
+/// third incarnation.
+#[test]
+fn a_turn_that_takes_two_statuses_counts_each_as_the_agent_s_receipt_takes_it() {
+    let stage = Stage::keyed("supervise-attempts-two");
+    let mut over = sealer_over(&stage);
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let counted = |incarnation: u64, count: u32| {
+        let mut status = attempted(&stage, run(incarnation));
+        let entry = status.entry.as_mut().expect("a status with an entry");
+        entry.recovery.attempts = Some(count);
+        status
+    };
+    let first = sealed_turn(&mut over, &stage, 1, &[counted(1, 3)]);
+    assert_eq!(first, (vec![Some(3)], Some(0)));
+    let cell = &over.2;
+    assert!(cell.publish(counted(2, 2)));
+    assert!(cell.publish(held_restart(&stage, run(2), 5)));
+    assert_eq!(*cell.hold(), Some(counted(2, 2)), "the first slot's status");
+    let second = sealed_turn(&mut over, &stage, 2, &[]);
+    assert_eq!(second, (vec![Some(8)], Some(0)));
+    let phases: Vec<_> = (sealed(&stage).unwrap().entries.iter())
+        .map(|entry| entry.phase)
+        .collect();
+    assert_eq!(phases, [Some(Phase::Held)], "the held status's entry");
+    let third = sealed_turn(&mut over, &stage, 3, &[counted(3, 1)]);
+    assert_eq!(third, (vec![Some(9)], Some(0)));
+}
+
+/// A report states the statuses the shell refused for their link version, each once: the first child
+/// writes two frames of another link version ahead of its `Starting` status, and the second writes one
+/// such frame and no status of its own. The report sealed while the first child waits reads 2 in its host
+/// part: both frames stand ahead of the status in the pipe, so a turn that takes the status finds both
+/// counted. The report sealed behind the second child's frame reads 3, by a turn whose takes gave no
+/// status: the first child's status leaves the cell in the turn that reads it, ahead of that child's end,
+/// and the second child
+/// publishes none. A later seal of the same writer boot reads 3 again, and the cell holds no count behind
+/// the supervision. A turn that handed the agent no count of the cell's would seal 0 throughout, one that
+/// handed a count it left in the cell would seal more with each turn, and one that took the cell's count
+/// only where a take gave a status would seal 2 and never the second child's frame.
 #[test]
 fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
     exact_child::run(
@@ -3877,10 +4275,7 @@ fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
                 vec![("starting", starting(&stage, incarnation, ended))]
             };
             let read = OnceLock::new();
-            let acts = [
-                "f=later,f=starting,f=later,b,w=go,x=3",
-                "t,f=later,f=starting,b,i",
-            ];
+            let acts = ["f=later,f=later,f=starting,b,w=go,x=3", "t,f=later,b,i"];
             let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
                 let counts = |count: u64| {
                     move |report: &HostReport| report.host.other_version_statuses == Some(count)
@@ -3914,6 +4309,151 @@ fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
             assert_eq!(cell.take_other_version(), 0);
         },
     );
+}
+
+/// A held entry leaves the report behind the restart grace of the first frame a later child wrote that the
+/// shell refused for its link version, on the path from the child's frame to the report file. The first
+/// child writes the final status of a restart that held and exits; the second writes one frame of another
+/// link version, waits for the script, writes a second one and serves on, and publishes no status. The case
+/// gives the agent a restart grace of three report periods. While the first child waits, the report carries
+/// its entry and counts no refused status. Behind the second child's first frame the count reads 1 and,
+/// once the grace has passed, a report carries no entry of the volume; behind its second frame the count
+/// reads 2, and that report and a later one carry none either. All are reports of one writer boot, in the
+/// order of their sequences. A shell that counted and dropped the frames and told the agent of no later
+/// child would seal the first child's entry in every report for as long as the second child runs.
+#[test]
+fn a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_entry_behind_the_grace()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_entry_behind_the_grace",
+        CHILD_DEADLINE,
+        || {
+            super::agent::GRACE_US.set(Some(3 * STATUS_US));
+            let stage = Stage::keyed("supervise-unread-successor");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                vec![("final", held_restart(&stage, incarnation, 1))]
+            };
+            let read = OnceLock::new();
+            let acts = ["f=final,b,w=go,x=6", "t,f=later,b,w=more,f=later,b,i"];
+            let (ended, _) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let says = |count: u64, entries: usize| {
+                    move |report: &HostReport| {
+                        report.host.other_version_statuses == Some(count)
+                            && report.entries.len() == entries
+                    }
+                };
+                let held = until("a report with the first child's entry", || {
+                    sealed(stage).filter(says(0, 1))
+                });
+                stage.make("go");
+                let left = until("a report with no entry behind the first frame", || {
+                    sealed(stage).filter(says(1, 0))
+                });
+                stage.make("more");
+                let second = until("a report with no entry behind the second frame", || {
+                    sealed(stage).filter(says(2, 0))
+                });
+                let behind = |report: &HostReport| report.sequence > second.sequence;
+                let later = until("a seal behind that report", || sealed(stage).filter(behind));
+                read.set([held, left, second, later]).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let read = read.into_inner().expect("the reports the script read");
+            let first = run_of(&stage.starts()[0]);
+            assert_eq!(read[0].entries, [carried(&held_restart(&stage, first, 1))]);
+            assert_eq!(read[3].entries, []);
+            assert_eq!(read[3].host.other_version_statuses, Some(2));
+            assert!(read.windows(2).all(|two| two[0].writer == two[1].writer));
+            assert!(read.is_sorted_by(|one, next| one.sequence < next.sequence));
+            let told = [
+                "start 1",
+                "status 1 phase=Held",
+                "end 1 exit=6 label=fault",
+                "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+/// The restart grace of a held entry runs from the agent's first evidence of a later child and is started
+/// once. A sealer is given the final status of a held restart of run 1 in its first turn, and one turn a
+/// report period behind it, at times the case sets, under the product's grace of 60 s. Each row gives what
+/// else the sealer hears and the last turn whose report carries the entry; every later turn's report
+/// carries none, and the case reads four turns behind the grace of the latest row. Heard at turn 2, the
+/// first refused frame of run 2 leaves the entry in the report of turn 62, 60 s behind it, and in no later
+/// one. The first refused frame of a run 3 at turn 30, and a readable `Starting` status labelled `held` of
+/// that run there, start no second grace. A `Starting` status of run 2 labelled `held` starts it as the
+/// frame does, and a refused frame of run 3 behind that status starts none. A frame refused half a period
+/// ahead of turn 3, where no seal is due, is heard then and not at turn 3: 60.5 s have passed at turn 63. A
+/// frame heard in the turn that takes the final status itself starts the grace at that turn. With no
+/// notice the entry stands in every report, where the cell counted no refused frame and where it counted
+/// two, and a notice of the held run itself starts nothing. A sealer that held a notice back until a seal
+/// is due would carry the entry in turn 63 of that row, an agent that started the grace again at each
+/// notice would carry it up to turn 90, and a sealer that started the grace at a count of the cell's would
+/// end the entry of the row with two counted frames at turn 62.
+#[test]
+fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_child() {
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let (grace, last) = (RESTART_GRACE_US / STATUS_US, 94);
+    assert_eq!(grace, 60, "the turns below are counted under this grace");
+    // What a row hears: at a time in half periods, a refused frame of a run, a readable start of it, or a
+    // refused frame that the cell counts and of which the sealer is told nothing.
+    enum Heard {
+        Unread(u64, u64),
+        Started(u64, u64),
+        Counted(u64),
+    }
+    use Heard::{Counted, Started, Unread};
+    let rows: [(&str, &[Heard], u64); 9] = [
+        ("one later child", &[Unread(4, 2)], 62),
+        ("two later children", &[Unread(4, 2), Unread(60, 3)], 62),
+        ("a start behind", &[Unread(4, 2), Started(60, 3)], 62),
+        ("a start ahead", &[Started(4, 2), Unread(60, 3)], 62),
+        ("between two seals", &[Unread(5, 2)], 62),
+        ("in the final status's turn", &[Unread(2, 2)], 61),
+        ("no notice", &[], last),
+        ("counted, no notice", &[Counted(4), Counted(60)], last),
+        ("the held run itself", &[Unread(4, 1)], last),
+    ];
+    for (name, heard, carries) in rows {
+        let stage = Stage::keyed("supervise-held-grace");
+        let (mut sealer, state, cell) = sealer_over(&stage);
+        let held = held_restart(&stage, run(1), 1);
+        assert!(cell.publish(held), "{name}");
+        for half in 2..=2 * last {
+            for at in heard {
+                match *at {
+                    Unread(at, incarnation) if at == half => {
+                        cell.count_other_version();
+                        sealer.unread(stage.volume(), run(incarnation));
+                    }
+                    Started(at, incarnation) if at == half => {
+                        let status = starting(&stage, run(incarnation), Some(Ended::Held));
+                        assert!(cell.publish(status), "{name}");
+                    }
+                    Counted(at) if at == half => cell.count_other_version(),
+                    _ => {}
+                }
+            }
+            let turned = sealer.turn(&cell, &state, half * STATUS_US / 2);
+            assert!(turned.is_ok(), "{name}, half period {half}: {turned:?}");
+            let report = sealed(&stage).expect("a report behind the first turn");
+            assert_eq!(report.sequence, half / 2, "{name}, half period {half}");
+            let turn = half / 2;
+            let entries: &[VolumeEntry] = match turn <= carries {
+                true => &[carried(&held)],
+                false => &[],
+            };
+            assert_eq!(report.entries, entries, "{name}, turn {turn}");
+        }
+        let refused = |heard: &&Heard| matches!(heard, Unread(..) | Counted(..));
+        let refused = heard.iter().filter(refused).count() as u64;
+        let counted = sealed(&stage).unwrap().host.other_version_statuses;
+        assert_eq!(counted, Some(refused), "{name}");
+    }
 }
 
 /// Foreign bytes left at the report file's name ahead of a supervision change no line of the supervisor's

@@ -725,11 +725,15 @@ condition reads class `refused` as the bump that was not sent does, and the host
 it. The agent latches each other hold's status and each report seals its entry through the next
 incarnation's `Starting` status, so `hold-store` fires once for a fault whose reruns each end inside the restart
 grace. The grace counts from the first `Starting` status labelled held that the agent takes behind the latched
-status, and the count ends where the agent takes the next final status, which replaces the latched one. A rerun
+status, and the count ends where the agent takes the next final status, which replaces the latched one. The
+supervisor of a lab build also gives its agent a notice of a later incarnation's first status that it refuses
+for its link version, and the grace counts from that notice where the agent took no labelled `Starting` status
+ahead of it; no default build gives a notice. A rerun
 whose final status the agent does not
 take, because the cell replaced it untaken or its hand-over was abandoned, leaves the count running through the
 rerun behind it. The entry ends where the agent takes no final status for a whole grace behind that first
-labelled `Starting` status: a refused run longer than the grace ends it, and so do reruns that together outlast
+labelled `Starting` status or that notice: a refused run longer than the grace ends it, and so do reruns that
+together outlast
 it while the agent takes no final status of them. The row fires again only where an accepted report of the
 host seals without the entry between the latch's end and the next final status the agent takes. A sync that supports the latch no longer and an agent restart end the entry
 as well, so a report without the entry shows neither a rerun nor a cleared fault. The agent leaves

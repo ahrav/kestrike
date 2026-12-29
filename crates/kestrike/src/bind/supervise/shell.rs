@@ -49,7 +49,9 @@
 //!   the child's last line, gives the core the status and keeps of it what the child's
 //!   end reads: its phase, and the status itself only where the cell refused it. A frame the reader
 //!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
-//!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. A
+//!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. The first
+//!   frame of a child that is refused for its link version is told to the supervision's agent as well, by
+//!   the supervised volume and the incarnation the child was started as (LATEST-INSTALLED of `agent`). A
 //!   status of another shard than the lab store's is dropped as one of another volume is. A
 //!   publication the cell refuses is dropped while the child runs: the child's next status replaces it.
 //! - HAND-OVER-BY-THE-KEEPER: behind an exit by status that the wait returned, the shell gives the keeper,
@@ -72,28 +74,41 @@
 //!   status, and that status carries the end's label.
 //! - AGENT-TURN: where the supervision built an agent (`agent`), the shell gives it a turn behind each
 //!   `poll` of the loop, in a turn with a child behind that child's frames, and a turn ahead of every
-//!   start, as the first act of the start's carrying-out. In the turn that reaps a child the agent's turn
+//!   start, once the tick that asks the core for it is due. In the turn that reaps a child the agent's turn
 //!   stands behind the wait and the reading of the end's time and ahead of the end's handing to the core:
 //!   at the wait the cell holds what that turn's frames published, and the time that turn's install takes
-//!   is no part of the child's run as the core reads it. Every other install stands inside the reading of
-//!   a run: the turn ahead of a start runs behind the reading of the tick that dates the start, and an
-//!   install in a turn that reaps nothing delays the reading of the child's end by the time it takes, as
-//!   every other write of a turn does. So an install can move, by its own length, the core's answer to a
-//!   planned end at the roll's least period of 50 s (`Core::end` of `host::supervise`), which backs off
-//!   nothing behind a run of that length and the first backoff behind a shorter one. A wait's error that
+//!   is no part of the child's run as the core reads it. The turn ahead of a start stands ahead of the one
+//!   reading of the clock that the core takes for the start's spacing and for the tick that dates it, so
+//!   the time that turn's install takes is no part of that start's run either. An install of a turn with a
+//!   child that reaps nothing stands inside the reading of a run: it delays the reading of the child's end
+//!   by the time it takes, as every other write of a turn
+//!   does. So such an install can move, by its own length, what the core reads from a run's length
+//!   (`Core::end` of `host::supervise`): its answer to a planned end at the roll's least period of 50 s,
+//!   which backs off nothing behind a run of that length and the first backoff behind a shorter one, and
+//!   its count of ends, which starts over behind a run longer than the restart grace of 60 s. An install of
+//!   a turn with no child, in the loop's rest, stands in no run: behind the reading of the last end's time
+//!   and ahead of the tick that dates the next start. It changes neither run's length nor the backoff the
+//!   core chose. Where an install behind a `poll` runs past the backoff's end it delays that tick by as
+//!   long, and a stop asked meanwhile is read ahead of the tick, so that the successor is not started; an
+//!   install of a due tick's own turn delays the start by as long, and a stop asked meanwhile is read
+//!   behind the start. A wait's error that
 //!   ends the supervision is
 //!   returned behind the agent's turn as well. A turn is the two takes of the cell and, where
-//!   they gave a status or the agent's work is due, the agent's own turn over what they gave and the
-//!   install of a report it sealed (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
-//!   holds when a start is carried out, a final status the keeper handed over among them, reaches the
+//!   they gave a status, a notice of a child whose statuses are not read stands or the agent's work is
+//!   due, the agent's own turn over what they gave and the notice, and the install of a report it sealed
+//!   (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
+//!   holds when a start falls due, a final status the keeper handed over among them, reaches the
 //!   agent ahead of the successor's first status, which replaces an untaken one in the cell, and the turn
 //!   ahead of the start seals it where a seal is due. A due tick's start comes back from the loop's rest
-//!   with no `poll`, so the turn in the start is the one take between a hand-over that closed at the
-//!   backoff's end and the successor. The turn is the shell's scheduling and no event of the core: it
-//!   changes no start, hand-over or stop, and a backoff only by what an install adds to the reading of a
-//!   run, and what a turn left undone is one line on the error
+//!   with no `poll`, so the due tick's turn is the one take between a hand-over that closed at the
+//!   backoff's end and the successor. That order is the shell's and not the cell's, and the agent rests on
+//!   it: a child's final status reaches the agent ahead of each status of its successor and of the notice of
+//!   a successor whose frames are refused. The turn is the shell's scheduling and gives the core no event: it
+//!   changes no hand-over, and a start, the reading of a stop and a backoff only by the time an install
+//!   takes, as stated above, and what a turn left undone is one line on the error
 //!   stream, said where a seal or an install first fails and again only behind an install that succeeded
-//!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell.
+//!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell, and its due
+//!   tick reads the clock once.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -210,10 +225,13 @@ pub struct Supervision<'s> {
     /// `Core::new` checks this time namespace source before `Record::open`.
     pub time: &'s Source<'s>,
     /// The volume's status cell, which takes each status of the running child and each hand-over, and from
-    /// which the supervision's agent takes, where it built one (AGENT-TURN). The caller hands it empty, and
-    /// while the supervision runs the shell alone publishes to it and, where the shell built an agent, the
-    /// shell alone takes from it: a status the cell held at the call, and one another taker removed, would
-    /// be sealed into the report or kept from it.
+    /// which the supervision's agent takes, where it built one (AGENT-TURN). The caller hands it empty: with
+    /// no status in either of its two slots and no count of the statuses refused for their link version. A
+    /// `take` that returns nothing shows the first and not the second, which `take_other_version` reads.
+    /// While the supervision runs the shell alone publishes to the cell and, where the shell built an agent,
+    /// the shell alone takes from it: a status the cell held at the call would be sealed into the report, a
+    /// count it held would be stated as this writer boot's, and a status another taker removed would be
+    /// kept from the report.
     pub cell: &'s StatusCell,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
@@ -287,7 +305,7 @@ pub(super) enum Plant {
     KeepsTheGuard,
     /// Builds its agent over the fixture's key and assignment, whatever the shell's one read answered.
     BuildsUnverified,
-    /// Leaves the agent's turn out of a start's carrying-out.
+    /// Leaves out the agent's turn of a due tick, ahead of the start that tick asks for.
     StartsUntaken,
 }
 
@@ -313,7 +331,8 @@ thread_local! {
 /// a child's descriptor by the process ID the spawn returned, which names that child only while nothing
 /// else has reaped it, and under either setting the kernel releases a process's children at their ends, so
 /// that the shell could not read them. It hands an error stream that does not block
-/// ([`Supervision::err`]). It hands the volume's cell empty and leaves it to the shell
+/// ([`Supervision::err`]). It hands the volume's cell with no status in either slot and no count of
+/// refused statuses, and leaves it to the shell
 /// ([`Supervision::cell`]). And it ignores or blocks `SIGXFSZ` ahead of the call, as
 /// `native::ignore_write_signals` does for a process: the shell appends to its record, replaces the open
 /// file and installs the report on the calling thread, and under the signal's default action a write at
@@ -537,9 +556,9 @@ impl Shell<'_> {
         }
     }
 
-    /// Carries out the core's start of `incarnation` behind the label `ended`: gives the agent its turn
-    /// ahead of the start (AGENT-TURN), launches the child and writes the record's `start` line, or answers
-    /// a launch that made no child with that start's end (ONE-END-A-START).
+    /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child and writes
+    /// the record's `start` line, or answers a launch that made no child with that start's end
+    /// (ONE-END-A-START).
     ///
     /// # Errors
     ///
@@ -550,13 +569,6 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        #[cfg(test)]
-        let untaken = PLANT.get() == Some(Plant::StartsUntaken);
-        #[cfg(not(test))]
-        let untaken = false;
-        if !untaken {
-            self.turn();
-        }
         let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
         match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
@@ -598,8 +610,11 @@ impl Shell<'_> {
     }
 
     /// One turn with no child: the tick the core asked for once its time has come, or the first tick of an
-    /// idle core, and otherwise a sleep to that time, a turn at most, and the agent's turn behind it
-    /// (AGENT-TURN).
+    /// idle core, each behind the agent's turn, and otherwise a sleep to that time, a turn at most, and the
+    /// agent's turn behind it (AGENT-TURN). The core gets the clock's reading behind the agent's turn, for
+    /// the spacing of the start and for the tick that dates it, so the time that turn's install takes is no
+    /// part of the child's run. A supervision with no agent has no such turn, and its tick takes the reading
+    /// the rest began with.
     fn rest(&mut self) -> Result<Option<Output>, Failed> {
         let now_us = self.now_us();
         let due = match self.wake {
@@ -608,6 +623,15 @@ impl Shell<'_> {
         };
         if due {
             self.wake = None;
+            #[cfg(test)]
+            let untaken = PLANT.get() == Some(Plant::StartsUntaken);
+            #[cfg(not(test))]
+            let untaken = false;
+            if !untaken {
+                self.turn();
+            }
+            let agent = self.sealer.is_some();
+            let now_us = if agent { self.now_us() } else { now_us };
             self.spaced = self.core.spaced(now_us);
             if let Some(output) = self.core.step(Event::Tick { now_us }) {
                 return Ok(Some(output));
@@ -723,6 +747,9 @@ impl Shell<'_> {
                         self.cell.count_other_version();
                         if std::mem::replace(&mut child.versioned, true) {
                             continue;
+                        }
+                        if let Some(sealer) = &mut self.sealer {
+                            sealer.unread(volume, running);
                         }
                     }
                     let counted = match versioned {

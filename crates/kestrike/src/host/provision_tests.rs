@@ -1768,17 +1768,23 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
 /// name there that ends in a period, and a plain name no owner uses is admitted there. The same names in a
 /// directory that holds no lock file are admitted. A path that runs through a link under `report` there is
 /// refused as running through an entry, as it is through the own state directory, the link stands, and the
-/// same link in the directory with no lock file is a path like any other.
+/// same link in the directory with no lock file is a path like any other. A path through a directory
+/// there whose name ends in the record writer's displaced suffix, which no owner uses there and no command
+/// removes, is refused the same way, since the name is reserved as a staging name is, and is admitted in
+/// the directory with no lock file.
 /// A path at or below that directory's store directory,
 /// under the store's name in either ASCII case, is refused the same way, since that configuration's reset
 /// removes the store's files, and the same path below a directory with no lock file is admitted. The
-/// configuration's own state directory is not taken for another's: a directory there under the store's name
-/// in another case is judged alike with and without the own lock's file. An
+/// configuration's own state directory is not taken for another's: a path through a directory there under
+/// the store's name in another case is refused as running through an entry of the own state directory,
+/// by the fixture's own path, with and without the own lock's file. An
 /// admission that held a name to the configuration's
 /// own state directory alone would admit each of them, and the other directory's supervisor would write
 /// over the key file; one that looked for the lock's file in the key file's own directory alone would admit
 /// a file below the store directory; one that read a path's entries against the own state directory alone
-/// would admit the path through the link, which the other supervisor's next install replaces.
+/// would admit the path through the link, which the other supervisor's next install replaces; and one that
+/// read no entry of the own state directory in that walk would admit the path through the cased directory,
+/// with the lock's file as without it.
 #[test]
 fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
     let rig = Rig::new();
@@ -1825,6 +1831,21 @@ fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
         let linked = fs::read_link(held.path("report")).unwrap();
         assert_eq!(linked, files, "the link stands");
     }
+    // A directory under a displaced name of the record writer, with no record of that name beside it.
+    for held in [&other, &apart] {
+        let displaced = held.path("archive.displaced");
+        fs::DirBuilder::new().mode(0o700).create(displaced).unwrap();
+    }
+    let through = fs::canonicalize(other.path("")).unwrap();
+    assert_eq!(
+        with_keys(other.path("archive.displaced").join("principals.1")),
+        Some(Unplaced::Through(
+            Place::Keys,
+            through.join("archive.displaced")
+        ))
+    );
+    let admitted = with_keys(apart.path("archive.displaced").join("principals.1"));
+    assert_eq!(admitted, None, "a displaced name beside no lock file");
     for store in ["soak-store", "Soak-Store"] {
         for held in [&other, &apart] {
             for dir in [held.path(store), held.path(store).join("below")] {
@@ -1840,13 +1861,26 @@ fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
         }
     }
     // The configuration's own state directory is no other configuration's: a directory there under the
-    // store's name in another case is judged the same with the own lock's file beside it as without it.
+    // store's name in another case is no store directory where the scratch directory folds no case, which
+    // the absent lowercase name shows, and a path through it runs through an entry under an owner's name
+    // of the own state directory, with the own lock's file beside it as without it.
     let cased = rig.state.path("Soak-Store");
     fs::DirBuilder::new().mode(0o700).create(&cased).unwrap();
-    let without = with_keys(cased.join("principals.1"));
-    assert_ne!(without, Some(Unplaced::Elsewhere(Place::Keys)));
+    let folds = fs::exists(rig.state.path("soak-store")).unwrap();
+    assert!(!folds, "the scratch directory folds no case");
+    let own = fs::canonicalize(rig.state.path("")).unwrap();
+    let through = Some(Unplaced::Through(Place::Keys, own.join("Soak-Store")));
+    assert_eq!(
+        with_keys(cased.join("principals.1")),
+        through,
+        "no lock file"
+    );
     fs::write(rig.state.path("bind.lock"), b"").unwrap();
-    assert_eq!(with_keys(cased.join("principals.1")), without);
+    assert_eq!(
+        with_keys(cased.join("principals.1")),
+        through,
+        "a lock file"
+    );
 }
 
 /// PLACES-BEFORE-LOCK: another configuration's lock file is looked up through a descriptor of its directory,
@@ -1916,18 +1950,75 @@ fn a_lock_file_whose_path_passes_a_path_s_limit_still_tells_another_state_direct
     assert_eq!(fs::read_link(&link).unwrap(), files, "the link stands");
 }
 
+/// PLACES-BEFORE-LOCK: a look for another configuration's lock file that fails otherwise than by finding
+/// nothing refuses the place. A directory holds a regular lock file, and the read of that file's metadata
+/// behind its open is scripted to fail with `EIO`, which is the look the admission itself makes: through
+/// a descriptor of the directory, by the lock's name. A key file at `report` is refused at its directory,
+/// a key path through a link at `open` at the whole path, and a key file below `soak-store` at the
+/// directory that holds the store, each behind at least one scripted read. A plain name in the same
+/// directory needs no look: it is admitted under the same script, which is asked for no read. An
+/// admission that took a failed look for no lock file would admit all three places.
+#[test]
+fn a_look_for_another_configuration_s_lock_file_that_fails_refuses_the_place() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let other = Scratch::new("provision-unread-lock");
+    let dir = fs::canonicalize(other.path("")).unwrap();
+    fs::write(dir.join("bind.lock"), b"").unwrap();
+    symlink(rig.files.path(""), dir.join("open")).unwrap();
+    let store = dir.join("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    // The refusal of a key file at `keys`, and the count of the reads of the lock file's metadata that
+    // the script failed meanwhile. The script is taken off ahead of every assertion.
+    let keys_at = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        let failed = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&failed);
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            let lock = asked == "fstat" && opened.to_string() == "bind.lock";
+            lock.then(|| {
+                counted.set(counted.get() + 1);
+                libc::EIO
+            })
+        })));
+        let refused = Provision::admitted(&path, &config, &host).err();
+        crate::bind::STAND_IN_READ.set(None);
+        (refused, failed.get())
+    };
+    let through = dir.join("open").join("principals.1");
+    let places = [
+        (dir.join("report"), dir.clone()),
+        (through.clone(), through),
+        (store.join("principals.1"), dir.clone()),
+    ];
+    for (keys, at) in places {
+        let (refused, failed) = keys_at(&keys);
+        let above = Some(Unplaced::Above(Place::Keys, at));
+        assert_eq!(refused, above, "{}", keys.display());
+        assert!(failed > 0, "{}: no read was scripted", keys.display());
+    }
+    assert_eq!(keys_at(&dir.join("k")), (None, 0), "a plain name");
+}
+
 /// PLACES-BEFORE-LOCK: the owner lock's name is no name of a configuration's file outside its own state
-/// directory. A regular file under that name tells a state directory, so a key file admitted under it would,
+/// directory. An entry under that name tells a state directory, so a key file admitted under it would,
 /// once `init` wrote it, make its own directory read as another configuration's: an admission that looked
 /// for an entry there alone admits the name while nothing stands under it and refuses the unchanged
 /// configuration at every later command. The name is refused for the key file and for the configuration, in
 /// any ASCII case, where nothing stands under it and where a file does, in words of its own, with nothing
-/// written and no lock taken. And a regular file alone tells a state directory: beside a directory or a
-/// link that names nothing under the lock's name, an owner's name, a path through a link under one and a
-/// path below a directory named as the store are places like any other; an admission that took any entry
-/// for the lock's file would refuse each.
+/// written and no lock taken. And an entry of any kind tells a state directory: beside a regular file, a
+/// directory or a link that names nothing under the lock's name, an owner's name, a path through a link
+/// under one and a path below a directory named as the store are refused, and with nothing under the lock's
+/// name each is a place like any other. An admission that took a regular file alone for the lock's file
+/// would admit each beside the directory and beside the link, where that directory's supervisor, which
+/// writes its record without the owner lock, appends to a key file named `supervisor`; one whose look
+/// followed the link, which names nothing, would find no entry beside it and admit each as well.
 #[test]
-fn the_lock_s_name_is_no_file_s_name_and_a_regular_file_alone_tells_a_state_directory() {
+fn the_lock_s_name_is_no_file_s_name_and_an_entry_of_any_kind_under_it_tells_a_state_directory() {
     let rig = Rig::new();
     let host = Host::system();
     let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
@@ -1946,10 +2037,33 @@ fn the_lock_s_name_is_no_file_s_name_and_a_regular_file_alone_tells_a_state_dire
     let words = |place: &str| {
         Some(format!(
             "the name of {place} is the owner lock's name, \"bind.lock\", which tells a state directory \
-             wherever a regular file stands under it, so no file of a configuration carries it"
+             wherever an entry stands under it, so no file of a configuration carries it"
         ))
     };
     let apart = Scratch::new("provision-no-state");
+    let files = rig.files.path("");
+    for under in ["file", "directory", "link", "nothing"] {
+        let dir = Scratch::new("provision-lock-name");
+        let lock = dir.path("bind.lock");
+        match under {
+            "file" => fs::write(&lock, b"").unwrap(),
+            "directory" => fs::create_dir(&lock).unwrap(),
+            "link" => symlink("names-nothing", &lock).unwrap(),
+            _ => {}
+        }
+        symlink(&files, dir.path("open")).unwrap();
+        let store = dir.path("soak-store");
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        for keys in [
+            dir.path("report"),
+            dir.path("supervisor"),
+            dir.path("open").join("principals.1"),
+            store.join("principals.1"),
+        ] {
+            let refused = keys_at(&keys).is_some();
+            assert_eq!(refused, under != "nothing", "{under}: {}", keys.display());
+        }
+    }
     let before = rig.entries();
     for name in ["bind.lock", "Bind.Lock"] {
         let named = apart.path(name);
@@ -1966,27 +2080,6 @@ fn the_lock_s_name_is_no_file_s_name_and_a_regular_file_alone_tells_a_state_dire
     }
     assert_eq!(rig.entries(), before, "a refusal writes nothing");
     assert!(!fs::exists(rig.state.path("bind.lock")).unwrap(), "no lock");
-    let files = rig.files.path("");
-    for under in ["file", "directory", "link"] {
-        let dir = Scratch::new("provision-lock-name");
-        let lock = dir.path("bind.lock");
-        match under {
-            "file" => fs::write(&lock, b"").unwrap(),
-            "directory" => fs::create_dir(&lock).unwrap(),
-            _ => symlink("names-nothing", &lock).unwrap(),
-        }
-        symlink(&files, dir.path("open")).unwrap();
-        let store = dir.path("soak-store");
-        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
-        for keys in [
-            dir.path("report"),
-            dir.path("open").join("principals.1"),
-            store.join("principals.1"),
-        ] {
-            let refused = keys_at(&keys).is_some();
-            assert_eq!(refused, under == "file", "{under}: {}", keys.display());
-        }
-    }
 }
 
 /// PLACES-BEFORE-LOCK: a key path whose last component is a link is refused by the admission both commands
