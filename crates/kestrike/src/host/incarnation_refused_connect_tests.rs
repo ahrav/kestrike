@@ -25,6 +25,24 @@ fn keeping(kept: &Rc<Cell<u32>>) -> Drive<'static> {
     }
 }
 
+/// [`keeping`], with a connect that also reads the shard record as it runs and leaves the attempts it read in
+/// `attempts`: 1 where the bump's write stands in the store when the connect runs, 0 where the connect runs
+/// ahead of the bump. The read goes to the store itself and adds no request to the recorder.
+fn keeping_at(
+    kept: &Rc<Cell<u32>>,
+    store: &Shared,
+    attempts: &Rc<Cell<Option<u32>>>,
+) -> Drive<'static> {
+    let (counted, store, attempts) = (Rc::clone(kept), store.clone(), Rc::clone(attempts));
+    Drive {
+        connecting: Box::new(move || {
+            counted.set(counted.get() + 1);
+            attempts.set(Some(fresh_tests::shard_now(&store).attempts));
+        }),
+        ..keeping(kept)
+    }
+}
+
 /// `base` with a connect that counts one kept controller a call in `kept` and unwinds behind its count, so the
 /// closure returns neither a driver nor an attach error.
 fn unwinding<'d>(kept: &Rc<Cell<u32>>, base: Drive<'d>) -> Drive<'d> {
@@ -38,11 +56,14 @@ fn unwinding<'d>(kept: &Rc<Cell<u32>>, base: Drive<'d>) -> Drive<'d> {
     }
 }
 
-/// Holds `asked`, the store requests ahead of a stop, to the six that a fresh role issues up to its bump, each
-/// by its kind and its key: the role read and the sequence's first step each read the volume's record and the
-/// shard's, the sequence enrolls its host in the volume's record, and the bump writes the shard's. A fresh role
-/// connects behind its bump, so the list ends at that write where no request stands between the refused
-/// connect and the stop. A list with one write more, or with a read behind the bump, fails here.
+/// Holds `asked`, the store requests ahead of a stop, to the six that the fresh fixture of these cases issues up
+/// to its bump, each by its kind and its key: the role read and the sequence's first step each read the
+/// volume's record and the shard's, the sequence enrolls its host in the volume's record, and the bump writes
+/// the shard's. The six are this fixture's, of its shard record at `E = 0` and its volume record, and they state
+/// no rule of a fresh role. The list ends at the bump's write where no request stands between the
+/// refused connect and the stop, since the connect makes no store request; that the connect runs behind the
+/// bump is held by the attempts its hook reads ([`keeping_at`]). A list with one write more, or with a read
+/// behind the bump, fails here.
 fn asked_up_to_the_bump(asked: &[Request]) {
     let volume = Some(Key::Volume(fresh_tests::volume_record().volume));
     let shard = Some(Key::Shard(shard()));
@@ -69,10 +90,16 @@ fn asked_up_to_the_bump(asked: &[Request]) {
 #[test]
 fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_says_so() {
     let (world, link, kept) = (World::fresh(), Link::default(), Rc::default());
-    let ran = incarnation(&world, &link, keeping(&kept));
+    let bumped = Rc::new(Cell::new(None));
+    let ran = incarnation(&world, &link, keeping_at(&kept, &world.store, &bumped));
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
     assert_eq!(kept.get(), 1, "premise: the connect ran once");
+    assert_eq!(
+        bumped.get(),
+        Some(1),
+        "a fresh role connects behind its bump: the connect read the record at one attempt"
+    );
     assert_eq!(ran.custody, Some(Handed::Refused));
     assert_eq!(
         (&ran.events[..], ending.stopped, ending.left),
@@ -92,13 +119,19 @@ fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_sa
 #[test]
 fn a_stop_that_fails_for_the_custody_of_a_refused_connect_is_followed_by_no_park() {
     let (world, link, kept) = (World::fresh(), Link::default(), Rc::default());
+    let bumped = Rc::new(Cell::new(None));
     let drive = Drive {
         unproven: true,
-        ..keeping(&kept)
+        ..keeping_at(&kept, &world.store, &bumped)
     };
     let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
+    assert_eq!(
+        bumped.get(),
+        Some(1),
+        "the connect ran behind the bump: it read the record at one attempt"
+    );
     assert_eq!(ran.custody, Some(Handed::Refused));
     assert_eq!(
         (&ran.events[..], ending.stopped, ending.left),
