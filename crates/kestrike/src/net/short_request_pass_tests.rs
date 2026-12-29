@@ -520,7 +520,7 @@ fn two_peers_floods_of_small_reads_share_the_pass_beside_a_third_peers_large_rea
 }
 
 #[test]
-fn an_unshaped_owner_sends_a_small_read_in_its_table_slots_turn() {
+fn an_unshaped_owner_sends_a_small_read_behind_the_first_frame_of_a_large_one() {
     let seen = run(Load {
         lanes: [1, 0, 0],
         smalls: [0, 1, 0],
@@ -538,7 +538,7 @@ fn an_unshaped_owner_sends_a_small_read_in_its_table_slots_turn() {
         .collect();
     let header = FULL - 8_192;
     let mut expected = vec![(0, FULL); 4];
-    expected.push((1, header + SMALL as u64));
+    expected.insert(1, (1, header + SMALL as u64));
     assert_eq!(batch, expected);
 }
 
@@ -556,6 +556,20 @@ fn shaped() -> Core<Chunk> {
     core
 }
 
+const LONGEST: usize = 31 * 8_192;
+
+fn unshaped_behind_four_long_reads() -> Core<Chunk> {
+    let table = RequestTable::<Request<Chunk>>::new(10, 2, 6);
+    let mut core = Core::new(CONFIG, table, 2, 16, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    assert_eq!(core.report().shaped_bytes_per_s, Shaper::UNSHAPED);
+    for slot in 1..=4 {
+        reading(&mut core, (0, slot), (LONGEST, 32));
+    }
+    let first: Vec<Sent> = data(0, 0..8).chain(data(0, 0..8)).collect();
+    assert_eq!(sent(&mut core, AT), first);
+    core
+}
+
 struct Read {
     peer: Admitted,
     get: Header,
@@ -566,7 +580,7 @@ struct Read {
 fn reading(core: &mut Core<Chunk>, (peer, slot): (u16, u16), (len, grant): (usize, u32)) -> Read {
     let peer = Admitted {
         peer: PeerId(peer),
-        ..session(20)
+        ..session(32)
     };
     let get = get(slot, 0, grant);
     let GetOutcome::Read { id, .. } = core.get(peer, &get, AT) else {
@@ -633,6 +647,41 @@ fn every_frame_of_a_one_fragment_read_goes_ahead_and_a_longer_reads_last_fragmen
     assert_eq!(
         sent(&mut core, AT + 33),
         [(0, Kind::Data, 14), (0, Kind::Data, 15), (1, Kind::Data, 1)]
+    );
+}
+
+#[test]
+fn on_an_unshaped_core_reads_of_one_and_two_fragments_lead_the_round_behind_four_reads_of_31() {
+    let mut core = unshaped_behind_four_long_reads();
+    reading(&mut core, (1, 1), (3 * 8_192, 32));
+    reading(&mut core, (1, 2), (8_240, 32));
+    reading(&mut core, (1, 3), (8_076, 32));
+    let next: Vec<Sent> = (data(1, 0..2).chain(data(1, 0..1)))
+        .chain(data(0, 0..8).chain(data(0, 0..5)))
+        .collect();
+    assert_eq!(
+        sent(&mut core, AT),
+        next,
+        "the reads of 8,240 and of 8,076 bytes leave ahead of the third long read, and the read of three \
+         fragments keeps its turn"
+    );
+}
+
+#[test]
+fn on_an_unshaped_core_eight_frames_of_two_fragment_reads_stage_between_two_frames_of_a_longer_read()
+ {
+    let mut core = unshaped_behind_four_long_reads();
+    for slot in 1..=5 {
+        reading(&mut core, (1, slot), (8_240, 32));
+    }
+    let ahead = (0..4).flat_map(|_| data(1, 0..2));
+    let next: Vec<Sent> = (ahead.chain(data(0, 0..1)))
+        .chain(data(1, 0..2).chain(data(0, 1..6)))
+        .collect();
+    assert_eq!(
+        sent(&mut core, AT),
+        next,
+        "a pass that counted reads would send the fifth ahead of the long read's frame"
     );
 }
 
