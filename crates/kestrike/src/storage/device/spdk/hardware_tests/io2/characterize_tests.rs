@@ -2986,7 +2986,7 @@ fn the_serial_s_read_takes_a_bounded_regular_file_on_the_mount_of_the_host_s_sys
     let other = serial_shown(Path::new("/proc"), version);
     assert_eq!(other, None, "a mount's root that is no sysfs");
     let root = Dir::new();
-    let sys = root.path().join("sys");
+    let sys = Host::rooted(root.path(), INSTANCE, BOOT).sys().to_owned();
     let at = |name: &str| sys.join(name);
     std::fs::create_dir_all(at("dir")).unwrap();
     std::fs::write(at("whole"), "a".repeat(4095) + "\n").unwrap();

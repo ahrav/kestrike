@@ -101,8 +101,8 @@ fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
     within(opened(path)?, limit)
 }
 
-/// `mount` returns the mount id of `file` and whether `file` is the root of that mount.
-fn mount(file: &File) -> Option<(u64, bool)> {
+/// `mount` returns the mount id of `file`.
+fn mount(file: &File) -> Option<u64> {
     let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
     let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
     let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
@@ -113,9 +113,7 @@ fn mount(file: &File) -> Option<(u64, bool)> {
     }
     // SAFETY: a zero result means the kernel filled the whole record.
     let found = unsafe { found.assume_init() };
-    let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
-    let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
-    known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
+    (found.stx_mask & mask != 0).then_some(found.stx_mnt_id)
 }
 
 fn on(file: &File, own: libc::c_long) -> bool {
@@ -129,14 +127,39 @@ fn on(file: &File, own: libc::c_long) -> bool {
     found.f_type == own
 }
 
-fn base(root: &Path, own: libc::c_long) -> Option<u64> {
-    let root = File::open(root).ok()?;
-    let (base, mounted) = mount(&root)?;
-    (!mounted || on(&root, own)).then_some(base)
+/// The scratch directories that stand in for the kernel's sysfs and procfs in a case. Every caller of [`stand_in_roots`] is an item of the test build: `Host::rooted`, for the two roots of the host it makes, and a fixture or a case that reads below a root of its own. A measured start calls none of them, so the list is empty there and [`base`] admits the kernel's two file systems alone. The list is the process's, since a case can make its host on one thread and read below it on another.
+#[cfg(test)]
+static SCRATCH_ROOTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn stand_in_roots(roots: &[&Path]) {
+    let mut held = (SCRATCH_ROOTS.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    held.extend(roots.iter().map(|root| root.to_path_buf()));
 }
 
+#[cfg(test)]
+fn stands_in(root: &Path) -> bool {
+    let held = (SCRATCH_ROOTS.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    held.iter().any(|held| held == root)
+}
+
+/// `base` judges the root that the reads below it are held to: it returns the mount id of `root` where `root` stands on the file system `own`, and none for a root on any other file system.
+fn base(root: &Path, own: libc::c_long) -> Option<u64> {
+    let opened = File::open(root).ok()?;
+    let admitted = on(&opened, own);
+    #[cfg(test)]
+    let admitted = admitted || stands_in(root);
+    admitted.then(|| mount(&opened)).flatten()
+}
+
+/// `shown` reads the regular file at `path`, with no link followed at its last name, where `root` stands on the file system `own` and the opened file shares `root`'s mount.
 fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
-    shown_where(root, own, path, limit, |_| true)
+    let base = base(root, own)?;
+    let file = opened(path)?;
+    if mount(&file)? != base {
+        return None;
+    }
+    within(file, limit)
 }
 
 /// `shown_below` reads the regular file `name` of the held directory `dir` through the descriptor it opens below `dir`, and judges that descriptor as [`shown`] judges the one it opens at a path: the file is regular and shares `root`'s mount.
@@ -148,22 +171,7 @@ fn shown_below(
 ) -> Option<Vec<u8>> {
     let base = base(root, own)?;
     let file = dir.file(name.as_ref()).ok()?;
-    if !file.metadata().ok()?.is_file() || mount(&file)?.0 != base {
-        return None;
-    }
-    within(file, limit)
-}
-
-fn shown_where(
-    root: &Path,
-    own: libc::c_long,
-    path: &Path,
-    limit: usize,
-    admits: impl FnOnce(&File) -> bool,
-) -> Option<Vec<u8>> {
-    let base = base(root, own)?;
-    let file = opened(path)?;
-    if mount(&file)?.0 != base || !admits(&file) {
+    if !file.metadata().ok()?.is_file() || mount(&file)? != base {
         return None;
     }
     within(file, limit)
@@ -195,7 +203,7 @@ fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
     let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
-    match found.is_some_and(|(base, (id, _))| base == id) {
+    match found.is_some_and(|(base, id)| base == id) {
         true => {
             #[cfg(test)]
             DIRECTORY_JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(dir)));
@@ -205,7 +213,7 @@ fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
     }
 }
 
-/// `shown_attribute` checks and reads `path` through the same descriptor. The descriptor must share `sys`'s mount. If `sys` is a mount root, its filesystem must be sysfs.
+/// `shown_attribute` checks and reads `path` through the same descriptor. The descriptor must share `sys`'s mount, and `sys` must stand on sysfs.
 pub(crate) fn shown_attribute(sys: &Path, path: &Path) -> Option<String> {
     let bytes = shown(sys, libc::SYSFS_MAGIC, path, ATTRIBUTE_BYTES)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
@@ -559,7 +567,7 @@ impl Listing<'_> {
                 .custom_flags(flags)
                 .open(parent)
             {
-                Ok(queue) if mount(&queue)?.0 == mount(dir)?.0 => (Some(queue), name),
+                Ok(queue) if mount(&queue)? == mount(dir)? => (Some(queue), name),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(true),
                 _ => return None,
             }
@@ -3268,11 +3276,9 @@ fn free_pages(count: &Path) -> Option<u64> {
     free_pages_of(Path::new("/sys"), count)
 }
 
-/// `free_pages_of` reads `count` only through a sysfs descriptor on the same mount as `sys`.
+/// `free_pages_of` reads `count` as a count of the kernel's, where `sys` stands on sysfs and `count` shares its mount.
 pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
-    let sysfs = |file: &File| on(file, libc::SYSFS_MAGIC);
-    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs)?;
-    count_of(bytes)
+    count_of(shown(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES)?)
 }
 
 /// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.

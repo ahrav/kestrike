@@ -1824,6 +1824,7 @@ impl Host {
     #[cfg(test)]
     pub(crate) fn rooted(root: &Path, instance: &str, boot: &str) -> Self {
         let (sys, proc) = (root.join("sys"), root.join("proc"));
+        super::measure::stand_in_roots(&[&sys, &proc]);
         let identity = sys.join("devices/virtual/dmi/id");
         let random = proc.join("sys/kernel/random");
         fs::create_dir_all(&identity).unwrap();

@@ -6976,6 +6976,7 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
     assert_eq!(settled.matches(reads).count(), 1);
     let scratch = Scratch::new();
     let sys = scratch.path().join("sys");
+    super::measure::stand_in_roots(&[&sys]);
     let rdev = libc::makedev(259, 3);
     let shown = node_serial(&sys, rdev);
     std::fs::create_dir_all(shown.parent().unwrap()).unwrap();

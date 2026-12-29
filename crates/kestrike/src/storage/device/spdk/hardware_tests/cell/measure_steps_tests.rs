@@ -4723,6 +4723,7 @@ fn a_kernel_attribute_is_bounded_by_the_bytes_read_and_a_special_entry_reads_as_
     assert_eq!(figures.split(' ').count(), 3, "{figures}");
     assert_eq!(load_of(Path::new("/sys"), real), None);
     let dir = scratch.path();
+    super::measure::stand_in_roots(&[dir]);
     symlink(proc, dir.join("away")).unwrap();
     assert_eq!(load_of(dir, &dir.join("away/loadavg")), None);
     assert_eq!(load_of(dir, &pipe), None);
@@ -6600,6 +6601,7 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
 
     let scratch = Scratch::new();
     let sys = scratch.path().join("sys");
+    super::measure::stand_in_roots(&[&sys]);
     let device = sys.join("devices/pci0000:00/nvme/nvme1");
     std::fs::create_dir_all(device.join("nvme1n1")).unwrap();
     std::fs::create_dir_all(sys.join("block")).unwrap();
@@ -6625,6 +6627,7 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
     assert_eq!(shown_attribute(&sys.join("absent"), &serial), None);
 }
 
+/// A sysfs attribute and a hugepage count are read below a root on sysfs alone. A plain directory with the count at its path answers neither reader, though the file shares its root's mount.
 #[test]
 fn a_hugepage_count_is_read_from_sysfs_alone_whatever_its_root_is() {
     use super::measure::{FREE_PAGES, free_pages_of};
@@ -6633,7 +6636,7 @@ fn a_hugepage_count_is_read_from_sysfs_alone_whatever_its_root_is() {
     let count = sys.join("kernel/mm/hugepages/hugepages-2048kB/free_hugepages");
     std::fs::create_dir_all(count.parent().unwrap()).unwrap();
     std::fs::write(&count, "7\n").unwrap();
-    assert_eq!(shown_attribute(&sys, &count).as_deref(), Some("7"));
+    assert_eq!(shown_attribute(&sys, &count), None, "a plain directory");
     assert_eq!(
         free_pages_of(&sys, &count),
         None,
@@ -6743,6 +6746,7 @@ fn the_opened_node_is_held_to_the_admitted_serial_namespace_number_and_size() {
     use super::measure::same_node;
     let scratch = Scratch::new();
     let sys = scratch.path().join("sys");
+    super::measure::stand_in_roots(&[&sys]);
     let (expected, _) = Record::sample().standing(Check::Current).unwrap();
     let rdev = libc::makedev(259, 3);
     let entry = node_entry(&sys, rdev);

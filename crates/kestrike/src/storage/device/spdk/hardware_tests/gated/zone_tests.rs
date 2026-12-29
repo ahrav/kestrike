@@ -360,6 +360,7 @@ impl Cycle {
 }
 
 pub(crate) fn numbered(sys: &Path, serial: &str, node: &Path) -> Nodes {
+    super::super::cell::measure::stand_in_roots(&[sys]);
     let (block, device) = (
         sys.join("block").join(NODE),
         sys.join("dev/block/259:7/device"),
