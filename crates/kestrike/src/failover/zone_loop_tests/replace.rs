@@ -5448,6 +5448,12 @@ fn a_step_s_read_that_shows_the_instance_starts_the_pair_of_omitting_listings_ag
         assert_eq!(later, None, "{behind_us} us behind the date");
     }
     assert_eq!(cell.now_us, dated_us + settle_us, "a settle time later");
+    cell.now_us += TICK;
+    let short = replace_host_of(&cell.survey(), 3);
+    assert_eq!(short, None, "one tick short of the pair the read started");
+    cell.now_us += TICK;
+    let ended = replace_host_of(&cell.survey(), 3);
+    assert_eq!(ended, Some(owner), "the pair the read started is due");
 }
 
 #[test]
