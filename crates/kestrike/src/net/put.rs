@@ -1089,11 +1089,21 @@ impl<'m> PutCore<'m> {
         std::mem::take(&mut self.refused_run)
     }
 
-    pub(super) fn waits_for_runs(&self) -> u32 {
-        self.marked_waiters
-            .iter()
-            .map(|word| word.count_ones())
-            .sum()
+    /// Marked PUTs can also be waiting for units; `takes` distinguishes sizes that require a free run.
+    pub(super) fn waits_for_runs<C, P: Platform>(
+        &self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        takes: impl Fn(u64) -> bool,
+    ) -> u32 {
+        let (mut from, mut waiting) = (0, 0);
+        while let Some(marked) = next_set(&self.marked_waiters, from) {
+            from = marked + 1;
+            let units = requests
+                .live_put(marked)
+                .and_then(|(_, put)| put.stage.as_ref().and_then(Stage::run_wait));
+            waiting += u32::from(units.is_some_and(&takes));
+        }
+        waiting
     }
 
     pub(super) fn report(&self) -> PutReport {

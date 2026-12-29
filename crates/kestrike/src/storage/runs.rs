@@ -29,6 +29,11 @@ impl RunWords {
     }
 }
 
+/// A nonempty kept run counts as taken when it cannot fit two bodies of `units` units each.
+pub(super) fn takes(kept: u64, units: u64) -> bool {
+    kept != 0 && 2 * units > kept
+}
+
 #[derive(Debug)]
 pub(super) struct Flying {
     pub(super) blocks: [u16; BLOCKS],
