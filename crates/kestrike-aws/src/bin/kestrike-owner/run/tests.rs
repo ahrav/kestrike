@@ -1072,7 +1072,8 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
     let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
     let loaded = kestrike::host::lab::lab_provision(&config, &Host::system());
-    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64;
+    let table = loaded.expect("the lab configuration loads").1.keys_max + 64;
+    let slots = table + table / 16;
     let other = format!(
         "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
          storage's {slots} slots\n\
