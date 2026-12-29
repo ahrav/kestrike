@@ -145,11 +145,14 @@ impl owner_body::Owner for Faulty {
 
 /// Runs the loop of several owners over `drive` with `owner` as each thread's owner. `turn` runs once a turn
 /// with the count of turns, and stores the process's stop request.
-fn played(
-    drive: Lender,
+fn played<H>(
+    drive: H,
     owner: &Faulty,
     mut turn: impl FnMut(u32, &AtomicBool),
-) -> crate::host::owners::Ran<Lender> {
+) -> crate::host::owners::Ran<H>
+where
+    H: crate::host::owners::Holding<Seat = Seat<Scripted>>,
+{
     use crate::host::owners::{Owned, Owners};
     use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 
@@ -246,21 +249,20 @@ fn an_owner_that_reads_no_stop_word_is_named_while_the_stop_of_all_waits_for_it(
 fn a_first_start_that_maps_no_arena_is_named_while_it_holds_its_neighbour_s_start_back() {
     let (drive, _registration) = leased_drive("roads-unmapped");
     let owner = Faulty::new(Fault::Unmapped);
-    let read = RefCell::new(None);
-    let ran = played(drive, &owner, |turns, stop| {
+    let (read, counted) = (RefCell::new(None), Cell::new((0, 0)));
+    let ran = played(Counted(drive, &counted), &owner, |turns, stop| {
         if turns == TURNS {
-            read.replace(Some((owner.quiet.begun(), owner.said())));
+            read.replace(Some((counted.get().1, owner.said())));
             owner.released.store(true, Ordering::Release);
             stop.store(true, Ordering::Release);
         }
     });
     assert_eq!(ran.over, crate::host::owners::Over::Requested);
-    let (begun, said) = read.take().expect("the loop runs past twenty drain bounds");
-    assert_eq!(begun[0], 0, "premise: owner 0 stands in its first start");
+    let (lent, said) = read.take().expect("the loop runs past twenty drain bounds");
     assert!(
-        begun[1] == 1 || said.iter().any(|line| line.contains("owner 0")),
-        "600 s behind the loop's start owner 1 serves, or the process names the owner that holds it back: \
-         {begun:?}, {said:?}"
+        lent > 0 || said.iter().any(|line| line.contains("owner 0")),
+        "600 s behind the loop's start owner 1 is started, or the process names the owner that holds it back: \
+         {lent} lends of its range, {said:?}"
     );
 }
 

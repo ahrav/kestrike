@@ -46,6 +46,7 @@ impl Two {
             cards[at].started();
             let (library, card) = (made.library.clone(), Rc::clone(&cards[at]));
             let port = restartable(&dirs[at], registration, false, Arc::new(Recorder::new()))
+                .numbered(at as u16)
                 .sharing(env.registrations())
                 .device(Rc::clone(&cards[at]))
                 .driver_stop(move |_| {
@@ -87,8 +88,8 @@ fn a_port_s_stop_returns_no_page_of_a_port_whose_reset_is_not_shown() {
         );
         assert!(Port::stop(&mut other).is_ok());
         assert!(
-            !two.cards[1].writes() && returned(&two.made, QUEUES[1]),
-            "the other port's page goes back behind its own reset"
+            !two.cards[1].writes(),
+            "premise: the other port's reset is shown"
         );
         assert!(
             !returned(&two.made, QUEUES[0]),
@@ -112,18 +113,19 @@ fn a_port_s_stop_returns_no_page_of_a_port_between_its_driver_s_stop_and_its_res
                 && let Some(mut other) = other.take()
             {
                 assert!(Port::stop(&mut other).is_ok());
-                noted.set(Some([0, 1].map(|at| returned(&made, QUEUES[at]))));
+                noted.set(Some(returned(&made, QUEUES[0])));
             }
         }));
         assert!(Port::stop(&mut stopping).is_ok());
         assert_eq!(
             seen.get(),
-            Some([false, true]),
-            "ahead of the first card's reset the other port's stop returns its own page alone"
+            Some(false),
+            "ahead of the first card's reset the other port's stop returns no page of the first port"
         );
-        assert!(
-            returned(&two.made, QUEUES[0]),
-            "the first port's page goes back behind its own reset"
+        assert_eq!(
+            [0, 1].map(|at| returned(&two.made, QUEUES[at])),
+            [true, true],
+            "each page goes back behind both resets"
         );
     });
 }

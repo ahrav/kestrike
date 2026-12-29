@@ -241,6 +241,8 @@ mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
 #[cfg(test)]
+mod owner_lost_port_tests;
+#[cfg(test)]
 mod owner_pins_tests;
 #[cfg(test)]
 mod owner_ports_tests;

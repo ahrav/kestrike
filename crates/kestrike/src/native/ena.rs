@@ -1515,6 +1515,11 @@ impl EnaPort<'_> {
         self
     }
 
+    pub(crate) fn numbered(mut self, id: u16) -> Self {
+        self.id = id;
+        self
+    }
+
     pub(crate) fn device(mut self, card: std::rc::Rc<super::ena_reset::tests::Card>) -> Self {
         let Driver::Scripted { registers, .. } = &mut self.driver else {
             unreachable!("a detached port's driver is scripted");
