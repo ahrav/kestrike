@@ -5,6 +5,8 @@ use crate::samples::{Fault, LINE_LIMIT, Saturation, saturation};
 const HEADER: &str =
     "{\"form\":1,\"kind\":\"ebs\",\"seed\":1,\"workload_sha256\":\"00\",\"run\":\"r\"}";
 
+const LAUNCH: (&str, &str, u64, &str) = ("r", "ebs", 1, "00");
+
 fn file(lines: &[&str]) -> String {
     let mut text = String::new();
     for line in std::iter::once(&HEADER).chain(lines) {
@@ -15,7 +17,7 @@ fn file(lines: &[&str]) -> String {
 }
 
 fn read(text: &str) -> Result<Saturation, Fault> {
-    saturation(text.as_bytes())
+    saturation(text.as_bytes(), LAUNCH)
 }
 
 const LOAD: [&str; 3] = [
@@ -164,6 +166,18 @@ fn a_header_of_another_form_and_a_line_above_the_limit_are_refused() {
     assert_eq!(read(&text), Err(Fault::Line(1, "a header of another form")));
     let cut = saturated(&[]).replacen(&format!("{HEADER}\n"), "{\"form\":1,\"run\":\"r\"\n", 1);
     assert_eq!(read(&cut), Err(Fault::Line(1, "a header of another form")));
+    let other = Err(Fault::Line(1, "a header of another launch"));
+    for (stated, another) in [
+        ("\"run\":\"r\"", "\"run\":\"s\""),
+        ("\"kind\":\"ebs\"", "\"kind\":\"nvme\""),
+        ("\"seed\":1", "\"seed\":2"),
+        ("\"workload_sha256\":\"00\"", "\"workload_sha256\":\"01\""),
+        (",\"run\":\"r\"", ""),
+    ] {
+        assert_eq!(HEADER.matches(stated).count(), 1, "{stated}");
+        let text = saturated(&[]).replacen(stated, another, 1);
+        assert_eq!(read(&text), other, "{another}");
+    }
     let row = "[41,41,45,\"get\",1,8192,\"hit\"]";
     let widest = format!("{row}{}", " ".repeat(LINE_LIMIT - row.len()));
     let text = saturated(&[&widest]);
@@ -190,7 +204,14 @@ fn the_writer_s_recorded_file_reads_with_its_saturation_counts() {
         first_error: None,
         ..Saturation::default()
     };
-    assert_eq!(saturation(std::io::BufReader::new(file)), Ok(counted));
+    let launch = (
+        "made-run-1",
+        "made",
+        6,
+        "37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc",
+    );
+    let read = saturation(std::io::BufReader::new(file), launch);
+    assert_eq!(read, Ok(counted));
 }
 
 #[test]
@@ -246,5 +267,8 @@ fn bytes_that_are_not_utf8_are_refused_at_their_line() {
     let mut bytes = file(&LOAD).into_bytes();
     bytes.extend_from_slice(b"[\xff]\n");
     let what = "bytes that are not UTF-8";
-    assert_eq!(saturation(bytes.as_slice()), Err(Fault::Line(5, what)));
+    assert_eq!(
+        saturation(bytes.as_slice(), LAUNCH),
+        Err(Fault::Line(5, what))
+    );
 }

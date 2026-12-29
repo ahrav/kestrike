@@ -61,14 +61,15 @@ pub(super) fn install_beside_with(
 
 /// `WNOWAIT` leaves each report for the writer's next waiter. The caller must leave `writer`
 /// unreaped so its process id identifies the writer throughout polling and the procfs reads.
-/// `stopped_at_its_open` reads `clock` once before the first call to [`report`] and once after
-/// each call that returns `None`.
+/// `stopped_at_its_open` reads `clock` ahead of each call to [`report`]: once before the first
+/// call and once behind the pause that follows each call that returns `None`. A writer that
+/// stops between a call and the next reading is found stopped by the call behind that reading.
 ///
 /// # Errors
 ///
 /// `stopped_at_its_open` propagates errors from [`report`] and the procfs reads. A writer exit
-/// report produces an error. The function returns `TimedOut` when a reading of `clock` taken
-/// after [`report`] returns `None` exceeds the first reading by more than `limit`. The function
+/// report produces an error. The function returns `TimedOut` when [`report`] returns `None`
+/// behind a reading of `clock` that exceeds the first reading by more than `limit`. The function
 /// requires descriptor 1 of the stopped writer to target a path with basename `executable` and
 /// have access mode `O_WRONLY`. Either mismatch produces an error.
 pub(super) fn stopped_at_its_open(
@@ -78,6 +79,7 @@ pub(super) fn stopped_at_its_open(
 ) -> io::Result<()> {
     let (id, asked) = (writer.id(), libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT);
     let begun = clock();
+    let mut late = false;
     loop {
         match report(id, asked)? {
             Some((libc::CLD_STOPPED, _)) => break,
@@ -89,7 +91,7 @@ pub(super) fn stopped_at_its_open(
                     "the writer ended ahead of its stop: code {code}{status}"
                 )));
             }
-            None if clock().saturating_duration_since(begun) > limit => {
+            None if late => {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("the writer ran {limit:?} without its stop"),
@@ -97,6 +99,7 @@ pub(super) fn stopped_at_its_open(
             }
             None => std::thread::sleep(PAUSE),
         }
+        late = clock().saturating_duration_since(begun) > limit;
     }
     let output = fs::read_link(format!("/proc/{id}/fd/1"))?;
     let status = fs::read_to_string(format!("/proc/{id}/fdinfo/1"))?;

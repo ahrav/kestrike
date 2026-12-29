@@ -114,16 +114,15 @@ fn each_recorded_rc11_command_is_the_command_herd7_received() {
             "printf '%s\\n' \"$0\" \"$@\" > \"$STUB_RECEIVED/$(basename \"${@: -1}\" .litmus).argv\"\n",
         ),
     );
-    let step = lane_run(
-        &lane,
-        top(),
-        &["rc11"],
-        &[
-            ("HERD_LIBDIR", library.as_os_str()),
-            ("STUB_RECEIVED", received.as_os_str()),
-        ],
-        Duration::from_secs(60),
-    );
+    // The lane starts the launcher once for each litmus test and for each step of its judge, and
+    // each start waits for Cargo's lock on `target/tools` beside the lanes of the other cases of
+    // this executable. The limit bounds the lane's own work on the clock of `run_at_work`, which
+    // stands still through a wait of up to five seconds with no new processor time.
+    let mut command = lane.lane(top(), Path::new(SCRIPT), &["rc11"]);
+    command
+        .env("HERD_LIBDIR", &library)
+        .env("STUB_RECEIVED", &received);
+    let step = lane.run_at_work(command, Duration::from_secs(120));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let mut ran = Vec::new();
     for (set, held, model) in [
