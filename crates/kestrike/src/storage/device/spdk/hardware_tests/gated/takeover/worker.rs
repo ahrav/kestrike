@@ -18,12 +18,12 @@ use super::super::super::cell::inputs::Base;
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::state;
 use super::super::instants::recorded;
-use super::records::{ASK, Act, Ask};
+use super::records::{ASK, Ask};
 
 /// What the owner's thread hands the worker: a look for an ask whose number is above `answered`, or a record's line.
 pub(super) enum Piece {
     Look { answered: u64 },
-    Record { act: Act, line: String },
+    Record { kind: &'static str, line: String },
 }
 
 /// What the worker gives back for a piece: the ask that a look found, or whether the record is confirmed. An error is
@@ -122,7 +122,7 @@ impl Worker {
             }
             let done = match piece {
                 Piece::Look { answered } => Done::Look(self.due(answered)),
-                Piece::Record { act, line } => Done::Record(self.publish(act, &line)),
+                Piece::Record { kind, line } => Done::Record(self.publish(kind, &line)),
             };
             let last = matches!(done, Done::Record(Err(_)));
             if self.done.send(done).is_err() || last {
@@ -150,9 +150,9 @@ impl Worker {
         Ok(Some(ask))
     }
 
-    /// `publish` writes `line` under the name of `act`'s record, with its syncs.
-    fn publish(&self, act: Act, line: &str) -> Result<(), String> {
-        let name = record_name(act.kind(), self.ordinal);
+    /// `publish` writes `line` under the name of the start's record of `kind`, with its syncs.
+    fn publish(&self, kind: &str, line: &str) -> Result<(), String> {
+        let name = record_name(kind, self.ordinal);
         state::publish(&self.dir, &name, line.as_bytes())
             .map_err(|error| format!("{name}: {:?}", error.kind()))
     }

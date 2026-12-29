@@ -445,15 +445,18 @@ limit), has the disk read each named extent again and prints `READBACK <record>`
 the tenure that serves wrote no overwrite record, where a stream began behind that overwrite and so wrote over its
 blocks, and where the overwrite's record states a time ahead of the command's clock. Like `pending`, both end with 1
 and no line where they cannot sync the state directory ahead of it. Both take the cycle's `KESTRIKE_CELL_KEYS` and
-`KESTRIKE_CELL_SEED`, and exit 2 where `pending` does; `readback` exits 2 for a wait it cannot take as well.
+`KESTRIKE_CELL_SEED`, and exit 2 where `pending` does; `readback` exits 2 for a wait it cannot take as well. `readback`
+writes the wait that it was given into its ask as `asked_wait_us`, in microseconds, and the disk copies it into the
+record unchanged. No other ask states a wait.
 
 An exact readback is a result only where the disk itself waited as long as the command was asked to, by its
-`waited_us`, and where the overwrite whose record stands behind it is the one that the command waited on. The command
+`waited_us` beside its `asked_wait_us`, and where the overwrite whose record stands behind it is the one that the
+command waited on. A record that repeats another wait than the ask's is no answer. The command
 exits 1 with no line elsewhere, and the record stays in the state directory with the wait that the disk made. A record
 of another session than the start's accepted open, or one that does not state the four named extents in their order
 with an equal extent only behind a whole transfer, is neither an answer nor a base: both commands exit 1 with no line,
-ask for nothing and leave it. `pending` holds a standing `cell-pending.<start>` to the same. A record that lacks one of
-its members ends a command in the same way: no member has a default.
+ask for nothing and leave it. `pending` holds a standing `cell-pending.<start>` to the same. A record or an ask that
+lacks one of its members ends a command in the same way, and the disk takes no such ask: no member has a default.
 
 Each of the two exits 1 with its line where an extent is not equal to its verified block, by a failed command or
 by another byte. A write of the former that lands behind the verified block and ahead of a read shows in that
@@ -469,7 +472,8 @@ with the terminals of its commands that are out, and its record states an extent
 lost driver gives no such terminal it states no record. Behind the last two it states none.
 
 `cell-overwrite.<start>` and `cell-readback.<start>` open as `cell-pending.<start>` does. The first adds `at_us`,
-the reading of `CLOCK_MONOTONIC` behind the last read; the second `waited_us`, the time from that reading to its
+the reading of `CLOCK_MONOTONIC` behind the last read; the second `asked_wait_us`, the wait that its command was given,
+and `waited_us`, the time from that reading to its
 first read. Each holds a row for each extent under `extents`:
 
 | Member | Value |

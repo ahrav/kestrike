@@ -11,27 +11,17 @@ use crate::storage::{Classification, DeviceStatus};
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
 pub(super) const ASK: &str = "takeover-ask";
 
-/// What a command asks of the disk.
+/// What a command asks of the disk. The ask names it in its member `act`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(tag = "act", rename_all = "lowercase")]
 pub(super) enum Act {
     /// Keep one `pending` write submitted for each named extent.
     Pending,
     /// End the stream, write a `verified` block over each named extent and read it back.
     Overwrite,
-    /// Read each named extent again.
-    Readback,
-}
-
-impl Act {
-    /// The kind of the record that answers the act: `cell-<kind>.<ordinal>`.
-    pub(super) fn kind(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Overwrite => "overwrite",
-            Self::Readback => "readback",
-        }
-    }
+    /// Read each named extent again. The ask states the wait in microseconds that the command `readback` was given, and
+    /// the record repeats it. No other ask states a wait.
+    Readback { asked_wait_us: u64 },
 }
 
 /// Whose record a line is: the start and its tenure's session, and the number of the ask. An answer repeats the
@@ -50,6 +40,7 @@ pub(super) struct Of {
 pub(super) struct Ask {
     #[serde(flatten)]
     pub(super) of: Of,
+    #[serde(flatten)]
     pub(super) act: Act,
 }
 
@@ -120,14 +111,25 @@ pub(super) struct Written {
     pub(super) read: Reread,
 }
 
-/// The later read of each named extent against the block the overwrite left there. `waited_us` is the time from the
-/// overwrite's `at_us` to the first of these reads.
+/// The later read of each named extent against the block the overwrite left there. `asked_wait_us` is the wait that the
+/// ask stated, as it stood there, and `waited_us` the time from the overwrite's `at_us` to the first of these reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Readback {
     #[serde(flatten)]
     pub(super) of: Of,
+    pub(super) asked_wait_us: u64,
     pub(super) waited_us: u64,
     pub(super) extents: [Reread; EXTENTS],
+}
+
+impl Readback {
+    /// The refusal of a readback that began ahead of its asked wait: its equal extents show nothing of the time that it
+    /// was asked to let pass.
+    pub(super) fn early(&self) -> Option<String> {
+        let (ordinal, waited, asked) = (self.of.ordinal, self.waited_us, self.asked_wait_us);
+        (waited < asked)
+            .then(|| format!("the readback of start {ordinal} waited {waited} us of {asked}"))
+    }
 }
 
 /// One read of a named extent, null where the overwrite's write ahead of it failed and where the owner was deposed or
@@ -160,15 +162,17 @@ impl Reread {
     }
 }
 
-/// A record that answers an ask, under the act it answers and the word that opens the command's line.
+/// A record that answers an ask, under its kind and the word that opens the command's line.
 pub(super) trait Answer: Serialize + DeserializeOwned {
-    const ACT: Act;
+    /// The kind of the record's name: `cell-<kind>.<ordinal>`.
+    const KIND: &'static str;
     const TAG: &'static str;
 
     fn of(&self) -> &Of;
 
-    /// Whether the record answers the ask it names: the stream's does so only while its stream runs.
-    fn answers(&self) -> bool {
+    /// Whether the record answers the ask it names, which was for `act`: the stream's does so only while its stream runs,
+    /// and a readback's only where it repeats the wait of that ask.
+    fn answers(&self, _act: Act) -> bool {
         true
     }
 
@@ -191,14 +195,14 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
 }
 
 impl Answer for Pending {
-    const ACT: Act = Act::Pending;
+    const KIND: &'static str = "pending";
     const TAG: &'static str = "PENDING";
 
     fn of(&self) -> &Of {
         &self.of
     }
 
-    fn answers(&self) -> bool {
+    fn answers(&self, _act: Act) -> bool {
         self.ended.is_none()
     }
 
@@ -208,7 +212,7 @@ impl Answer for Pending {
 }
 
 impl Answer for Overwrite {
-    const ACT: Act = Act::Overwrite;
+    const KIND: &'static str = "overwrite";
     const TAG: &'static str = "OVERWRITE";
 
     fn of(&self) -> &Of {
@@ -229,11 +233,16 @@ impl Answer for Overwrite {
 }
 
 impl Answer for Readback {
-    const ACT: Act = Act::Readback;
+    const KIND: &'static str = "readback";
     const TAG: &'static str = "READBACK";
 
     fn of(&self) -> &Of {
         &self.of
+    }
+
+    fn answers(&self, act: Act) -> bool {
+        let asked_wait_us = self.asked_wait_us;
+        act == Act::Readback { asked_wait_us }
     }
 
     fn states(&self, ranges: &Ranges) -> bool {

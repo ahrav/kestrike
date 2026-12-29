@@ -428,7 +428,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
                 let blocks = std::array::from_fn(block);
                 self.begun(of, act, (blocks, Due::Write));
             }
-            Act::Readback => match self.verified {
+            Act::Readback { .. } => match self.verified {
                 Some((_, blocks)) => self.begun(of, act, (blocks, Due::Read)),
                 None => told(format_args!(
                     "no readback: no overwrite of this tenure stands, or a stream began behind it"
@@ -522,10 +522,11 @@ impl<'a, D: Disk> Recorder<'a, D> {
             read_us,
         } = check;
         self.failed |= steps.iter().any(|step| !step.read.equal);
-        if act == Act::Readback {
+        if let Act::Readback { asked_wait_us } = act {
             let begun = read_us.zip(self.verified);
             self.desk.borrow_mut().put(&Readback {
                 of,
+                asked_wait_us,
                 waited_us: begun.map_or(0, |(read, (at, _))| read.saturating_sub(at)),
                 extents: steps.map(|step| step.read),
             });

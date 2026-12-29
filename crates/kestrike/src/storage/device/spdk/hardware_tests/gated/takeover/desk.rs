@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::super::super::cell::commands::told;
 use super::super::super::cell::inputs::Base;
 use super::super::instants::{ASK_PERIOD_US, line};
-use super::records::{Act, Answer, Ask};
+use super::records::{Answer, Ask};
 use super::worker::{Done, Exchange, Piece, Worker};
 
 /// How long the disk waits for the terminals of its own writes when the tenure hands its driver back.
@@ -83,7 +83,7 @@ pub(super) struct Desk {
     pub(super) answered: u64,
     looked_us: u64,
     refused: bool,
-    waits: Vec<(Act, String)>,
+    waits: Vec<(&'static str, String)>,
     pub(super) unconfirmed: bool,
     pub(super) unwound: Option<String>,
 }
@@ -174,15 +174,15 @@ impl Desk {
     /// stream's end takes the place of one that states the stream as running, or comes behind it where the worker has
     /// that one.
     pub(super) fn put<T: Answer>(&mut self, record: &T) {
-        self.waits.retain(|(waiting, _)| *waiting != T::ACT);
-        self.waits.push((T::ACT, line(record)));
+        self.waits.retain(|(waiting, _)| *waiting != T::KIND);
+        self.waits.push((T::KIND, line(record)));
     }
 
     /// `record` hands over the record that waits longest, if any.
     fn record(&mut self) {
         if !self.waits.is_empty() {
-            let (act, line) = self.waits.remove(0);
-            self.exchange.hand(Piece::Record { act, line });
+            let (kind, line) = self.waits.remove(0);
+            self.exchange.hand(Piece::Record { kind, line });
         }
     }
 }

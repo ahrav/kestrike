@@ -32,7 +32,7 @@ use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
 use super::super::instants::{Journal, line, recorded};
 use super::block::{Ranges, ranges};
 use super::form::{Form, TAKEOVER, matched};
-use super::records::{ASK, Answer, Ask, Of, Overwrite, Pending, Readback};
+use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
 
 /// The short name of the variable that states how long `readback` waits behind the overwrite, in milliseconds.
 const READBACK: &str = "READBACK_MS";
@@ -150,18 +150,17 @@ impl Asked {
         }
     }
 
-    /// `ask` publishes an ask for the act that `T` answers and waits for the record that answers it. The ask's number is
+    /// `ask` publishes an ask for `act`, which `T` answers, and waits for the record that answers it. The ask's number is
     /// one above the standing ask's and each answer's that stands, so no record that stands answers it, also where the
     /// ask is lost. One command at a time asks a start ([`alone`]).
     ///
     /// A record of this ask answers it only while [`Answer::answers`] holds for it. The command syncs the state directory
     /// ahead of its return, since a record is visible behind its rename also where the owner's own sync of the directory
     /// failed.
-    fn ask<T: Answer>(&self, (clock, pause): Timing<'_>) -> Result<T, Cut> {
+    fn ask<T: Answer>(&self, act: Act, (clock, pause): Timing<'_>) -> Result<T, Cut> {
         let base = &self.exercise.base;
         let (dir, ordinal) = (base.state.as_path(), self.ordinal);
         let limit_us = window(clock, base.limit_s).map_err(unmet)?;
-        let act = T::ACT;
         let standing = recorded::<Ask>(dir, ASK, ordinal, base).map_err(unmet)?;
         let asked = standing.map_or(0, |ask| ask.of.ask);
         let streamed = self.numbered::<Pending>()?;
@@ -195,14 +194,14 @@ impl Asked {
             if !inside(clock(), limit_us) {
                 return Err(unmet(format!(
                     "the disk of start {ordinal} stated no {} record for ask {number} inside the limit",
-                    act.kind()
+                    T::KIND
                 )));
             }
             let Some(record) = record.filter(|record| record.of().ask == number) else {
                 pause(WATCH);
                 continue;
             };
-            if *record.of() == of && record.answers() {
+            if *record.of() == of && record.answers(act) {
                 let synced = state::sync_directory(dir);
                 let unsynced = |error: std::io::Error| {
                     unmet(format!("the state directory's sync: {:?}", error.kind()))
@@ -211,22 +210,22 @@ impl Asked {
             }
             return Err(unmet(format!(
                 "{} is no answer to ask {number}",
-                record_name(act.kind(), ordinal)
+                record_name(T::KIND, ordinal)
             )));
         }
     }
 
     fn read<T: Answer>(&self) -> Result<Option<T>, Cut> {
         let base = &self.exercise.base;
-        recorded::<T>(&base.state, T::ACT.kind(), self.ordinal, base).map_err(unmet)
+        recorded::<T>(&base.state, T::KIND, self.ordinal, base).map_err(unmet)
     }
 
-    /// `numbered` is the ask that the standing record of `T`'s act answers, or 0 where none stands.
+    /// `numbered` is the ask that the standing record of `T`'s kind answers, or 0 where none stands.
     fn numbered<T: Answer>(&self) -> Result<u64, Cut> {
         Ok(self.read::<T>()?.map_or(0, |record| record.of().ask))
     }
 
-    /// The record of the last start that answers `T`'s act, or `None` where none stands.
+    /// The record of `T`'s kind of the last start, or `None` where none stands.
     ///
     /// # Errors
     ///
@@ -237,7 +236,7 @@ impl Asked {
             return Ok(None);
         };
         if record.of().session != self.session {
-            let name = record_name(T::ACT.kind(), self.ordinal);
+            let name = record_name(T::KIND, self.ordinal);
             return Err(unmet(format!(
                 "{name} is of another session than the start's accepted open"
             )));
@@ -281,7 +280,7 @@ fn whole<T: Answer>(record: T, ranges: &Ranges) -> Result<T, Cut> {
     if record.states(ranges) {
         return Ok(record);
     }
-    let name = record_name(T::ACT.kind(), record.of().ordinal);
+    let name = record_name(T::KIND, record.of().ordinal);
     Err(unmet(format!(
         "{name} does not state the four named extents below the owner's bytes"
     )))
@@ -312,7 +311,7 @@ pub(super) fn pending(
         let ranges = named(bound)?;
         asked.stands::<Pending>(&ranges)?;
         asked.quiet((&mut *clock, &mut *pause))?;
-        whole(asked.ask::<Pending>((clock, pause))?, &ranges)
+        whole(asked.ask::<Pending>(Act::Pending, (clock, pause))?, &ranges)
     });
     answered(asked, out)
 }
@@ -329,7 +328,7 @@ pub(super) fn overwrite(
     let asked = Asked::of(exercise, by).and_then(|asked| {
         let ranges = named(bound)?;
         asked.unfailed(&ranges)?;
-        whole(asked.ask::<Overwrite>(timing)?, &ranges)
+        whole(asked.ask::<Overwrite>(Act::Overwrite, timing)?, &ranges)
     });
     answered(asked, out)
 }
@@ -369,15 +368,15 @@ pub(super) fn readback(
                 left => pause(Duration::from_micros(left)),
             }
         }
-        let record = whole(asked.ask::<Readback>((clock, pause))?, &ranges)?;
+        let act = Act::Readback {
+            asked_wait_us: wait_us,
+        };
+        let record = whole(asked.ask::<Readback>(act, (clock, pause))?, &ranges)?;
         if !record.exact() {
             return Ok(record);
         }
-        if record.waited_us < wait_us {
-            return Err(unmet(format!(
-                "the readback of start {ordinal} waited {} us of {wait_us}",
-                record.waited_us
-            )));
+        if let Some(why) = record.early() {
+            return Err(unmet(why));
         }
         let standing = asked.stands::<Overwrite>(&ranges)?;
         match standing.is_some_and(|standing| standing.of.ask == overwrite.of.ask) {
