@@ -1,5 +1,7 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
+use std::collections::VecDeque;
+
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
 use crate::storage::seeded::SplitMix64;
@@ -453,6 +455,8 @@ pub(crate) fn budget() -> WorkBudget {
 
 struct Filling<'s, 'a> {
     id: u64,
+    /// The fill's zero-based start index.
+    order: u64,
     fill: WritableFill<'s, 'a, TestPlatform>,
     body: Body,
     taken: usize,
@@ -460,8 +464,16 @@ struct Filling<'s, 'a> {
 
 enum Stage {
     Pending,
+    /// An unfailed fill enters `Waiting` with zero outstanding commands and units left to submit.
+    Waiting,
     Failed,
     Ready,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The count of [`Filling::stage`] calls on this thread.
+    pub(super) static STAGINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl<'s, 'a> Filling<'s, 'a> {
@@ -470,6 +482,8 @@ impl<'s, 'a> Filling<'s, 'a> {
         volume: &mut RigVolume<'s, 'a, D>,
         pool: Option<&Pool>,
     ) -> Stage {
+        #[cfg(test)]
+        STAGINGS.set(STAGINGS.get() + 1);
         let progress = self.fill.progress(volume);
         if progress.failed {
             return Stage::Failed;
@@ -479,13 +493,13 @@ impl<'s, 'a> Filling<'s, 'a> {
         }
         if progress.submitted_units < progress.len_units {
             let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-            loop {
+            let sent = loop {
                 let piece = self.body.piece(pool, self.taken);
                 match (self.fill).receive(volume, piece, &mut io) {
                     Ok(count) => {
                         self.taken += count;
                         if count < piece.len() || count == 0 || self.taken >= self.body.len() {
-                            break;
+                            break self.taken >= self.body.len() && !self.fill.submit_refused();
                         }
                     }
                     Err(
@@ -493,11 +507,20 @@ impl<'s, 'a> Filling<'s, 'a> {
                         | ReceiveError::TableFull
                         | ReceiveError::Bootstrapping
                         | ReceiveError::Budget(_),
-                    ) => break,
+                    ) => break false,
                     Err(_) => return Stage::Failed,
                 }
-            }
+            };
             super::holds::staged(self.id, || self.fill.progress(volume));
+            if !sent {
+                let staged = self.fill.progress(volume);
+                if !staged.failed
+                    && staged.outstanding_commands == 0
+                    && staged.submitted_units < staged.len_units
+                {
+                    return Stage::Waiting;
+                }
+            }
         }
         Stage::Pending
     }
@@ -549,6 +572,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     seed: u64,
     pub(super) classes: &'t [Class],
     fills: Vec<Filling<'s, 'a>>,
+    waiting: VecDeque<Filling<'s, 'a>>,
+    started: u64,
     reads: Vec<Reading>,
     /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
     draining: Vec<(u64, ReadOp, Outcome)>,
@@ -620,6 +645,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             seed,
             classes,
             fills: Vec::new(),
+            waiting: VecDeque::new(),
+            started: 0,
             reads: Vec::new(),
             draining: Vec::new(),
             drained: Drained::default(),
@@ -682,7 +709,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
+        self.fills.len()
+            + self.waiting.len()
+            + self.reads.len()
+            + self.draining.len()
+            + self.settling.len()
     }
 
     pub(crate) fn drained(&self) -> Drained {
@@ -781,12 +812,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         match reserved {
             Ok(fill) => {
                 self.staged += content.len();
-                self.fills.push(Filling {
+                self.waiting.push_back(Filling {
                     id,
+                    order: self.started,
                     fill,
                     body: content,
                     taken: 0,
                 });
+                self.started += 1;
                 None
             }
             Err(
@@ -828,19 +861,58 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
+    /// `advance` stages fills in start order across both lists so older fills submit writes first. When a fill returns `Stage::Waiting` while the volume has zero write room and zero open runs, `advance` defers the remaining entries in `waiting` for the rest of the call and continues staging entries in `fills`.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let (mut at, pool) = (0, self.pool);
-        while at < self.fills.len() {
-            let ahead = self.fills[at].taken;
-            let stage = self.fills[at].stage(self.volume, pool);
-            let took = self.fills[at].taken - ahead;
+        let pool = self.pool;
+        let (mut at, mut behind, mut shut) = (0, 0, false);
+        loop {
+            let waiting = self.waiting.get(behind).filter(|_| !shut);
+            let waited = match (self.fills.get(at), waiting) {
+                (None, None) => break,
+                (Some(filling), Some(waiting)) => waiting.order < filling.order,
+                (filling, _) => filling.is_none(),
+            };
+            let filling = match waited {
+                true => &mut self.waiting[behind],
+                false => &mut self.fills[at],
+            };
+            let ahead = filling.taken;
+            let stage = filling.stage(self.volume, pool);
+            let took = filling.taken - ahead;
             self.taken = self.taken.saturating_add(took as u64);
-            if matches!(stage, Stage::Pending) {
-                at += 1;
-                continue;
-            }
-            let Filling { id, fill, body, .. } = self.fills.remove(at);
+            let filling = match (&stage, waited) {
+                (Stage::Pending, false) => {
+                    at += 1;
+                    continue;
+                }
+                (Stage::Pending, true) => {
+                    if let Some(filling) = self.waiting.remove(behind) {
+                        self.fills.insert(at, filling);
+                        at += 1;
+                    }
+                    continue;
+                }
+                (Stage::Waiting, true) => {
+                    shut = self.spent();
+                    behind += 1;
+                    continue;
+                }
+                (Stage::Waiting, false) => {
+                    let filling = self.fills.remove(at);
+                    let older = |waiting: &Filling<'_, '_>| waiting.order < filling.order;
+                    let to = self.waiting.partition_point(older);
+                    self.waiting.insert(to, filling);
+                    behind += usize::from(to <= behind);
+                    shut |= self.spent();
+                    continue;
+                }
+                (Stage::Failed | Stage::Ready, true) => match self.waiting.remove(behind) {
+                    Some(filling) => filling,
+                    None => break,
+                },
+                (Stage::Failed | Stage::Ready, false) => self.fills.remove(at),
+            };
+            let Filling { id, fill, body, .. } = filling;
             self.staged -= body.len();
             drop(body);
             self.departed = true;
@@ -864,6 +936,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 Err(_) => ended.push((id, Outcome::Error)),
             }
         }
+    }
+
+    fn spent(&self) -> bool {
+        self.volume.write_room() == 0 && self.volume.waiting_runs() == 0
     }
 
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
@@ -1086,7 +1162,8 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             if self.rig.read_failure().is_some() || self.volume.is_lost() {
                 return None;
             }
-            let filling = self.fills.iter().find(|filling| filling.id == id)?;
+            let mut fills = self.fills.iter().chain(&self.waiting);
+            let filling = fills.find(|filling| filling.id == id)?;
             Some(filling.fill.progress(self.volume))
         });
     }
