@@ -103,6 +103,8 @@ pub struct WarmReport {
     /// `suffix_unread` also counts an LSN whose second read differs from its first (`SuffixReport::withhold`).
     pub suffix_dropped: u64,
     pub suffix_unread: u64,
+    /// `suffix_wide` counts otherwise live suffix INSERTs whose extent count exceeds `LoadLimits::extents`.
+    pub suffix_wide: u64,
     /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
     pub suffix_missed: u64,
     pub disputed_blocks: u64,
@@ -240,6 +242,7 @@ struct WarmRecord {
     suffix_behind: u64,
     suffix_dropped: u64,
     suffix_unread: u64,
+    suffix_wide: u64,
     disputed_blocks: u64,
     disputed_units: u32,
     second_reads: u32,
@@ -334,6 +337,7 @@ impl Recorder {
         warm.suffix_behind = behind.fold(0, |sum, (_, count)| sum.saturating_add(*count));
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.suffix_wide = load.suffix.wide;
         warm.first_unread_lsn = load.suffix.first_missed;
         warm.first_lsn_read = load.first_lsn_read;
         warm.disputed_blocks = load.suffix.disputed.len() as u64;
@@ -429,6 +433,7 @@ impl Recorder {
                 suffix_behind: warm.suffix_behind,
                 suffix_dropped: warm.suffix_dropped,
                 suffix_unread: warm.suffix_unread,
+                suffix_wide: warm.suffix_wide,
                 suffix_missed,
                 disputed_blocks: warm.disputed_blocks,
                 disputed_units: warm.disputed_units,

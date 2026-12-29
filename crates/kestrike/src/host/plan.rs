@@ -179,6 +179,7 @@ use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
+use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
 use crate::failover::poll::Holder;
 use crate::failover::records::{
@@ -206,9 +207,9 @@ use crate::storage::{
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
     HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
     PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
-    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
-    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
-    VolumeWatermarks,
+    ReservationLimits, ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage,
+    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
+    VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -890,6 +891,9 @@ pub struct Plan {
     tick: TickConfig,
     reach: Reach,
     queue_pairs: u32,
+    /// A whole-drive `DeviceKind::Nvme` plan rejects volume names that identify a `Split`.
+    local: bool,
+    range: Option<(Split, Slice)>,
     layout: Layout,
     /// The storage's validated configuration, with the maintenance watermarks [`Plan::owner`] holds a storage
     /// to and the node mask the arena is placed on.
@@ -1146,6 +1150,8 @@ impl Plan {
             tick: tick_of(&shaped, AttachShape::expected(kind, CHUNK)),
             reach,
             queue_pairs,
+            local: AttachShape::splits(kind),
+            range: None,
             layout,
             storage,
             index,
@@ -1186,6 +1192,50 @@ impl Plan {
         }
         planned.wired().map_err(refused(&WIRE))?;
         Ok(planned)
+    }
+
+    /// `of_range` configures the driver to serve `split.span(mapped.capacity)`.
+    pub fn of_range(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: &NvmeBinding,
+    ) -> Result<Self, Refused> {
+        let named = Split::of(&mapped.volume).filter(|_| AttachShape::splits(mapped.kind));
+        let Some((_, split)) = named else {
+            return Err(refused(&[])(format!(
+                "the mapped entry of kind {:?} under the name {} is no range of an `nvme` drive: a \
+                 range's name is `vol-`, 15 digits, the count and the index",
+                mapped.kind, mapped.volume
+            )));
+        };
+        let Some((base, length)) = split.span(mapped.capacity) else {
+            return Err(refused(&VOLUME)(format!(
+                "a drive of {} bytes leaves one of {} ranges no whole GiB",
+                mapped.capacity,
+                split.count()
+            )));
+        };
+        if config.volume_bytes > length {
+            return Err(refused(&VOLUME)(format!(
+                "the volume of {} bytes passes its range of {length} bytes: range {} of {} of a drive of {} \
+                 bytes",
+                config.volume_bytes,
+                split.index(),
+                split.count(),
+                mapped.capacity
+            )));
+        }
+        let mut planned = Self::of(config, recovery, Some(mapped))?;
+        planned.range = Some((split, Slice { base, length }));
+        Ok(planned)
+    }
+
+    pub fn range(&self) -> Option<Split> {
+        self.range.map(|(split, _)| split)
+    }
+
+    pub fn local(&self) -> bool {
+        self.local
     }
 
     /// Judges the endpoint's fixed memory against `arena` by the endpoint's own constructor: a peer for each
@@ -1308,6 +1358,7 @@ impl Plan {
             queue_pairs: self.queue_pairs,
             timeout_io_us: 30_000_000,
             timeout_admin_us: 30_000_000,
+            slice: self.range.map(|(_, slice)| slice),
         }
     }
 
@@ -1431,13 +1482,34 @@ impl Plan {
     /// show what each side holds. A changed sizing key or a changed constant of this module is refused where it
     /// moves the plan's layout away from a seeded volume's, and passes where the layout stays equal.
     ///
-    /// A mismatch between `shard.reach` and `self.reach` takes precedence over a layout mismatch.
-    pub fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
+    /// `vet` reports mismatches in this order: reach, volume name, layout. A plan of a range requires the volume's
+    /// name to encode the planned range's count and index. For a local whole-drive plan, `vet` rejects a volume
+    /// name that encodes a `Split`.
+    pub(crate) fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
         if shard.reach != self.reach {
             let (recorded, planned) = (shard.reach, self.reach);
             return Err(format!(
                 "the shard record holds another reach than the plan's: {recorded:?} against {planned:?}"
             ));
+        }
+        let name = volume.volume.as_str();
+        let named = Split::of(name).map(|(_, split)| split);
+        match (self.range, named) {
+            (Some((split, _)), named) if named != Some(split) => {
+                return Err(format!(
+                    "the volume {name} is not named as the plan's range {} of {}",
+                    split.index(),
+                    split.count()
+                ));
+            }
+            (None, Some(split)) if self.local => {
+                return Err(format!(
+                    "the volume {name} is named as range {} of {} of a drive, and the plan is of a whole drive",
+                    split.index(),
+                    split.count()
+                ));
+            }
+            _ => {}
         }
         if volume.layout != self.layout {
             let (recorded, planned) = (volume.layout, self.layout);
@@ -1753,3 +1825,6 @@ pub mod sizing;
 pub(super) mod tests;
 #[cfg(test)]
 pub(crate) use tests::{planned_shape, start_refusal};
+#[cfg(test)]
+#[path = "plan_range_tests.rs"]
+mod range_tests;
