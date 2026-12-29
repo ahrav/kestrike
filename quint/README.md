@@ -6822,7 +6822,9 @@ Abstractions:
   `OrphanConservation` are not restated.
 - A row keeps its operation and epoch and no expiry or outcome.
 - `Namespace::settle` and the refused generation it records are outside the
-  model, as they are outside `Identity.tla`.
+  model, as they are outside `Identity.tla`. A CANCEL of a later generation
+  than the bound GET's supersedes that GET and settles its own generation at
+  the owner, which then admits no GET of it, while both models still admit one.
 - `admit` takes any free handle, where the request table takes the one its
   free list names. A handle and the table generation of its admission name
   one admission, which is what a release names.
