@@ -42,6 +42,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub(crate) mod controls;
+mod device_rows;
 mod emitters;
 mod first_reading;
 mod flat;
