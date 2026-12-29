@@ -66,7 +66,7 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("payload", &CASES, "reopen-", Some("displaced-typecheck"));
 }
 
-const CASES: [(&str, &str); 108] = [
+const CASES: [(&str, &str); 112] = [
     ("payload-typecheck", "ok"),
     ("payload-small-safety", "ok safety"),
     ("payload-small-beside-safety", "ok safety"),
@@ -128,6 +128,14 @@ const CASES: [(&str, &str); 108] = [
     ),
     (
         "payload-reach-witnessHeadedInherited",
+        "violation unreached",
+    ),
+    (
+        "payload-reach-witnessPublishKeepsASuffix",
+        "violation unreached",
+    ),
+    (
+        "payload-reach-witnessOpenedBehindARaise",
         "violation unreached",
     ),
     ("payload-run-fill-ends-well", "ok runSafety"),
@@ -207,6 +215,14 @@ const CASES: [(&str, &str); 108] = [
     ("payload-run-misread-row-behind-the-Publish", "ok runSafety"),
     (
         "payload-run-misread-row-behind-the-Publish-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-clean-start-behind-the-Publish-alone",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-clean-start-behind-the-Publish-alone-reached",
         "violation runWitness",
     ),
     (

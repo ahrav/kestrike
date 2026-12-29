@@ -8,11 +8,14 @@
 /// object that left it.
 /// - An object leaves by an eviction, an INVALIDATE or an expiry, each with a removal in the journal (`evict`), as the
 ///   old half of a REPLACE (`publish`), or because a load omits it (`leave`), and the rule holds for each (`reuse`).
-/// - An answer of the store frees, and a request does not (`answer`).
+/// - An answer of the store frees where it takes the name out of a later start's reach: by a certified end above the
+///   removal's block, or by a Publish that leaves the object out. A request frees nothing (`answer`).
 /// - A block that a start took for a suffix's tail is out of reach once a later suffix stands in the shard record,
 ///   since every load ends its read of the earlier one at the certified end (`tailsOf`).
 /// - A checkpoint row that a start left out as damaged names an object that the start does not know. So does such a
-///   block. Until their danger ends, no unit is handed out at all (`begin`).
+///   block. Until their danger ends, no unit is handed out at all (`begin`). The damage is chosen among the rows that
+///   the record names.
+/// The model states the rule's safety. That a fill that waits for room gets it in the end is no property here.
 ///
 /// The instance is a drive of three to six pages that the object `OLD` holds or shares at the start, one or two
 /// uploads that take pages one after the other, two pieces an upload and one first page a record. Its steps:
@@ -29,7 +32,7 @@
 /// - the owner's end at any point (`crash`), the end of its writes (`cease`) and the next start (`recover`).
 ///
 /// The network keeps every frame it carried: a frame arrives any number of times and at any later step, with its body
-/// altered under a true header, with an altered header, or with the checksum of another body in its header.
+/// altered under a true header, with an altered header, or with a checksum in its header that is of no body.
 ///
 /// TAGS, a premise: a true T means the sender's bytes under the sender's header, and nobody makes H or T without the
 /// key.
@@ -49,7 +52,8 @@ module payload {
   const BESIDE: bool
   /// Where the records lie. "whole": `OLD` and each upload hold the same three pages. "partial": `OLD` has one piece,
   /// and an upload takes one of its two pages beside two that no object held. "replace": the first upload takes three
-  /// pages that no object held and replaces `OLD`, and the second takes both pages of `OLD` and a fresh one.
+  /// pages that no object held and replaces `OLD`, and the second takes both pages of `OLD` and a fresh one. There `OLD`
+  /// leaves by that REPLACE alone.
   const LAYOUT: str
   /// Where the metadata names `OLD` at the start: in a "row" of the checkpoint, or in a "block", the last one of the
   /// journal, which no certified end covers.
@@ -141,7 +145,7 @@ module payload {
   pure def firstPageOf(id: int, sums: int -> int): Page = {body: NONE, id: id, sums: sums}
   pure def frame(u: int, f: int, body: int, word: int, whole: bool): Frame =
     {id: u, frag: f, body: body, word: word, whole: whole}
-  /// A frame as its sender made it, one whose body the network altered, one whose sender states another body's checksum
+  /// A frame as its sender made it, one whose body the network altered, one whose sender states a checksum of no body
   /// and one whose header the network altered to name the other piece.
   pure def sentFrame(u: int, f: int): Frame = frame(u, f, bodyOf(u, f), bodyOf(u, f), true)
   pure def alteredBody(u: int, f: int): Frame = frame(u, f, ALTERED, bodyOf(u, f), true)
@@ -448,8 +452,8 @@ module payload {
   /// The ends of the record's suffixes, each at least where this tenure's start ended its read of that suffix.
   def raised: int -> int = OWNERS.mapBy(s =>
     if (st.record.suffixes.contains(s)) larger(st.record.ends.get(s), st.loads.get(s)) else st.record.ends.get(s))
-  /// The opening of the tenure's log, in two store writes at any later step or never: the raised ends, and then the
-  /// tenure's own suffix.
+  /// The opening of the tenure's log at any later step or never, in two store writes: the raised ends, and then the
+  /// tenure's own suffix. Where no end rises, the second write is the only one.
   action openLog = {
     val named = {...st.record, suffixes: st.record.suffixes.union(Set(st.tenure)),
       ends: st.record.ends.set(st.tenure, st.starts.get(st.tenure))}
@@ -599,7 +603,8 @@ module payload {
   val ListedIsProven = listings.subseteq(st.marked)
   /// Every live entry has a row or an INSERT in the metadata.
   val EntryIsNamed = st.index.forall(o => records.exists(r => rowed(r, o)))
-  /// Every entry, one that some start misread among them, holds its own first page and its sender's bytes.
+  /// Every entry, one that some start misread among them, holds its sender's bytes behind a first page that a read takes
+  /// for the entry's.
   val EntryHoldsCheckedBytes = st.index.forall(o => fragsOf(o).forall(f => handed(o, f) and ownBytes(o, f)))
   /// Every piece that a read hands out is of the entry's own fill.
   val HitReturnsItsOwnBytes = st.index.forall(o => fragsOf(o).forall(f => handed(o, f) implies ownBytes(o, f)))
@@ -650,6 +655,13 @@ module payload {
   val witnessPassOutlivesUpload = piece(2, 0).claimed and st.passes.exists(p => p.id == 1)
   /// A tenure fills behind its own suffix while the record still names an earlier tenure's checkpoint.
   val witnessHeadedInherited = st.tenure == 2 and st.record.by == 1 and pending(command(1, FIRST))
+  /// The answered Publish of this tenure keeps the suffix of an earlier one.
+  val witnessPublishKeepsASuffix = serving and st.record.by == st.tenure
+    and st.record.suffixes.exists(s => s != st.tenure)
+  /// The own suffix stands behind an end that the opening raised: an owner's own write raises an end over a removal
+  /// alone, and a Publish of the first tenure moves the cut to that end.
+  val witnessOpenedBehindARaise = st.tenure == 2 and opened and st.record.by == 1 and st.record.cut == 0
+    and st.record.ends.get(1) > 0 and st.log.indices().forall(i => st.log[i].remove == NONE)
 
   action step = any {
     nondet u = 1.to(FILLS).oneOf()

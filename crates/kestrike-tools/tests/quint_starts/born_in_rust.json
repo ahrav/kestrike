@@ -4,7 +4,7 @@
     {"family": "endbind", "cases": 69, "models": ["endbind.qnt"]},
     {"family": "siblings", "cases": 26, "models": ["siblings.qnt"]},
     {"family": "reopen", "cases": 12, "models": ["reopen.qnt"]},
-    {"family": "payload", "cases": 108, "models": ["payload.qnt"]},
+    {"family": "payload", "cases": 112, "models": ["payload.qnt"]},
     {"family": "displaced", "cases": 99, "models": ["displaced.qnt"]}
   ]
 }

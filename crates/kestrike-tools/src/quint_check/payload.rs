@@ -51,7 +51,7 @@ const MISREAD_KEYED: Settings = &[("TENURES", "3"), WHOLE, BLOCK, ("KEYED", "tru
 const BROAD: Settings = &[("TENURES", "3"), ("FILLS", "2"), WHOLE];
 const REPLACED: Settings = &[("FILLS", "2"), ("LAYOUT", "\"replace\"")];
 
-const WITNESSES: [(&str, Settings); 16] = [
+const WITNESSES: [(&str, Settings); 18] = [
     ("witnessPublished", &[]),
     ("witnessRecovered", &[]),
     ("witnessLandedUnchecked", &[]),
@@ -68,6 +68,8 @@ const WITNESSES: [(&str, Settings); 16] = [
     ("witnessBesideFellBack", BESIDE),
     ("witnessPassOutlivesUpload", REUSED),
     ("witnessHeadedInherited", INHERITED),
+    ("witnessPublishKeepsASuffix", INHERITED),
+    ("witnessOpenedBehindARaise", MISREAD),
 ];
 
 const FLUSHED: &[&str] = &["evict(OLD)", "writeBlock", "flushLog"];
@@ -181,7 +183,7 @@ const UNNAMED_OVER_OLD: &str = "st.tenure == 3 and st.index == Set() and pageOf(
     and ownBytes(OLD, 0) and pageOf(OLD, 1).body == bodyOf(1, 1)";
 
 #[rustfmt::skip]
-const RUNS: [(&str, Settings, &[Parts], &str); 15] = [
+const RUNS: [(&str, Settings, &[Parts], &str); 16] = [
     ("fill-ends-well", &[], &[&[CERTIFIED], FILLED, &[LOGGED]],
         "st.index == Set(1) and st.flushed == 2 and hit(1)"),
     ("fill-recovered", &[],
@@ -215,6 +217,8 @@ const RUNS: [(&str, Settings, &[Parts], &str); 15] = [
         &[&[KEPT, UNREAD, OPENED, PASSED, LANDED_LAST, KEPT, &["recover(Set(), 0, 1)"]]], UNNAMED_OVER_OLD),
     ("misread-row-behind-the-Publish", INHERITED,
         &[&[LOST, OMITTED, OPENED, REPUBLISHED, PASSED, LANDED_LAST, LOST, UNREAD]], UNNAMED_OVER_OLD),
+    ("clean-start-behind-the-Publish-alone", INHERITED,
+        &[&[LOST, UNREAD, LEFT, REPUBLISHED, REUSED_OLD, PASSED, LANDED_LAST, LOST, UNREAD]], UNNAMED_OVER_OLD),
     ("beside-first-page-landed-at-a-crash", BESIDE,
         &[&[CERTIFIED, ONE, ALTERED, landed!("0"), ALTERED_LAST, landed!("1"), &["land(1, FIRST, false)"], KEPT, READ]],
         "st.index == Set() and st.pages.get(3).id == 1 and st.pages.get(at(1, 0)).body == ALTERED"),
