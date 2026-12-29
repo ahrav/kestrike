@@ -144,9 +144,9 @@ fn counted(ring: &Stated, evidence: &Evidence<'_>, judged: &mut Judged) -> Resul
             let (shut_ns, _) = entry(at).ok_or("the shut-out's entry states no time")?;
             let ahead = at.checked_sub(1).and_then(entry);
             let (ahead_ns, held) = ahead.ok_or("the ring holds no entry ahead of the shut-out")?;
-            let told = (ring.told.filter(|told| *told < at)).and_then(entry);
-            let (told_ns, told) =
-                told.ok_or("the ring holds no word of the former owner ahead of its shut-out")?;
+            let told = ring.told.filter(|told| told.0 < at);
+            let (_, told_ns, told) =
+                told.ok_or("the ring states no word of the former owner ahead of its shut-out")?;
             if !told.holds(full) {
                 return Err(format!(
                     "the former owner's word stands at {told:?}, below the full load"

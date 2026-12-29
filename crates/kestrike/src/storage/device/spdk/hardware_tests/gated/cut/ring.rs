@@ -23,6 +23,8 @@ const OPEN: usize = 6;
 const SIGNAL_NS: usize = 7;
 const TOLD_AT: usize = 8;
 const CYCLE: usize = 9;
+const TOLD_NS: usize = 10;
+const TOLD_OPEN: usize = 11;
 /// The run's name stands in the header's last eight words, padded with zero bytes.
 const RUN: usize = 16;
 
@@ -109,7 +111,8 @@ impl Ring {
         for (at, word) in run.as_chunks::<8>().0.iter().enumerate() {
             ring.set(RUN + at, u64::from_le_bytes(*word));
         }
-        for at in [SHUT_AT, SHUT_WORD, LOOK_NS, OPEN, SIGNAL_NS, TOLD_AT] {
+        let unset = [SHUT_AT, SHUT_WORD, LOOK_NS, OPEN, SIGNAL_NS];
+        for at in unset.into_iter().chain([TOLD_AT, TOLD_NS, TOLD_OPEN]) {
             ring.set(at, UNSET);
         }
         Ok(ring)
@@ -176,7 +179,9 @@ impl Ring {
         self.fulls.set(self.fulls.get() + 1);
         let due = |at: &At| self.fulls.get() >= at.fulls;
         if let Some(mut tell) = self.tell.borrow_mut().take_if(|tell| due(tell)) {
-            self.set(TOLD_AT, index);
+            for (at, word) in [(TOLD_AT, index), (TOLD_NS, at_ns), (TOLD_OPEN, held.word())] {
+                self.set(at, word);
+            }
             (tell.hook)();
         }
         let mut end = self.end.borrow_mut();
@@ -247,7 +252,9 @@ pub(crate) struct Stated {
     /// The shut-out's entry and its status word.
     pub(crate) shut: Option<(u64, u64)>,
     pub(crate) end: Option<(u64, Held, u64)>,
-    pub(crate) told: Option<u64>,
+    /// The entry at which the owner sent its word, that entry's time and its open commands. The header
+    /// keeps them behind the ring's wrap.
+    pub(crate) told: Option<(u64, u64, Held)>,
 }
 
 impl Stated {
@@ -290,6 +297,13 @@ impl Stated {
                 "ring: the shut-out's entry {shut:?} lies outside {first}..{next}"
             ));
         }
+        let told = match [TOLD_AT, TOLD_NS, TOLD_OPEN].map(word) {
+            [UNSET, UNSET, UNSET] => None,
+            [at, at_ns, open] if at != UNSET && at_ns != UNSET && open != UNSET => {
+                Some((at, at_ns, Held::of(open)))
+            }
+            partial => return Err(format!("ring: the word's words are partial: {partial:?}")),
+        };
         let run: Vec<u8> = (bytes[RUN * 8..HEAD * 8].iter().copied())
             .take_while(|byte| *byte != 0)
             .collect();
@@ -301,7 +315,7 @@ impl Stated {
             entries: (first..next).map(entry).collect(),
             shut,
             end,
-            told: Some(word(TOLD_AT)).filter(|at| *at != UNSET),
+            told,
         })
     }
 }

@@ -98,7 +98,10 @@ fn an_armed_end_fires_at_its_full_poll_and_states_that_poll() {
     assert_eq!((told.get(), ends.get()), (1, 1));
     let stated = stated(&path);
     let (look, held, signal) = stated.end.expect("the end's words");
-    assert_eq!((look, held, stated.told), (30, full(), Some(1)));
+    assert_eq!(
+        (look, held, stated.told),
+        (30, full(), Some((1, 20, full())))
+    );
     assert!(signal != UNSET, "the time read ahead of the end hook");
     assert_eq!(
         stated.entries.last(),
@@ -157,10 +160,11 @@ fn a_ring_file_of_another_length_or_form_or_with_partial_words_is_refused() {
     assert!(set(5, 7).contains("the end's words are partial"));
     assert!(set(3, 0).contains("the shut-out's words are partial"));
     assert!(set(4, 0x4036).contains("the shut-out's words are partial"));
+    assert!(set(8, 0).contains("the word's words are partial"));
 }
 
-/// The writer keeps the last `ENTRIES` polls. Behind `ENTRIES + 4` polls the first kept index is 4, and the
-/// judge reads the word's entry, the entry ahead of the shut-out and the shut-out's entry by their indices.
+/// The writer keeps the last `ENTRIES` polls. Behind `ENTRIES + 4` polls the first kept index is 4, the
+/// word's entry 4,095 is overwritten, and the judge reads the word from the header.
 #[test]
 fn a_wrapped_ring_keeps_its_last_polls_and_is_judged_by_their_indices() {
     let (tell, _told) = counting(ENTRIES as u64);
@@ -184,7 +188,10 @@ fn a_wrapped_ring_keeps_its_last_polls_and_is_judged_by_their_indices() {
     );
     assert_eq!(
         (stated.told, stated.shut),
-        (Some(ENTRIES as u64 - 1), Some((last, 0x4036)))
+        (
+            Some((ENTRIES as u64 - 1, 4_195, full())),
+            Some((last, 0x4036))
+        )
     );
     let mut scene = Scene::taken();
     scene.ring = Ok(stated);
@@ -431,7 +438,7 @@ impl Scene {
     fn taken() -> Self {
         let mut scene = Self::killed();
         let ring = scene.ring.as_mut().unwrap();
-        (ring.end, ring.told, ring.shut) = (None, Some(0), Some((2, 0x4036)));
+        (ring.end, ring.told, ring.shut) = (None, Some((0, 10, full())), Some((2, 0x4036)));
         ring.entries.push((30, Held { reads: 1, ..full() }));
         scene.cut = Cut::Takeover {
             went: Some((named(), "signal".to_owned())),
@@ -548,8 +555,9 @@ fn a_record_that_cannot_state_the_full_table_at_the_cut_is_void() {
         taken |s| s.ring().entries[1].1 = below() => "below the full load";
         taken |s| s.ring().entries[2].0 = 1_000_021 => "ns ahead of it";
         taken |s| s.ring().told = None => "no word of the former owner";
-        taken |s| s.ring().told = Some(2) => "no word of the former owner";
-        taken |s| s.ring().entries[0].1 = below() => "the former owner's word stands";
+        taken |s| s.ring().told = Some((2, 30, full())) => "no word of the former owner";
+        taken |s| s.ring().told = Some((0, 10, below())) => "the former owner's word stands";
+        taken |s| s.ring().told = Some((0, 25, full())) => "behind the word";
         taken |s| s.cut = went(named(), "limit", true) => "left its hold by";
     }
 }
