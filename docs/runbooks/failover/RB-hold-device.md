@@ -281,15 +281,14 @@ the device acceptance record, so no hold stands on that record's refusal.
   volume stands on the kernel's driver until its bind. Make that bind first, as
   [the bind at boot](RB-bind-volume.md#the-bind-at-boot) states, and suspect the device only where `driver`
   recurs behind it.
-  `ready` beside such a record on such a host takes no bind first, because there the two labels show
-  different things of the owner's attach: `driver` is a refusal ahead of any device command, on one of three
-  conditions (`restart::Driver`), and two of the three are what a reboot leaves and that bind ends, a record
-  of an earlier boot, in whose place the bind puts one of the running boot, and a controller on the kernel's
-  driver, which the bind moves to `vfio-pci`, while `ready` names no cause and stands behind a start that met
-  none of the three (`restart::Check::Ready`), where the owner's driver had connected the controller or the
-  attach had refused for a cause of another kind, so the label shows no state that a bind ends: that hold
-  goes by the read below, to an escalation or to the device's route, and to no bind on `{oncall}`'s
-  judgement alone.
+  `ready` beside such a record on such a host takes no bind first: it goes by the read below, to an
+  escalation or to the device's route, and to no bind on `{oncall}`'s judgement alone. The two labels show
+  different things of the owner's attach. `driver` is a refusal ahead of any device command, on one of three
+  conditions (`restart::Driver`), and a bind that succeeds ends two states that a reboot can leave: it puts a
+  record of the running boot in the place of the earlier boot's, and it moves the controller from the
+  kernel's driver to `vfio-pci`. `ready` (`restart::Check::Ready`) names no cause: the start reported none of
+  the three, with the controller connected or with an attach error that is not classed as `driver`, so the
+  label alone cannot tell whether a bind would help.
   `driver` or `ready` recurs on every rerun beside a shard record of shared reach: the label alone proves
   neither a fault of the device nor a cause on the host, and two causes on the holding host are no fault of
   the device. Ahead of a provider case make one read on the holding host,
