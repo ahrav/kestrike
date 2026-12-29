@@ -146,6 +146,84 @@ fn the_barrier_identity_names_the_scanned_build_and_binds_its_revision() {
 }
 
 #[test]
+fn a_barrier_lane_records_its_end_only_behind_a_scan_that_exits_0() {
+    let scan = fixture(AARCH64_CPUINFO);
+    let launcher = scan.root.join("scripts/tool.sh");
+    let whole = scan.lane.read_path(&launcher);
+    let end = scan.evidence.join("end.txt");
+    let summary = || scan.lane.read("summary.md");
+    let report = "{\"credited\": true, \"executable\": \"kestrike-1\"}";
+    for (exit, heading, code) in [(0, "credited (exit 0)", 0), (120, "red (exit 120)", 1)] {
+        let ended = format!(
+            "[ \"$1 $2\" != 'scan-barriers scan' ] || {{ echo '{report}' > \"$EVIDENCE/report.json\"; exit {exit}; }}\nexec "
+        );
+        fs::write(&launcher, whole.replacen("exec ", &ended, 1)).unwrap();
+        fs::write(scan.lane.path("summary.md"), "").unwrap();
+        let step = scan.lane.run(scan.command(&scan.root));
+        assert_eq!(step.code, Some(code), "{step:?}");
+        let written = summary();
+        assert!(
+            written.contains(&format!("### Barrier scan: {heading}\n")),
+            "{written}"
+        );
+        let recorded = fs::read_to_string(&end).ok();
+        assert_eq!(
+            recorded.as_deref(),
+            (exit == 0).then_some("0\n"),
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_barrier_run_replaces_the_summary_of_an_earlier_run_in_its_evidence_and_keeps_a_job_s() {
+    for named in [None, Some("../evidence/summary.md"), Some("../job.md")] {
+        let scan = fixture(AARCH64_CPUINFO);
+        let own = named != Some("../job.md");
+        let summary = match own {
+            true => scan.evidence.join("summary.md"),
+            false => scan.lane.path("job.md"),
+        };
+        fs::create_dir_all(&scan.evidence).unwrap();
+        fs::write(&summary, "### Barrier scan: credited (exit 0)\n").unwrap();
+        let mut command = scan.command(&scan.root);
+        match named {
+            None => command.env_remove("GITHUB_STEP_SUMMARY"),
+            Some(named) => command.env("GITHUB_STEP_SUMMARY", named),
+        };
+        let step = scan.lane.run(command);
+        let written = scan.lane.read_path(&summary);
+        assert!(
+            written.contains("### Barrier scan: red (exit 2)\n"),
+            "{step:?}: {written}"
+        );
+        let kept = written.contains("credited (exit 0)");
+        assert_eq!(kept, !own, "{written}");
+    }
+}
+
+#[test]
+fn a_barrier_scan_that_ends_ahead_of_its_report_prints_no_report_of_an_earlier_run() {
+    let scan = fixture(AARCH64_CPUINFO);
+    let judged = "run 4242 attempt 2; the scan gates rust-gate";
+    let printed = || scan.lane.read("summary.md").matches(judged).count();
+    let first = scan.lane.run(scan.command(&scan.root));
+    assert_eq!(printed(), 1, "{first:?}");
+    let launcher = scan.root.join("scripts/tool.sh");
+    let whole = scan.lane.read_path(&launcher);
+    let ended = "[ \"$1 $2\" != 'scan-barriers scan' ] || exit 1\nexec ";
+    fs::write(&launcher, whole.replacen("exec ", ended, 1)).unwrap();
+    let second = scan.lane.run(scan.command(&scan.root));
+    assert_eq!(second.code, Some(1), "{second:?}");
+    assert_eq!(
+        scan.lane.read_path(&scan.evidence.join("failure.txt")),
+        "the barrier scan exited 1 before writing report.json; see scan.txt\n"
+    );
+    assert_eq!(printed(), 1, "{second:?}");
+    assert!(!scan.evidence.join("report.json").exists());
+}
+
+#[test]
 fn a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a_link_stays_refused()
  {
     for (aliased, doubled) in [(false, false), (false, true), (true, false)] {
@@ -204,24 +282,12 @@ fn a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a
             command.env("EVIDENCE", "../evidence");
         }
         let step = scan.lane.run(command);
-        assert_eq!(step.code, Some(1), "{step:?}");
+        assert_eq!(step.code, Some(2), "{step:?}");
         assert!(
-            scan.lane
-                .read_path(&linked.join("failure.txt"))
-                .contains("the build identity was refused"),
+            step.stderr
+                .starts_with("barriers: the evidence path is a symbolic link"),
             "{step:?}"
         );
-        assert!(
-            scan.lane
-                .read_path(&linked.join("identity.txt"))
-                .contains("a symbolic link")
-        );
-        let mut files: Vec<_> = fs::read_dir(&linked)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name.to_str().unwrap().ends_with(".json"))
-            .collect();
-        files.sort();
-        assert_eq!(files, ["build.json"]);
+        assert_eq!(fs::read_dir(&linked).unwrap().count(), 0, "{step:?}");
     }
 }

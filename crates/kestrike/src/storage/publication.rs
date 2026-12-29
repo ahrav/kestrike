@@ -130,6 +130,8 @@ impl From<FillReserveError> for FillPublishError {
             FillReserveError::Contended | FillReserveError::Bootstrapping => Self::Contended,
             FillReserveError::Corrupt => Self::Corrupt,
             FillReserveError::IndexFull => Self::IndexFull,
+            // The suffix log's answers to a PUT's reservation: a publication's own refusal by the log is `History`.
+            FillReserveError::HistoryUnready | FillReserveError::HistoryFull => Self::History,
             FillReserveError::TornDown
             | FillReserveError::Layout(_)
             | FillReserveError::ObjectSlotsFull
@@ -556,7 +558,7 @@ fn install<'s, P: Platform>(
         let replaced = if recording {
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
-            copied.map(|()| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
+            copied.map(|_| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
         } else {
             Ok(None)
         };

@@ -140,8 +140,7 @@ fn the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins() {
     let mut command = loom(&lane, "credit_model");
     command
         .env("STUB_ENV_DUMP", lane.path("cargo-env.txt"))
-        .env("STUB_EXIT", "124")
-        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1");
+        .env("STUB_EXIT", "124");
     let step = lane.run(command);
     assert_eq!(step.code, Some(1), "{step:?}");
     let reason = lane.read("evidence/failure.txt");
@@ -161,6 +160,53 @@ fn the_loom_lane_builds_at_its_unit_count_and_names_it_in_its_pins() {
         pins.contains("- release codegen units 16 (CARGO_PROFILE_RELEASE_CODEGEN_UNITS)\n"),
         "{pins:?}"
     );
+}
+
+#[test]
+fn an_inherited_build_setting_ends_a_suite_lane_ahead_of_its_first_build() {
+    let environment = "the environment sets";
+    let configuration = "the cargo configuration sets";
+    let rows = [
+        (
+            "RUSTFLAGS",
+            "-Cdebug-assertions=off",
+            environment,
+            "RUSTFLAGS",
+        ),
+        (
+            "RUSTC_WRAPPER",
+            "/elsewhere/rustc",
+            environment,
+            "RUSTC_WRAPPER",
+        ),
+        (
+            "CARGO_PROFILE_DEV_OVERFLOW_CHECKS",
+            "false",
+            environment,
+            "CARGO_PROFILE_DEV_OVERFLOW_CHECKS",
+        ),
+        (
+            "STUB_CARGO_CONFIG",
+            r#"{"build": {"rustc-wrapper": "/elsewhere/rustc"}}"#,
+            configuration,
+            "build.rustc-wrapper",
+        ),
+    ];
+    for words in [&["workspace"][..], &["loom", "credit_model"], &["search"]] {
+        for (name, value, holder, setting) in rows {
+            let lane = Lane::new();
+            let mut command = lane.lane(top(), Path::new(SCRIPT), words);
+            command.env(name, value);
+            let step = run_recorded(&lane, command);
+            assert_eq!(step.code, Some(1), "{words:?} {name}: {step:?}");
+            let reason = newlines(lane.read("evidence/failure.txt"));
+            let refused = format!("cargo-config: {holder} {setting}");
+            assert!(reason.contains(&refused), "{words:?} {name}: {reason}");
+            let record = fs::read_to_string(lane.path("cargo-calls")).unwrap_or_default();
+            let read = |call: &str| call.contains(" config get ");
+            assert!(record.lines().all(read), "{words:?} {name}: {record}");
+        }
+    }
 }
 
 #[test]

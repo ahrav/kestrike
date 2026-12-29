@@ -75,11 +75,25 @@ fn soft_file_size() -> io::Result<u64> {
 }
 
 fn line(path: &Path) -> Result<String, String> {
+    attribute(path, str::trim_end)
+}
+
+fn field(path: &Path) -> Result<String, String> {
+    attribute(path, unpadded)
+}
+
+fn unpadded(text: &str) -> &str {
+    text.strip_suffix('\n')
+        .unwrap_or(text)
+        .trim_end_matches(' ')
+}
+
+fn attribute(path: &Path, shown: fn(&str) -> &str) -> Result<String, String> {
     let mut text = String::new();
     File::open(path)
         .and_then(|file| file.take(TEXT_MAX_BYTES).read_to_string(&mut text))
         .map_err(|error| format!("{path:?} does not read: {error}"))?;
-    match text.trim_end() {
+    match shown(&text) {
         "" => Err(format!("{path:?} states nothing")),
         _ if text.len() as u64 == TEXT_MAX_BYTES => Err(format!("{path:?} states too much")),
         stated => Ok(stated.to_owned()),
@@ -189,13 +203,14 @@ impl Facts {
             let read = text.parse::<u64>();
             read.map_err(|_| format!("{path:?}: its {name} reads {text:?}, which is no count"))
         };
-        let serial = stated("device/serial")?;
+        let serial =
+            field(&node.join("device/serial")).map_err(|why| format!("{path:?}: {why}"))?;
         let (all, own) = (host.root.join("sys/class/nvme"), node.join("device"));
         let controllers = entries(&all, &|entry| {
             let stated = entry.join("serial");
             let read = fs::read_to_string(&stated);
             let read = read.map_err(|error| format!("{stated:?} does not read: {error}"))?;
-            Ok(read.trim_end() == serial)
+            Ok(unpadded(&read) == serial)
         })?;
         let namespaces = entries(&own, &|entry| {
             let nsid = entry.join("nsid");
@@ -311,7 +326,7 @@ impl Drive {
         }
         let io_queues = count.parse::<u64>().ok().and_then(|all| all.checked_sub(1));
         Ok(Controller {
-            model: stated("model")?,
+            model: field(&self.facts.node.join("device/model"))?,
             address,
             io_queues: io_queues
                 .filter(|count| *count > 0)
@@ -338,7 +353,7 @@ impl Drive {
             let states =
                 |name: &str, own: &str| line(&entry.path().join(name)).map(|stated| stated == own);
             if !states("device/address", address).unwrap_or(false)
-                || !states("device/serial", &self.facts.serial)?
+                || field(&entry.path().join("device/serial"))? != self.facts.serial
                 || !states("nsid", &self.facts.nsid.to_string())?
             {
                 continue;
