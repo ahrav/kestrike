@@ -615,6 +615,8 @@ pub(super) struct Stated {
     pub(super) late: u64,
     pub(super) flood: [(u64, u64); 2],
     pub(super) copied: u64,
+    /// Fills whose whole body lay in the owner's posted buffers when the peer began them.
+    pub(super) laid: u64,
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
     pub(super) fills_offered: u64,
@@ -688,6 +690,7 @@ impl Stated {
             late: 0,
             flood: [(0, 0); 2],
             copied: 0,
+            laid: 0,
             unanswered: 0,
             unlike: 0,
             fills_offered: 0,
@@ -811,6 +814,7 @@ impl Stated {
             self.copied += u64::from(fill && answer.copied);
             let ready = if paced { release.unwrap_or(from) } else { from };
             self.late += u64::from(began && answer.sent - ready > self.late_ns);
+            self.laid += u64::from(fill && answer.first_data != 0 && !answer.copied);
             if self.pace == (Pace::Given { flood: true }) && began && send.at > head {
                 let (late, judged) = &mut self.flood[usize::from(fill)];
                 *late += u64::from(answer.sent - ready >= self.late_ns);
@@ -903,6 +907,7 @@ impl Stated {
             "late": self.late,
             "late_ns": self.late_ns,
             "copied": self.copied,
+            "laid_ahead": {"fills": self.laid},
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,

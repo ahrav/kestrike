@@ -14,7 +14,7 @@ use super::loads_tape::{Marked, Played, Plays, Round, Sections, samples};
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
-use super::peer::{Peer, Setup, Wire};
+use super::peer::{Form, Peer, Setup, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
 use super::record::{SHIPPED, Shipped};
 use super::samples::Samples;
@@ -165,7 +165,7 @@ struct Dialed<'s, 'e> {
     bodies: &'e [u8],
     classes: &'e [Class],
     cpus: Vec<usize>,
-    ahead: bool,
+    form: Form,
     peer: Option<Peer<'s>>,
 }
 
@@ -200,7 +200,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 bodies: self.bodies,
                 classes: self.classes,
                 cpus: std::mem::take(&mut self.cpus),
-                ahead: self.ahead,
+                form: self.form,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -250,7 +250,7 @@ pub(super) fn played<R: Send>(
         true => Err("the owner's life ended ahead of the load's stop".to_owned()),
         false => Ok(()),
     };
-    let (cpus, ahead, aside) = (seats.peers.clone(), seats.ahead, seats.recovery);
+    let (cpus, form, aside) = (seats.peers.clone(), seats.form, seats.recovery);
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
@@ -267,7 +267,7 @@ pub(super) fn played<R: Send>(
                     bodies,
                     classes,
                     cpus,
-                    ahead,
+                    form,
                     peer: None,
                 };
                 let mut peer = Played::over(&marked, peer, keep);
@@ -335,6 +335,16 @@ pub(super) const fn late_ns(kind: DeviceKind) -> u64 {
     }
 }
 
+/// What the peers run over a drive of `kind`. Over a rotating disk no body lies ahead of its fill, so a fill's time there
+/// holds every byte's way into the owner's memory.
+pub(super) fn form_of(ahead: bool, kind: DeviceKind) -> Form {
+    match kind {
+        _ if !ahead => Form::Client,
+        DeviceKind::Hdd => Form::Unlaid,
+        DeviceKind::Ebs | DeviceKind::Nvme => Form::Laid,
+    }
+}
+
 /// The processors that share `cpu`'s core, `cpu` among them.
 fn core(cpu: usize) -> Result<Vec<usize>, String> {
     let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
@@ -391,7 +401,7 @@ pub(super) fn seated(
         recovery: CpuSet::from_cpus(&free).ok_or("seats: a processor is beyond the mask")?,
         node,
         peers,
-        ahead: true,
+        form: Form::Laid,
     })
 }
 
@@ -438,7 +448,7 @@ fn turn(
     let host = crate::bind::Host::system();
     let node = |cpu| super::binding::node_of(cpu);
     let seats = Seats {
-        ahead: turned.ahead,
+        form: form_of(turned.ahead, mapped.kind),
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
     let largest = phases.shape.classes.iter().map(|class| class.body).max();

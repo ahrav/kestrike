@@ -3,12 +3,13 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
-use super::counted::{asked, beside, late_ns, logged, said, seated, stand, unattended};
+use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
 use super::loads::{Ask, Load, Pace, Tenure};
 use super::measure_tests::{inputs, provenance, released, whole};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::owner_tests::Scratch;
+use super::peer::Form;
 use super::phases::Ran;
 use super::record::{Attached, Provenance, Shipped, cell_ended};
 use super::shipped::{
@@ -492,6 +493,14 @@ fn the_record_of_each_life_names_its_build_its_commit_and_both_switches() {
     assert_eq!(of("commit"), commit);
     assert_eq!(of("measure"), cfg!(feature = "measure"));
     assert!(!passed && build.len() == 4, "{record}");
+}
+
+#[test]
+fn no_body_is_laid_ahead_over_a_rotating_disk() {
+    let forms =
+        [DeviceKind::Hdd, DeviceKind::Ebs, DeviceKind::Nvme].map(|kind| form_of(true, kind));
+    assert_eq!(forms, [Form::Unlaid, Form::Laid, Form::Laid]);
+    assert_eq!(form_of(false, DeviceKind::Hdd), Form::Client);
 }
 
 /// Names of the functions by which the product's turn, its duties, its store lane, its volume or its checks take a

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::loads::{self, Answer, End, Peer as _, Planned};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Peer, Setup, Wire};
+use super::peer::{Form, Peer, Setup, Wire};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
@@ -153,20 +153,20 @@ struct Asked {
     rings: (u32, u32),
     fenced: bool,
     stranger: bool,
-    ahead: bool,
+    form: Form,
 }
 
 const PLAIN: Asked = Asked {
     rings: (16, 64),
     fenced: true,
     stranger: false,
-    ahead: false,
+    form: Form::Client,
 };
 
-/// Runs `body` under the product's client, then under the sessions that lay bodies ahead.
+/// Runs `body` under each form of the peers.
 fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
-    for ahead in [false, true] {
-        scene(Asked { ahead, ..asked }, &body);
+    for form in [Form::Client, Form::Laid, Form::Unlaid] {
+        scene(Asked { form, ..asked }, &body);
     }
 }
 
@@ -227,7 +227,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             bodies: &bodies,
             classes: &CLASSES,
             cpus: Vec::new(),
-            ahead: asked.ahead,
+            form: asked.form,
         };
         body(Scene {
             owner,
@@ -396,9 +396,9 @@ fn an_owner_stopped_under_way_gets_its_buffers_back_and_each_send_an_answer() {
 /// and the owner's fill serial. A frame that equals an earlier one counts once, a resend among them. An ACK ahead of the last fragment follows from how the fragments
 /// fell into the peer's turns, as an ACK's grant does, so the case compares the last ACK of a get without its grant.
 #[test]
-fn both_peers_send_the_same_frames_for_the_same_requests() {
-    let sent = [false, true].map(|ahead| {
-        scene(Asked { ahead, ..PLAIN }, |mut scene| {
+fn all_forms_send_the_same_frames_for_the_same_requests() {
+    let sent = [Form::Client, Form::Laid, Form::Unlaid].map(|form| {
+        scene(Asked { form, ..PLAIN }, |mut scene| {
             ready(&mut scene);
             scene.seen.borrow_mut().clear();
             for (op, class) in [
@@ -453,7 +453,25 @@ fn both_peers_send_the_same_frames_for_the_same_requests() {
         .chain(read)
         .collect();
     assert_eq!(order, expected);
-    assert_eq!(sent[1], sent[0]);
+    assert_eq!((&sent[1], &sent[2]), (&sent[0], &sent[0]));
+}
+
+/// The sends begin 5 ms behind the phase, which leaves the peer time to lay their bodies.
+#[test]
+fn a_body_lies_ahead_of_its_fill_under_the_laid_form_alone() {
+    for form in [Form::Client, Form::Laid, Form::Unlaid] {
+        scene(Asked { form, ..PLAIN }, |mut scene| {
+            ready(&mut scene);
+            let sends = [0, 1].map(|class| Planned {
+                at: 5_000_000,
+                ..send(Op::Fill, 1 + class, class)
+            });
+            for answer in scene.answered(&sends) {
+                assert_eq!(answer.end_kind, End::Stored);
+                assert_eq!(answer.copied, form != Form::Laid, "{form:?}");
+            }
+        });
+    }
 }
 
 /// The load judges such a fill's lateness from the miss's answer, so its BEGIN leaves behind that answer.
@@ -488,7 +506,7 @@ fn a_fill_behind_a_get_of_its_own_key_waits_for_the_miss() {
 #[test]
 fn a_body_laid_for_a_fill_that_stays_unsent_gives_its_buffers_to_the_fills_behind_it() {
     let asked = Asked {
-        ahead: true,
+        form: Form::Laid,
         rings: (64, 256),
         ..PLAIN
     };

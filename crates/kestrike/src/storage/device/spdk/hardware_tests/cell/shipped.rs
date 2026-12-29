@@ -14,7 +14,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::Wire;
+use super::peer::{Form, Wire};
 use crate::bind::{FreshRecords, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -183,7 +183,7 @@ pub(super) struct Seats {
     pub recovery: CpuSet,
     pub node: Option<u32>,
     pub peers: Vec<usize>,
-    pub ahead: bool,
+    pub form: Form,
 }
 
 impl Seats {
@@ -194,7 +194,7 @@ impl Seats {
             recovery: CpuSet::empty(),
             node: None,
             peers: Vec::new(),
-            ahead: true,
+            form: Form::Laid,
         }
     }
 }
@@ -1155,10 +1155,7 @@ where
             "checks": product.body_check_cpus(),
             "lane_and_recovery": seats.recovery.cpus().collect::<Vec<_>>(),
             "peers": seats.peers,
-            "peers_run": match seats.ahead {
-                true => "frames laid ahead",
-                false => "the product's client",
-            },
+            "peers_run": seats.form.word(),
             "node": seats.node,
         }),
         work,
