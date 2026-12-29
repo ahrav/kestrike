@@ -672,6 +672,7 @@ pub(crate) fn damaged() -> Option<Retention> {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     })
