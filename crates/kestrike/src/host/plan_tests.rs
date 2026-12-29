@@ -5944,8 +5944,9 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
             ..configured()
         };
         let region = AttachShape::delta_region(kind.unwrap_or(AttachShape::UNMAPPED));
-        let with =
-            |keys, free| Plan::with_free(&config(keys), cpus(), entry.as_ref(), region, free);
+        let with = |keys, free| {
+            Plan::with_free(&config(keys), cpus(), entry.as_ref(), (region, false), free)
+        };
         assert!(
             with(most, None).is_ok() && with(most + 1, None).is_err(),
             "{kind:?} {volume_bytes}: the most keys of the plan with no small PUT"

@@ -286,6 +286,7 @@ const RATE_WAITS: &str = "no owner starts from a stated rate of its volume: the 
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
+const SHARED_TAILS: bool = false;
 const CUT_AN_ENTRY: usize = 88;
 const TERMS_MARGIN: usize = 32;
 /// Shards of the index.
@@ -1046,9 +1047,9 @@ impl Plan {
         let stated = (admitted.into_iter().chain([JOURNAL_LONG]))
             .find(|most| Self::laid(config, *most).as_ref() == Some(recorded));
         match stated {
-            Some(most) => Self::regioned(config, recovery, mapped, most),
+            Some(most) => Self::regioned(config, recovery, mapped, most, SHARED_TAILS),
             None => {
-                let plan = Self::regioned(config, recovery, mapped, admitted[0])?;
+                let plan = Self::regioned(config, recovery, mapped, admitted[0], SHARED_TAILS)?;
                 Err(refused(&ENTRIES)(plan.unplanned(recorded)))
             }
         }
@@ -1093,7 +1094,8 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        Self::regioned(config, recovery, mapped, AttachShape::delta_region(kind))
+        let region = AttachShape::delta_region(kind);
+        Self::regioned(config, recovery, mapped, region, SHARED_TAILS)
     }
 
     fn regioned(
@@ -1101,9 +1103,10 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
         most: u64,
+        shared: bool,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
-        let planned = |free| Self::with_free(config, recovery, mapped, most, free);
+        let planned = |free| Self::with_free(config, recovery, mapped, (most, shared), free);
         let free = Self::free(config, AttachShape::free_slot_share(kind), most);
         let whole = planned(free);
         let places = free.map_or(0, |free| free.saturating_sub(SPARE) / 2);
@@ -1126,7 +1129,7 @@ impl Plan {
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
-        most: u64,
+        (most, shared): (u64, bool),
         free_slots: Option<u32>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
@@ -1230,7 +1233,7 @@ impl Plan {
             // one the storage holds objects of one extent and refuses a fill of more at its reservation.
             block_roots: 0,
             kept_tails: 0,
-            shared_tails: false,
+            shared_tails: shared,
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),

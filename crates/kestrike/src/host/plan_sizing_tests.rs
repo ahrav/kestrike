@@ -1272,7 +1272,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         &most,
         CpuSet::empty(),
         None,
-        super::super::JOURNAL_MAX,
+        (super::super::JOURNAL_MAX, false),
         None,
     );
     let bare = rest(&bare.expect("the plan with no small put").storage);
