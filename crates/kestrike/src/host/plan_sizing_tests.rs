@@ -1009,9 +1009,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let mapped = AttachShape::rest(DeviceKind::Ebs, u64::MAX, usize::MAX);
     page.states(&format!(
-        "A mapped `ebs` volume takes the same rest where its file states its bytes. Where the file states none, the \
-         volume can be of any speed, and its owner keeps what 4,000,000,000 bytes a second retire in 80 ms: {} \
+        "A stated rate raises what an owner keeps free with none stated and never lowers it, units and slots each. A \
+         mapped `ebs` volume therefore keeps its {} units under every rate below {} bytes a second. Where its file \
+         states none, the volume can be of any speed, and its owner keeps what 4,000,000,000 bytes a second retire in 80 ms: {} \
          units and {} objects, at most one part in 16, and with small places up to {} slots.",
+        grouped(mapped.units),
+        grouped((mapped.units * 4_096 * 1_000).div_ceil(120)),
         grouped(mapped.units),
         grouped(mapped.slots as u64),
         grouped(slots as u64)
