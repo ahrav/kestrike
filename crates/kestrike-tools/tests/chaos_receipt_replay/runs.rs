@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
@@ -244,30 +244,40 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
     let tree = Tree::new(COPY);
     // The tool judges its scratch parent ahead of the replay and reads an unset or empty `TMPDIR`
     // as `/tmp`, so both rounds need a `/tmp` it accepts. A run with `TMPDIR` removed gives that
-    // judgment.
+    // judgment. `expected` states a second time, over this case's own reading of `/tmp`, the rule of
+    // `exposed` in `crates/kestrike-tools/src/chaos_replay/receipt.rs`: a refusal which that reading
+    // does not give fails the case.
+    let status = fs::metadata("/tmp").expect("/tmp stats");
+    // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+    let user = unsafe { libc::geteuid() };
+    let expected = if ![user, 0].contains(&status.uid()) {
+        Some("it belongs to another account than the effective user and root")
+    } else if status.mode() & 0o022 != 0 && status.mode() & 0o1000 == 0 {
+        Some("group or others can write it and it has no sticky bit")
+    } else {
+        None
+    };
     let mut command = tree.command();
     command
         .env("UNDER", fs::canonicalize("/tmp").expect("/tmp resolves"))
         .env_remove("TMPDIR");
     let asked = finished(started(&mut command));
-    let refused = asked
-        .stderr
-        .strip_prefix("chaos-receipt-replay: the scratch tree cannot be made under /tmp: ")
-        .is_some_and(|sentence| {
-            [
-                "it belongs to another account than the effective user and root\n",
-                "group or others can write it and it has no sticky bit\n",
-            ]
-            .contains(&sentence)
-        });
+    let refused = expected.is_some_and(|sentence| {
+        asked.stderr
+            == format!(
+                "chaos-receipt-replay: the scratch tree cannot be made under /tmp: {sentence}\n"
+            )
+    });
     match (asked.code, asked.stderr.as_str()) {
         // The judge's record of this run is removed, so each round reads its own.
         (Some(0), "") => drop(place(&tree)),
-        (Some(1), reason) if refused => {
-            eprintln!(
-                "skipped: the scratch tree case needs a /tmp the tool accepts: {}",
-                reason.trim_end()
+        (Some(1), refusal) if refused => {
+            let reason = refusal.trim_end();
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
             );
+            eprintln!("skipped: the scratch tree case needs a /tmp the tool accepts: {reason}");
             return;
         }
         (code, error) => panic!(
