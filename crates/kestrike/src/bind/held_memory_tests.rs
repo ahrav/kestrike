@@ -556,7 +556,13 @@ fn a_child_killed_by_sigkill_leaves_its_mark_and_its_files_and_the_next_start_is
         };
         reached_fill = report == reached("filled");
     }
+    let beside = OwnerLock::acquire(&state).map(drop);
     let outcome = child.kill();
+    assert_eq!(
+        beside.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::WouldBlock),
+        "no start takes the lock, and so removes no file, beside a start that holds files"
+    );
     assert!(reached_fill, "the child reports its files: {outcome:?}");
     let killed = matches!(
         outcome,

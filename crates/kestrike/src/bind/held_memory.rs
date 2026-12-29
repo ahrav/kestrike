@@ -433,6 +433,44 @@ impl OwnerLock {
         })
     }
 
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn clear_earlier(
+        &self,
+        pool: &Path,
+        _proven: &crate::storage::device::QuietProven,
+    ) -> (Held, io::Result<()>) {
+        let mut removed = Held::default();
+        let cleared = self.each_earlier(pool, |start| {
+            let held = start.clear_released()?;
+            removed.files = removed.files.saturating_add(held.files);
+            removed.bytes = removed.bytes.saturating_add(held.bytes);
+            Ok(())
+        });
+        (removed, cleared)
+    }
+
+    #[cfg(any(test, kestrike_lab))]
+    fn each_earlier(
+        &self,
+        pool: &Path,
+        mut each: impl FnMut(HeldMemory) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let name = named(&self.directory().metadata()?);
+        let opened =
+            HeldDirectory::open(pool).and_then(|above| own(&above, pool, OsStr::new(&name)));
+        let (owner, at) = match opened {
+            Ok(opened) => opened,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut first = Ok(());
+        for start in owner.names_where(|_| true)? {
+            let opened = HeldMemory::opened(owner.try_clone()?, &at, start);
+            first = first.and(opened.and_then(&mut each));
+        }
+        first
+    }
+
     pub fn held_note(&self, pool: &Path) -> Option<String> {
         match self.held_standing(pool) {
             Ok(standing) if standing.held.is_empty() => None,
