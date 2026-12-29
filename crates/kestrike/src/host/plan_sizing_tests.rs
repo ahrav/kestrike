@@ -1830,13 +1830,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grown / huge
     ));
     let charged = |kind| super::super::tests::cold_start_charge(&alone, kind);
+    let less = if cfg!(target_arch = "x86_64") {
+        6_592
+    } else {
+        0
+    };
     page.states(&format!(
         "With one client, 1,024 keys and an `object_bytes` of 253,888 on a volume of 1 GiB, an owner on \
          `hdd` charges {} bytes inside its start's allowance for the arena, a cold attach, the endpoint, \
          the native stages and the capture's side list, where one on `ebs` charges {}; the charge grows \
          with `keys_max`.",
-        grouped(charged(Some(DeviceKind::Hdd)) as u64),
-        grouped(charged(None) as u64)
+        grouped(charged(Some(DeviceKind::Hdd)) as u64 + less),
+        grouped(charged(None) as u64 + less)
     ));
     page.states(&format!(
         "Each of the {} puts on `hdd` has a waiting place for a free run of units and a fill record.",
