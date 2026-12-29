@@ -20,7 +20,9 @@ use crate::failover::records::{
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
-use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
+use crate::storage::checkpoint::{
+    Cut as CutCopy, PossiblyNamed, StageRefusal, StagedCheckpoint, Units,
+};
 use crate::storage::recovery::Session;
 use crate::storage::recovery::checkpoint::Checkpoint;
 use crate::storage::test_platform::TestPlatform;
@@ -1898,11 +1900,19 @@ fn staged<D: crate::storage::Disk>(
     let cap = layout.entries as usize;
     let capture = |error| Cut::new(format!("capture {error:?}"));
     let counter = storage.start_capture(cap, true, cap).map_err(capture)?;
-    let mut entries = Vec::new();
+    let budget = EngineBudget::new(usize::MAX);
+    let staging = |refusal: StageRefusal| Cut::new(format!("checkpoint {refusal:?}"));
+    let mut cut = CutCopy::new();
     for _ in 0..storage.pool().records().len() {
-        entries.extend(storage.capture_next(counter).map_err(capture)?);
+        if let Some(entry) = storage.capture_next(counter).map_err(capture)? {
+            let copied = cut.push(&entry, &budget);
+            copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
+        }
     }
-    entries.extend(storage.capture_saved(counter).map_err(capture)?);
+    cut.save(storage.capture_saved(counter).map_err(capture)?);
+    if let Some(pair) = storage.capture_key_pair() {
+        cut.key(pair);
+    }
     let shard = volume.tenure().shard();
     let mut possible = PossiblyNamed::new((shard, session), layout, None);
     let checkpoint = Checkpoint {
@@ -1911,14 +1921,11 @@ fn staged<D: crate::storage::Disk>(
         capture: u32::try_from(layout.units).map_err(|_| Cut::new("checkpoint capture"))?,
     };
     let seal = super::binding::seal(storage).ok_or_else(|| Cut::new("checkpoint block-write"))?;
-    let stage = StagedCheckpoint::new(
-        seal,
-        &mut possible,
-        (checkpoint, &entries),
-        &EngineBudget::new(usize::MAX),
-    )
-    .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
-    Ok(((stage, possible, counter), entries.len()))
+    let reservation = possible.reserve_stage(checkpoint, &cut);
+    let reservation = reservation.map_err(|refusal| staging(StageRefusal::Reserve(refusal)))?;
+    let stage = StagedCheckpoint::encode(seal, reservation, (&cut, &mut Units::default()), &budget)
+        .map_err(|(refusal, _)| staging(refusal))?;
+    Ok(((stage, possible, counter), cut.len()))
 }
 
 fn checkpoint<'a, R: CellRig<'a>>(

@@ -718,6 +718,31 @@ fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
     stop(&mut rig, tenure).unwrap();
 }
 
+#[test]
+fn a_warm_open_behind_a_clean_stop_reads_the_index_key_pair_that_the_stop_s_cut_stated() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (first, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let stated = tenure.volume().storage().index_key_pair();
+    assert!(stated.is_some(), "premise: the tenure's index holds a pair");
+    clean_stop(&mut rig, tenure).unwrap();
+
+    let storages = Storages::default();
+    let (second, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(second.open, Opened::Warm);
+    assert_eq!(tenure.volume().storage().index_key_pair(), stated);
+    let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
+    assert!(
+        hits.iter().all(|&outcome| outcome == Outcome::Hit),
+        "{hits:?}"
+    );
+    stop(&mut rig, tenure).unwrap();
+}
+
 /// A cold open beside a standing owner file removes the file before it attaches, so the file is gone ahead of any acknowledgment. Behind that tenure's clean stop the opens are warm for as long as a tenure only reads; a warm tenure's fill is refused for the history a warm load requires, yet its start removes the owner file, so the open behind that tenure finds no owner file and is cold.
 #[test]
 fn a_tenure_dropped_behind_an_acknowledgment_opens_cold() {
