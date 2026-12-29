@@ -92,17 +92,15 @@ fn a_rollback_restarts_no_owner_whose_report_shows_a_roll_as_a_start_restarts_no
 }
 
 #[test]
-fn a_rollback_restarts_no_owner_beside_another_host_s_roll_as_a_start_restarts_none() {
+fn a_rollback_restarts_an_owner_beside_another_host_s_own_roll_as_a_start_does() {
     let installs: [fn(Color, Release) -> Command; 2] = [start, rollback];
-    let capped = (State::Verifying, Some(Reason::HostCap));
     for install in installs {
         let mut world = solo();
         world.entry(2).roll_active = Some(true);
         let mut gate = gate();
-        let waits = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
-        assert_eq!(waits.decisions, [Decision::Accepted]);
-        assert_eq!((waits.state, waits.reason), capped);
-        assert_eq!(waits.admitted, []);
+        let steps = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
+        assert_eq!(steps.decisions, [Decision::Accepted]);
+        assert_eq!(admitted_pairs(&steps), [(1, 1)]);
     }
 }
 

@@ -361,7 +361,7 @@ const fn unit_ns(bytes: u64) -> u64 {
 }
 /// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
 /// tenure inside it resumes the tenure in place.
-const ROLL_US: u64 = 10_000_000;
+pub(crate) const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
 /// A capture pass can write at most this many entries within the roll cap.
