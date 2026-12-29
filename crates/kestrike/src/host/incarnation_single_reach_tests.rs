@@ -1442,6 +1442,13 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         assert_eq!(ran.exit, exit, "{arm}: {:?}", ran.open);
         assert_eq!(shard_now(&store).attempts, attempts, "{arm}");
         reads_its_entry(&ran, entry, &arm);
+        if let Meets::Config = meets {
+            assert_eq!(
+                ran.custody,
+                Some("refused"),
+                "{arm}: the stop is handed the custody of a connect that ran and refused"
+            );
+        }
     }
 }
 
