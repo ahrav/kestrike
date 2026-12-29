@@ -4287,6 +4287,153 @@ fn a_mapped_attach_handed_the_held_claim_of_its_entry_attaches_and_holds_the_loc
     assert!(!attached().contains(bdf));
 }
 
+/// When the record specifies an `InstanceMark`, `attach_mapped` requires a supplied `DeviceClaim` to carry that
+/// mark before connecting.
+#[test]
+fn a_mapped_attach_holds_the_mark_of_a_handed_claim_to_the_record_s_mark_ahead_of_its_connect() {
+    use super::withheld_tests::{MARK, record_mark, stamp_mark};
+    use crate::bind::InstanceMark;
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::device::DeviceClaim;
+    let other = MARK + 1;
+    let rows = [
+        ("0000:af:0b.0", "no mark stated", true, other, None, true),
+        (
+            "0000:af:0b.1",
+            "another mark stated",
+            true,
+            other,
+            Some(other),
+            true,
+        ),
+        (
+            "0000:af:0b.2",
+            "the recorded mark stated",
+            true,
+            MARK,
+            Some(MARK),
+            false,
+        ),
+        (
+            "0000:af:0b.3",
+            "a record of format 4",
+            false,
+            other,
+            None,
+            false,
+        ),
+        (
+            "0000:af:0b.4",
+            "no mark stated over the recorded function",
+            true,
+            MARK,
+            None,
+            true,
+        ),
+    ];
+    for (bdf, what, marked, shown, stated, refused) in rows {
+        let setup = recorded_serving_attach(bdf);
+        if marked {
+            record_mark(&setup.state, MARK);
+        }
+        let session = setup.lock.mappings().unwrap().nvme.unwrap();
+        let host = setup.host().clone();
+        stamp_mark(&host, bdf, shown);
+        let locks = host.under_root(Path::new(DEVICE_LOCKS));
+        let free = || DeviceLock::acquire(&locks, bdf).is_ok();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let stated = stated.map(InstanceMark::of);
+        let claim = DeviceClaim::acquire_marked(&host, &session, stated).unwrap();
+        let attach = SpdkDisk::<Scripted>::attach_mapped(
+            &host,
+            &setup.lock,
+            &crate::bind::authority_tests::Placement,
+            &mut registration,
+            CONFIG,
+            (Some(limits), &session, Some(claim)),
+        );
+        match attach {
+            Err(error) => {
+                let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+                assert_eq!((error, refused), (binding, true), "{what}");
+                assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
+                assert!(!attached().contains(bdf), "{what}");
+                assert!(free(), "{what}: the refusal released the claim's lock");
+            }
+            Ok(disk) => {
+                assert!(!refused, "{what}: attached, {:?}", calls());
+                assert_eq!(calls(), EBS_ATTACH, "{what}");
+                assert!(!free(), "{what}: the driver holds the claim's lock");
+                stop(disk, registration);
+            }
+        }
+    }
+}
+
+/// The instance mark can change while a `DeviceClaim` holds the address's lock. When the record states a mark,
+/// `attach_mapped` reads the mark again under that lock and returns `Identity(IdentityPart::Instance)` for
+/// another mark or none before any native call.
+#[test]
+fn a_mapped_attach_refuses_a_function_whose_mark_changed_behind_its_handed_claim_ahead_of_its_connect()
+ {
+    use super::withheld_tests::{MARK, record_mark, stamp_mark};
+    use crate::bind::{INSTANCE_MARK, InstanceMark};
+    use crate::storage::device::DeviceClaim;
+    let other = format!("{}\n", MARK + 1);
+    let rows = [
+        ("0000:af:0c.0", "another mark", &*other, true),
+        ("0000:af:0c.1", "an unreadable mark", "none\n", true),
+        (
+            "0000:af:0c.2",
+            "the recorded mark",
+            &*format!("{MARK}\n"),
+            false,
+        ),
+    ];
+    for (bdf, what, behind, refused) in rows {
+        let setup = recorded_serving_attach(bdf);
+        record_mark(&setup.state, MARK);
+        let session = setup.lock.mappings().unwrap().nvme.unwrap();
+        let host = setup.host().clone();
+        stamp_mark(&host, bdf, MARK);
+        let pair = host.pci_id(bdf);
+        let stated = Some(InstanceMark::of(MARK));
+        let claim = DeviceClaim::acquire_marked(&host, &session, stated).unwrap();
+        std::fs::write(host.pci(bdf).join(INSTANCE_MARK), behind).unwrap();
+        assert_eq!(host.pci_id(bdf), pair, "{what}: the PCI pair stays");
+        let locks = host.under_root(Path::new(DEVICE_LOCKS));
+        let free = || DeviceLock::acquire(&locks, bdf).is_ok();
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let attach = SpdkDisk::<Scripted>::attach_mapped(
+            &host,
+            &setup.lock,
+            &crate::bind::authority_tests::Placement,
+            &mut registration,
+            CONFIG,
+            (Some(limits), &session, Some(claim)),
+        );
+        match attach {
+            Err(error) => {
+                let instance = SpdkAttachError::Identity(IdentityPart::Instance);
+                assert_eq!((error, refused), (instance, true), "{what}");
+                assert_eq!(calls(), Vec::<Call>::new(), "{what}: the native calls");
+                assert!(!attached().contains(bdf), "{what}");
+                assert!(free(), "{what}: the refusal released the claim's lock");
+            }
+            Ok(disk) => {
+                assert!(!refused, "{what}: attached, {:?}", calls());
+                assert_eq!(calls(), EBS_ATTACH, "{what}");
+                assert!(!free(), "{what}: the driver holds the claim's lock");
+                stop(disk, registration);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_restart_attach_holds_the_function_at_the_recorded_address_to_the_record_s_mark_ahead_of_its_connect()
  {
