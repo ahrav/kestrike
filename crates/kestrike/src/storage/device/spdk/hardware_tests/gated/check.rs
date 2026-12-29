@@ -58,7 +58,9 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
     }
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         let base = Exercise::read(var).map(|exercise| exercise.base);
-        let seams = (listened(seen, base, answering), connected(seen, remote));
+        let answers = listened(seen, base, answering);
+        let calls = connected(seen, remote);
+        let seams = (answers, calls);
         super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
     };
     check_under(var, caller.0, cell, &mut Printed)

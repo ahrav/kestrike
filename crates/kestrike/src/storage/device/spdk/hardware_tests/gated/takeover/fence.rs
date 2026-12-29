@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::tools::hex;
+use super::super::owner::limits;
 use super::super::successor::{Report, Row};
 use super::records::{Act, Answer, Of, Raw};
 use crate::failover::evidence::Pair;
@@ -124,7 +125,8 @@ impl Noted {
     }
 
     /// `served` counts a Report behind the gate pass. `clock` is read for the first that ends the own pair's hold. One
-    /// that does not read is counted and is no loss.
+    /// that does not read, or that is no listing under the owner's limits, is counted and is no loss. A listing that
+    /// repeats the own host or a key is a loss: it does not show the own pair alone holding.
     pub(super) fn served(
         &mut self,
         report: Option<Report>,
@@ -132,7 +134,8 @@ impl Noted {
         clock: impl FnOnce() -> Option<u64>,
     ) {
         self.serving += 1;
-        let lost = report.filter(|report| self.lost.is_none() && !report.held_by(own));
+        let lost = |report: &Report| report.listing() && !report.held_by(own);
+        let lost = report.filter(|report| self.lost.is_none() && lost(report));
         if let Some(report) = lost {
             let at_us = clock();
             self.lost = Some(Lost { at_us, report });
@@ -207,14 +210,25 @@ impl Command {
 }
 
 impl Report {
-    /// Whether `issuer` alone holds the reservation, which is of the type Exclusive Access. One row names the issuer's
-    /// host or its key, that row names both and holds, and no other row holds. A registrant that holds nothing passes.
+    /// Whether the table is a listing under the owner's limits: no more rows than they take, and none with a zero key or
+    /// a zero host identifier. The driver refuses a table that is none. It refuses some listings too, those that repeat
+    /// the own host or a key, and [`Report::held_by`] refuses each of these with the own pair in it.
+    fn listing(&self) -> bool {
+        let named = |row: &Row| row.key != 0 && row.host_id.bytes().any(|digit| digit != b'0');
+        let bound = limits().map_or(0, |limits| limits.registrants() as usize);
+        self.rows.len() <= bound && self.rows.iter().all(named)
+    }
+
+    /// Whether `issuer` alone holds the reservation, which is of the type Exclusive Access, by a listing
+    /// ([`Report::listing`]). One row names the issuer's host or its key, that row names both and holds, and no other row
+    /// holds. A registrant that holds nothing passes.
     pub(super) fn held_by(&self, issuer: &Issuer) -> bool {
         let (host, key) = (&issuer.host_id, issuer.key);
         let named = |row: &&Row| row.holder || row.host_id == *host || row.key == key;
         let own = |row: &Row| row.holder && row.host_id == *host && row.key == key;
         let mut named = self.rows.iter().filter(named);
-        self.reservation == EXCLUSIVE && named.next().is_some_and(own) && named.next().is_none()
+        let alone = named.next().is_some_and(own) && named.next().is_none();
+        self.listing() && self.reservation == EXCLUSIVE && alone
     }
 }
 

@@ -3,7 +3,7 @@
 //!
 //! In the arm `event` no verdict that holds is given unless the judged start's fence record shows an own
 //! Preempt-and-Abort that succeeded between two Reports of the own hold, that start stands behind an interrupted one,
-//! and a start ahead of it left a pending record. The failures `check:1` and `check:2` are told without them: each is a
+//! and that interrupted one left a pending record. The failures `check:1` and `check:2` are told without them: each is a
 //! finding of wrong bytes. Behind the three, a record of any start of the cycle with a named extent that is not equal to
 //! its verified block, by a failed command or by another byte, fails a verdict that holds, as `check:overwrite` or
 //! `check:readback`. The arm `control` runs no takeover: the check states the records and adds no rule.
@@ -199,15 +199,15 @@ impl Taken {
             .as_ref()
             .ok_or_else(absent)?
             .preempted(self.taking.own)?;
-        self.former.as_ref().map_err(String::clone)?;
+        let former = *self.former.as_ref().map_err(String::clone)?;
         if let Some(why) = refusal(&self.pending) {
             return Err(why.clone());
         }
         let mut pending = self.pending.iter().flatten().flatten();
-        match pending.any(|record| record.of.ordinal < ordinal) {
+        match pending.any(|record| record.of.ordinal == former) {
             true => Ok(()),
             false => Err(format!(
-                "no start ahead of start {ordinal} left a pending record"
+                "start {former}, which start {ordinal} took over, left no pending record"
             )),
         }
     }

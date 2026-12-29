@@ -34,7 +34,7 @@ use super::disk_tests::{
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
 use super::form_tests::{accepted, enters};
-use super::records::{ASK, Act, Of, Raw};
+use super::records::{ASK, Act, Of, Pending, Raw};
 use super::verdict::{Taken, Taking};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::evidence::{Pair, Registrant};
@@ -175,7 +175,27 @@ fn a_fence_is_a_result_only_with_an_own_preempt_that_succeeded_between_two_repor
     // The listing that the last Report brought does not serve from the preempt's own place.
     let moved = |all: &mut Vec<Command>| all[1].report = all.pop().unwrap().report;
     assert_eq!(judged(&moved), refused(behind));
-    let changes: [&dyn Fn(&mut Report); 8] = [
+    let changes: [&dyn Fn(&mut Report); 11] = [
+        &|report| {
+            let third = Row {
+                host_id: hex(&[7; 16]),
+                key: 7,
+                ..row(foreign(), false)
+            };
+            report.rows.extend([row(foreign(), false), third]);
+        },
+        &|report| {
+            report.rows.push(Row {
+                key: 0,
+                ..row(foreign(), false)
+            })
+        },
+        &|report| {
+            report.rows.push(Row {
+                host_id: hex(&[0; 16]),
+                ..row(foreign(), false)
+            })
+        },
         &|report| report.reservation = 1,
         &|report| report.rows[0].holder = false,
         &|report| report.rows[0].host_id = hex(&[2; 16]),
@@ -364,8 +384,9 @@ fn noted(kind: &str, keys: [Option<u64>; 2], status: Option<u16>, report: Value)
 
 /// The disk states each reservation command of the open in its order, with the keys of its payload and its raw
 /// status, gives each Report that succeeded its rows, and counts a Report behind the gate pass as a serving one.
-/// The first of those that does not show the own pair holding stands under `lost` and no later one replaces it. A
-/// Report of the open is noted with no look at the desk, which a turn of the owner can hold.
+/// The first of those that does not show the own pair holding, in a listing under the owner's limits, stands under
+/// `lost` and no later one replaces it. A Report of the open is noted with no look at the desk, which a turn of the
+/// owner can hold.
 #[test]
 fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_with_no_own_hold() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -398,8 +419,12 @@ fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_
     opening.reported(&mut buffer, &listing(6, 2, held));
     assert_eq!(opening.states(1), expected);
     expected["ask"] = json!(2);
-    expected["serving"] = json!(4);
+    expected["serving"] = json!(5);
     opening.reported(&mut buffer, &listing(6, 2, held));
+    // A table whose one row names no key is no listing.
+    let mut unnamed = listing(6, 2, held);
+    unnamed[72..80].fill(0);
+    opening.reported(&mut buffer, &unnamed);
     let gone = (foreign(), true);
     opening.reported(&mut buffer, &listing(7, 2, gone));
     let at_us = STEPPED_US.get();
@@ -954,7 +979,9 @@ fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
 
 /// A start that stands behind a clean stop took nothing over, also where it preempted its own registration between two
 /// Reports, as each restart over a standing reservation does. So `successor` prints no line and asks for nothing, and
-/// the arm `event` withholds a verdict that holds. The same history behind a failed end is a takeover.
+/// the arm `event` withholds a verdict that holds. The same history behind a failed end is a takeover. The pending
+/// record that the arm asks for is the interrupted start's own: behind a second restart the first start's record serves
+/// no more.
 #[test]
 fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
     let cycle = Cycle::new();
@@ -998,6 +1025,31 @@ fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
     assert_eq!((unmade, withheld, none), ((1, String::new()), 1, None));
     let why = report["no_result"].as_str().unwrap();
     assert!(why.ends_with("start 1 ahead of it stopped clean"), "{why}");
+
+    let failed = end_record(cycle.base(), 2, Ended::Failed);
+    state::publish(dir, &record_name("end", 2), failed.as_bytes()).unwrap();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    rig.grant = Some(12);
+    let commands = |_: &AtomicBool| {
+        let check = || checked(exercise, Arm::Event, OWN.takeover, 3);
+        let fenced = succeeded(exercise).0;
+        let without_its_own = check();
+        let left = state::read(dir, &record_name("pending", 1)).unwrap();
+        let mut own: Pending = serde_json::from_str(&left.unwrap()).unwrap();
+        let session = standing(dir, "fence", 2).unwrap()["session"].as_u64();
+        (own.of.ordinal, own.of.session) = (2, session.unwrap());
+        state::publish(dir, &record_name("pending", 2), line(&own).as_bytes()).unwrap();
+        (fenced, without_its_own, check())
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (third, done, _) = tenure_over(&cycle, rigs, (3, &OWN), untouched(), commands);
+    let (fenced, (withheld, none, report), (exit, result, whole)) = done;
+    assert_eq!((fenced, withheld, none), (0, 1, None), "{third:?}");
+    let why = report["no_result"].as_str().unwrap();
+    assert!(why.starts_with("start 2, which start 3 took over"), "{why}");
+    let ok = result.map(|result| result["ok"].clone());
+    assert_eq!((exit, ok), (0, Some(json!(true))), "{whole}");
 }
 
 /// The successor of the forms `foreign` and `refused` is the second host's, and the refusal names the word. The gated

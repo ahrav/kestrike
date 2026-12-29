@@ -327,11 +327,12 @@ pub(super) fn pending(
 /// # Errors
 ///
 /// [`preceding`]'s refusal, no such start, and a former whose end record reads clean: it stopped, and nothing was taken
-/// over from it.
+/// over from it. A start between the two that entered its tenure and left no open record ends the search, since it may
+/// have opened: the start is refused then too, and the reason names both cases.
 pub(super) fn former(base: &Base, ordinal: u64) -> Result<u64, String> {
     match preceding(&base.state, ordinal, base)? {
         None => Err(format!(
-            "start {ordinal} took over from no start of the cycle: none ahead of it has an accepted open on record"
+            "start {ordinal} took over from no start that the records show: none ahead of it has an accepted open on record, or a later one of them entered its tenure and left no open record"
         )),
         Some((former, Some(0))) => Err(format!(
             "start {ordinal} took over from no start of the cycle: start {former} ahead of it stopped clean"

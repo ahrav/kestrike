@@ -487,10 +487,12 @@ In the form `self` the successor is a restart: the former ends by `kill` or by t
 `SUCCESSOR <record>`. It exits 1 with no line unless the fence holds a Preempt-and-Abort of the serving host's pair
 that names that pair's key and succeeded, and the nearest Report ahead of it and the last Report behind it each
 succeeded and show that pair alone holding: one row names its host or its key, that row holds, and no other row does.
-The printed reason names what is missing and the first command that did not succeed. It exits 1 with no line as well,
-and asks for nothing, where no earlier start of the cycle has an accepted open on record, or the last such start left
-an end record that reads clean: nothing was then taken over. For `foreign` and `refused` it exits 2: that successor
-runs on the second host.
+A table of more rows than the owner's limits take, or with a row of a zero key or a zero host identifier, shows no
+hold. The printed reason names what is missing and the first command that did not succeed. It exits 1 with no line as
+well, and asks for nothing, in three cases: the records show no earlier start of the cycle with an accepted open; a
+start behind the last such one entered its tenure and left no open record; or the last such start left an end record
+that reads clean, so nothing was taken over. For `foreign` and `refused` it exits 2: that successor runs on the second
+host.
 
 On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
 preempt. A cycle of `self` shows the fence's commands in their order, and no end of a command by that preempt. Where
@@ -502,7 +504,7 @@ named extents at those reads.
 | Member | Value |
 | --- | --- |
 | `commands` | the reservation commands that the driver took ahead of the tenure's first gate pass, and each whose submit unwound there, in order. Each has its `kind` (`report`, `register`, `acquire`, `preempt-and-abort` or `preempt-ended`), its `issuer`'s pair, the two keys of its payload as `current` and `next`, each `null` where the command takes none (a restart's own preempt names the issuer's key in both), its raw `status`, `null` while it has no terminal, and a `report`, `null` but for a Report that succeeded and whose bytes read: `generation`, `type`, and `rows` with `cntlid`, `holder`, `host_id` and `key` for each registrant |
-| `serving` | the count of the Reports read behind that gate pass, up to the ask that the record answers. One whose bytes do not read counts here and is no `lost` |
+| `serving` | the count of the Reports read behind that gate pass, up to the ask that the record answers. One whose bytes do not read, or whose table shows more rows than the owner's limits take, a zero key or a zero host identifier, counts here and is no `lost` |
 | `lost` | `null`, or the first of those, up to that ask, that did not show the own pair alone holding, as `report`, with the reading of `CLOCK_MONOTONIC` there as `at_us`, `null` where the clock gave none |
 
 The crash exercise's `check` (`gated::crash::check`) judges a cycle of a takeover. The word it is given must be
@@ -516,7 +518,7 @@ module, knows no takeover: run over an armed cycle it gives the standing verdict
 
 The standing rules judge the keys. Behind them, in the arm `event`:
 
-- no fence record of the judged start that `successor` would print, no pending record of a start ahead of it, or a
+- no fence record of the judged start that `successor` would print, no pending record of the start that it took over, or a
   record that is no evidence: exit 1 with no `RESULT`. A record is none where it does not read, where it is of another
   session than its start's accepted open, where it does not state the four named extents, and where it leaves its name
   behind the check's listing. A verdict `check:1` or `check:2` is a finding of wrong bytes: it stands ahead of that and
