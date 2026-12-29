@@ -382,10 +382,6 @@ roll or the tenure's first publication waits for it, and where a slower pass
 would let in half the delta region or more at the tenure's own pace. Any other
 pass there takes 2 MiB a second, one unit each 3,906,250 nanoseconds: 39 s for
 410,000 entries, and above 629,760 entries longer than the capture ceiling.
-At 306 blocks a second, the pace of 7,150 fills a second, a pass over
-1,000,000 entries lets in 29,997 blocks of the 65,539 and stays slow. At
-1,494 blocks a second one over 480,000 would let in the whole region, so the
-owner reckons and runs it at 64 MiB a second.
 Above 3,358,679 entries its paced writes alone pass the roll cap of 10
 seconds. Above 20,152,197 entries the
 paced writes alone pass the capture ceiling of 60 seconds, and passes run
