@@ -92,6 +92,7 @@ pub(super) const RULES: &[Rule] = &[
     failover_unit_cited,
     host_cited,
     outside_keepers,
+    macro_modules,
     storage_unit_cited,
     cell_unit_cited,
     laid_roots,
@@ -2067,6 +2068,32 @@ fn wrapper_held(source: &Path) -> Result<bool, Error> {
 const UNCOUNTED: &str =
     ", which can define test_module! a second time where this check does not read it";
 
+const MACRO_MOD: &str =
+    " holds a mod among a macro's tokens, a module whose #[path] this check does not read";
+
+static MOD_WORD: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?-u:\bmod\b)"));
+
+/// `writes_mod` is true where a `mod` token stands in the definition or in a call of a macro other than
+/// [`WRAPPER`], whose rules take no attribute and so no `path`. A macro defined by rules can make no keyword, so
+/// each module that one declares has its `mod` there. The caller holds the definition of [`WRAPPER`].
+fn writes_mod(tokens: &Tokens, text: &str) -> bool {
+    let all = tokens.entries();
+    let is = |group: usize, back: usize, expected: &str| {
+        let before = group.checked_sub(back).map(|at| &all[at]);
+        before.is_some_and(|before| {
+            before.group() == all[group].group() && unraw(word(text, before)) == expected
+        })
+    };
+    let defines = |group: usize| is(group, 2, "!") && is(group, 3, "macro_rules");
+    let above = |at: usize| std::iter::successors(all[at].group(), |group| all[*group].group());
+    (0..all.len())
+        .filter(|at| word(text, &all[*at]) == "mod")
+        .filter(|at| !above(*at).any(|group| defines(group) && is(group, 1, WRAPPER)))
+        .any(|at| {
+            above(at).any(|group| defines(group) || is(group, 1, "!") && !is(group, 2, WRAPPER))
+        })
+}
+
 /// `unwalked` returns the refusal of the first source below `source` that takes the crate past the walk of
 /// [`wrapper_held`]: a link to a directory, or a `.rs` file for which [`loads_walked`] is false. A definition
 /// there would shadow the one that the walk counts, at a call that the rules read as a declaration.
@@ -2097,6 +2124,29 @@ fn unwalked(source: &Path) -> Result<Option<Text>, Error> {
         let shown = Path::new(SOURCE).join(path.strip_prefix(source).unwrap_or(&path));
         text!(shown.display().to_string(), words, UNCOUNTED)
     }))
+}
+
+/// `macro_modules` returns a problem for each source of the cache crate for which [`writes_mod`] is true, since
+/// [`loads`] reads no module that a macro declares. As [`unwalked`] does, it judges a tree that holds
+/// [`WRAPPER`]'s one definition.
+fn macro_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let source = loaded.top.join(SOURCE);
+    let mut found = BTreeSet::new();
+    let mut pending = Vec::from_iter(loaded.wraps()?.then_some(source));
+    while let Some(directory) = pending.pop() {
+        for (path, kind) in listed(&directory)? {
+            if kind.is_dir() {
+                pending.push(path);
+            } else if rust_file(&path) {
+                let text = rust_source(&path)?;
+                if MOD_WORD.is_match(&text) && writes_mod(&tokens_of(&path, &text)?, &text) {
+                    let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+                    found.insert(text!(shown.display().to_string(), MACRO_MOD));
+                }
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
 }
 
 impl Loaded<'_> {
@@ -3584,30 +3634,25 @@ fn may_keep(path: &Path) -> bool {
     read(path).map_or(true, |text| names_unit_test(&text))
 }
 
+/// `Loads` is what [`loads`] finds. `again` holds each file that a `path` attribute names or that a module
+/// behind one loads, with the first file that declares it and the words of its refusal.
 #[derive(Default)]
 struct Loads {
     files: BTreeMap<String, (String, &'static str)>,
-    renamed: BTreeMap<String, String>,
+    again: BTreeMap<String, (String, &'static str)>,
     unread: Option<String>,
     calls: BTreeSet<(String, String, String, bool)>,
-    walked: BTreeSet<(String, String)>,
+    walked: BTreeSet<(String, String, bool)>,
 }
 
 impl Loads {
-    fn load(&mut self, target: String, file: &str, words: &'static str) {
-        if words == RENAMED {
-            let held = self.renamed.entry(target.clone());
-            let held = held.or_insert_with(|| file.to_owned());
-            if file < held.as_str() {
-                file.clone_into(held);
+    fn load(&mut self, target: String, file: &str, words: &'static str, behind: bool) {
+        let again = behind.then_some(&mut self.again);
+        for held in again.into_iter().chain([&mut self.files]) {
+            let before = held.get(&target);
+            if before.is_none_or(|(held, _)| file < held.as_str()) {
+                held.insert(target.clone(), (file.to_owned(), words));
             }
-        }
-        let first = self
-            .files
-            .get(&target)
-            .is_none_or(|(held, _)| file < held.as_str());
-        if first {
-            self.files.insert(target, (file.to_owned(), words));
         }
     }
 }
@@ -3650,13 +3695,27 @@ fn copied(lines: &[Line], calls: &[&str], file: &str, joins: &str, named: &str) 
 /// Files of one directory, each with the module path at which its declaration stands.
 type Starts = Vec<(String, String)>;
 
-/// `loads` walks the module files that the `starts` reach.
+/// `loaded_file` is the file below `directory` that a `path` value of a scope at `joins` names, also where the
+/// value climbs out of `directory` and back in, and `None` where it ends outside.
+fn loaded_file(directory: &Path, joins: &str, path: &str) -> Option<String> {
+    resolved(joins, path).or_else(|| {
+        let from =
+            |below: &str, path: &str| resolved(&directory.join(below).to_string_lossy(), path);
+        let (target, top) = (from(joins, path)?, from("", "")?);
+        let below = Path::new(&target).strip_prefix(top).ok()?;
+        Some(below.to_string_lossy().into_owned())
+    })
+}
+
+/// `loads` walks the module files that the `starts` reach. Each file and each scope of the walk carries whether
+/// a `path` attribute stands on its way.
 fn loads(directory: &Path, starts: Starts, parents: &mut Parents) -> Result<Loads, Error> {
     let mut found = Loads::default();
-    let mut pending = starts;
+    let plain = |(file, named)| (file, named, false);
+    let mut pending: Vec<_> = starts.into_iter().map(plain).collect();
     let mut bytes = 0_usize;
-    while let Some((file, named)) = pending.pop() {
-        let place = (file.clone(), named.clone());
+    while let Some((file, named, behind)) = pending.pop() {
+        let place = (file.clone(), named.clone(), behind);
         if !stands(&directory.join(&file))? || !found.walked.insert(place) {
             continue;
         }
@@ -3665,9 +3724,10 @@ fn loads(directory: &Path, starts: Starts, parents: &mut Parents) -> Result<Load
             found.unread = Some(file.clone());
         }
         let own = beside(&file).to_owned();
-        let mut scopes = vec![(&items.lines[..], &items.call, &items.listed, own, named)];
+        let top = (&items.lines[..], &items.call, &items.listed);
+        let mut scopes = vec![(top, own, named, behind)];
         let (mut visits, mut expansions) = (0_usize, 0_usize);
-        while let Some((lines, call, listed, joins, named)) = scopes.pop() {
+        while let Some(((lines, call, listed), joins, named, behind)) = scopes.pop() {
             visits += 1;
             if visits > SCOPE_VISITS {
                 return Err(fault(format!(
@@ -3716,7 +3776,8 @@ fn loads(directory: &Path, starts: Starts, parents: &mut Parents) -> Result<Load
                 };
                 let mut targets = Vec::new();
                 for path in &line.paths {
-                    match path.as_deref().and_then(|path| resolved(&joins, path)) {
+                    let target = path.as_deref();
+                    match target.and_then(|path| loaded_file(directory, &joins, path)) {
                         Some(target) => targets.push(target),
                         None if found.unread.as_ref().is_none_or(|held| file < *held) => {
                             found.unread = Some(file.clone());
@@ -3726,26 +3787,25 @@ fn loads(directory: &Path, starts: Starts, parents: &mut Parents) -> Result<Load
                 }
                 if line.file {
                     for target in targets {
-                        found.load(target.clone(), &file, RENAMED);
+                        found.load(target.clone(), &file, RENAMED, true);
                         let own = beside(&target).to_owned();
-                        pending.push((target, own));
+                        pending.push((target, own, true));
                     }
                     if !line.moved {
                         let [flat, nested] = default_files(&below);
                         let words = if name == "mod" { RAW_MOD } else { BELOW_PATH };
-                        found.load(flat.clone(), &file, words);
-                        found.load(nested.clone(), &file, BELOW_PATH);
-                        pending.push((flat, below.clone()));
-                        pending.push((nested, below));
+                        found.load(flat.clone(), &file, words, behind);
+                        found.load(nested.clone(), &file, BELOW_PATH, behind);
+                        pending.push((flat, below.clone(), behind));
+                        pending.push((nested, below, behind));
                     }
                 } else {
+                    let inside = (&line.inner[..], &line.call, &line.listed);
                     for target in targets {
-                        let inside = (&line.inner[..], &line.call, &line.listed);
-                        scopes.push((inside.0, inside.1, inside.2, target.clone(), target));
+                        scopes.push((inside, target.clone(), target, true));
                     }
                     if !line.moved {
-                        let inside = (&line.inner[..], &line.call, &line.listed);
-                        scopes.push((inside.0, inside.1, inside.2, below.clone(), below));
+                        scopes.push((inside, below.clone(), below, behind));
                     }
                 }
             }
@@ -3916,7 +3976,7 @@ impl Loaded<'_> {
             for (name, top, starts) in wraps_in(&source, &file, own, &mut parents)? {
                 let below = loads(&source, starts, &mut parents)?;
                 let mut keepers = Vec::new();
-                for (walked, _) in &below.walked {
+                for (walked, ..) in &below.walked {
                     let path = source.join(walked);
                     if may_keep(&path) && !unit_tests(&path, &rust_source(&path)?)?.is_empty() {
                         keepers.push(walked.clone());
@@ -4508,6 +4568,12 @@ fn mounted_names(path: &Path, text: &str) -> Vec<String> {
     values.flatten().map(last).collect()
 }
 
+/// `declares` is true where a `mod` item among `lines`, or in an inline module below them, has one of `names`.
+fn declares(lines: &[Line], names: &BTreeSet<&str>) -> bool {
+    let mut lines = lines.iter();
+    lines.any(|line| names.contains(unraw(&line.name)) || declares(&line.inner, names))
+}
+
 /// `net_library` produces a `NetLibrary` only when `root_marker` accepts the `unit_test!` of
 /// `net/mod.rs`. `kept` holds the name prefixes of the `net` tests that build in the library's target,
 /// and retains accepted prefixes even when `problems` contains refusals.
@@ -4556,6 +4622,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
     let mut unreached = Vec::new();
     let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
     let mut paths = mounted_names(&root, &text);
+    let mut files = vec!["mod.rs".to_owned()];
     let tree = Tree {
         directory: &directory,
         shown: NET,
@@ -4568,6 +4635,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
         if let Ok(text) = read(&path) {
             paths.extend(mounted_names(&path, &text));
         }
+        files.push(file.to_owned());
         if !may_keep(&path) {
             return Ok(false);
         }
@@ -4582,7 +4650,16 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
             }
         })
     })?;
-    let again = own.iter().any(|(file, _)| paths.contains(&last(file)));
+    // The last `path` attribute on the way to a keeper names the keeper's file, a directory above it by an inline
+    // module, or a file that declares the next name on the keeper's path. A value that ends in `.` can be each.
+    let held = own.iter().flat_map(|(file, _)| file.split('/'));
+    let names: BTreeSet<&str> = held.map(stem).collect();
+    let leads = |path: &String| ["", "."].contains(&&**path) || names.contains(stem(path));
+    let mut again = paths.iter().any(leads);
+    for file in files.iter().filter(|file| paths.contains(&last(file))) {
+        let items = cached(&directory, Path::new(file), &mut parents)?;
+        again |= declares(&items.lines, &names);
+    }
     let loads = if again || !unreached.is_empty() {
         let root = ("mod.rs".to_owned(), String::new());
         loads(&directory, vec![root], &mut parents)?
@@ -4590,9 +4667,9 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
         Loads::default()
     };
     for (file, _) in &own {
-        if let Some(parent) = loads.renamed.get(file) {
+        if let Some((parent, words)) = loads.again.get(file) {
             let parent = format!("{NET}{parent}");
-            let again = declares_keeper(&parent, &last(stem(file)), RENAMED);
+            let again = declares_keeper(&parent, &last(stem(file)), words);
             chains.entry(file.clone()).or_insert(again);
         }
     }

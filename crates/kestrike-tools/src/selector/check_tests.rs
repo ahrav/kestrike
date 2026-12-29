@@ -11416,6 +11416,157 @@ fn a_keeper_of_net_mounted_again_below_a_wrap_is_a_problem() {
     );
 }
 
+/// `second_mounts` gives what the rules on `net`, on the files beside the trees and on macros find in a crate
+/// that holds the wrapping macro and the keepers `net/path_x.rs` and `net/history/replay.rs`, each declared once
+/// by its own chain, where `written` replaces files of it or adds some. The walk takes the last declaration of
+/// a file first, so it has read `history` by its chain when it comes to a mount in `ownership`.
+fn second_mounts(written: &[(&str, &str)]) -> Vec<String> {
+    let root = format!(
+        "{NET_ROOT}mod ownership;\nmod parent;\n#[cfg(test)]\nmod path_x;\n#[cfg(test)]\nmod history;\n"
+    );
+    let files = [
+        ("mod.rs", WRAPPER),
+        ("net/mod.rs", &*root),
+        ("net/path_x.rs", KEEPER),
+        ("net/history/mod.rs", "mod replay;\n"),
+        ("net/history/replay.rs", KEEPER),
+        ("net/ownership.rs", ""),
+        ("net/parent.rs", ""),
+    ];
+    let kept = ["net::history::replay::", "net::path_x::"].map(str::to_owned);
+    assert_eq!(net_library_of(&files), (vec![], kept.to_vec()));
+    let scratch = crate_of(&[&files, written].concat());
+    let net = super::net_library(&scratch.loaded()).expect("the rule reads its inputs");
+    let net = net.unwrap_or_else(|problem| panic!("{problem}"));
+    let others: [super::Rule; 2] = [super::outside_keepers, super::macro_modules];
+    let others = others.map(|judge| rule(&scratch, judge)).concat();
+    [shown(&net.problems), others].concat()
+}
+
+fn in_net(problem: &str) -> [String; 1] {
+    [format!("crates/kestrike/src/net/{problem}")]
+}
+
+#[test]
+fn a_path_that_climbs_out_of_net_and_back_to_a_keeper_is_a_second_mount() {
+    let again = "#[cfg(test)]\n#[path = \"../net/path_x.rs\"]\nmod x_again;\n";
+    assert_eq!(
+        second_mounts(&[("net/ownership.rs", again)]),
+        in_net("ownership.rs declares the keeper path_x under another name through #[path]")
+    );
+}
+
+#[test]
+fn a_path_that_climbs_out_of_net_to_a_file_of_a_keeper_s_name_is_no_second_mount() {
+    let other = "#[cfg(test)]\n#[path = \"../beside/path_x.rs\"]\nmod x_again;\n";
+    let written = [("net/ownership.rs", other), ("beside/path_x.rs", "")];
+    assert_eq!(second_mounts(&written), [""; 0]);
+}
+
+#[test]
+fn a_macro_call_that_holds_a_mod_item_is_a_problem() {
+    let call = "macro_rules! again { ($($item:tt)*) => { $($item)* }; }\nagain! { #[cfg(test)] #[path = \"path_x.rs\"] mod x_again; }\n";
+    assert_eq!(
+        second_mounts(&[("net/ownership.rs", call)]),
+        in_net(
+            "ownership.rs holds a mod among a macro's tokens, a module whose #[path] this check does not read"
+        )
+    );
+}
+
+#[test]
+fn a_macro_that_writes_a_mod_item_under_an_attribute_of_its_caller_is_a_problem() {
+    let mount = "macro_rules! mount { ($a:meta) => { #[$a] mod x_again; }; }\nmount!(path = \"path_x.rs\");\n";
+    assert_eq!(
+        second_mounts(&[("net/parent.rs", mount)]),
+        in_net(
+            "parent.rs holds a mod among a macro's tokens, a module whose #[path] this check does not read"
+        )
+    );
+}
+
+/// The file that calls the macro holds no `mod` token, so a rule that reads the files of `net` alone passes it.
+#[test]
+fn a_macro_outside_net_that_writes_a_mod_item_for_a_file_of_net_is_a_problem() {
+    let mount = "macro_rules! mount { ($a:meta) => { #[$a] mod x_again; }; }\n";
+    let root = format!("{WRAPPER}{mount}");
+    let call = "mount!(path = \"path_x.rs\");\n";
+    assert_eq!(
+        second_mounts(&[("mod.rs", &root), ("net/ownership.rs", call)]),
+        [
+            "crates/kestrike/src/mod.rs holds a mod among a macro's tokens, a module whose #[path] this check does not read"
+        ]
+    );
+}
+
+/// The second row's directory is that of `net` itself, whose name stands in no value, and its keeper is loaded
+/// one inline module further down.
+#[test]
+fn a_keeper_in_an_inline_module_under_a_path_is_a_second_mount() {
+    let rows = [
+        ("history", "mod replay;"),
+        (".", "mod history { mod replay; }"),
+    ];
+    let found = rows.map(|(directory, inside)| {
+        let again =
+            format!("#[cfg(test)]\n#[path = \"{directory}\"]\nmod again {{\n    {inside}\n}}\n");
+        second_mounts(&[("net/ownership.rs", &again)])
+    });
+    let refused = in_net(
+        "ownership.rs declares the keeper replay below a #[path] attribute, a mount this check does not read",
+    );
+    assert_eq!(found, [refused.to_vec(), refused.to_vec()]);
+}
+
+/// A file that a `#[path]` loads reads its modules from its own directory. The value of the last two rows
+/// shares no name with a keeper's path, so a walk made for such a name alone passes them, and the last row's
+/// keeper is loaded by a further file.
+#[test]
+fn a_keeper_that_a_file_under_a_path_declares_is_a_second_mount() {
+    let rows = [
+        ("history/mod.rs", ""),
+        ("aside.rs", "#[cfg(test)]\nmod path_x;\n"),
+        ("aside.rs", "mod history;\n"),
+    ];
+    let found = rows.map(|(file, aside)| {
+        let again = format!("#[cfg(test)]\n#[path = \"{file}\"]\nmod again;\n");
+        second_mounts(&[("net/ownership.rs", &again), ("net/aside.rs", aside)])
+    });
+    let expected = [
+        "history/mod.rs declares the keeper replay",
+        "aside.rs declares the keeper path_x",
+        "history/mod.rs declares the keeper replay",
+    ]
+    .map(|declares| {
+        in_net(&format!(
+            "{declares} below a #[path] attribute, a mount this check does not read"
+        ))
+    });
+    assert_eq!(found, expected);
+}
+
+/// The file of the first row declares names of the keepers' paths in a directory that holds no keeper, and the
+/// one of the second stands beside a keeper and declares another module.
+#[test]
+fn a_file_under_a_path_that_declares_no_keeper_is_no_second_mount() {
+    let again = |file: &str| format!("#[cfg(test)]\n#[path = \"{file}\"]\nmod again;\n");
+    let (plain, aside) = (again("plain/held.rs"), again("aside.rs"));
+    let written = [
+        ("net/ownership.rs", &*plain),
+        ("net/plain/held.rs", "mod path_x;\nmod history;\n"),
+        ("net/plain/path_x.rs", ""),
+        ("net/plain/history.rs", "mod replay;\n"),
+        ("net/plain/history/replay.rs", ""),
+    ];
+    assert_eq!(second_mounts(&written), [""; 0]);
+    let written = [
+        ("net/ownership.rs", &*aside),
+        ("net/aside.rs", "mod other;\n"),
+        ("net/other.rs", ""),
+    ];
+    assert_eq!(second_mounts(&written), [""; 0]);
+}
+
 /// The crate's `mod.rs` holds the link above every chain of a tree. A test-only wrap of it beside a plain
 /// twin for the other builds leaves each target but one without the tree's keepers, so the rule of each of
 /// the four trees refuses it. The plain forms that the crate has there stay lawful, each under its own `cfg`.

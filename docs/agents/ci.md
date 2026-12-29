@@ -1053,9 +1053,11 @@ at every other layout, and `select-tests check` takes none for a declaration.
 Both read the macro's one definition and take no call by its name, so run both
 before you push a change of a wrap or of the definition. Neither lets the crate
 load a source that is no `.rs` file below its `src`, by a `#[path]`, an
-`include!` or a link: a second definition could stand there unread. Take a
-wrap out where the compiler or a reader refuses the module, and in the change
-by which a record comes to hold such a path.
+`include!` or a link: a second definition could stand there unread. Both refuse
+every other macro whose tokens hold a `mod`, in its definition or in a call,
+since neither follows a module that a macro declares. Take a wrap out where the
+compiler or a reader refuses the module, and in the change by which a record
+comes to hold such a path.
 
 ### The litmus sets of the rc11 lane
 
