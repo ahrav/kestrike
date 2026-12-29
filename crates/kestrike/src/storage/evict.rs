@@ -88,7 +88,7 @@
 //! required suffix its identity, a failed try refusing the commit; every
 //! acquisition is one nonblocking try, and nothing waits under the pool gate.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, retire_held};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
@@ -709,6 +709,7 @@ fn select(
         let newer = record.prev();
         let others = tables.queue().members_len() >= 2;
         if candidate(current) && !newest.turns(tables.domain, at) {
+            newest.sweep.pass(0, 1);
             let victim = Victim::read(live, slot, word::incarnation(current));
             *ahead = newer;
             tables.queue().set_hand(newer);
@@ -724,11 +725,16 @@ fn select(
             let following = &records[next as usize];
             let after = following.ident.load(Ordering::Relaxed);
             let rest = following.prev();
-            if candidate(after) && !newest.turns(tables.domain, next) {
+            // The walk counts the read member ahead of its test of the candidate behind it, so this test reads
+            // the count that stands behind that member, and no row.
+            let (allow, _) = newest.sweep.behind(1, 0);
+            if candidate(after) && !newest.turns_under(tables.domain, next, (allow, 0)) {
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
+                newest.sweep.pass(1, 0);
                 if newer == POLICY_NONE {
                     newest.restart(&mut tables.queue());
                 }
+                newest.sweep.pass(0, 1);
                 let victim = Victim::read(live, next as usize, word::incarnation(after));
                 *ahead = rest;
                 tables.queue().set_hand(rest);
@@ -1032,9 +1038,25 @@ pub(super) fn room_beside(limit: u64, retired: u64) -> Option<u64> {
 /// `NEWEST_SHARE` of the domain's members.
 const NEWEST_SHARE: u32 = 10;
 
-/// A sweep that took `VICTIMS_A_MEMBER` victims for each member, from members inserted since it began, returns
-/// to the tail at the next such candidate.
-const VICTIMS_A_MEMBER: u64 = 4;
+/// A sweep that took as many victims for each member as its count allows, from members inserted since it began,
+/// returns to the tail at the next such candidate. A count allows `VICTIMS_A_MEMBER`, or more by its sweep's
+/// census. A sweep also returns there once it took `VICTIMS_A_MEMBER` such victims for each member in a row,
+/// with no read member passed between them: the hand then gains nothing on the head, whatever the census read.
+const VICTIMS_A_MEMBER: u32 = 4;
+
+/// A sweep's census reads the first members the hand passes from the tail, one in `CENSUS_SHARE` of the domain's
+/// members and one at the least: the members that stood longest.
+const CENSUS_SHARE: u32 = 64;
+
+/// A census whose read members are more than `CENSUS_ODDS` times its unread ones doubles the count its sweep
+/// allows, up to `VICTIMS_MOST` victims a member: readers still come back to what stood longest, so a return to
+/// the tail would take members they read between two passes of the hand. Every other census sets the count to
+/// `VICTIMS_A_MEMBER`: where the oldest members stand unread, the pool keeps what was read before the sweep and
+/// the return takes it.
+const CENSUS_ODDS: u32 = 8;
+
+/// The most victims a member that a census lets a count allow.
+const VICTIMS_MOST: u32 = 64;
 
 #[derive(Clone, Copy)]
 struct Newest<'a> {
@@ -1082,8 +1104,18 @@ impl<'a> Newest<'a> {
 
     #[inline(always)]
     fn turns(self, domain: &Domain, member: u32) -> bool {
+        let allow = self.sweep.allow.load(Ordering::Relaxed);
+        let row = self.sweep.row.load(Ordering::Relaxed);
+        self.turns_under(domain, member, (allow, row))
+    }
+
+    /// [`turns`](Self::turns) under a count of `allow` victims a member and behind a row of `row` victims.
+    #[inline(always)]
+    fn turns_under(self, domain: &Domain, member: u32, (allow, row): (u32, u32)) -> bool {
         let sweep = self.sweep.read();
-        let spent = u64::from(sweep.victims) >= VICTIMS_A_MEMBER * u64::from(domain.members);
+        let members = u64::from(domain.members);
+        let spent = u64::from(sweep.victims) >= u64::from(allow) * members
+            || u64::from(row) >= u64::from(VICTIMS_A_MEMBER) * members;
         self.spares(domain, member)
             || (spent && member != domain.tail && self.step(member) > sweep.start)
     }
@@ -1100,6 +1132,7 @@ impl<'a> Newest<'a> {
             victims: 0,
         };
         self.sweep.write(begun);
+        self.sweep.census(queue.domain().members);
         queue.return_to_tail()
     }
 }
@@ -1113,17 +1146,82 @@ pub(crate) struct Sweep {
 #[derive(Debug)]
 pub(super) struct SweepWords {
     start: AtomicU64,
-    victims: std::sync::atomic::AtomicU32,
+    victims: AtomicU32,
     loaded: AtomicU64,
+    /// The victims a member the sweep's count allows.
+    allow: AtomicU32,
+    /// The sweep's counted victims since the hand last passed a read member.
+    row: AtomicU32,
+    /// The members the sweep's census has yet to read, and the read and the unread ones it counted.
+    census: AtomicU32,
+    read: AtomicU32,
+    unread: AtomicU32,
 }
 
 impl SweepWords {
     pub(super) const fn none() -> Self {
         Self {
             start: AtomicU64::new(0),
-            victims: std::sync::atomic::AtomicU32::new(0),
+            victims: AtomicU32::new(0),
             loaded: AtomicU64::new(0),
+            allow: AtomicU32::new(VICTIMS_A_MEMBER),
+            row: AtomicU32::new(0),
+            census: AtomicU32::new(0),
+            read: AtomicU32::new(0),
+            unread: AtomicU32::new(0),
         }
+    }
+
+    /// Begins the census of a sweep over `members` members, and its row.
+    fn census(&self, members: u32) {
+        self.row.store(0, Ordering::Relaxed);
+        self.census
+            .store((members / CENSUS_SHARE).max(1), Ordering::Relaxed);
+        self.read.store(0, Ordering::Relaxed);
+        self.unread.store(0, Ordering::Relaxed);
+    }
+
+    /// The count the sweep allows once the hand has passed `read` read members more and then `unread` unread
+    /// ones, and what the census then holds: the members it has yet to read, the read and the unread.
+    #[inline(always)]
+    fn behind(&self, read: u32, unread: u32) -> (u32, [u32; 3]) {
+        let allow = self.allow.load(Ordering::Relaxed);
+        let left = self.census.load(Ordering::Relaxed);
+        if left == 0 {
+            return (allow, [0; 3]);
+        }
+        let read = read.min(left);
+        let unread = unread.min(left - read);
+        let counted = [
+            left - read - unread,
+            self.read.load(Ordering::Relaxed) + read,
+            self.unread.load(Ordering::Relaxed) + unread,
+        ];
+        let allow = match counted {
+            [0, read, unread] if u64::from(read) > u64::from(CENSUS_ODDS) * u64::from(unread) => {
+                allow.saturating_mul(2).min(VICTIMS_MOST)
+            }
+            [0, ..] => VICTIMS_A_MEMBER,
+            _ => allow,
+        };
+        (allow, counted)
+    }
+
+    /// Counts `read` read members the hand passed and then `unread` unread ones in the sweep's census, and sets
+    /// the sweep's count where they end it. A read member ends the sweep's row.
+    #[inline(always)]
+    fn pass(&self, read: u32, unread: u32) {
+        if read != 0 {
+            self.row.store(0, Ordering::Relaxed);
+        }
+        if self.census.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let (allow, [left, read, unread]) = self.behind(read, unread);
+        self.allow.store(allow, Ordering::Relaxed);
+        self.census.store(left, Ordering::Relaxed);
+        self.read.store(read, Ordering::Relaxed);
+        self.unread.store(unread, Ordering::Relaxed);
     }
 
     fn read(&self) -> Sweep {
@@ -1141,6 +1239,8 @@ impl SweepWords {
     fn count(&self) {
         let victims = self.victims.load(Ordering::Relaxed).saturating_add(1);
         self.victims.store(victims, Ordering::Relaxed);
+        let row = self.row.load(Ordering::Relaxed).saturating_add(1);
+        self.row.store(row, Ordering::Relaxed);
     }
 }
 
@@ -1287,6 +1387,7 @@ fn walk(
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
                 moved = true;
                 at = newer;
+                let mut cleared = 1;
                 while at != POLICY_NONE && visited < visits {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
@@ -1294,9 +1395,11 @@ fn walk(
                         break;
                     }
                     visited += 1;
+                    cleared += 1;
                     record.ident.fetch_and(!VISITED, Ordering::Relaxed);
                     at = record.prev();
                 }
+                newest.sweep.pass(cleared, 0);
             }
             Visit::Candidate(_) if newest.turns(queue.domain(), at) => {
                 walked.newest += 1;
@@ -1304,6 +1407,7 @@ fn walk(
                 turned = true;
             }
             Visit::Candidate(incarnation) => {
+                newest.sweep.pass(0, 1);
                 queue.set_hand(newer);
                 walked.found = Some((slot, incarnation, newer));
                 walked.visited = visited;

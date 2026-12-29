@@ -152,6 +152,12 @@ struct Sieve {
     steps: BTreeMap<usize, u64>,
     clock: u64,
     sweep: (u64, usize),
+    /// The victims a member the sweep's count allows.
+    allow: usize,
+    /// The sweep's counted victims since the hand last passed a read member.
+    row: usize,
+    /// The members the sweep's census has yet to read, and the read and the unread ones it counted.
+    census: (usize, usize, usize),
 }
 
 impl Sieve {
@@ -168,6 +174,9 @@ impl Sieve {
             steps: BTreeMap::new(),
             clock: 0,
             sweep: (0, 0),
+            allow: 4,
+            row: 0,
+            census: (0, 0, 0),
         }
     }
 
@@ -218,11 +227,41 @@ impl Sieve {
         self.steps.remove(&slot);
     }
 
+    /// A sweep begins at the tail with its census: the first members the hand passes, one in 64 of the
+    /// members and one at the least.
+    fn begin(&mut self) {
+        self.sweep = (self.clock, 0);
+        self.row = 0;
+        self.census = ((self.list.len() / 64).max(1), 0, 0);
+    }
+
+    /// The hand passed a member, read or unread. A read member ends the sweep's row. The pass that ends a
+    /// census sets the sweep's count: twice the count before it, 64 victims a member at the most, where the
+    /// read members are more than eight times the unread ones, and four otherwise.
+    fn pass(&mut self, read: bool) {
+        if read {
+            self.row = 0;
+        }
+        let (left, reads, unreads) = &mut self.census;
+        if *left == 0 {
+            return;
+        }
+        *left -= 1;
+        *reads += usize::from(read);
+        *unreads += usize::from(!read);
+        if *left == 0 {
+            self.allow = match *reads > 8 * *unreads {
+                true => (2 * self.allow).min(64),
+                false => 4,
+            };
+        }
+    }
+
     fn evict(&mut self, retained: &BTreeSet<usize>) -> Option<usize> {
         self.counts = (0, 0, 0);
         let tail = *self.list.last()?;
         if self.hand.is_none() {
-            self.sweep = (self.clock, 0);
+            self.begin();
         }
         let mut at = self.hand.unwrap_or(tail);
         let newest = (self.list.len() as u64 / 10).max(1);
@@ -239,17 +278,22 @@ impl Sieve {
             } else if self.visited.remove(&at) {
                 self.counts.1 += 1;
                 moved = true;
+                self.pass(true);
             } else {
                 let step = self.steps[&at];
                 let kept = at != tail
                     && (at == self.list[0] || step > self.clock.saturating_sub(newest))
                     && !self.take_newest;
-                let spent = self.sweep.1 >= 4 * self.list.len();
+                let spent =
+                    self.sweep.1 >= self.allow * self.list.len() || self.row >= 4 * self.list.len();
                 if kept || (spent && at != tail && step > self.sweep.0) {
                     moved |= !kept;
                     turned = true;
                 } else {
-                    self.sweep.1 += usize::from(at != tail && step > self.sweep.0);
+                    self.pass(false);
+                    let counted = usize::from(at != tail && step > self.sweep.0);
+                    self.sweep.1 += counted;
+                    self.row += counted;
                     self.hand = next;
                     self.list.retain(|&s| s != at);
                     self.steps.remove(&at);
@@ -260,7 +304,7 @@ impl Sieve {
                 Some(next) => at = next,
                 None => {
                     wholes += usize::from(whole);
-                    self.sweep = (self.clock, 0);
+                    self.begin();
                     at = tail;
                     if whole && (!moved || wholes == 2) {
                         self.hand = Some(at);
@@ -693,6 +737,59 @@ fn the_hand_passes_the_newest_member_while_another_member_is_linked() {
         (Some(slots[0]), 4, 2),
         "inside a walk: the first pass clears two bits and keeps the newest, and the second takes the \
          oldest"
+    );
+}
+
+/// The eviction that takes the one member of a pool of eight that was read ahead of the first eviction: keys 1
+/// to 8 are published in that order, the key `read` is read once, and a fresh key, 9 and up, is published behind
+/// each eviction. The key `later`, where one is given, is read once behind its own publication.
+fn leaves_at(read: u8, later: Option<u8>) -> usize {
+    let storage = ready(8);
+    let slots: Vec<usize> = (1..=8).map(|n| publish(&storage, n)).collect();
+    hit(&storage, read);
+    let survivor = slots[usize::from(read) - 1];
+    (1..=100u8)
+        .find(|&round| {
+            let taken = victim(&evict(&storage));
+            drain(&storage);
+            publish(&storage, 8 + round);
+            if later == Some(8 + round) {
+                hit(&storage, 8 + round);
+            }
+            taken == Some(survivor)
+        })
+        .map(usize::from)
+        .expect("a member nobody reads again leaves inside a hundred evictions")
+}
+
+/// The hand passes the read member, takes the unread ones that stood beside it, seven or six with the oldest,
+/// in seven evictions, and then trails the head: one victim a publication, each inserted since the sweep began,
+/// so the 39th eviction takes the 32nd of them, four for each member. A census of one member reads the first
+/// member the sweep passes, the oldest.
+///
+/// - Nothing else read: the 32 are a row with no read member between them, and the 40th eviction returns to
+///   the tail and takes the member, whichever of the two it is. A census that lifted the row as well gives 72
+///   for the oldest.
+/// - Key 21 read: the hand passes it at the 20th eviction, 12 counted victims behind the sweep's start. Where
+///   the oldest member is the unread one the count stays at four a member, and the 40th eviction takes the
+///   member. Where the oldest is the read one the count stands at eight a member, 64, so the sweep goes on
+///   until 32 victims stand in a row behind key 21, which the 51st eviction completes at 44 counted, and the
+///   52nd takes the member. A count of four whatever the census read gives 40, a row that a read member does
+///   not end 40, and no row 72.
+#[test]
+fn a_sweep_whose_oldest_member_was_read_goes_on_past_four_victims_a_member_until_four_a_member_stand_in_a_row()
+ {
+    assert_eq!(leaves_at(1, None), 40, "the oldest member read, no other");
+    assert_eq!(leaves_at(2, None), 40, "the oldest member unread, no other");
+    assert_eq!(
+        leaves_at(2, Some(21)),
+        40,
+        "the oldest member unread, key 21 read"
+    );
+    assert_eq!(
+        leaves_at(1, Some(21)),
+        52,
+        "the oldest member read, key 21 read"
     );
 }
 
