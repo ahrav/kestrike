@@ -22,7 +22,7 @@ use crate::host::plan::{Plan, Refused};
 use crate::host::recover_reach_tests::mapped;
 use crate::native::{ArenaRegistration, DeviceLease, Environment, Watchdog, registration_tests};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{BufferArena, HostShare, Slice, Storage};
+use crate::storage::{BufferArena, EngineBudget, HostShare, Slice, Storage};
 
 const DRIVE: &str = "vol-0123456789abcde";
 const CAPACITY: u64 = 5_625_000_000_000;
@@ -437,6 +437,7 @@ impl Ports<TestPlatform> for Lone {
         _: usize,
         _: &'t BufferArena<TestPlatform>,
         registration: &mut ArenaRegistration<'t>,
+        _: &mut EngineBudget,
     ) -> Result<DeviceLease, String> {
         self.ups.fetch_add(1, Ordering::AcqRel);
         self.guarded
@@ -584,21 +585,25 @@ impl Owner for Framed {
     }
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
-        let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>| match self.turn {
-            Turn::Serves => {
-                let free = self.ports.serial.try_hold().is_some();
-                self.ports.guarded.lock().unwrap().push(!free);
-                7
-            }
-            _ => panic!("planted in a turn behind the port"),
-        };
+        let mut budget = EngineBudget::unlimited();
+        let serve =
+            |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>, _: &mut EngineBudget| match self
+                .turn
+            {
+                Turn::Serves => {
+                    let free = self.ports.serial.try_hold().is_some();
+                    self.ports.guarded.lock().unwrap().push(!free);
+                    7
+                }
+                _ => panic!("planted in a turn behind the port"),
+            };
         let ported = match self.turn {
             Turn::StrikesBare => {
                 let mut up = self
                     .ports
-                    .up(held.owner, held.arena, held.registration)
+                    .up(held.owner, held.arena, held.registration, &mut budget)
                     .unwrap();
-                let served = serve(&mut up, held.registration);
+                let served = serve(&mut up, held.registration, &mut budget);
                 let proven = self.ports.down(held.owner, up, held.registration);
                 Ported {
                     served: Some(served),
@@ -610,6 +615,7 @@ impl Owner for Framed {
                 held.owner,
                 held.arena,
                 held.registration,
+                &mut budget,
                 &self.ports.serial,
                 serve,
             )
@@ -894,7 +900,8 @@ impl Owner for Crowd {
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
         let (owner, stop) = (held.owner, held.stop);
-        let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>| {
+        let mut budget = EngineBudget::unlimited();
+        let serve = |_: &mut DeviceLease, _: &mut ArenaRegistration<'_>, _: &mut EngineBudget| {
             self.began[owner].fetch_add(1, Ordering::AcqRel);
             while !stop.load(Ordering::Acquire) {
                 std::thread::yield_now();
@@ -906,6 +913,7 @@ impl Owner for Crowd {
             owner,
             held.arena,
             held.registration,
+            &mut budget,
             serial,
             serve,
         );

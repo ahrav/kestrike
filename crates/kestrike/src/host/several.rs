@@ -28,7 +28,7 @@ use crate::native::{
 };
 use crate::storage::device::Native;
 use crate::storage::{
-    BufferArena, CpuSet, DRAIN_BOUND_US, Drive, HostShare, Platform, Turn, contain,
+    BufferArena, CpuSet, DRAIN_BOUND_US, Drive, EngineBudget, HostShare, Platform, Turn, contain,
 };
 
 const HUGEPAGE: u64 = 2 << 20;
@@ -400,6 +400,7 @@ pub trait Ports<P: Platform>: Sync {
         owner: usize,
         arena: &'t BufferArena<P>,
         registration: &mut ArenaRegistration<'t>,
+        budget: &mut EngineBudget,
     ) -> Result<Self::Up<'t>, Self::Refusal>;
 
     fn down<'t>(
@@ -469,8 +470,9 @@ pub fn ported<'t, P, Q, T>(
     owner: usize,
     arena: &'t BufferArena<P>,
     registration: &mut ArenaRegistration<'t>,
+    budget: &mut EngineBudget,
     serial: &Serial,
-    serve: impl FnOnce(&mut Q::Up<'t>, &mut ArenaRegistration<'t>) -> T,
+    serve: impl FnOnce(&mut Q::Up<'t>, &mut ArenaRegistration<'t>, &mut EngineBudget) -> T,
 ) -> Result<Ported<T>, Q::Refusal>
 where
     P: Platform,
@@ -478,9 +480,9 @@ where
 {
     let mut up = {
         let _serial = serial.hold(Some(owner));
-        ports.up(owner, arena, registration)?
+        ports.up(owner, arena, registration, budget)?
     };
-    let served = contain(|| serve(&mut up, registration)).ok();
+    let served = contain(|| serve(&mut up, registration, budget)).ok();
     let _serial = serial.hold(Some(owner));
     let proven = ports.down(owner, up, registration);
     Ok(Ported { served, proven })
