@@ -925,7 +925,7 @@ test_module! { mod prepare_answer_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod prepare_take_route_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-test_module! { mod prepare_tests; }
+mod prepare_tests;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod probe;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
