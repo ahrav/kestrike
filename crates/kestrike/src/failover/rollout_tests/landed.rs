@@ -35,7 +35,7 @@ const LANDED: &[Row] = &[
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
-    ("Mappings", (4, 5), (4, 4)),
+    ("Mappings", (4, 5), (5, 5)),
     ("Link", (10, 14), (13, 13)),
     ("Report", (9, 13), (12, 12)),
     ("Request", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 1), (0, 0)),
+    ("SuffixRun", (0, 2), (0, 0)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -63,7 +63,7 @@ const TABLE: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 3), (2, 2)),
+    ("CheckpointUnit", (0, 3), (3, 3)),
     ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
@@ -864,19 +864,19 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
     };
     let marked = Versions {
         reads: (0, 3),
-        writes: (3, 3),
+        writes: (2, 2),
     };
     assert_eq!(ends, [reader]);
-    assert_eq!(landed, Some(current));
-    assert_eq!((current.reads, current.writes), ((0, 3), (2, 2)));
+    assert_eq!(landed, Some(marked));
+    assert_eq!((current.reads, current.writes), ((0, 3), (3, 3)));
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != name)
         .collect();
     assert_eq!(unrecorded(LANDED, &without), [""; 0]);
-    for row in [reader, keyed, current, marked] {
+    for row in [reader, keyed] {
         assert_eq!(
-            unrecorded(&with_rows(name, row.reads, row.writes), &without),
-            [""; 0],
+            unrecorded(&with_rows(name, row.reads, row.writes), &BREAKS),
+            ["CheckpointUnit 2 to 3 is refused with no break that holds its two rows"],
             "a landed row of reads {:?} and writes {:?}",
             row.reads,
             row.writes
@@ -885,7 +885,7 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
     for reads in [(0, 1), (0, 0)] {
         assert_eq!(
             unrecorded(&with_rows(name, reads, (0, 0)), &BREAKS),
-            ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
+            ["CheckpointUnit 0 to 3 is refused with no break that holds its two rows"]
         );
     }
 }

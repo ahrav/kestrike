@@ -5711,6 +5711,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         moved
     }
 
+    pub(crate) fn begin_replay_under(
+        &mut self,
+        read: &crate::storage::store::Read<crate::failover::records::ShardRecord>,
+        feed: crate::storage::FeedContract,
+        from: u64,
+    ) -> Result<crate::storage::Readiness, crate::storage::ReadinessError> {
+        let moved = self.volume.begin_replay_under(read, feed, from);
+        self.end_rest_at_live(moved);
+        moved
+    }
+
     /// Reports that replay reached the feed's tip once readiness reads `Replaying`, as
     /// [`Volume::complete_replay`](crate::storage::Volume::complete_replay) does.
     ///
@@ -5745,11 +5756,23 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.format()
     }
 
+    #[cfg(test)]
     pub(crate) fn format_from(
         &mut self,
         fill: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
     ) -> Result<(), crate::storage::MetadataOutcome> {
         self.volume.format_from(fill)
+    }
+
+    pub(crate) fn format_under(
+        &mut self,
+        read: &crate::storage::store::Read<crate::failover::records::ShardRecord>,
+    ) -> Result<(), crate::storage::MetadataOutcome> {
+        self.volume.format_under(read)
+    }
+
+    pub(crate) fn format_undrawn(&mut self) -> crate::storage::MetadataOutcome {
+        self.volume.format_undrawn()
     }
 
     pub(crate) fn volume_format_id(&self) -> Option<crate::storage::FormatId> {

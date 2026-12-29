@@ -37,6 +37,7 @@ use crate::host::supervise::{
 };
 use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
@@ -1796,4 +1797,229 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
         "{purges} acknowledged purges, {hits} hits, {refused_fills} refused fills, \
          {refused_removals} removals refused at the bound"
     );
+}
+
+type Named = Option<(ShardGeneration, ActivatedEpoch)>;
+type Carried = Option<(Named, Option<u8>)>;
+
+/// `Heard` pairs tenure-end observations with sealed reports to check which failed-command counts reach their
+/// alarm row.
+struct Heard {
+    ends: Vec<(u64, Named)>,
+    reports: Vec<(u64, Carried)>,
+    fired: usize,
+}
+
+/// A turn gives the agent the newest status due, since a status cell holds one status. The loop runs one tenure
+/// more than it returns ends for, so a start follows each returned end.
+fn heard(tenures: usize, life_us: u64, period_us: u64) -> Heard {
+    heard_of(tenures, life_us, period_us, false)
+}
+
+fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard {
+    use crate::failover::detect::tests::clock;
+    use crate::failover::report::Reader;
+    use crate::failover::report::alarm_tests::controls::Step;
+    use crate::failover::report::alarm_tests::{catalog, firing_times, row};
+    use crate::host::agent::Inputs;
+    use crate::host::agent::tests::{OWN, agent_reporting_each, reader_key};
+
+    const S: u64 = 1_000_000;
+    const TURN: u64 = 200_000;
+    let terms = Terms {
+        backoff_us: BACKOFF_US,
+        cap_us: BACKOFF_CAP_US,
+        run_behind_us: 12 * S,
+        start_us: 40 * S,
+        tries: PUBLISH_TRIES,
+    };
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap();
+    let mut keeper = Unpublished::new();
+    let mut world = World::seeded(1);
+    let failed = |status: &Status| status.entry.and_then(|entry| entry.write_errors) > Some(0);
+    let (mut now, mut feed, mut ends) = (5 * S, Vec::new(), Vec::new());
+    for nth in 0..=tenures {
+        let started = core.step(Supervised::Tick { now_us: now });
+        let Some(Output::Start {
+            incarnation, ended, ..
+        }) = started
+        else {
+            panic!("{nth}: the tick at the backoff's end answered {started:?}");
+        };
+        let plan = Plan {
+            label: ended,
+            incarnation: Some(incarnation),
+            ..ROLLS.failing(Class::Journal, 0, Span::Block { results: 3 })
+        };
+        let ran = world.run(Identity::owner(), plan);
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{nth}");
+        let fault = ran.statuses.iter().position(failed);
+        let (ahead, behind) = ran
+            .statuses
+            .split_at(fault.expect("a status of a failed write"));
+        let serving = *ahead.last().expect("a status ahead of the fault");
+        let last = *behind.last().expect("a status of a failed write");
+        let count = last.entry.and_then(|entry| entry.write_errors);
+        assert_eq!((serving.served(), count), (true, Some(3)), "{nth}");
+        let end = now + life_us;
+        let early = (0..)
+            .map(|step| now + step * 1_000)
+            .zip(ahead.iter().copied());
+        let again = (1..)
+            .map(|second| now + second * S)
+            .take_while(|at| *at < end);
+        let late = (0..).map(|step| end + step).zip(behind.iter().copied());
+        feed.extend(early.chain(again.map(|at| (at, serving))).chain(late));
+        for status in &ran.statuses {
+            let _ = core.step(Supervised::status(status));
+        }
+        let closed = end + behind.len() as u64;
+        let label = Some(Ended::from(&ran.exit));
+        let answered = keeper.end(&mut core, incarnation, closed, label, None);
+        let Some(Output::Wake { at_us }) = answered else {
+            panic!("{nth}: the end was answered {answered:?}");
+        };
+        ends.push((end, last.tenure));
+        now = at_us;
+    }
+    let (stop, _) = ends.pop().expect("the tenure behind the last end");
+    for (_, status) in feed.iter_mut().filter(|_| reads) {
+        if let Some(entry) = &mut status.entry {
+            std::mem::swap(&mut entry.read_errors, &mut entry.write_errors);
+            std::mem::swap(&mut entry.read_failed, &mut entry.write_failed);
+        }
+    }
+    let volume = feed[0].1.volume;
+    let mut agent = agent_reporting_each(period_us);
+    let mut reader = Reader::default();
+    let (mut next, mut reports, mut steps) = (0, Vec::new(), Vec::new());
+    for now in (0..stop).step_by(TURN as usize) {
+        let due = feed[next..].iter().take_while(|(at, _)| *at <= now);
+        let newest: Vec<Status> = due
+            .clone()
+            .last()
+            .map(|(_, status)| *status)
+            .into_iter()
+            .collect();
+        next += due.count();
+        let inputs = Inputs {
+            statuses: &newest,
+            clock: clock(now),
+            wall_us: 1_700_000_000_000_000 + now,
+            ..Inputs::NONE
+        };
+        let Some(sealed) = agent.turn(now, inputs).report else {
+            continue;
+        };
+        let report = reader.accept(&sealed, reader_key).expect("a sealed report");
+        let entry = report.entries.iter().find(|entry| entry.volume == volume);
+        let count = |entry: &VolumeEntry| match reads {
+            true => entry.read_errors,
+            false => entry.write_errors,
+        };
+        reports.push((now, entry.map(|entry| (entry.tenure, count(entry)))));
+        steps.push(Step::Report {
+            host: OWN,
+            state: Box::new(report.host),
+            entries: report.entries,
+        });
+    }
+    let id = match reads {
+        true => "read-failed",
+        false => "write-failed",
+    };
+    let (fired, _) = firing_times(&row(&catalog(), id), &steps);
+    Heard {
+        ends,
+        reports,
+        fired: fired.len(),
+    }
+}
+
+/// Several short tenures end per report period. An agent that seals the latest status during a running tenure
+/// reports that tenure's count of zero.
+#[test]
+fn each_report_behind_a_loop_of_tenures_that_end_on_failed_writes_carries_an_ended_tenure_s_count()
+{
+    const S: u64 = 1_000_000;
+    let heard = heard(60, 1_170_000, 30 * S);
+    let first = heard.ends[0].0;
+    let behind: Vec<_> = (heard.reports.iter())
+        .filter(|(at, _)| *at >= first)
+        .collect();
+    assert_eq!(behind.len(), 4, "{:?}", heard.reports);
+    for (at, entry) in &behind {
+        let ended = |tenure: Named| {
+            let inside = |end: u64| end <= *at && *at - end < 30 * S;
+            (heard.ends.iter()).any(|(end, named)| *named == tenure && inside(*end))
+        };
+        assert!(
+            matches!(entry, Some((tenure, Some(3))) if ended(*tenure)),
+            "the report of {at} us holds {entry:?} of the volume, and the tenures ended {:?}",
+            heard.ends
+        );
+    }
+    let carried: BTreeSet<Named> = (behind.iter())
+        .filter_map(|(_, entry)| Some(entry.as_ref()?.0))
+        .collect();
+    assert_eq!(carried.len(), behind.len(), "{behind:?}");
+    assert_eq!(heard.fired, 1, "{behind:?}");
+}
+
+#[test]
+fn each_tenure_of_165_s_that_ends_on_failed_writes_fires_write_failed_once_at_a_report_each_30_s() {
+    const S: u64 = 1_000_000;
+    let heard = heard(12, 165 * S, 30 * S);
+    assert_eq!(once_a_tenure(&heard), Ok(12));
+}
+
+#[test]
+fn each_tenure_of_165_s_whose_last_status_counts_failed_reads_fires_read_failed_once() {
+    const S: u64 = 1_000_000;
+    let heard = heard_of(12, 165 * S, 30 * S, true);
+    assert_eq!(once_a_tenure(&heard), Ok(12));
+}
+
+fn once_a_tenure(heard: &Heard) -> Result<usize, String> {
+    for (end, tenure) in &heard.ends {
+        let counted = |(_, entry): &&(u64, Carried)| *entry == Some((*tenure, Some(3)));
+        let carrying: Vec<u64> = (heard.reports.iter())
+            .filter(counted)
+            .map(|(at, _)| *at)
+            .collect();
+        let next = (heard.reports.iter())
+            .find(|(at, _)| at >= end)
+            .map(|(at, _)| *at);
+        if carrying != Vec::from_iter(next) {
+            return Err(format!(
+                "the tenure {tenure:?} ended at {end} us, and the reports of {carrying:?} us carry its count"
+            ));
+        }
+    }
+    match heard.fired == heard.ends.len() {
+        true => Ok(heard.fired),
+        false => Err(format!("the row fired {} times", heard.fired)),
+    }
+}
+
+/// The `refused-alone` plant retains a tenure's last status only for refused capture starts.
+#[test]
+fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_seals_fewer_ends() {
+    use crate::host::agent::tests::planted;
+
+    const S: u64 = 1_000_000;
+    let counted =
+        |(_, entry): &&(u64, Carried)| matches!(entry, Some((_, Some(count))) if *count > 0);
+    let short = planted("refused-alone", || heard(60, 1_170_000, 30 * S));
+    let first = short.ends[0].0;
+    let behind = short.reports.iter().filter(|(at, _)| *at >= first);
+    let carrying = behind.clone().filter(counted).count();
+    assert_eq!(behind.count(), 4, "{:?}", short.reports);
+    assert!(carrying < 4, "{:?}", short.reports);
+    let long = planted("refused-alone", || heard(12, 165 * S, 30 * S));
+    let carrying = long.reports.iter().filter(counted).count();
+    assert_eq!((carrying, long.fired), (0, 0), "{:?}", long.reports);
+    let reads = planted("refused-alone", || heard_of(12, 165 * S, 30 * S, true));
+    let carrying = reads.reports.iter().filter(counted).count();
+    assert_eq!((carrying, reads.fired), (0, 0), "{:?}", reads.reports);
 }

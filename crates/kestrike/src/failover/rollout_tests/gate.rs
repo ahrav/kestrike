@@ -959,78 +959,71 @@ fn keyed_build(current: FormatSet) -> FormatSet {
     with_row(current, Family::CheckpointUnit, keyed)
 }
 
-fn marked_writer(current: FormatSet) -> FormatSet {
-    let version = crate::storage::CHECKPOINT_MARKED_VERSION;
-    let writer = Versions {
-        reads: (0, version),
-        writes: (version, version),
+fn marked_reader(current: FormatSet) -> FormatSet {
+    let keyed = crate::storage::CHECKPOINT_KEYED_VERSION;
+    let reader = Versions {
+        reads: (0, crate::storage::CHECKPOINT_MARKED_VERSION),
+        writes: (keyed, keyed),
     };
-    with_row(current, Family::CheckpointUnit, writer)
+    with_row(current, Family::CheckpointUnit, reader)
 }
 
 #[test]
-fn this_build_reads_checkpoint_versions_0_to_3_and_writes_2_and_stands_beside_the_keyed_build_and_beside_the_writer_of_3()
+fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each_build_whose_reads_end_below_3()
  {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 3), (2, 2)));
+    assert_eq!((versions.reads, versions.writes), ((0, 3), (3, 3)));
     let (form_0, both_forms, reader) = checkpoint_builds(current);
-    let (keyed, writer) = (keyed_build(current), marked_writer(current));
+    let (keyed, marked) = (keyed_build(current), marked_reader(current));
     let (present, target) = (
         FormatRefusal::PresentReads(forms),
         FormatRefusal::TargetReads(forms),
     );
     for (what, old, new, expected) in [
-        ("this build over the keyed build", keyed, current, Ok(())),
+        (
+            "this build over the reader of version 3",
+            marked,
+            current,
+            Ok(()),
+        ),
+        (
+            "this build rolled back to the reader of version 3",
+            current,
+            marked,
+            Ok(()),
+        ),
+        (
+            "this build over the keyed build",
+            keyed,
+            current,
+            Err(present),
+        ),
         (
             "this build rolled back to the keyed build",
             current,
             keyed,
-            Ok(()),
+            Err(target),
         ),
         (
             "this build over the keyed form's reader",
             reader,
             current,
-            Ok(()),
+            Err(present),
         ),
         (
             "this build rolled back to the keyed form's reader",
             current,
             reader,
-            Ok(()),
-        ),
-        ("the writer of 3 over this build", current, writer, Ok(())),
-        (
-            "the writer of 3 rolled back to this build",
-            writer,
-            current,
-            Ok(()),
-        ),
-        (
-            "the writer of 3 over the keyed build",
-            keyed,
-            writer,
-            Err(present),
-        ),
-        (
-            "the writer of 3 rolled back to the keyed build",
-            writer,
-            keyed,
             Err(target),
         ),
+        ("the keyed build over its reader", reader, keyed, Ok(())),
         (
-            "the writer of 3 over the keyed form's reader",
+            "the keyed build rolled back to its reader",
+            keyed,
             reader,
-            writer,
-            Err(present),
-        ),
-        (
-            "the writer of 3 rolled back to the keyed form's reader",
-            writer,
-            reader,
-            Err(target),
+            Ok(()),
         ),
         (
             "this build over a reader of both forms",
@@ -1473,83 +1466,69 @@ fn an_installed_wave_reads_a_later_host_s_build_by_the_kind_of_the_command_that_
 }
 
 #[test]
-fn the_gate_admits_this_build_beside_the_keyed_build_and_beside_the_writer_of_version_3_and_refuses_that_writer_beside_a_build_that_reads_through_version_2_alone()
+fn the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_2_alone()
  {
     let current = FormatSet::current();
     let (form_0, both_forms, reader) = checkpoint_builds(current);
-    let (keyed, writer) = (keyed_build(current), marked_writer(current));
+    let (keyed, marked) = (keyed_build(current), marked_reader(current));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
     for (what, command, present, target, expected) in [
+        (
+            "onto this build over the reader of version 3",
+            onto,
+            marked,
+            current,
+            ok,
+        ),
+        (
+            "back from this build to the reader of version 3",
+            back,
+            current,
+            marked,
+            ok,
+        ),
         (
             "onto this build over the keyed build",
             onto,
             keyed,
             current,
-            ok,
+            no,
         ),
         (
             "back from this build to the keyed build",
             back,
             current,
             keyed,
-            ok,
+            no,
         ),
         (
             "onto this build over the keyed form's reader",
             onto,
             reader,
             current,
-            ok,
+            no,
         ),
         (
             "back from this build to the keyed form's reader",
             back,
             current,
             reader,
-            ok,
-        ),
-        (
-            "onto the writer of 3 over this build",
-            onto,
-            current,
-            writer,
-            ok,
-        ),
-        (
-            "back from the writer of 3 to this build",
-            back,
-            writer,
-            current,
-            ok,
-        ),
-        (
-            "onto the writer of 3 over the keyed build",
-            onto,
-            keyed,
-            writer,
             no,
         ),
         (
-            "back from the writer of 3 to the keyed build",
-            back,
-            writer,
-            keyed,
-            no,
-        ),
-        (
-            "onto the writer of 3 over the keyed form's reader",
+            "onto the keyed build over its reader",
             onto,
             reader,
-            writer,
-            no,
+            keyed,
+            ok,
         ),
         (
-            "back from the writer of 3 to the keyed form's reader",
+            "back from the keyed build to its reader",
             back,
-            writer,
+            keyed,
             reader,
-            no,
+            ok,
         ),
         (
             "onto this build over a reader of both forms",
@@ -1687,16 +1666,17 @@ fn the_gate_starts_no_host_on_a_build_of_today_behind_this_build_where_it_cannot
 }
 
 #[test]
-fn the_gate_starts_no_host_on_this_build_beside_a_host_whose_build_it_cannot_hold_to_version_2() {
+fn the_gate_starts_no_host_on_this_build_beside_a_host_whose_build_it_cannot_hold_to_version_3() {
     const TODAY: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();
-    let (_, today, reader) = checkpoint_builds(current);
+    let (_, today, _) = checkpoint_builds(current);
+    let reader = marked_reader(current);
     type Change = fn(&mut World, &mut Release);
     type Row = (&'static str, Change, Decision, Option<(State, Reason)>);
     let held = Some((State::Held, Reason::Stale));
     let rows: [Row; 7] = [
         (
-            "every host reports the reader",
+            "every host reports the reader of version 3",
             |_, _| {},
             Decision::Accepted,
             None,
@@ -1773,7 +1753,8 @@ fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_w
  {
     const TODAY: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();
-    let (_, today, reader) = checkpoint_builds(current);
+    let (_, today, _) = checkpoint_builds(current);
+    let reader = marked_reader(current);
     let (mut gate, mut world) = (gate(), solo());
     world.hosts.get_mut(&host(4)).unwrap().reported = false;
     let mut release = release(2, NEW);
