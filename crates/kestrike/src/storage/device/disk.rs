@@ -356,7 +356,7 @@ pub unsafe trait Disk {
         false
     }
 
-    /// Moves finished commands into `sink` as [`pick_completions`](Self::pick_completions) does, and releases no submission (I13): a command the driver accepted and has not yet released to the device, such as a queue entry that waits for its doorbell, stays unreleased until the next `pick_completions`, and so does a command the driver's own layer writes again inside the call. The shipped SPDK driver connects with a transport retry count of 0, so its layer writes no command again.
+    /// Moves finished commands into `sink` as [`pick_completions`](Self::pick_completions) does, and releases no submission (I13): a command the driver accepted and has not yet released to the device, such as a queue entry that waits for its doorbell, stays unreleased through the call and until the driver's next ordinary poll of its device, in `pick_completions` or in a stop that drains the driver's commands, and so does a command the driver's own layer writes again inside the call. The shipped SPDK driver connects with a transport retry count of 0, so its layer writes no command again.
     /// Returns how many entries the call's polls took from the device's queue: each terminal among them, pushed or kept for a later pick, and each entry that ends no command, such as one the driver's layer answers by writing its command again. The count is 0 where the call made no poll or the queue held no entry, a poll that failed adds nothing to it, and it counts no terminal that an earlier pick took and this call pushes.
     /// A driver that implements the call makes [`drained`](Self::drained) answer for the later of its two picks.
     ///
