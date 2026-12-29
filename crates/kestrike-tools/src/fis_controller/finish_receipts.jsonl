@@ -44,3 +44,5 @@
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, {\"exit\": -6, \"end\": {\"status\": 101}}]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -64}]}}", "kind": "uncredited", "failed": false, "died": -64}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -65}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"unrecorded\": \"no room\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}

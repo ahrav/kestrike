@@ -513,7 +513,12 @@ fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
 /// member, with the member the lane writes for a kill it could not record, and with a `killed`
 /// event of another case is DISPROVEN by signal 9. A death by signal 6 in an entry behind the
 /// declared kill is still found, and a failed summary line in one entry stands ahead of an
-/// unread second entry.
+/// unread second entry. The declared kill is the lane's act whether or not it read the case's
+/// transcripts: with an empty `summary` in the entry, as a killed case that printed no result
+/// line leaves it, and the lane's sentence on a witness the case lacks, the verdict is
+/// INCONCLUSIVE in words that name the kill, where a controller that takes the kill for the
+/// lane's only beside an unread result calls it DISPROVEN by signal 9, as a kill the lane could
+/// not record still is.
 #[test]
 fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_kill_is_none() {
     let unread = "the case's lane receipt is uncredited and its test's result was not read: case \
@@ -579,19 +584,45 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
             failed.to_owned(),
         ),
     ];
-    for (what, cases, verdict, reason) in rows {
+    let judged = |cases: &'static str, first: &'static str| {
         let close = |closing: &mut Closing| {
             closing.credited = "false";
-            closing.first_failure =
-                r#""case has a transcript at '/run/case.stderr' that cannot be read""#;
+            closing.first_failure = first;
             closing.cases = Some(cases);
             closing.exit = 1;
         };
         let lane = LanePlan::default();
         let plan = Plan::default();
         let told = told("end-killed", LATENCY, &[], plan, lane, close, vec![]);
-        assert_eq!(told.ended.verdict(), verdict, "{what}");
-        assert_eq!(told.ended.failure(), reason.as_str(), "{what}");
+        (told.ended.verdict(), told.ended.failure())
+    };
+    let unreadable = r#""case has a transcript at '/run/case.stderr' that cannot be read""#;
+    for (what, cases, verdict, reason) in rows {
+        let told = judged(cases, unreadable);
+        assert_eq!(told, (verdict.to_owned(), reason), "{what}");
+    }
+    let lacking = r#""case lacks witnesses ['restored']""#;
+    let read = [
+        (
+            "the declared kill of a case whose summary the lane read",
+            r#"[{"id": "case", "exit": -9, "killed": {"kind": "killed", "case": "case"},
+            "end": {"kind": "exit", "status": -9}, "summary": []}]"#,
+            "INCONCLUSIVE",
+            "the case's lane receipt is uncredited and the lane killed its case as declared: \
+             case lacks witnesses ['restored']"
+                .to_owned(),
+        ),
+        (
+            "a kill the lane could not record, of such a case",
+            r#"[{"id": "case", "exit": -9, "killed": {"unrecorded": "no room"},
+            "end": {"kind": "exit", "status": -9}, "summary": []}]"#,
+            "DISPROVEN",
+            died(9),
+        ),
+    ];
+    for (what, cases, verdict, reason) in read {
+        let told = judged(cases, lacking);
+        assert_eq!(told, (verdict.to_owned(), reason), "{what}");
     }
 }
 

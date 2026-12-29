@@ -99,7 +99,7 @@ fn each_fixed_receipt_reads_as_its_row_records() {
         );
         rows += 1;
     }
-    assert_eq!(rows, 46);
+    assert_eq!(rows, 48);
 }
 
 #[test]

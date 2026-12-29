@@ -50,8 +50,10 @@ struct Reading {
     /// it could not append, which ends the case ahead of that read: no summary line says
     /// whether that case's test failed. An entry of a case that did not start holds no `exit`.
     unread: bool,
+    /// An entry is of a case the lane killed as its role declares, by [`killed_as_declared`].
+    killed: bool,
     /// The first negative `exit` among the entries, a death by a signal. The lane's own declared
-    /// kill of a case whose result was not read is none: its `-SIGKILL` stands beside the
+    /// kill is none, whether or not the case's result was read: its `-SIGKILL` stands beside the
     /// `killed` event of the case, and the scan passes it.
     died: Option<Integer>,
     first_failure: Option<Value>,
@@ -245,6 +247,8 @@ impl<C: Case> Episode<'_, C> {
                 let first = reading.first_failure.as_ref();
                 let result = if reading.unread {
                     "and its test's result was not read: "
+                } else if reading.killed {
+                    "and the lane killed its case as declared: "
                 } else {
                     "with its test passing: "
                 };
@@ -483,7 +487,6 @@ fn read_receipt(
         }
     }
     let zero = Integer::from(0u64);
-    let killed = whole(-i64::from(libc::SIGKILL));
     let mut died = None;
     for entry in cases {
         let Value::Object(entry) = entry else {
@@ -491,15 +494,17 @@ fn read_receipt(
         };
         if let Some(Value::Integer(exit)) = entry.get("exit")
             && *exit < zero
-            && !(*exit == killed && unread(entry) && kill_recorded(entry))
+            && !killed_as_declared(entry)
         {
             died = Some(exit.clone());
             break;
         }
     }
-    let unread = cases
-        .iter()
-        .any(|entry| matches!(entry, Value::Object(entry) if unread(entry)));
+    let holds = |held: fn(&Object) -> bool| {
+        let mut entries = cases.iter();
+        entries.any(|entry| matches!(entry, Value::Object(entry) if held(entry)))
+    };
+    let (unread, killed) = (holds(unread), holds(killed_as_declared));
     let first_failure = hardware.remove("first_failure");
     let manifest_sha256 = hardware.remove("manifest_sha256");
     Some(Reading {
@@ -507,6 +512,7 @@ fn read_receipt(
         credited,
         failed,
         unread,
+        killed,
         died,
         first_failure,
         manifest_sha256,
@@ -519,18 +525,20 @@ fn unread(entry: &Object) -> bool {
     entry.get("exit").is_some() && entry.get("summary").is_none()
 }
 
-/// Whether `entry` holds the `killed` event the lane's observer appended for the entry's case
-/// when the lane sent the kill its role declares. An exit of `-SIGKILL` beside that event is the
-/// lane's own act, and where the case's result was not read it shows no death the test caused.
-/// A `killed` member the lane wrote without that event, for a kill it could not record, is
-/// none.
-fn kill_recorded(entry: &Object) -> bool {
+/// Whether `entry` is of a case the lane killed as its role declares: its `exit` is `-SIGKILL`
+/// and it holds the `killed` event the lane's observer appended for the entry's case. That exit
+/// is the lane's own act and no death the test caused, whether or not the lane read the case's
+/// result. A `killed` member the lane wrote without that event, for a kill it could not record,
+/// is none.
+fn killed_as_declared(entry: &Object) -> bool {
     let named = |event: &Object| {
         entry
             .get("id")
             .is_some_and(|id| event.get("case") == Some(id))
     };
-    matches!(entry.get("killed"), Some(Value::Object(event))
+    let sent = Value::Integer(whole(-i64::from(libc::SIGKILL)));
+    entry.get("exit") == Some(&sent)
+        && matches!(entry.get("killed"), Some(Value::Object(event))
         if event.get("kind") == Some(&string("killed")) && named(event))
 }
 
