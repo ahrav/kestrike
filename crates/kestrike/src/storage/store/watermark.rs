@@ -520,7 +520,7 @@ impl Watermark {
     }
 
     /// `adopt` preserves or raises each mark field independently for the selected `keys`.
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     pub(crate) fn adopt(&mut self, from: &Self, keys: &[Key]) -> bool {
         let entries = keys.iter().copied().filter_map(Entry::of);
         let raised = entries.filter_map(|entry| Some((entry, from.marks.get(&entry)?)));
@@ -542,7 +542,7 @@ impl Watermark {
         })
     }
 
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     fn merge(&mut self, entry: Entry, mark: &Mark) {
         let held = self.marks.entry(entry).or_insert_with(|| mark.clone());
         // `seen` records the presence observed at `version`. The incoming observation wins ties.

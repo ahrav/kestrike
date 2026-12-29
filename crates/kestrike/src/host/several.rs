@@ -20,15 +20,15 @@ use super::owners::{self, Ending, Holding, Over, Owners, Ran, WAITED_US};
 use super::plan::{Plan, Refused};
 use super::time_namespace;
 use crate::bind::{
-    BootMark, BudgetsRefusal, Held as HeldFiles, HeldRanges, Host, NvmeBinding, OWNER_PROCESSORS,
-    OwnerBudgets, OwnerLock, Seat, Seating,
+    BootMark, BudgetsRefusal, Held as HeldFiles, HeldRanges, HeldStart, Host, NvmeBinding,
+    OWNER_PROCESSORS, OwnerBudgets, OwnerLock, Seat, Seating,
 };
 use crate::failover::records::delta_blocks;
 use crate::failover::report::Ended;
 use crate::native::{
     ArenaRegistration, DeviceStopped, RegistrationError, Retained, Unregistered, Watchdog,
 };
-use crate::storage::device::Native;
+use crate::storage::device::{Native, serves_kind};
 use crate::storage::{
     BufferArena, CpuSet, Drive, EngineBudget, HostShare, Platform, Turn, contain,
 };
@@ -39,6 +39,8 @@ const HUGEPAGE: u64 = 2 << 20;
 pub struct Planned {
     pub config: Config,
     pub plan: Plan,
+    /// `range` names the owner's planned range on `mapped.volume`.
+    pub range: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,16 +72,34 @@ pub fn road(config: &Config, recovery: CpuSet, mapped: &NvmeBinding) -> Result<R
     for owner in 0..config.owners {
         let unplanned = |refused| Unplanned { owner, refused };
         let plan = Plan::of_owner(config, recovery, Some(mapped), owner).map_err(unplanned)?;
-        let Some(config) = config.owner(owner) else {
-            let refusal = format!("owner {owner} has no configuration of its own");
+        let name = plan.range().and_then(|range| range.name(&mapped.volume));
+        let (Some(config), Some(range)) = (config.owner(owner), name) else {
+            let refusal = format!("owner {owner} has no configuration or no range of its own");
             return Err(unplanned(Refused {
                 keys: &["owners"],
                 refusal,
             }));
         };
-        owners.push(Planned { config, plan });
+        owners.push(Planned {
+            config,
+            plan,
+            range,
+        });
     }
     Ok(Road::Ranges(Several { owners }))
+}
+
+/// If `serves_kind(mapped.kind, mapped.pci)` returns `false`, the run stops before taking a lock or opening the
+/// device.
+pub fn gated(mapped: &NvmeBinding) -> Result<(), String> {
+    match serves_kind(mapped.kind, mapped.pci) {
+        true => Ok(()),
+        false => Err(format!(
+            "this build's serving gate refuses a drive of kind {}, so the run takes no lock and opens no \
+             device",
+            mapped.kind
+        )),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +142,7 @@ impl Cost {
 pub enum Unfit {
     Arena { owner: usize, refused: String },
     Host(BudgetsRefusal),
+    Rings(String),
 }
 
 impl std::fmt::Display for Unfit {
@@ -129,6 +150,11 @@ impl std::fmt::Display for Unfit {
         match self {
             Self::Arena { owner, refused } => write!(f, "owner {owner}: {refused}"),
             Self::Host(refused) => write!(f, "{refused}"),
+            Self::Rings(lacks) => write!(
+                f,
+                "a process of several owners starts none: {}",
+                lacks.trim_end()
+            ),
         }
     }
 }
@@ -179,7 +205,9 @@ impl Several {
         host: &Host,
         locks: &Path,
         seating: &Seating<'_>,
+        rings: Result<(), String>,
     ) -> Result<Admitted, Unfit> {
+        rings.map_err(Unfit::Rings)?;
         let cost = self.cost()?;
         let seating = Seating {
             arena: cost.arena,
@@ -189,8 +217,9 @@ impl Several {
                 .unwrap_or(0),
             ..*seating
         };
-        OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)
-            .map_err(Unfit::Host)?;
+        let states = self.owners.iter().map(|planned| &*planned.config.state);
+        let names: Vec<&Path> = states.collect();
+        OwnerBudgets::admits(host, locks, &names, cost.budgets, &seating).map_err(Unfit::Host)?;
         Ok(Admitted { cost })
     }
 
@@ -238,7 +267,12 @@ impl Several {
                 admitted: admitted.cost.owners,
             });
         }
-        bodies(owners, owner, said).map_err(Unstarted::Time)
+        bodies(owners, owner, self.ground(), said).map_err(Unstarted::Time)
+    }
+
+    pub fn ground(&self) -> Ground {
+        let first = self.owners.first().map(|planned| planned.plan.dataplane());
+        Ground::of(first.is_some_and(|dataplane| dataplane.dma.allow_no_iommu))
     }
 }
 
@@ -253,11 +287,55 @@ impl Admitted {
     }
 }
 
-pub fn stays(owner: usize) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    Iommu,
+    Files,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Custody {
+    Parks,
+    Leaves,
+}
+
+impl Ground {
+    pub fn of(files: bool) -> Self {
+        match files {
+            true => Self::Files,
+            false => Self::Iommu,
+        }
+    }
+
+    fn custody(self) -> Custody {
+        match self {
+            Self::Iommu => Custody::Parks,
+            Self::Files => Custody::Leaves,
+        }
+    }
+
+    fn act(self) -> &'static str {
+        match self {
+            Self::Iommu => {
+                "the host's IOMMU contains its device: stop this process at its next planned restart, \
+                 and the owner starts with it"
+            }
+            Self::Files => {
+                "its range's files and the boot's mark stay behind this process's end: stop this \
+                 process at its next planned restart, and its next start proves the device quiet or \
+                 asks for a reboot"
+            }
+        }
+    }
+}
+
+pub fn stays(owner: usize, owners: usize, ground: Ground) -> String {
     format!(
-        "owner {owner} ended with a device of its registration not proven stopped: its arena stays mapped \
-         and the owner starts no more; keep this process running until it is contained, since its end \
-         gives the kernel memory that the device may still write; the boot's mark stands"
+        "owner {owner} ended with a device of its registration not proven stopped or with its teardown \
+         past its deadline: the other owners serve on, and range {owner} of the drive's {owners} is out \
+         until this process starts again; its arena stays mapped and the owner starts no more in this \
+         process; {}",
+        ground.act()
     )
 }
 pub fn unstarted(owner: usize, by: usize) -> String {
@@ -268,11 +346,12 @@ pub fn unstarted(owner: usize, by: usize) -> String {
     )
 }
 
-pub fn unwound(owner: usize) -> String {
+pub fn unwound(owner: usize, owners: usize, ground: Ground) -> String {
     format!(
-        "owner {owner} unwound outside its tenure: what its frame left mapped or registered is not known, \
-         so the owner starts no more; keep this process running until it is contained, since its end \
-         gives the kernel memory that a device may still write; the boot's mark stands"
+        "owner {owner} unwound outside its tenure: the other owners serve on, and range {owner} of the \
+         drive's {owners} is out until this process starts again; what its frame left mapped or \
+         registered is not known, so the owner starts no more in this process; {}",
+        ground.act()
     )
 }
 
@@ -331,6 +410,7 @@ impl<H: Holding> Holding for Watched<'_, H> {
 pub(crate) fn bodies<H, O>(
     owners: Owners<'_, H>,
     owner: &O,
+    ground: Ground,
     said: &(dyn Fn(String) + Sync),
 ) -> Result<Ran<H>, time_namespace::Refused>
 where
@@ -391,12 +471,12 @@ where
         let ending = match ending {
             Ok(ending) => {
                 if ending.held {
-                    said(stays(at));
+                    said(stays(at, ranges.len(), ground));
                 }
                 ending
             }
             Err(_) => {
-                said(unwound(at));
+                said(unwound(at, ranges.len(), ground));
                 Ending {
                     label: Some(Ended::Rerun),
                     planned: false,
@@ -405,6 +485,7 @@ where
                     last: false,
                     held: true,
                     lost: !owner.port_stopped(at),
+                    done: false,
                 }
             }
         };
@@ -525,6 +606,9 @@ where
         ports.up(owner, arena, registration, budget)?
     };
     let served = contain(|| serve(&mut up, registration, budget)).ok();
+    if served.is_none() {
+        super::panic_note::strike(owner);
+    }
     let _serial = serial.hold(Some(owner));
     let proven = ports.down(owner, up, registration);
     Ok(Ported { served, proven })
@@ -580,6 +664,7 @@ pub enum Closed<'l, 'a, N: Native> {
     },
     Kept {
         held: Held,
+        custody: Custody,
         drive: Box<Drive<'l, N>>,
         left: Left<'a>,
     },
@@ -603,8 +688,10 @@ pub fn close<'l, 'a, N: Native>(
         holder: mut drive,
         held,
     } = ran;
+    let custody = Ground::of(files.is_some()).custody();
     let kept = |held, drive: Drive<'l, N>, left| Closed::Kept {
         held,
+        custody,
         drive: Box::new(drive),
         left,
     };
@@ -636,6 +723,7 @@ pub fn close<'l, 'a, N: Native>(
         },
         Err(drive) => Closed::Kept {
             held: Held::Detach,
+            custody,
             drive,
             left: Left::Undone(undone),
         },
@@ -646,6 +734,7 @@ pub fn close<'l, 'a, N: Native>(
 pub enum Unplaced {
     Owner(usize),
     Host(BudgetsRefusal),
+    Held(std::io::Error),
 }
 
 impl std::fmt::Display for Unplaced {
@@ -653,6 +742,10 @@ impl std::fmt::Display for Unplaced {
         match self {
             Self::Owner(owner) => write!(f, "the process holds no place for owner {owner}"),
             Self::Host(refused) => write!(f, "{refused}"),
+            Self::Held(error) => write!(
+                f,
+                "the host's table takes no name of the range's held directory: {error}"
+            ),
         }
     }
 }
@@ -683,6 +776,7 @@ impl<'a> Places<'a> {
         name: &Path,
         bytes: u64,
         seating: &Seating<'_>,
+        held: Option<&HeldStart>,
     ) -> Result<(Seat, Option<String>), Unplaced> {
         let mut entry = self.entry(owner)?;
         if let Some(entered) = entry.as_ref() {
@@ -693,6 +787,10 @@ impl<'a> Places<'a> {
         let entered =
             OwnerBudgets::enter_of(self.host, self.locks, name, bytes, seating, of.into());
         let entered = entered.map_err(Unplaced::Host)?;
+        // The entry is the calling thread's, so its range's directory is named beside it here. A refused name drops
+        // the entry, and the owner's next start enters again.
+        held.map_or(Ok(()), HeldStart::beside_entry)
+            .map_err(Unplaced::Held)?;
         let seat = entered.seat().clone();
         *entry = Some(entered);
         Ok((seat, None))

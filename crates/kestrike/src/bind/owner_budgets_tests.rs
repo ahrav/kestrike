@@ -75,6 +75,21 @@ fn enter(
     OwnerBudgets::enter(host, locks, Path::new(owner), bytes, &seating)
 }
 
+/// The admission of a process whose owners have no entry of an earlier start.
+fn admits(
+    host: &Host,
+    locks: &Path,
+    owners: u8,
+    bytes: u64,
+    seating: &Seating<'_>,
+) -> Result<(), BudgetsRefusal> {
+    let names: Vec<String> = (0..owners)
+        .map(|owner| format!("/s/owner.{owner}"))
+        .collect();
+    let names: Vec<&Path> = names.iter().map(Path::new).collect();
+    OwnerBudgets::admits(host, locks, &names, bytes, seating)
+}
+
 fn names(locks: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(locks)
         .unwrap()
@@ -1513,9 +1528,9 @@ fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_five_free
  {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
-    pages(host, 0, "11");
+    pages(host, 0, "12");
     let two = process(&[0, 1]);
-    let whole = OwnerBudgets::admits(host, &locks, 3, 1, &two).expect_err(
+    let whole = admits(host, &locks, 3, 1, &two).expect_err(
         "a judgment that holds each owner to its own entry admits the process, and its third owner is \
          refused behind two starts",
     );
@@ -1532,17 +1547,16 @@ fn a_process_of_three_owners_is_refused_ahead_of_its_first_entry_below_five_free
         }
     ));
     assert_eq!(names(&locks), [TABLE_LOCK], "the judgment makes no entry");
-    OwnerBudgets::admits(host, &locks, 1, 1, &two)
+    admits(host, &locks, 1, 1, &two)
         .expect("one owner on two processors runs no checking thread, as its own start does");
     let fifteen: Vec<u32> = (0..15).collect();
-    let fourteen = OwnerBudgets::admits(host, &locks, 3, 1, &process(&fifteen[..14]));
+    let fourteen = admits(host, &locks, 3, 1, &process(&fifteen[..14]));
     let fourteen = fourteen.expect_err("the third share holds four");
     assert_eq!(fourteen.to_string(), unseated_process(2, 3, 4, 4, ""));
     let whole = process(&fifteen);
-    OwnerBudgets::admits(host, &locks, 3, 1, &whole).expect("three shares of five");
+    admits(host, &locks, 3, 1, &whole).expect("three shares of five");
     let _a = seated(host, &locks, A, &fifteen, None).expect("a running owner");
-    let beside =
-        OwnerBudgets::admits(host, &locks, 3, 1, &whole).expect_err("fourteen are left free");
+    let beside = admits(host, &locks, 3, 1, &whole).expect_err("fourteen are left free");
     let held = format!(" {A} holds processor 14,");
     assert_eq!(beside.to_string(), unseated_process(2, 3, 5, 4, &held));
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
@@ -1592,7 +1606,7 @@ fn a_process_of_several_owners_leaves_out_the_processors_that_a_running_owner_s_
     let fifteen: Vec<u32> = (0..15).collect();
     let a = asking(host, &locks, A, (&fifteen, AWAY), 3).expect("a running owner");
     assert_eq!(seats(&a), (14, vec![11, 12, 13], (0..11).collect()));
-    let judged = || OwnerBudgets::admits(host, &locks, 3, 1, &process(&fifteen));
+    let judged = || admits(host, &locks, 3, 1, &process(&fifteen));
     let refused = judged().expect_err("a judgment by the entries alone counts five for owner 0");
     let held =
         format!(" {A} holds processor 14, the body checks of running owners hold processors [12],");
@@ -1613,7 +1627,7 @@ fn a_process_of_several_owners_is_refused_where_its_one_core_is_a_running_owner_
     assert_eq!(seats(&a), (4, vec![2], vec![0]));
     let limit = spdk_sys::RTE_MAX_LCORE;
     let permitted: Vec<u32> = [2, 3].into_iter().chain(limit..limit + 10).collect();
-    let judged = || OwnerBudgets::admits(host, &locks, 2, 1, &process(&permitted));
+    let judged = || admits(host, &locks, 2, 1, &process(&permitted));
     let refused = judged().expect_err("a count of five clear processors holds no core");
     assert!(
         matches!(
@@ -1653,8 +1667,7 @@ fn a_process_of_several_owners_takes_the_processor_of_an_ended_owner_whose_files
         .collect();
     assert_eq!(counted, [(Some(2), true), (Some(13), false)]);
     let twelve: Vec<u32> = (0..12).collect();
-    OwnerBudgets::admits(host, &locks, 2, 1, &process(&twelve))
-        .expect("0, 2, 4, 6 and 8 are clear");
+    admits(host, &locks, 2, 1, &process(&twelve)).expect("0, 2, 4, 6 and 8 are clear");
 }
 
 #[test]
@@ -1688,13 +1701,12 @@ fn the_shares_of_a_permitted_set_part_it_whole_and_each_holds_a_core_the_environ
 fn a_process_is_judged_on_the_bytes_of_all_its_owners_beside_the_running_ones() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
-    pages(host, 0, "11");
+    pages(host, 0, "12");
     let _a = enter(host, &locks, A, 2_000).expect("a running owner");
     let twenty: Vec<u32> = (0..20).collect();
     let every = process(&twenty);
-    OwnerBudgets::admits(host, &locks, 3, 2_064, &every)
-        .expect("2,000 and 3 times 2,064 are 8,192");
-    let over = OwnerBudgets::admits(host, &locks, 3, 2_065, &every).expect_err("three bytes above");
+    admits(host, &locks, 3, 2_064, &every).expect("2,000 and 3 times 2,064 are 8,192");
+    let over = admits(host, &locks, 3, 2_065, &every).expect_err("three bytes above");
     assert_eq!(
         over.to_string(),
         format!(
@@ -1724,12 +1736,11 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
     let host = &fixture.host;
     let twenty: Vec<u32> = (0..20).collect();
     topology(host, &[(0, &twenty[..10]), (1, &twenty[10..])]);
-    pages(host, 0, "8");
+    pages(host, 0, "9");
     pages(host, 1, "3");
     let every = process(&twenty);
-    OwnerBudgets::admits(host, &locks, 3, 1, &every)
-        .expect("one arena on node 1 and two on node 0");
-    let four = OwnerBudgets::admits(host, &locks, 4, 1, &every).expect_err("a fourth arena");
+    admits(host, &locks, 3, 1, &every).expect("one arena on node 1 and two on node 0");
+    let four = admits(host, &locks, 4, 1, &every).expect_err("a fourth arena");
     assert_eq!(
         four.to_string(),
         "the arenas of this start's 4 owners ask 6 free 2 MiB hugepages of node 1, which reports 3: each \
@@ -1758,8 +1769,7 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
     )
     .unwrap();
     drop(entries);
-    let unread =
-        OwnerBudgets::admits(host, &locks, 2, 1, &every).expect_err("a count that is gone");
+    let unread = admits(host, &locks, 2, 1, &every).expect_err("a count that is gone");
     assert_eq!(
         unread.to_string(),
         "the arenas of this start's 2 owners ask 3 free 2 MiB hugepages of node 1, whose count of free 2 MiB \
@@ -1768,29 +1778,56 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
 }
 
 #[test]
-fn a_process_is_judged_on_the_pages_of_its_arenas_and_of_the_environment_s_heap_together() {
+fn a_process_is_judged_on_the_pages_of_its_arenas_its_drive_s_holder_and_the_environment_s_heap_together()
+ {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
     let twenty: Vec<u32> = (0..20).collect();
     topology(host, &[(0, &twenty)]);
     let every = process(&twenty);
-    for (owners, arenas, heap, asked) in [(2, 6, 3_218_240, 8), (4, 12, 4_462_272, 15)] {
+    let one = "";
+    let holder = "1 for the thread that holds the drive, ";
+    for (owners, arenas, holder, heap, heap_pages, asked) in [
+        (1, 3, one, 2_596_224, 2, 5),
+        (2, 6, holder, 3_218_240, 2, 9),
+        (4, 12, holder, 4_462_272, 3, 16),
+    ] {
         pages(host, 0, &asked.to_string());
-        OwnerBudgets::admits(host, &locks, owners, 1, &every).expect("every page asked is free");
+        admits(host, &locks, owners, 1, &every).expect("every page asked is free");
         pages(host, 0, &(asked - 1).to_string());
-        let short = OwnerBudgets::admits(host, &locks, owners, 1, &every)
-            .expect_err("the arenas alone fit, and the heap has one page too few");
+        let short = admits(host, &locks, owners, 1, &every)
+            .expect_err("the arenas fit, and one page is missing beside them");
         assert_eq!(
             short.to_string(),
             format!(
                 "this start's {owners} owners ask {asked} free 2 MiB hugepages of the host, {arenas} for their \
-                 arenas and {} for the {heap} bytes of the native environment's heap, 1974208 for its probe \
-                 and 622016 for each owner's port, and the host's nodes report {}",
-                asked - arenas,
+                 arenas, {holder}and {heap_pages} for the {heap} bytes of the native environment's heap, \
+                 1974208 for its probe and 622016 for each owner's port, and the host's nodes report {}",
                 asked - 1
             )
         );
     }
+}
+
+#[test]
+fn the_page_of_the_thread_that_holds_the_drive_is_asked_of_node_0_beside_the_arenas_there() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let twenty: Vec<u32> = (0..20).collect();
+    topology(host, &[(0, &twenty)]);
+    let every = process(&twenty);
+    pages(host, 1, "100");
+    pages(host, 0, "7");
+    admits(host, &locks, 2, 1, &every).expect("two arenas of three pages and the holder's page");
+    pages(host, 0, "6");
+    let short = admits(host, &locks, 2, 1, &every)
+        .expect_err("the holder's page leaves the second arena five less three");
+    assert_eq!(
+        short.to_string(),
+        "the arenas of this start's 2 owners and the page of the thread that holds the drive ask 7 free 2 MiB \
+         hugepages of node 0, which reports 6: each owner's arena stands whole on one node, and no node \
+         with a free processor holds the pages of one arena more"
+    );
 }
 
 #[test]

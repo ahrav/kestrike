@@ -8,15 +8,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{Places, Ported, Ports, Serial, Serialized, Several, ported};
-use crate::bind::{HeldRanges, HeldStart, OwnerLock, Seating};
+use crate::bind::{HeldDirectory, HeldRanges, HeldStart, OwnerLock, Seating};
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
 use crate::host::owner_body::{End, Held, Kept, Owner, Report, Step, Tenure};
 use crate::host::owners::Holding;
+use crate::host::panic_note::Mark;
 use crate::host::plan::Plan;
 use crate::native::{
-    ArenaRegistration, DeviceStopped, DmaPolicy, Registrations, Supervisor, Watchdog,
+    ArenaRegistration, Asked, DeviceStopped, DmaPolicy, Registrations, Supervisor, Watchdog,
 };
 use crate::storage::device::Native;
 
@@ -67,6 +68,7 @@ pub struct Frame<'l, 'f, 't, P: Platform, N: Native, U> {
     pub budget: &'f mut EngineBudget,
     pub stop: &'f AtomicBool,
     pub report: &'f Report<'f>,
+    pub panics: Mark,
 }
 
 pub trait Serves<P: Platform, N: Native, Q: Ports<P>>: Sync {
@@ -88,11 +90,22 @@ struct Slot {
     plan: Option<Plan>,
     budget: Option<EngineBudget>,
     mapped: bool,
+    spent: bool,
     port_out: bool,
+    told: Option<Told>,
+}
+
+struct Told {
+    incarnation: Incarnation,
+    label: Option<Ended>,
+    planned: bool,
+    done: bool,
 }
 
 pub struct Parts<'a, F, Q, S> {
     pub several: &'a Several,
+    /// The directory that the process's lock of the drive holds. Each owner's own is opened through it.
+    pub root: &'a HeldDirectory,
     pub places: &'a Places<'a>,
     pub permitted: &'a [u32],
     pub standing: u32,
@@ -142,11 +155,14 @@ impl<'a, F, N, Q, S> Ranged<'a, F, N, Q, S> {
                  without an IOMMU an arena is mapped in one alone"
             )
         })?;
-        if self.slot(owner)?.mapped {
+        let mut slot = self.slot(owner)?;
+        if slot.mapped {
+            slot.spent = true;
             return Err(format!(
                 "owner {owner} mapped its range's arena in this process: on a host without an \
-                 IOMMU the file stands until the drive's close gives it back, and the owner starts \
-                 again in the process's next start"
+                 IOMMU the file stands until the drive's close gives it back, so the owner starts \
+                 no more in this process, while the other owners serve on; it starts again with \
+                 the process, at the next planned restart, which ends the other owners with it"
             ));
         }
         Ok(range.as_ref())
@@ -162,12 +178,121 @@ impl<'a, F, N, Q, S> Ranged<'a, F, N, Q, S> {
         let plan = self.slot(owner)?.plan.clone();
         plan.ok_or_else(|| format!("owner {owner} holds no place in the host's table"))
     }
+
+    fn named(&self, owner: usize) -> &str {
+        let planned = self.parts.several.owners().get(owner);
+        planned.map_or("unplanned", |planned| planned.range.as_str())
+    }
+
+    fn tell(&self, owner: usize, told: Told) {
+        if let Ok(mut slot) = self.slot(owner) {
+            slot.told = Some(told);
+        }
+    }
+}
+
+impl<F, N, Q, S> Ranged<'_, F, N, Q, S>
+where
+    F: Frames,
+    N: Native,
+    Q: Ports<F::Platform>,
+    Q::Refusal: std::fmt::Debug,
+    S: Serves<F::Platform, N, Q>,
+{
+    fn served<'l, 't>(&self, held: Held<'l, '_, 't, Self>) -> Tenure<S::Client, S::Returned<'l>> {
+        let owner = held.owner;
+        let say = |line: String| (self.parts.said)(format!("owner {owner}: {line}"));
+        let planned = self.parts.several.owners().get(owner);
+        let taken = self
+            .slot(owner)
+            .map(|mut slot| (slot.plan.clone(), slot.budget.take()));
+        let (Some(planned), Ok((Some(plan), Some(mut budget)))) = (planned, taken) else {
+            say("its tenure found no plan or no budget of its frame".to_owned());
+            return unserved(Ended::Fault);
+        };
+        let Held {
+            incarnation,
+            ended,
+            unsettled,
+            lock,
+            storage,
+            arena,
+            registration,
+            seat,
+            stop,
+            report,
+            panics,
+            ..
+        } = held;
+        if let Err(unlent) = lock.lend_entry(seat.entry().clone()) {
+            say(format!(
+                "its lock takes no entry of the drive, since an owner of a range records an interface \
+                 alone: {unlent:?}"
+            ));
+            return unserved(Ended::Fault);
+        }
+        let serve = |port: &mut Q::Up<'t>,
+                     registration: &mut ArenaRegistration<'t>,
+                     budget: &mut EngineBudget| {
+            self.parts.serves.serve(Frame {
+                owner,
+                config: &planned.config,
+                plan: &plan,
+                incarnation,
+                ended,
+                unsettled,
+                lock,
+                storage,
+                arena,
+                registration,
+                seat,
+                port,
+                budget,
+                stop,
+                report,
+                panics,
+            })
+        };
+        let (ports, serial) = (self.parts.ports, &self.serial);
+        self.port_out(owner, true);
+        let ported = ported(
+            ports,
+            owner,
+            arena,
+            registration,
+            &mut budget,
+            serial,
+            serve,
+        );
+        let out = match &ported {
+            Ok(ported) => !ported.proven,
+            Err(_) => registration.port_counted(),
+        };
+        self.port_out(owner, out);
+        match ported {
+            Err(refused) => {
+                say(format!("its port is refused: {refused:?}"));
+                unserved(Ended::Fault)
+            }
+            Ok(Ported { served: None, .. }) => unserved(Ended::Rerun),
+            Ok(Ported {
+                served: Some(tenure),
+                proven,
+            }) => {
+                if !proven {
+                    say("its port's stop is not proven".to_owned());
+                }
+                tenure
+            }
+        }
+    }
 }
 
 fn unserved<C, R>(label: Ended) -> Tenure<C, R> {
     Tenure {
         label: Some(label),
         planned: false,
+        done: false,
         unpublished: None,
         client: None,
         returned: None,
@@ -212,7 +337,10 @@ where
             bind: self.parts.bind,
         };
         let (name, bytes) = (planned.config.state.as_path(), planned.plan.budgets());
-        let seated = self.parts.places.seat(owner, name, bytes, &seating);
+        let range = u32::try_from(owner).ok();
+        let held = range.and_then(|range| self.parts.held?.range(range));
+        let held = held.map(std::sync::Arc::as_ref);
+        let seated = self.parts.places.seat(owner, name, bytes, &seating, held);
         let (seat, rebound) = seated.map_err(|unplaced| unplaced.to_string())?;
         let mut slot = self.slot(owner)?;
         let first = slot.plan.is_none().then(|| seat.said().iter().cloned());
@@ -243,7 +371,7 @@ where
     fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
         let planned = self.parts.several.owners().get(owner);
         let planned = planned.ok_or_else(|| format!("the process plans no owner {owner}"))?;
-        OwnerLock::acquire(&planned.config.state)
+        OwnerLock::acquire_below(self.parts.root, &planned.config.state, true)
             .map_err(|error| format!("the lock of {}: {error}", planned.config.state.display()))
     }
 
@@ -291,89 +419,26 @@ where
         &self,
         held: Held<'l, 'f, 't, Self>,
     ) -> Tenure<S::Client, S::Returned<'l>> {
-        let owner = held.owner;
-        let say = |line: String| (self.parts.said)(format!("owner {owner}: {line}"));
-        let planned = self.parts.several.owners().get(owner);
-        let taken = self
-            .slot(owner)
-            .map(|mut slot| (slot.plan.clone(), slot.budget.take()));
-        let (Some(planned), Ok((Some(plan), Some(mut budget)))) = (planned, taken) else {
-            say("its tenure found no plan or no budget of its frame".to_owned());
-            return unserved(Ended::Fault);
-        };
-        let Held {
+        let (owner, incarnation) = (held.owner, held.incarnation);
+        let mut told = Told {
             incarnation,
-            ended,
-            unsettled,
-            lock,
-            storage,
-            arena,
-            registration,
-            seat,
-            stop,
-            report,
-            ..
-        } = held;
-        if let Err(unlent) = lock.lend_entry(seat.entry().clone()) {
-            say(format!(
-                "its lock takes no entry of the drive, since an owner of a range records an interface \
-                 alone: {unlent:?}"
-            ));
-            return unserved(Ended::Fault);
-        }
-        let serve = |port: &mut Q::Up<'t>,
-                     registration: &mut ArenaRegistration<'t>,
-                     budget: &mut EngineBudget| {
-            self.parts.serves.serve(Frame {
-                owner,
-                config: &planned.config,
-                plan: &plan,
-                incarnation,
-                ended,
-                unsettled,
-                lock,
-                storage,
-                arena,
-                registration,
-                seat,
-                port,
-                budget,
-                stop,
-                report,
-            })
+            label: Some(Ended::Rerun),
+            planned: false,
+            done: false,
         };
-        let (ports, serial) = (self.parts.ports, &self.serial);
-        self.port_out(owner, true);
-        let ported = ported(
-            ports,
-            owner,
-            arena,
-            registration,
-            &mut budget,
-            serial,
-            serve,
-        );
-        let out = match &ported {
-            Ok(ported) => !ported.proven,
-            Err(_) => registration.port_counted(),
+        let behind = match held.ended {
+            None => String::new(),
+            Some(ended) => format!(", behind an end {ended:?}"),
         };
-        self.port_out(owner, out);
-        match ported {
-            Err(refused) => {
-                say(format!("its port is refused: {refused:?}"));
-                unserved(Ended::Fault)
-            }
-            Ok(Ported { served: None, .. }) => unserved(Ended::Rerun),
-            Ok(Ported {
-                served: Some(tenure),
-                proven,
-            }) => {
-                if !proven {
-                    say("its port's stop is not proven".to_owned());
-                }
-                tenure
-            }
-        }
+        let (number, range) = (incarnation.get(), self.named(owner));
+        (self.parts.said)(format!(
+            "owner {owner}: incarnation {number} starts on range {range}{behind}"
+        ));
+        self.tell(owner, Told { ..told });
+        let tenure = self.served(held);
+        (told.label, told.planned, told.done) = (tenure.label, tenure.planned, tenure.done);
+        self.tell(owner, told);
+        tenure
     }
 
     fn watchdog(&self) -> Result<Watchdog, String> {
@@ -384,6 +449,10 @@ where
 
     fn port_stopped(&self, owner: usize) -> bool {
         self.slot(owner).is_ok_and(|slot| !slot.port_out)
+    }
+
+    fn settled(&self, owner: usize) -> bool {
+        self.slot(owner).is_ok_and(|slot| slot.spent)
     }
 
     fn room(&self, place: &mut usize, kept: Kept) -> bool {
@@ -398,17 +467,35 @@ where
     }
 
     fn ended(&self, owner: usize, end: End) {
-        let whole = end.kept.is_none() && end.undo.is_none() && !end.unwound;
+        let whole = end.kept.is_none() && end.undo.is_none() && !end.unwound && !end.struck;
+        let told = self.slot(owner).ok().and_then(|mut slot| slot.told.take());
+        let ran = told.map(|told| {
+            let how = match (told.done, told.planned) {
+                (true, _) => ", and starts no more in this process",
+                (false, true) => ", as planned",
+                (false, false) => "",
+            };
+            let label = told
+                .label
+                .map_or_else(|| "with no label".to_owned(), |label| format!("{label:?}"));
+            let (number, range) = (told.incarnation.get(), self.named(owner));
+            format!("incarnation {number} on range {range} ended {label}{how}")
+        });
         if whole {
+            if let Some(ran) = ran {
+                (self.parts.said)(format!("owner {owner}: {ran}"));
+            }
             return;
         }
+        let ran = ran.map_or_else(String::new, |ran| format!("{ran}; "));
         let Kept { storage, arena } = end.kept;
         let note = end.note.map(|note| format!("; {}", note.text));
         (self.parts.said)(format!(
-            "owner {owner}: its end kept {storage} bytes of its storage and {arena} bytes of its arena \
-             mapped; its undo: {:?}; unwound: {}{}",
+            "owner {owner}: {ran}its end kept {storage} bytes of its storage and {arena} bytes of its arena \
+             mapped; its undo: {:?}; unwound: {}; a panic counts against it: {}{}",
             end.undo,
             end.unwound,
+            end.struck,
             note.unwrap_or_default()
         ));
     }
@@ -490,7 +577,7 @@ impl<H: Holding> Holding for Guarded<'_, H> {
 
 pub struct Linux<'e> {
     registrations: &'e Registrations,
-    supervisor: Arc<dyn Supervisor>,
+    supervisor: Arc<Asked>,
 }
 
 impl<'e> Linux<'e> {
@@ -499,7 +586,7 @@ impl<'e> Linux<'e> {
     /// The caller holds one lock around each [`Frames::register`] call and around the undo of each
     /// registration that call returned. Every call that changes the DPDK heap's size between the first
     /// registration and the last undo holds the same lock.
-    pub unsafe fn new(registrations: &'e Registrations, supervisor: Arc<dyn Supervisor>) -> Self {
+    pub unsafe fn new(registrations: &'e Registrations, supervisor: Arc<Asked>) -> Self {
         Self {
             registrations,
             supervisor,
@@ -559,7 +646,8 @@ impl<'e> Frames for Linux<'e> {
     }
 
     fn watchdog(&self, deadline: Duration) -> Result<Watchdog, String> {
-        let armed = Watchdog::arm(deadline, Arc::clone(&self.supervisor));
+        let supervisor: Arc<dyn Supervisor> = self.supervisor.clone();
+        let armed = Watchdog::arm(deadline, supervisor);
         armed.map_err(|error| format!("the undo's watchdog: {error}"))
     }
 }

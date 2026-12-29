@@ -141,6 +141,7 @@ pub(super) enum Plant {
     /// port attached, the port's stop refuses by its function, which sets
     /// its bus mastering again ahead of the clear's read-back.
     Refuse(ReleaseStage),
+    Strikes(Stage),
     /// The teardown watchdog's deadline passes ahead of the release stage.
     Expire(ReleaseStage),
     /// The teardown watchdog's deadline passes inside the environment's
@@ -811,6 +812,10 @@ impl Stages<TestPlatform> for Scripted {
     ) -> Result<EnaPort<'e>, DataplaneError> {
         // The attach's own reading of its port, which the port's attach makes first and hands out whatever it then answers.
         *read = self.reading();
+        assert!(
+            !self.script.plants(Plant::Strikes(Stage::PortAttach)),
+            "planted in the attach"
+        );
         if self.script.up(Stage::PortAttach) {
             let Some(Plant::Attach(refusal)) = self.script.plant.get() else {
                 return Err(DataplaneError::NoEni);
@@ -1008,6 +1013,10 @@ impl Stages<TestPlatform> for Scripted {
         let role = receive.ops().role();
         assert_eq!(role, Role::Receive, "the port starts over its receive pool");
         self.script.card.started();
+        assert!(
+            !self.script.plants(Plant::Strikes(Stage::PortStart)),
+            "planted behind the driver's start"
+        );
         let eni = &mappings.eni.as_ref().unwrap().eni;
         Ok(StartupReport {
             dma: registration.report(),

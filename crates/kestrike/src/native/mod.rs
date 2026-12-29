@@ -295,9 +295,10 @@ pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, Op
 pub use egress::{EgressRead, EgressReader};
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, LEFT, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
+    rings_kept,
 };
 #[cfg(test)]
-pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
+pub(crate) use ena::{CAUSE_TURNS, rx_ring_for, unkept};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_shown};
 #[cfg(test)]
@@ -328,6 +329,6 @@ pub use registration::{
     RegistrationError, RegistrationStep, Retained, Unregistered,
 };
 pub(crate) use registration::{Kept, Readiness, RegistrationId};
+pub use watchdog::{Asked, Supervisor, Watchdog};
 pub(crate) use watchdog::{Disarm, Reserved};
-pub use watchdog::{Supervisor, Watchdog};
 pub use wire::{Refused, RxMeta, Station, Wire, WireError};

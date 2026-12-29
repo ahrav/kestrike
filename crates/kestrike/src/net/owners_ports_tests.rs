@@ -148,6 +148,7 @@ impl Ports {
             last: false,
             held,
             lost: held,
+            done: false,
         }
     }
 }

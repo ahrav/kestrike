@@ -43,6 +43,7 @@ use kestrike::host::cycle::CycleEnd;
 use kestrike::host::duties::NamedVersion;
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
+use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::{Exit, Refusal, Rerun};
@@ -348,6 +349,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
+            rings: &|| Ok(()),
         };
         let status = start.run(&words(line));
         let behind = CpuSet::current().expect("the thread's affinity mask");
@@ -655,6 +657,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
+            rings: &|| Ok(()),
         };
         let status = start.run(&words(&line(&config, "1", "none")));
         let behind = CpuSet::current().expect("the thread's affinity mask");
@@ -725,6 +728,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 locks: Path::new(kestrike::bind::DEVICE_LOCKS),
                 err: &mut direct,
                 lines: &handoffs,
+                rings: &|| Ok(()),
             };
             let status = start.run(&words(&line(config, "1", "none")));
             let kept = cpus().expect("the thread's affinity mask") == ahead;
@@ -919,6 +923,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
+            rings: &|| Ok(()),
         };
         let status = start.run(&words(&line(config, "1", "none")));
         let direct = unpaged(direct);
@@ -932,6 +937,16 @@ fn several_run(
     drive: &NvmeBinding,
     cpus: (CpuSet, u32),
     locks: &Path,
+) -> (u8, String) {
+    several_run_over(config, drive, cpus, locks, &|| Ok(()))
+}
+
+fn several_run_over(
+    config: &Path,
+    drive: &NvmeBinding,
+    cpus: (CpuSet, u32),
+    locks: &Path,
+    rings: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> (u8, String) {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
     let run = || {
@@ -949,6 +964,7 @@ fn several_run(
             locks,
             err: &mut direct,
             lines: &handoffs,
+            rings,
         };
         let status = start.run(&words(&line(config, "1", "none")));
         let direct = String::from_utf8(direct).expect("the lines are text");
@@ -993,6 +1009,20 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     assert_eq!(listed, ["budgets.lock"], "the admission wrote no entry");
+    let unasked = files.join("table-of-an-older-driver");
+    let lacks = "the linked ENA driver lacks its mark: build the native install again\n";
+    let older = || Err(lacks.to_owned());
+    let (status, lines) = several_run_over(&two, &drive, two_cpus, &unasked, &older);
+    let refused = "kestrike-owner: run: a process of several owners starts none: the linked ENA driver lacks \
+                   its mark: build the native install again";
+    assert!(
+        status == 2 && lines.strip_prefix(cost).map(str::trim_end) == Some(refused),
+        "over a driver that keeps no rings the run ends refused by the mark's line: {status}: {lines}"
+    );
+    assert!(
+        !unasked.exists(),
+        "the driver is asked ahead of the host's table, so no lock of it is taken"
+    );
     let nine = changed(&config, "nine.conf", "port=4000\n", "port=4000\nowners=9\n");
     let refused = "kestrike-owner: run: the configuration is refused for owner 0 of the mapped nvme device \
                    0000:00:1f.0: the values of owners are refused: 9 owners pass the 8 that share one device \
@@ -1049,6 +1079,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 locks: Path::new(kestrike::bind::DEVICE_LOCKS),
                 err: &mut direct,
                 lines: &|| Err(io::Error::other("no handoff")),
+                rings: &|| Ok(()),
             };
             start.plan(&loaded, recovery)
         };
@@ -3231,6 +3262,7 @@ fn termed() {
         locks: Path::new(kestrike::bind::DEVICE_LOCKS),
         err: &mut direct,
         lines: &handoffs,
+        rings: &|| Ok(()),
     };
     let status = start.run(&words(&line(&config, "1", "none")));
     let lines = err.text();
@@ -3510,4 +3542,40 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         drop(lock);
         removed([files, state]);
     }
+}
+
+/// The case whose child contains a panic on one owner's thread and reads the kept panic on another's.
+const NEIGHBOUR_CASE: &str =
+    "run::tests::an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole";
+
+/// Two threads as two owners of one process: the first contains a panic, and the second ends its cycle whole.
+fn neighbours() {
+    one_case_child();
+    quiet_panics();
+    let own = panic_note::mark(0);
+    let beside = panic_note::mark(1);
+    let struck = std::thread::spawn(|| {
+        panic_note::adopt(Some(0));
+        std::panic::catch_unwind(|| panic!("owner 0's poll failed")).is_err()
+    });
+    assert!(struck.join().expect("the panic is contained"));
+    assert!(
+        kept_panic().is_some() && own.struck(),
+        "premise: the process kept the panic, and owner 0's own count reads it"
+    );
+    let beside = std::thread::spawn(move || {
+        panic_note::adopt(Some(1));
+        Cycle::read(None, Some(None), &Exit::Stopped, None, beside.struck())
+    });
+    let cycle = beside.join().expect("the neighbour's end");
+    drop(std::panic::take_hook());
+    assert!(
+        matches!(cycle, Cycle::Whole),
+        "owner 1's own thread struck no panic, and its end reads {cycle:?}"
+    );
+}
+
+#[test]
+fn an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole() {
+    child::run_through(alone, NEIGHBOUR_CASE, Duration::from_secs(60), neighbours);
 }

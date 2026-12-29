@@ -85,11 +85,13 @@ impl<H: Held, P: Copy + Send + 'static> Checker<H, P, Std> {
             |owner| format!("body-check-{owner}"),
         );
         let builder = std::thread::Builder::new().name(name);
+        let adopted = crate::host::panic_note::owner();
         #[expect(
             clippy::disallowed_methods,
             reason = "a start with no CPU, the simulation's, runs each pass on the calling thread"
         )]
         let handle = builder.spawn(move || {
+            crate::host::panic_note::adopt(adopted);
             let applied = cpus.apply_current();
             let bound = applied.is_ok();
             let _ = placed.send(applied);

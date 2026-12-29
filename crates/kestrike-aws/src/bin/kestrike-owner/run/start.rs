@@ -86,7 +86,7 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
-use kestrike::host::several::{self, Road, Unplanned};
+use kestrike::host::several::{self, Road, Unfit, Unplanned};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
 use kestrike::native::{Ended, LEFT, MarkKeeper, bring_up, short_pool};
@@ -212,6 +212,7 @@ pub(crate) struct Start<'a> {
     pub(crate) locks: &'a Path,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
+    pub(crate) rings: &'a dyn Fn() -> Result<(), String>,
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `run`, or `None`
@@ -307,6 +308,7 @@ pub(crate) fn on(
         },
         err,
         lines,
+        rings: &kestrike::native::rings_kept,
     };
     start.run(words)
 }
@@ -567,11 +569,16 @@ impl Start<'_> {
             checks: 0,
             bind: &bound,
         };
-        if let Err(unfit) = several.admitted(self.host, self.locks, &seating) {
-            return self.ended(End::Failed, unfit);
+        match several.admitted(self.host, self.locks, &seating, (self.rings)()) {
+            Ok(_) => {}
+            Err(unfit @ Unfit::Rings(_)) => return self.ended(End::Refused, unfit),
+            Err(unfit) => return self.ended(End::Failed, unfit),
         }
-        let line = "the host's table admits the owners; this build composes no holder of the drive and no \
-                    owner of a range";
+        if let Err(refused) = several::gated(&mapped) {
+            let line = format!("the host's table admits the owners, and {refused}");
+            return self.ended(End::Refused, line);
+        }
+        let line = "the host's table and the gate admit the owners; this build composes no owner of a range";
         self.ended(End::Refused, line)
     }
 

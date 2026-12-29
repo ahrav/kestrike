@@ -584,6 +584,10 @@ pub(crate) fn unkept(marked: bool, mark: &str) -> Option<String> {
     )
 }
 
+pub fn rings_kept() -> Result<(), String> {
+    unkept(sys::ENA_START_MARKED, sys::ENA_START_MARK).map_or(Ok(()), Err)
+}
+
 fn lacking(marked: bool, mark: &str, repair: &str) -> Option<String> {
     (!marked).then(|| {
         format!(

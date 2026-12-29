@@ -89,6 +89,7 @@ use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::PathBuf;
 
 use super::binder::formed_boot_id;
 use super::canonical_number;
@@ -161,6 +162,9 @@ pub enum BootMarkRefusal {
     /// `Malformed`, `Unbooted` or `Step`, and no other refusal; a `Step` can stand ahead of the entry's
     /// bytes and then says nothing of the boot the entry holds.
     Aside(OsString, Box<BootMarkRefusal>),
+    /// The refusal of a mark in the directory given, which stands above the bound `owner.<k>`. Its line is the
+    /// one of the refusal beside the directory.
+    Above(PathBuf, Box<BootMarkRefusal>),
 }
 
 impl fmt::Display for BootMarkRefusal {
@@ -176,6 +180,7 @@ impl BootMarkRefusal {
         let reboot = "reboot the host before the next start";
         match self {
             Self::Aside(aside, refusal) => refusal.told(&aside.display(), f),
+            Self::Above(_, refusal) => refusal.told(entry, f),
             Self::Current => write!(
                 f,
                 "{entry} holds this boot's id: a process may have taken this state directory's device in \
@@ -309,6 +314,24 @@ fn judged<'b>(
     }
 }
 
+/// Judges each mark of `directory` as [`OwnerLock::admit_boot`] does, and changes no entry.
+pub(super) fn judged_marks<'b>(
+    directory: &HeldDirectory,
+    boot: Option<&'b str>,
+) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
+    // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
+    // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
+    // read only where it reaches a listed name ahead of that name's open or is back at the mark's name
+    // at the look.
+    let asides = directory.names_where(set_aside).map_err(at("listing"))?;
+    for aside in asides {
+        if let Err(refusal) = judged(directory, &aside, boot) {
+            return Err(BootMarkRefusal::Aside(aside, Box::new(refusal)));
+        }
+    }
+    judged(directory, name(), boot)
+}
+
 /// Removes the mark's entry of `directory` while it is `file` and syncs the directory (REMOVES-ITS-FILE). A
 /// name that links nothing counts as removed behind the directory's sync. `stale` is the running boot's id
 /// beside which an admission read `file` as stale: the removal then reads `file` a second time, behind its
@@ -396,18 +419,7 @@ impl OwnerLock {
         &self,
         boot: Option<&'b str>,
     ) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
-        let directory = self.directory();
-        // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
-        // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
-        // read only where it reaches a listed name ahead of that name's open or is back at the mark's name
-        // at the look.
-        let asides = directory.names_where(set_aside).map_err(at("listing"))?;
-        for aside in asides {
-            if let Err(refusal) = judged(directory, &aside, boot) {
-                return Err(BootMarkRefusal::Aside(aside, Box::new(refusal)));
-            }
-        }
-        judged(directory, name(), boot)
+        judged_marks(self.directory(), boot)
     }
 
     /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).

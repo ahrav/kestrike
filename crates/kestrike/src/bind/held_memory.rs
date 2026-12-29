@@ -282,6 +282,17 @@ impl HeldStart {
         self.made.get()
     }
 
+    /// Writes the made directory's name beside the entry that the calling thread holds in the host's table of
+    /// budgets, so the entry counts while a file stands in the directory. A thread that holds no entry writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `beside_entry` returns the table's error and `InvalidInput` for an entry that names a directory already.
+    pub fn beside_entry(&self) -> io::Result<()> {
+        let made = self.made();
+        made.map_or(Ok(()), |made| super::owner_budgets::names_held(made.path()))
+    }
+
     /// `free` gives the reported pool total in pages; each `nodes` entry pairs a memory node ID with its free
     /// page count.
     pub fn short_pool(

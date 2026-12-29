@@ -17,7 +17,7 @@ use super::{
     Cause, DataplaneConfig, Held, Native, ReleaseReport, ReleaseStage, Slot, Stages, Start,
     StartError, Unstopped, behind, in_time,
 };
-use crate::bind::{BootMark, BootMarkRefusal, HeldStart, Mappings, OwnerLock};
+use crate::bind::{BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, OwnerLock};
 use crate::host::owners::Ran;
 use crate::host::several::{self, Admitted, Closed};
 use crate::native::dataplane::DataplaneError;
@@ -78,6 +78,10 @@ pub struct SeveralEnded<R, E> {
     pub unlifted: Option<BootMarkRefusal>,
 }
 
+pub(crate) fn library(held: Option<&HeldRanges>) -> Option<Arc<HeldStart>> {
+    held.map(|ranges| Arc::clone(ranges.start()))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"
@@ -88,7 +92,7 @@ pub fn bring_up_several<'l, P, N, C, B, R>(
     owners: &[Mappings],
     admitted: &Admitted,
     lock: &OwnerLock,
-    held: Option<Arc<HeldStart>>,
+    held: Option<&HeldRanges>,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -106,7 +110,7 @@ where
         return unstarted(StartError::Unheld);
     }
     let mut stages = Native {
-        held,
+        held: library(held),
         ..Native::default()
     };
     run(
@@ -114,7 +118,7 @@ where
         config,
         (drive, owners),
         admitted,
-        lock,
+        (lock, held),
         supervisor,
         lines,
         platform,
@@ -133,7 +137,7 @@ pub(crate) fn run<'l, P, S, N, C, B, R>(
     config: &DataplaneConfig<'_>,
     (drive, owners): (&Mappings, &[Mappings]),
     admitted: &Admitted,
-    lock: &OwnerLock,
+    (lock, files): (&OwnerLock, Option<&HeldRanges>),
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -260,7 +264,7 @@ where
                     let stopped = start.functions_stopped(&env, owners);
                     (Err(refused), stopped.map(|()| None).map_err(Short::Stage))
                 }
-                None => start.hold(&env, &arena, owners, stage, &mut mark, body),
+                None => start.hold(&env, &arena, owners, stage, (&mut mark, files), body),
             };
             let stopped = devices.is_ok();
             let ended = devices
@@ -309,7 +313,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         arena: &BufferArena<P>,
         owners: &[Mappings],
         stage: &mut C,
-        mark: &mut Option<BootMark>,
+        (mark, files): (&mut Option<BootMark>, Option<&HeldRanges>),
         body: B,
     ) -> Ended<R, C::Error>
     where
@@ -353,7 +357,8 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             probe: env.probe_log(),
             report,
         });
-        (Ok(value), self.closed(env, owners, ran, registration, mark))
+        let down = self.closed(env, owners, ran, registration, (mark, files));
+        (Ok(value), down)
     }
 
     fn closed<N: Driver, E>(
@@ -362,7 +367,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         owners: &[Mappings],
         ran: Ran<Drive<'_, N>>,
         registration: ArenaRegistration<'_>,
-        mark: &mut Option<BootMark>,
+        (mark, files): (&mut Option<BootMark>, Option<&HeldRanges>),
     ) -> Down<E> {
         let watchdog = match self.watchdog(ReleaseStage::Undo) {
             Ok(watchdog) => watchdog,
@@ -372,7 +377,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             }
         };
         let functions = || self.shown_stopped(env, owners);
-        match several::close(ran, functions, registration, &watchdog, None) {
+        match several::close(ran, functions, registration, &watchdog, files) {
             Closed::Released { mark: back, .. } => {
                 *mark = back;
                 self.ran.extend([
@@ -383,7 +388,9 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 ]);
                 Ok(Some(watchdog))
             }
-            Closed::Kept { held, drive, left } => {
+            Closed::Kept {
+                held, drive, left, ..
+            } => {
                 std::mem::forget((drive, left));
                 watchdog.disarm();
                 Err(Short::Close(held))

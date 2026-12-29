@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::super::attach_tests::stamp_pci;
@@ -1550,4 +1550,245 @@ fn a_lift_that_lacks_an_owner_s_record_lock_claim_or_certificate_keeps_every_ran
     let why = "owner 0 of the earlier process: the network function at 0000:00:06.0: step 2 (the function's \
                shape): the function-level-reset bit reads clear";
     kept(refused, why);
+}
+
+/// The scripted function `card` at the address `at`, which its certificate names.
+struct Addressed<'c> {
+    card: &'c port::Double,
+    at: String,
+}
+
+impl quiet_port::Port for Addressed<'_> {
+    type Config = <port::Double as quiet_port::Port>::Config;
+    type Registers = <port::Double as quiet_port::Port>::Registers;
+
+    fn config(&self) -> io::Result<Self::Config> {
+        self.card.config()
+    }
+
+    fn registers(&self) -> Result<Self::Registers, Unopened> {
+        self.card.registers()
+    }
+
+    fn mark(&self) -> Option<InstanceMark> {
+        self.card.mark()
+    }
+
+    fn address(&self) -> &str {
+        &self.at
+    }
+}
+
+/// A killed process of two owners with a network function each. A function answers its proof where `quiet` says so,
+/// and `left` holds whether the process's files are left in the pool. The second function stands in the record of
+/// owner 1, or of owner 5 with no file left, where the records alone name it. The return is the start's line, the
+/// functions asked, each range's files and whether the mark stands.
+fn lifted_over_two_cards(
+    bdf: &str,
+    quiet: [bool; 2],
+    left: bool,
+) -> (String, Vec<String>, Vec<Vec<String>>, bool) {
+    let place = Place::new(bdf);
+    place.killed();
+    stated(&place, Place::bound());
+    let host = place.rig.setup.host();
+    fs::create_dir_all(host.pci(SECOND)).unwrap();
+    stamp_pci(host, SECOND, (0x1d0f, 0xec20));
+    stamp_mark(host, SECOND, MARK);
+    let record = place.card(if left { 1 } else { 5 }).join("mappings");
+    let mut second = Mappings::read(&record).unwrap();
+    second.eni.as_mut().unwrap().eni.bdf = SECOND.to_owned();
+    second.write(&record).unwrap();
+    let start = place.held_by_range(2);
+    if !left {
+        fs::remove_dir_all(start.parent().unwrap()).unwrap();
+    }
+    let planted = place.standing();
+    let double = Double::over(Scene::killed());
+    let functions = quiet.map(|quiet| {
+        let mut scene = port::Scene::killed();
+        scene.flr = quiet;
+        port::Double::over(scene)
+    });
+    let asked = RefCell::new(Vec::new());
+    let controller = |bound: Bound<'_>, lift: super::Lift<'_>| {
+        let function = bound.on(|_| Exchanging {
+            function: &double,
+            exchange: None,
+        });
+        function.admitted(|interval| double.paused(interval), lift)
+    };
+    let port = |function: &EniBinding, mark: InstanceMark, lift: super::PortLift<'_>| {
+        let at = function.eni.bdf.clone();
+        let card = &functions[usize::from(at == SECOND)];
+        asked.borrow_mut().push(at.clone());
+        let addressed = Addressed { card, at };
+        quiet_port::admitted(&addressed, mark, |interval| card.paused(interval), lift)
+    };
+    let (lock, clear) = (&place.rig.setup.lock, Ahead(Ok(false)));
+    let ended = under_mark(
+        host,
+        lock,
+        place.shown(),
+        &clear,
+        &place.pool(),
+        controller,
+        port,
+    );
+    let files = [0, 1].map(|range| match start.join(format!("owner.{range}")) {
+        gone if !gone.exists() => Vec::new(),
+        standing => names(&standing),
+    });
+    (
+        ended.expect_err("a start under the mark ends with a line"),
+        asked.into_inner(),
+        files.to_vec(),
+        planted.is_some() && place.standing() == planted,
+    )
+}
+
+const SECOND: &str = "0000:00:07.0";
+
+#[test]
+fn a_lift_behind_two_owners_with_a_card_each_gives_files_back_behind_the_certificates_of_both_cards_alone()
+ {
+    let (line, asked, files, stands) = lifted_over_two_cards("0000:ea:16.0", [true, true], true);
+    assert_eq!(asked, [ENI, SECOND], "each owner's card is asked: {line}");
+    assert!(
+        !stands && files.iter().all(Vec::is_empty),
+        "{line}: {files:?}"
+    );
+    for (bdf, quiet, named) in [
+        (
+            "0000:ea:17.0",
+            [true, false],
+            "owner 1 of the earlier process: ",
+        ),
+        (
+            "0000:ea:18.0",
+            [false, true],
+            "owner 0 of the earlier process: ",
+        ),
+        (
+            "0000:ea:19.0",
+            [false, false],
+            "owner 0 of the earlier process: ",
+        ),
+    ] {
+        let (line, _, files, stands) = lifted_over_two_cards(bdf, quiet, true);
+        assert!(line.contains(named), "{quiet:?}: {line}");
+        assert!(stands, "{quiet:?}: the mark stays: {line}");
+        assert_eq!(
+            files,
+            [["arena"], ["arena"]],
+            "{quiet:?}: every range's file stays"
+        );
+    }
+}
+
+/// The pool was mounted again, or a person removed the ended process's files. The cards can write as before.
+#[test]
+fn a_lift_behind_two_owners_whose_files_are_gone_from_the_pool_asks_each_card_that_the_owners_record()
+ {
+    let gone = false;
+    let (line, asked, _, stands) = lifted_over_two_cards("0000:ea:1a.0", [true, false], gone);
+    assert_eq!(asked, [ENI, SECOND], "{line}");
+    assert!(stands, "a card that shows no quiet keeps the mark: {line}");
+    let (line, asked, _, stands) = lifted_over_two_cards("0000:ea:1b.0", [true, true], gone);
+    assert_eq!(asked, [ENI, SECOND], "{line}");
+    assert!(!stands, "both cards show quiet: {line}");
+}
+
+#[test]
+fn a_lift_over_an_owner_s_record_that_names_no_function_of_this_boot_keeps_the_files_and_the_mark()
+{
+    let lifted = |bdf: &str, change: fn(&Path)| {
+        lifted_over_ranges(bdf, 1, port::Scene::killed(), |place| {
+            change(&place.card(1));
+            None
+        })
+    };
+    let garbled = lifted("0000:ea:1c.0", |state| {
+        fs::write(state.join("mappings"), "no record").unwrap();
+    });
+    let opaque = lifted("0000:ea:1d.0", |state| {
+        fs::remove_dir_all(state).unwrap();
+        fs::write(state, "no directory").unwrap();
+    });
+    let linked = lifted("0000:ec:01.0", |state| {
+        let led = state.with_file_name("one");
+        fs::rename(state, &led).unwrap();
+        symlink(led, state).unwrap();
+    });
+    let dangling = lifted("0000:ec:02.0", |state| {
+        fs::remove_dir_all(state).unwrap();
+        symlink("nowhere", state).unwrap();
+    });
+    let earlier = lifted("0000:ec:03.0", |state| {
+        let path = state.join("mappings");
+        let mut record = Mappings::read(&path).unwrap();
+        record.boot = EARLIER.to_owned();
+        record.write(&path).unwrap();
+    });
+    let unlisted = "/owner.1: a link or another entry that is no directory stands at its name; \
+                    behind the reboot and ahead of the next start, remove that entry";
+    for (lifted, why) in [
+        (garbled, "owner 1 of the earlier process: its mappings: "),
+        (opaque, unlisted),
+        (linked, unlisted),
+        (dangling, unlisted),
+        (earlier, "/owner.1 where the next start serves no owner 1; "),
+    ] {
+        assert!(lifted.line.contains(why), "{}", lifted.line);
+        assert!(
+            lifted.mark_kept && lifted.files == [["arena"]],
+            "{}",
+            lifted.line
+        );
+        assert!(
+            lifted.port_log.is_empty(),
+            "no function is touched: {}",
+            lifted.line
+        );
+    }
+    let unrecorded = lifted("0000:ea:1e.0", |state| {
+        fs::remove_file(state.join("mappings")).unwrap()
+    });
+    assert!(
+        !unrecorded.mark_kept && unrecorded.files.iter().all(Vec::is_empty),
+        "a directory that holds no record names no card: {}",
+        unrecorded.line
+    );
+}
+
+/// A person renames the drive's directory while a start holds its lock. No file stands in the pool, so the owners'
+/// records alone name the functions.
+#[test]
+fn a_lift_in_a_directory_that_was_renamed_under_its_lock_reads_the_owners_below_it_and_keeps_the_mark()
+ {
+    let place = Place::new("0000:ea:1f.0");
+    place.killed();
+    stated(&place, Place::bound());
+    place.card(0);
+    let planted = place.standing();
+    let state = &place.rig.setup.state;
+    let aside = state.with_extension("aside");
+    let (double, device) = (
+        Double::over(Scene::killed()),
+        port::Double::over(port::Scene::killed()),
+    );
+    let wired = Wired::over(&device);
+    fs::rename(state, &aside).unwrap();
+    let clear = Ahead(Ok(false));
+    let read = read_wired(&place, &double, Some(&wired), place.shown(), &clear);
+    fs::rename(&aside, state).unwrap();
+    let line = read.marked.expect("the start ends with a line");
+    assert!(
+        line.contains("owner 0 of the earlier process: the lock of its state directory "),
+        "{line}"
+    );
+    assert!(
+        planted.is_some() && place.standing() == planted,
+        "the mark stays while an owner's function is not asked: {line}"
+    );
 }

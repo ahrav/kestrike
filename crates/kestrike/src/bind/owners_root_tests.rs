@@ -11,7 +11,7 @@ use super::binder::{
 use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, SECONDARY_BDF, new_binder, observed, put_back, with_secondary,
 };
-use super::boot_mark::BOOT_MARK_NAME;
+use super::boot_mark::{BOOT_MARK_NAME, BootMarkRefusal};
 use super::fake_links::{Address, Link, address_listing, addressed};
 use super::fixture::{
     BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, neighbor_entry, owner_dir,
@@ -369,4 +369,71 @@ fn a_record_of_the_root_that_does_not_read_refuses_the_bind() {
     let beside = root.bind(root.owner(1), (None, Some(1)), &[]);
     assert!(matches!(beside, Err(BindError::Mappings(_))), "{beside:?}");
     assert_eq!(root.driver(SECONDARY_BDF), "ena");
+}
+
+/// The mark stands in the drive's directory alone: the process of a root's owners lays no other.
+#[test]
+fn a_mark_in_the_drive_s_directory_bars_each_bind_and_release_below_it_and_leaves_each_record_as_it_stood()
+ {
+    let root = Root::bound(1);
+    let mark = root.drive().join(BOOT_MARK_NAME);
+    let served = mappings_path(&root.owner(0));
+    let record = fs::read(&served).unwrap();
+    let (above, both) = ([root.drive()], [root.drive(), root.owner(0)]);
+    let next = || root.bind(root.owner(1), (None, Some(1)), &both);
+    let barred = |standing: &str| {
+        let binder = root.binder(root.owner(0));
+        let over = |request: &BindRequest<'_>| binder.bind_earlier(request).0;
+        let refusals = [
+            next().err(),
+            root.requested((None, Some(1)), &above, over).err(),
+            root.release(root.owner(0), &above).err(),
+        ];
+        let marked = |refusal: &Option<BindError>| {
+            let Some(BindError::Marked(BootMarkRefusal::Above(above, _))) = refusal else {
+                return false;
+            };
+            *above == root.drive()
+        };
+        assert!(
+            refusals.iter().all(marked),
+            "{standing} refuses a bind, a bind over an earlier boot's record and a release, and each refusal \
+             names the drive's directory: {refusals:?}"
+        );
+        assert_eq!(
+            (fs::read(&served).unwrap(), root.driver(ENI_BDF)),
+            (record.clone(), "vfio-pci".to_owned()),
+            "{standing}: the record names the function that was served"
+        );
+        assert_eq!(
+            (
+                mappings_path(&root.owner(1)).exists(),
+                root.driver(SECONDARY_BDF)
+            ),
+            (false, "ena".to_owned()),
+            "{standing}: no other function is recorded"
+        );
+    };
+    fs::write(&mark, BOOT).unwrap();
+    barred("a mark of the running boot");
+    let (drive, gone) = (mappings_path(&root.drive()), root.drive().join("gone"));
+    fs::rename(&drive, &gone).unwrap();
+    barred("a mark of the running boot beside no record of the drive");
+    fs::rename(&gone, &drive).unwrap();
+    fs::write(&mark, "no boot's id").unwrap();
+    barred("a mark that holds no boot's id");
+    fs::remove_file(&mark).unwrap();
+    fs::create_dir(&mark).unwrap();
+    barred("a mark that does not read");
+    fs::remove_dir(&mark).unwrap();
+    let aside = root.drive().join(format!("{BOOT_MARK_NAME}.7.aside"));
+    fs::write(&aside, BOOT).unwrap();
+    barred("a mark that a removal set aside");
+    fs::remove_file(&aside).unwrap();
+
+    fs::write(&mark, LATER_BOOT).unwrap();
+    next().expect("a mark of another boot bars no bind");
+    root.release(root.owner(0), &[root.drive(), root.owner(1)])
+        .expect("a mark of another boot bars no release");
+    assert!(mark.exists(), "neither removes the drive's mark");
 }

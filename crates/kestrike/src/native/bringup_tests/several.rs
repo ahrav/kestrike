@@ -128,7 +128,7 @@ where
         &admitting(),
         (given.drive, given.owners),
         &given.admitted,
-        given.lock,
+        (given.lock, None),
         process.supervisor.clone(),
         given.lines,
         platform,
@@ -326,6 +326,14 @@ fn each_refused_step_releases_in_one_order_what_the_steps_ahead_of_it_took_and_s
             assert_eq!(card.given(), [], "{stage:?}: given back under a live queue");
             assert!(!card.writes(), "{stage:?}: a function still writes");
         }
+        let memory = process.memory.as_ref().unwrap();
+        let held: Vec<usize> = memory.mapped().iter().map(|(_, len)| *len).collect();
+        let page = (stage != Stage::Arena).then_some(2 << 20);
+        assert_eq!(
+            held,
+            page.into_iter().collect::<Vec<_>>(),
+            "{stage:?}: the one page of the holder"
+        );
         let unmaps = usize::from(stage != Stage::Arena);
         assert_eq!(
             (process.unmaps(), process.mapped()),
@@ -541,4 +549,42 @@ fn a_start_that_is_not_admitted_or_not_the_boot_s_first_reaches_no_device_and_ta
         assert!(!process.latched(), "{named}: the environment is unspent");
         assert_eq!(state.mark(), standing.and(laid()), "{named}");
     }
+}
+
+#[test]
+fn the_native_library_takes_the_start_s_own_directory_of_the_ranges_and_none_where_no_range_is_held()
+ {
+    use crate::native::bringup::several::library;
+
+    let scratch = crate::bind::ScratchStart::new("several-library");
+    let two = std::num::NonZeroU32::new(2).unwrap();
+    let ranges = scratch.lock.held_ranges(scratch.pool(), two).unwrap();
+    let given = library(Some(&ranges)).expect("a process with held ranges");
+    assert!(
+        Arc::ptr_eq(&given, ranges.start()),
+        "the native library is given the start that the ranges lie in"
+    );
+    let own = given.made().expect("the start's directory is made");
+    let own = own.path().to_owned();
+    let of = |k: u32| {
+        let made = ranges.range(k).and_then(|range| range.made());
+        made.expect("the range's directory").path().to_owned()
+    };
+    assert!(
+        own != of(0) && own != of(1) && of(0) != of(1),
+        "the library's directory and each range's are three"
+    );
+    assert_eq!(
+        [of(0).parent(), of(1).parent()],
+        [Some(own.as_path()); 2],
+        "each range's directory lies in the start's own, which holds the library's files"
+    );
+    let rings = own.join("rtemap_0");
+    std::fs::write(&rings, b"a page of the library's heap").unwrap();
+    assert!(
+        matches!(ranges.clear_behind(false), Ok(None)) && rings.is_file(),
+        "behind a close that kept the drive the library's file stands with the ranges'"
+    );
+    std::fs::remove_file(&rings).unwrap();
+    assert!(library(None).is_none());
 }
