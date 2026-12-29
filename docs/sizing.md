@@ -426,9 +426,13 @@ seconds counts from the request's receipt (`Duties::roll_start` and
   behind that end (`Duties::drop_for_exit`). Over any other checkpoint, and
   behind a pass's Publish, a restart starts behind that pass and keeps its
   fills open until then. Where the pass has more than the cap left, the
-  request ends `resumed-deadline` with no fill stopped.
+  request ends `resumed-deadline` with no fill stopped. Fills go on while the
+  dropped pass ends and the start is admitted, so the head can pass that half
+  meanwhile. The exit still takes the checkpoint while the log leaves the
+  blocks that one pass lets in, or a quarter of the region.
 - **A pass of its own.** Where the log's head stands more than half the
-  region above the cut, the exit stops fills and runs a pass. A pass that
+  region above the cut and the exit dropped no pass, or past that quarter
+  where it did, the exit stops fills and runs a pass. A pass that
   has not published at the cap resumes the tenure in place and runs on.
 
 So a request ends inside its cap where the units that the pass under way

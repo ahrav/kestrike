@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal-an-exit-keeps-the-publication-it-dropped-a-pass-for",
+  "kind": "contract-change",
+  "changed": "The invariant of tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal gains the clause of an exit that dropped a pass under way: it takes the publication for which it dropped that pass past half the delta region as well, while the view and the duties' read name its cut and the log leaves a quarter of the region, or what a pass lets in where that is less. The exit read the half again behind its next start's admission, so a log that went on in between cost it the pass it had dropped and one of its own.",
+  "property_action": {
+    "action": "none",
+    "reason": "No clause is dropped, and an exit that dropped no pass reads the half as before. The record states what the successor then holds: its replay reads at most three quarters of a region, inside the start's budget, which counts the whole region, and its capacity leaves it a quarter for the changes beside its first pass. host::duties::transfer_tests::an_exit_that_dropped_a_pass_runs_none_where_the_log_passed_half_its_region_behind_the_drop holds the reach for a restart, a roll and a transfer, host::duties::transfer_tests::an_exit_that_dropped_a_pass_runs_one_where_the_log_left_under_a_quarter_of_its_region holds its edge, and host::duties::transfer_tests::a_kept_checkpoint_stands_only_while_the_view_and_the_read_name_it holds that a later cut, an earlier one and an absent read keep nothing."
+  }
+}
