@@ -126,7 +126,7 @@ mod deployed {
 ///   half the join leaves from its packets, and a shorter one is copied and joined with others.
 /// - The endpoint: the windows, the budgets of a turn, each count of requests and of live PUTs, the client's share of them,
 ///   the waits, and the packets kept from data use. `Plan::owner` asks for a storage that the same plan initialized, so the
-///   form makes one for the call and drops it. The batch alone is not the plan's.
+///   form makes one for the call and drops it.
 ///
 /// The storage of a tenure stays the module's own: its layout holds a checkpoint slot for each pass and a journal block for
 /// each fill, and its watermarks stand at the floor of the owner's places, where the host's stand above it.
@@ -146,11 +146,7 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     };
     let record = Record::selected(KIND.name(), Some(&rated))?;
     let (data, storage) = (plan.dataplane(), plan.storage(TestPlatform::heap(4096))?);
-    let owner = OwnerConfig {
-        // The client's cases rest on this batch, so the plan's comes in a change of its own.
-        batch: crate::net::owner_tests::OWNER.batch,
-        ..plan.owner(&storage)?
-    };
+    let owner = plan.owner(&storage)?;
     let (arena, put) = (data.arena.validate(), owner.put);
     Ok(Host {
         places: Places {
@@ -320,7 +316,6 @@ mod deployed_tests {
     use super::super::client_tests::mixed;
     use super::super::sizing::{Asked, Plan, RECORD};
     use super::super::sizing_tests::{asked, small};
-    use crate::net::OwnerConfig;
     use crate::storage::owner_fixture::TestPlatform;
     use crate::storage::{AttachShape, PoolKind};
 
@@ -375,8 +370,7 @@ mod deployed_tests {
             let storage = host.storage(TestPlatform::heap(4096)).unwrap();
             let owner = host.owner(&storage).unwrap();
             let plan = Plan::new(&shape, &residents, shape.keys, 8).unwrap();
-            let batch = plan.host.owner.batch;
-            assert_eq!(plan.host.owner, OwnerConfig { batch, ..owner });
+            assert_eq!(plan.host.owner, owner);
             assert!(host.lends(), "the plan's pool backs its lending");
             let (data, shaped, stated) = (host.dataplane(), host.shaped(), plan.stated());
             let mut pools = data.arena.pools.iter();
@@ -386,7 +380,7 @@ mod deployed_tests {
             assert_eq!(stated.windows, (owner.caps.window, owner.put.window));
             assert_eq!(stated.pool, (packets.unwrap().count, data.reserve));
             assert_eq!(stated.write_join, Some(shaped.shape.write_join));
-            assert_eq!(stated.batch, batch);
+            assert_eq!(stated.batch, owner.batch);
             assert_eq!(stated.copy_bytes, owner.put.copy_bytes);
             let places = stated.places;
             assert_eq!(
