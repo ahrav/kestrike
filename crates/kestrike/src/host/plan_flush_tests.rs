@@ -374,7 +374,7 @@ fn a_new_volume_holds_its_removal_slots_above_its_keys_and_a_record_laid_out_wit
         (Some(DeviceKind::Nvme), 1_024_u64, 65_536, 68, 68, 4 + 68),
         (Some(DeviceKind::Ebs), 4_096, 16_384, 260, 260, 4 + 260),
         (Some(DeviceKind::Hdd), 16_384, 65_536, 1_028, 631, 64 + 631),
-        (None, 1_024, 16_384, 68, 0, 64),
+        (None, 1_024, 16_384, 68, 34, 64),
     ];
     let marks = |plan: &Plan| {
         let volume = plan.storage.volume();
@@ -1333,12 +1333,19 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowanc
         (64 + 7_016, 1_280_000_000 / 4_096, 1_280_000_000 / 68_400),
         (7_080, 312_500, 18_713)
     );
+    assert_eq!(
+        (
+            320_u64 * 262_144 * 80 / 1_000 / 4_096,
+            320_u64 * 262_144 * 80 / 1_000 / 68_400
+        ),
+        (1_638, 98)
+    );
     assert_eq!((48 * 63 + 208 * 4, 2 * 3_856 + 1), (3_856, 7_713));
     for (keys, share, allowance) in [(200_000, 195, 6_931), (1_000_000, 976, 7_713)] {
         let (_, retired, low, slots, _) = read(64, keys, None);
         assert_eq!(
             (retired, low, slots),
-            (6_931, 6_931, 7_080),
+            (6_931 + 1_638, 6_931 + 1_638, 7_080),
             "{keys} keys and no stated rate"
         );
         let (_, retired, low, slots, _) = read(64, keys, Some(4_000_000_000));

@@ -56,9 +56,11 @@ whose entry cap, volume or engine budget does not hold those slots is laid
 out without them, as the most keys of the table below are and as every
 volume of an earlier build is: its `entries` are `keys_max` and 64 more, and
 the slots of its removals stand among them. On a full cache the
-floor's slots stay free: those 64, or one slot in 1,024 of the entries where
-that is more, up to 1,024, so an owner of 1,048,576 entries or more rests at
-most `keys_max` less 960 objects. On an NVMe device and a rotating disk the
+floor's slots stay free: those 64, or where they are more one slot in 1,024
+of the entries, up to 1,024, with the slots that the plan rests for removals:
+98 with no stated rate, and 1,638 in a plan with small places. So an owner
+of 1,048,576 entries or more rests at most `keys_max` less 2,598 objects. On
+an NVMe device and a rotating disk the
 floor is one slot in
 256, up to 4,096: 3,906 at 1,000,000 keys, where the removals of a full
 journal queue of 128 blocks hold 2,816 slots at 22 fills a block and those
@@ -181,12 +183,12 @@ the least. One run each; no device ran for these figures.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 425,805 | 170,012 | 49,995 | 13,416 |
-| 16 GiB | 1,831,821 | 1,830,861 | 799,700 | 235,125 | 63,363 |
-| 20 GiB | 1,830,647 | 1,829,687 | 1,009,439 | 296,813 | 80,009 |
-| 64 GiB | 1,817,612 | 1,816,652 | 1,816,652 | 975,378 | 263,114 |
-| 256 GiB | 1,760,879 | 1,759,919 | 1,759,919 | 1,759,919 | 1,062,117 |
-| 1 TiB | 1,533,878 | 1,532,918 | 1,532,918 | 1,532,918 | 1,532,918 |
+| 4 GiB | 1,834,944 | 424,986 | 169,684 | 49,898 | 13,390 |
+| 16 GiB | 1,831,821 | 1,829,223 | 799,373 | 235,029 | 63,337 |
+| 20 GiB | 1,830,647 | 1,828,049 | 1,009,111 | 296,717 | 79,983 |
+| 64 GiB | 1,817,612 | 1,815,014 | 1,815,014 | 975,282 | 263,088 |
+| 256 GiB | 1,760,879 | 1,758,281 | 1,758,281 | 1,758,281 | 1,062,091 |
+| 1 TiB | 1,533,878 | 1,531,280 | 1,531,280 | 1,531,280 | 1,531,280 |
 
 - **Under the absent `engine_bytes` the plan admits a `keys_max` under two
   million, and a lower one on a larger volume.** The storage's memory, with
@@ -196,7 +198,7 @@ the least. One run each; no device ran for these figures.
   for fewer keys.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
-  64 GiB on the count is `keys_max` less 960, and the rest of the volume
+  64 GiB on the count is `keys_max` less 2,598, and the rest of the volume
   stays empty.
 - **The plan holds units free for the objects an owner removes.** The units
   of an evicted or invalidated object return once the journal block that
@@ -206,9 +208,13 @@ the least. One run each; no device ran for these figures.
   128 where that is more, up to the units of 110 such objects and one unit:
   two journal blocks hold the REMOVE records of 110 objects. Where the
   largest object is 253,888 bytes the allowance reaches that value from
-  887,168 payload units on. The low-unit mark holds the allowance free, so
+  887,168 payload units on. Above the allowance the plan holds the units that
+  the volume's rate fills in 80 ms, 1,638 where the configuration states no
+  rate, and at most one part in 32 of the payload. The low-unit mark holds
+  both free, so
   the counts of the table where the units bind are lower by it. At that
-  value the mark is 7,184 units, of which 6,931 are the allowance, so its
+  value the mark is 8,822 units, of which 6,931 are the allowance and 1,638
+  the units of the rate, so its
   larger part is held for removed objects and not for a free run.
 - **A volume as large as a drive plans.** The warm load's guard holds one
   bit for each object slot and each unit of 4 KiB, and the start's
@@ -681,7 +687,15 @@ a second the figures are 320,000,000 bytes, 78,125 units and 4,678 objects, and
 a volume of 10 GiB or more holds the units whole: 1,240 fewer objects of 253,888
 bytes rest on it. Its plan of 200,000 keys holds small places, so its
 free-slot mark is 7,211, the share of 195 and 7,016 slots. A plan with no
-stated rate keeps the marks of its puts.
+stated rate keeps what 83,886,080 bytes a second fill in 80 ms, 1,638 units
+and 98 objects, under the same bound of one part in 32.
+
+The units kept free cost hits where they are a large part of a volume. In
+runs on a simulated volume of 10 GiB, where the 78,125 units are 3 in 100 of
+its units, gets drawn evenly over the newest nine tenths of the objects that
+rest with none kept found 82.82 in 100 of their keys, for 85.22 with none
+kept. With units kept in the proportion of a volume of 64 GiB, 0.47 in 100,
+they found 85.58.
 
 The puts follow the volume's free slots as well. Here a volume's slots are
 those of its keys and its spare ones: the slots above them wait for removals
@@ -947,7 +961,7 @@ and their retired allowance, so a volume that such a plan opens again rests
 a few objects fewer than it held, 21 of 20,000 bytes at the most keys on
 16 GiB, and its maintenance evicts down to the mark.
 
-On `hdd` the low-unit mark is 16,596 units, so up to 227 fewer objects of
+On `hdd` the low-unit mark is 16,596 units, so up to 201 fewer objects of
 253,888 bytes rest on its volume than the table above gives, and the
 smallest volume of whole MiB that plans at 1,024 keys and that
 `object_bytes` is 41 MiB, where 20 MiB plan on `ebs`.
@@ -2070,7 +2084,7 @@ second:
 objects of 2,048 bytes takes 5,000 changes a second, and a feature store
 of 400,000,000 objects of 200 bytes takes 2,000. By their keys they take
 28 and 219 owners on volumes of 16 GiB, where an owner rests `keys_max` less
-960 objects. Each row spreads the workload evenly over its owners. The two
+2,598 objects. Each row spreads the workload evenly over its owners. The two
 last columns give the time with no answer, in 100 of the time, where the
 device answers a read command in 1 ms and in 10 ms.
 
@@ -2137,11 +2151,11 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,816,652
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,815,014
 of them, so the workload takes 111 owners with every slot full and no room
 for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,131,672 objects, under 4 percent of the workload.
+1 TiB rest 6,125,120 objects, under 4 percent of the workload.
 
 - **Hosts.** 23 hosts leave 8 roles free. A shard's owner and its standby
   stand on hosts of two colors, so where the hosts have two colors each color
@@ -2170,7 +2184,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   one tenure. Where each tenure takes each block once, as behind a write of
   its metadata area that ended without a success the device posted, and one
   client fills it behind the log's opening, an owner of
-  1,816,652 objects takes at least 111 tenures, and 112 where each rolls
+  1,815,014 objects takes at least 111 tenures, and 112 where each rolls
   128 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each

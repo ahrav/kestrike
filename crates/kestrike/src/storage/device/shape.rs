@@ -143,6 +143,9 @@ impl Rest {
     /// Slot estimates assume `OBJECT_BYTES` bytes per object.
     pub(crate) const OBJECT_BYTES: u64 = 68_400;
 
+    /// For `None` throughput, slot and unit estimates assume 320 commands per second at 262,144 bytes per command.
+    pub(crate) const LEAST_BYTES: u64 = 320 * 262_144;
+
     const fn within(
         share: u64,
         (most_units, most_slots): (u64, usize),
@@ -904,10 +907,11 @@ impl AttachShape {
     /// `rest_stated` sizes the reserve from the volume's configured throughput in bytes per second. Over
     /// [`Rest::WAIT_MS`] milliseconds, `rest_stated` counts whole units of `IO_UNIT` bytes and whole object slots
     /// of [`Rest::OBJECT_BYTES`] bytes. `rest_stated` caps the unit count at `units / Rest::STATED_SHARE` and the
-    /// slot count at `slots / Rest::STATED_SHARE`. A `None` throughput yields `Rest::NONE`.
+    /// slot count at `slots / Rest::STATED_SHARE`.
     pub(crate) const fn rest_stated(bytes: Option<u64>, units: u64, slots: usize) -> Rest {
-        let Some(bytes) = bytes else {
-            return Rest::NONE;
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => Rest::LEAST_BYTES,
         };
         let waited = bytes as u128 * Rest::WAIT_MS as u128 / 1_000;
         let most_units = waited / super::super::IO_UNIT as u128;
@@ -1436,7 +1440,8 @@ mod tests {
             (Some(4_000_000_000), 2_500_000, 149_696, 78_125, 4_678),
             (Some(4_000_000_000), 2_499_999, 149_695, 78_124, 4_677),
             (Some(u64::MAX), 64, 96, 2, 3),
-            (None, 16_777_216, 1_000_064, 0, 0),
+            (None, 16_777_216, 1_000_064, 1_638, 98),
+            (None, 32_768, 2_048, 1_024, 64),
         ];
         for (bytes, payload, objects, units, slots) in rows {
             assert_eq!(

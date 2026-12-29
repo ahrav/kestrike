@@ -82,7 +82,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     assert_eq!(plan.storage.largest_geometry().total_units(), 63);
     assert_eq!(
         (marks.apart_units, marks.retired_units, marks.low_units),
-        (11_151, 6_049, 9_074)
+        (11_151, 6_049 + 1_638, 9_074 + 1_638)
     );
     assert_eq!(marks.min_free_slots, 64 + 6_144);
     assert_eq!(plan.index.fills(), [48], "a fill record for each PUT");
@@ -382,12 +382,17 @@ fn a_full_volume_under_48_puts_of_the_four_sizes_refuses_none_for_want_of_a_run(
     };
     let plan = planned(&config).expect("the configuration plans");
     let largest = plan.storage.largest_geometry().total_units();
+    let rest = plan.storage.geometry().payload_units() / 32;
+    assert_eq!(
+        rest, 1_217,
+        "one part in 32 of the payload, under the 1,638 of the least rate"
+    );
     let marks = plan.storage.volume().maintenance.expect("watermarks");
     assert_eq!(
         (marks.retired_units, marks.low_units),
         (
-            2 * 48 * largest + 1,
-            1 + 48 * largest + 2 * 48 * largest + 1
+            2 * 48 * largest + 1 + rest,
+            1 + 48 * largest + 2 * 48 * largest + 1 + rest
         ),
         "the marks of 48 PUTs of {largest} units"
     );
