@@ -22413,7 +22413,7 @@
         "host::plan::tests::an_owner_of_one_unit_objects_under_the_largest_cap_holds_its_units_to_the_low_unit_mark",
         "host::plan::tests::an_owner_with_one_key_in_a_thousand_at_the_cap_keeps_a_run_from_each_load_and_refuses_its_largest_puts_at_most_once_a_tenure",
         "host::plan::tests::an_owner_of_sizes_spread_to_the_cap_refuses_at_most_one_in_fifty_of_its_largest_puts",
-        "host::plan::tests::a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds",
+        "host::plan::tests::a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds",
         "storage::window_tests::a_kept_run_evicts_the_least_read_window_beside_its_longest_free_run",
         "storage::window_tests::a_kept_run_evicts_the_window_of_the_fewest_residents_whatever_they_were_read",
         "storage::window_tests::a_leased_resident_moves_the_window_to_a_position_clear_of_it",

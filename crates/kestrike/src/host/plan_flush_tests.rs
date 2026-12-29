@@ -35,7 +35,7 @@ fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
 }
 
 #[test]
-fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond_on_the_other_kinds_and_paces_none_on_ebs()
+fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_at_two_milliseconds_on_ebs_and_at_one_nanosecond_on_hdd()
  {
     let config = configured();
     let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
@@ -44,17 +44,17 @@ fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond
         (250_000, 50_000_000)
     );
     assert_eq!(SUFFIX.limits.rest_ns, 50_000_000);
-    let unpaced = SuffixBounds {
+    let gathered = SuffixBounds {
         limits: SuffixLimits {
-            rest_ns: 0,
+            flush_ns: 2_000_000,
+            rest_ns: 10_000_000,
             ..SUFFIX.limits
         },
         ..SUFFIX
     };
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(bounds_of(&config, kind), unpaced, "{kind:?}");
+        assert_eq!(bounds_of(&config, kind), gathered, "{kind:?}");
     }
-    assert_eq!(unpaced.limits.flush_ns, 1);
     let hdd = bounds_of(&config, Some(DeviceKind::Hdd));
     assert_eq!((hdd.limits.flush_ns, hdd.limits.rest_ns), (1, 50_000_000));
 }
@@ -123,8 +123,8 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
     assert_eq!(2 * (256 + 128) + 256, 1_024);
     let queued = (WIDE.0, 256, WIDE.2, WIDE.3);
     let kinds = [
-        (None, WIDE, 1),
-        (Some(DeviceKind::Ebs), WIDE, 1),
+        (None, WIDE, 2_000_000),
+        (Some(DeviceKind::Ebs), WIDE, 2_000_000),
         (Some(DeviceKind::Hdd), queued, 1),
         (Some(DeviceKind::Nvme), WIDE, 250_000),
     ];
@@ -155,9 +155,9 @@ fn each_kind_s_plan_holds_2048_uncertified_blocks_over_a_region_of_8192_blocks_o
     assert_eq!(sized(2_047, hdd), (8_191, queued, 1));
     let row = (2_048, 32, 2_048, 1_024);
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(sized(4_096, kind), (16_387, row, 1), "{kind:?}");
-        assert_eq!(sized(2_048, kind), (8_195, row, 1), "{kind:?}");
-        assert_eq!(sized(2_047, kind), (8_191, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(4_096, kind), (16_387, row, 2_000_000), "{kind:?}");
+        assert_eq!(sized(2_048, kind), (8_195, row, 2_000_000), "{kind:?}");
+        assert_eq!(sized(2_047, kind), (8_191, WIDE, 2_000_000), "{kind:?}");
     }
 }
 
@@ -180,8 +180,8 @@ fn a_new_volume_s_plan_lays_out_four_delta_blocks_a_key_up_to_65536_on_nvme_and_
     }
     let row = (2_048, 32, 2_048, 1_024);
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(sized(16_384, kind), (16_387, row, 1), "{kind:?}");
-        assert_eq!(sized(65_536, kind), (16_387, row, 1), "{kind:?}");
+        assert_eq!(sized(16_384, kind), (16_387, row, 2_000_000), "{kind:?}");
+        assert_eq!(sized(65_536, kind), (16_387, row, 2_000_000), "{kind:?}");
     }
 }
 
@@ -512,13 +512,19 @@ fn blocks_of(bounds: SuffixBounds) -> u64 {
 }
 
 #[test]
-fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_two_on_the_other_kinds()
+fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_by_two_on_hdd_and_fill_each_block_on_ebs()
  {
     let config = configured();
     let blocks = |kind| blocks_of(bounds_of(&config, kind));
     assert_eq!(blocks(Some(DeviceKind::Nvme)), CHANGES / 14);
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
-        assert_eq!(blocks(kind), CHANGES / 2, "{kind:?}");
+    assert_eq!(blocks(Some(DeviceKind::Hdd)), CHANGES / 2);
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(
+            blocks(kind),
+            CHANGES.div_ceil(54),
+            "{kind:?}: two milliseconds hold a hundred of these changes and a block holds 54 of them, so each \
+             block is sealed when the 55th does not fit it and not when its first is two milliseconds old"
+        );
     }
 }
 

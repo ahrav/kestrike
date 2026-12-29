@@ -31,7 +31,7 @@ struct Waited {
 }
 
 fn beside_a_pass() -> Waited {
-    let filled = filled_fresh(MEMBERS, 8);
+    let filled = filled_fresh(MEMBERS, 8, None);
     let (plan, volume) = (&filled.plan, &filled.volume);
     let layout = plan.layout();
     let region = delta_blocks(&layout);
