@@ -247,7 +247,7 @@ const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.unc
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
 pub(crate) const CHANGES_A_KEY: u64 = 4;
-pub(crate) const JOURNAL_MAX: u64 = 16_384;
+pub(crate) const JOURNAL_MAX: u64 = 65_536;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
