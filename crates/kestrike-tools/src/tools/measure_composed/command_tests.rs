@@ -1412,6 +1412,12 @@ fn the_record_of_a_run_under_the_planned_turn_prints_the_turn_and_each_phase_s_w
     let record = changed(&turned(&stated), budget, &applied);
     let line = waited().recorded(&record).unwrap();
     assert_eq!(line.matches(&applied).count(), 1, "{line}");
+    let fewer = applied.replace("\"min_free_slots\":97", "\"min_free_slots\":96");
+    let apart = changed(&turned(&stated), budget, &fewer);
+    assert_eq!(
+        waited().recorded(&apart).unwrap_err(),
+        "the record's turn.watermarks and full.settings.applied state two sets of marks: the storage held other marks than the plan's"
+    );
     let other = Files {
         composed: (with_both().composed)
             .replace("\"writes_failed\":", "\"waited\":61,\"writes_failed\":"),

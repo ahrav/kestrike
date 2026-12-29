@@ -123,7 +123,8 @@ object of the whole numbers low_units, min_free_slots, retired_units, apart_unit
 spare_rights, and of shape_selected. record prints it as turn ahead of phases, with the marks that each
 tenure's storage held under watermarks, and prints each phase's waits, the claims of its fills that found no
 free run, and its record_waits, where the lines hold one, behind the phase's elapsed_us. Where the record's
-full.settings state applied, the six marks of the plan beside the workload's own, settings holds both.
+full.settings state applied, the six marks of the plan beside the workload's own, settings holds both, and
+record refuses a file whose applied marks differ from its turn's watermarks.
 A phase line of a planned run may hold unmeant_misses beside waits: the phase's gets that ended miss on a key
 that the tape means held, one whose last acknowledged write was a fill or a replace with no accepted
 invalidation since, which an eviction of the run's own fills took. record prints the count behind the
@@ -750,8 +751,8 @@ struct Full<'v> {
     condition: &'v str,
     marks: &'v str,
     settings: String,
-    /// Whether the settings state `applied`, the watermarks a run under the planned turn held in the place of the member's.
-    applied: bool,
+    /// The settings' `applied`, where they state it: the watermarks a run under the planned turn held in the place of the member's.
+    applied: Option<[u64; 6]>,
     stated: Stated<'v>,
     commands: Vec<(&'v str, [u64; 2])>,
     /// The record's `full.population`, which a run under the planned turn states.
@@ -977,7 +978,7 @@ fn full(value: &Value) -> Option<Full<'_>> {
         condition: text(condition)?,
         marks: text(marks)?,
         settings: object(&settings),
-        applied: applied.is_some(),
+        applied,
         stated: Stated {
             ends,
             fills,
@@ -1157,9 +1158,22 @@ pub fn recorded_noted(
     let clock_cause = optional("clock_cause")?.map_or("null".to_owned(), quoted);
     let executable = optional("executable_sha256")?.map_or("null".to_owned(), quoted);
     let full = field("full").and_then(full).ok_or_else(|| other("full"))?;
-    if full.applied && turn.is_none() {
+    if full.applied.is_some() && turn.is_none() {
         return Err(
             "the record's full.settings state applied marks under the cell's turn, whose marks are the settings' own"
+                .to_owned(),
+        );
+    }
+    let planned = match field("turn") {
+        Some(Value::Object(members)) => members.iter().find(|(name, _)| name == "watermarks"),
+        _ => None,
+    };
+    let planned = planned.and_then(|(_, marks)| counts(marks, MARKS));
+    if let (Some(planned), Some(applied)) = (planned, full.applied)
+        && planned != applied
+    {
+        return Err(
+            "the record's turn.watermarks and full.settings.applied state two sets of marks: the storage held other marks than the plan's"
                 .to_owned(),
         );
     }
