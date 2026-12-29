@@ -4,7 +4,7 @@
 //!
 //! - [`reset_shown`] returns `Ok` only after `DEV_STS` showed the reset in progress, then showed it ended, and the six admin and event queue address registers read 0.
 //! - [`reset_shown`] writes to the device only after all pre-write checks pass.
-//! - Each of the two waits reads `DEV_STS` at most [`READS`] times, with a pause before each read.
+//! - Each of the two waits pauses ahead of each read of `DEV_STS` and ends behind the read at which its pauses sum to the reset timeout that the device states in `CAPS`, 3.1 s at most.
 //! - The reset requires the bus-master enable bit to read clear.
 
 use std::io;
@@ -36,7 +36,8 @@ const READY: u32 = 0x1;
 /// `ENA_REGS_DEV_STS_RESET_IN_PROGRESS_MASK`, line 119.
 const RESET_IN_PROGRESS: u32 = 0x8;
 
-const READS: u32 = 200;
+/// The first pause of a wait. Each later one is twice the one before it, up to [`INTERVAL`].
+const FIRST: Duration = Duration::from_millis(1);
 const INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,8 +125,8 @@ fn reset_shown(
         let why = format!("CAPS {caps:#010x} states an address width of {width} bits");
         return Err(why);
     }
-    let reads = reads_within(caps);
-    if reads == 0 {
+    let timeout = TIMEOUT_UNIT * ((caps & RESET_TIMEOUT) >> RESET_TIMEOUT_SHIFT);
+    if timeout.is_zero() {
         let why = format!("CAPS {caps:#010x} states no reset timeout");
         return Err(why);
     }
@@ -139,15 +140,18 @@ fn reset_shown(
         return Err(why);
     }
     let mut awaited = |set: bool| {
-        for _ in 0..reads {
-            pause(INTERVAL);
+        let (mut waited, mut next) = (Duration::ZERO, FIRST);
+        while waited < timeout {
+            pause(next);
+            waited += next;
+            next = INTERVAL.min(next * 2);
             let status = read(Register::DevSts)?;
             if (status & RESET_IN_PROGRESS != 0) == set {
                 return Ok(());
             }
         }
         let stayed = if set { "clear" } else { "set" };
-        let why = format!("reset in progress stayed {stayed} through {reads} reads of DEV_STS");
+        let why = format!("reset in progress stayed {stayed} in DEV_STS for {timeout:?}");
         Err(why)
     };
     (registers.control(DEV_RESET)).map_err(|error| format!("the reset's write: {error}"))?;
@@ -170,27 +174,15 @@ fn reset_shown(
     nothing_pending(pending())
 }
 
-fn reads_within(caps: u32) -> u32 {
-    let field = (caps & RESET_TIMEOUT) >> RESET_TIMEOUT_SHIFT;
-    let timeout = TIMEOUT_UNIT * field;
-    let fit = timeout.as_millis() / INTERVAL.as_millis();
-    READS.min(fit as u32)
-}
-
 pub(crate) fn reset_behind(
     command: &Command,
     registers: &(impl DeviceRegisters + ?Sized),
 ) -> io::Result<()> {
-    let mut next = Duration::from_millis(1);
-    let pause = |interval: Duration| {
-        std::thread::sleep(next.min(interval));
-        next = (next * 2).min(interval);
-    };
     reset_shown(
         || command.command(),
         || command.no_request_pending(),
         registers,
-        pause,
+        std::thread::sleep,
     )
     .map_err(io::Error::other)
 }
