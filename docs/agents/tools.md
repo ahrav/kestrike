@@ -4825,7 +4825,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | 6 | `measure-trace` | a checkout, the binary `kestrike-measure` and a bound in seconds | a new evidence directory of one run of `kestrike-measure measure` under trace |
 | 7 | `measure-judge` | a workload file and a samples file; `fio` and `fio-shape` read an fio output and its receipt | the `MEASURE` lines of a judged run; `fio-run` writes the fio output and its receipt |
 | 8 | `measure-raw` | the cell's `KESTRIKE_CELL_` variables; it runs `measure-judge fio-run` and `measure-judge fio`; `sweep`, `point` and `condition` read a drive named by its serial | the record and the `MEASURE` lines of one raw measure of a cell; `sweep`, `point` and `condition` write the record of a raw drive |
-| 9 | `measure-raw-pair` | a workload file and the raw samples files of the volume and of the wire | the `MEASURE` lines of the kind's raw pair; `--record` writes its record |
+| 9 | `measure-raw-pair` | a workload file and the raw samples files of the volume and of the wire; `lines` also reads the reference file | the `MEASURE` lines of the kind's raw pair; `--record` writes its record |
 | 10 | `measure-drive` | `plan` reads a workload file; `dry` reads a plan and a tape | the measuring driver's plan; `dry` writes the samples file of a run on the stand-in |
 | 11 | `measure-pair` | a workload file and the samples file of the measuring driver or of the hit gate | the `MEASURE` lines of a judged pair; `--record` writes its record |
 
@@ -5136,8 +5136,8 @@ written whole, 1 for a workload file that is unread or refused, with standard ou
 fault, a target other than 64-bit Linux on x86-64 or aarch64 or a SIGXFSZ that cannot be caught, and 3
 where the duplication of standard output or a write returns an error, where the two standard streams are
 not compared, or where an offset of one regular file that both streams share is not read or not moved.
-`plan` and `lines` refuse, with exit 1, a workload file whose `sizes.volume_gib` is above 95 or whose
-`rates.requests_per_second` is above 13,900. A workload whose open part, `requests_per_second` times
+`plan` and `lines` refuse, with exit 1, a workload file above one of the two ceilings that
+[The measurement road](#the-measurement-road) states. A workload whose open part, `requests_per_second` times
 `steady_s`, holds more than 33,554,432 rows is refused with exit 1: a part of a raw samples file holds no
 more. A workload whose tape holds more than 33,554,432 rows in a section is refused as well:
 `requests_per_second` times the longer of `steady_s` and `restart_span_s` in its open section, or
@@ -5168,14 +5168,14 @@ unless:
   least;
 - its `open` part holds the open section's first `rate * steady_s` rows, or of them the rows of a key of
   the population alone in a volume's file whose header states `reads_only`, with their offsets,
-  operations and classes, a key of the population as a read or a hit and a key above it as a write or a
-  fill, and no more rows in flight than 1,024 on the wire, a pinger's slots, and than the commands of
-  that queue on the volume, where a row takes a command or more: a row of the volume's open part starts
-  only where the commands of its class at the stated block and transfer, and one command for each row in
-  flight, are no more than the commands of that queue;
+  operations and classes, a key of the population as a read or a hit and a key at or above the
+  population as a write or a fill, and no more rows in flight than 1,024 on the wire, a pinger's slots,
+  and than the commands of that queue on the volume, where a row takes a command or more: a row of the
+  volume's open part starts only where the commands of its class at the stated block and transfer, and
+  one command for each row in flight, are no more than the commands of that queue;
 - its rate parts hold the depths 1 and `concurrency`, span `saturation_s` or longer, and hold their
   section's classes in order, the saturation section's for reads and hits and the load section's for
-  writes and fills;
+  writes and fills, and each row of a rate part is intended at its own start;
 - the rows of a part stand in the order they started, and a rate part holds at most its depth of rows in
   flight, a row from its start up to its end, and at most its depth of rows that end at or behind
   `saturation_s`, with no row started behind the first such end, since a raw case starts a row only on a
@@ -5204,7 +5204,12 @@ unless:
   failed readings between the two; a wire's file holds no page line;
 - each of the two lines of a rate part of the wire's file, its opening line and its closing line, holds
   behind its stamp the member `counters`, an object of `client` and `owner`, each port's five allowance
-  counts or `null`, and no line of the open part or of the volume's file holds it.
+  counts or `null`, and no line of the open part or of the volume's file holds it;
+- it meets each further rule of its form: this list names by subject what `lines` holds a file to and is
+  not whole. The module text of `raw.rs` states what an accepted file holds, and `Opened::open` and
+  `Opened::read` refuse a file at the first line that differs from it, an empty file, an open part of
+  another depth than 0 and a line behind the last part among them; `samples` of `command.rs` refuses a
+  path that names no regular file.
 
 A refusal inside a samples file names its path and its line and gives one sentence; a word it quotes from
 the file is printed escaped. That the span fits the device, and that the queue the driver granted, which
@@ -5269,16 +5274,19 @@ of the device and of the transport; for either file's open part, under `lag_us`,
 row behind its intended send in microseconds, the device's and the transport's apart; for the open part
 of a volume's run that held a read, under `held_read`, the held reads by outcome; for each rate part of
 the wire, under `lost_share`, the share of its slot time that its lost exchanges held, and under
-`counters`, `differences`, `tenths_bytes_per_s`, `cap_bytes_per_s`, `regime` and `reasons` the two
-snapshots of both ports' allowance counters, each count's rise between them, the ten tenth rates of the
-part's first `saturation_s`, the cap of the part's direction, the part's word, `baseline` or `peak`, or
-`null`, and each reason for which it names none; for each part of the volume, under `page_open` and
+`counters`, `tenths_bytes_per_s`, `cap_bytes_per_s`, `regime` and `reasons` the two snapshots of both
+ports' allowance counters as `begin` and `end` with, beside them inside `counters`, each count's rise
+between the two as `differences`, the ten tenth rates of the part's first `saturation_s`, the cap of the
+part's direction, the part's word, `baseline` or `peak`, or `null`, and each reason for which it names
+none; for each part of the volume, under `page_open` and
 `page_close`, its two readings of the statistics page and, under `page_look`, the case's look where the
 part holds one, with `page_lines` beside the header of a volume's file whose failed page lines hold no
 state; under `allowance` the four values as given and, for hits and for fills, the cap, the peak's term
 and the threshold in body bytes a second; under `paired`, for each of the five latency rows, the
 nearest-rank figure at the row's quantile over the sums of the volume's and the wire's latency at one
-tape position, with the count of the positions paired and of those left out; and as its last member,
+tape position, with the count of the positions paired and of those left out, beside `by`, the word
+`tape-position` for the pairing's rule, and `unpaired`, which is `null` where the volume's open part
+holds as many rows as its run holds positions and names both counts otherwise; and as its last member,
 under `reference`, the reference's commit and patch set. It holds the terms of the lines and no line's
 `low` and `high` as such: the least and the greatest of a wire part's ten tenths are the `low` and the
 `high`, ahead of the cap, of a throughput line that the wire's part gives. It holds none of the counts by
