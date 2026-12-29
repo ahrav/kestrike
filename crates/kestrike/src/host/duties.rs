@@ -1884,6 +1884,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     possible: self.take_set(),
                     read,
                     own,
+                    holds: again_holds(self.periods.view_us),
                 }
             }
             Open::Opening => {
@@ -1899,6 +1900,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     own,
                     ends,
                     bounds: self.bounds,
+                    holds: again_holds(self.periods.view_us),
                 }
             }
             Open::Opened if settling => Job::Confirm {
@@ -1908,6 +1910,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     .take()
                     .expect("the settling Confirm follows the view it read"),
                 own,
+                holds: again_holds(self.periods.view_us),
             },
             Open::Due | Open::Viewing | Open::Opened | Open::Stopped => return,
         };

@@ -82,6 +82,7 @@ pub enum Job {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
+        holds: (u64, u64),
     },
     /// `ends` identifies the predecessor suffix ends the load certified for the owner's attach.
     /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
@@ -92,6 +93,7 @@ pub enum Job {
         own: Target,
         ends: LoadedEnds,
         bounds: SuffixBounds,
+        holds: (u64, u64),
     },
     /// Lists the attachments of `volume` through `plane`; `sent_at` is a reading of the turn clock taken at the
     /// submit (STEP-READING in `duties.rs`).
@@ -129,6 +131,7 @@ pub enum Job {
         own: Target,
         session: u64,
         end: u64,
+        holds: (u64, u64),
     },
     /// The withdrawn owner's planned transfer ([`Client::transfer`]) of `read`, the record its certify committed, to
     /// `target` for the tenure `outgoing` names. The job carries the standby gate and its completion returns it.
@@ -296,8 +299,11 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             mut possible,
             read,
             own,
+            holds,
         } => {
-            let confirmed = checkpoint::confirm(client, &mut possible, &read, own);
+            let confirmed = client.again(holds, |client| {
+                checkpoint::confirm(client, &mut possible, &read, own)
+            });
             Done::Confirm {
                 possible,
                 confirmed,
@@ -309,16 +315,19 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             ends,
             bounds,
+            holds,
         } => {
             let mut lost = LostTries::default();
-            let (opened, spent) = checkpoint::open_suffix(
-                client,
-                &mut possible,
-                (read, own),
-                (storage, &ends),
-                bounds,
-                &mut lost,
-            );
+            let (opened, spent) = client.again(holds, |client| {
+                checkpoint::open_suffix(
+                    client,
+                    &mut possible,
+                    (read, own),
+                    (storage, &ends),
+                    bounds,
+                    &mut lost,
+                )
+            });
             Done::Open {
                 possible,
                 opened,
@@ -439,15 +448,16 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             session,
             end,
+            holds,
         } => {
             let ancestry = read.value().ancestry;
             let own_suffix = (ancestry.as_slice().iter()).any(|suffix| suffix.session == session);
             // A tenure whose log never opened records no suffix of its own: its own exact-version write over the
             // record settles the set and proves the record still holds the tenure.
-            let certified = match own_suffix {
+            let certified = client.again(holds, |client| match own_suffix {
                 true => checkpoint::certify(client, &mut possible, (&read, own), end),
                 false => checkpoint::confirm(client, &mut possible, &read, own),
-            };
+            });
             Done::Certify {
                 possible,
                 end,
