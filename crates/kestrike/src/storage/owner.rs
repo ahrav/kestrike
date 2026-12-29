@@ -150,6 +150,10 @@ pub(super) struct Pool {
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
     pub(super) sweep_owed: AtomicUsize,
+    /// The count of pool gate holds this process took, wrapping at 65,536. Each taker adds one inside its hold,
+    /// and the volume's tables change only inside a hold. [`Storage::maintain_due`] compares the count with the
+    /// value the last maintenance call stored.
+    pub(super) holds: std::sync::atomic::AtomicU16,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
     /// first install, and clears it under the pool gate at its readiness
@@ -815,8 +819,9 @@ impl Pool {
     pub(super) fn try_lock(&self) -> Result<PoolAccess<'_>, GateError> {
         // SAFETY: as for `descriptor`; the tables were initialized with it.
         let result = unsafe { self.image.tables.try_lock(&self.control) };
-        if result.is_err() {
-            self.telemetry_failed_try();
+        match result {
+            Ok(_) => self.count_hold(),
+            Err(_) => self.telemetry_failed_try(),
         }
         result
     }
@@ -827,13 +832,29 @@ impl Pool {
     #[inline(always)]
     pub(super) fn try_lock_quiet(&self) -> Result<PoolAccess<'_>, GateError> {
         // SAFETY: as for `try_lock`.
-        unsafe { self.image.tables.try_lock(&self.control) }
+        let result = unsafe { self.image.tables.try_lock(&self.control) };
+        if result.is_ok() {
+            self.count_hold();
+        }
+        result
     }
 
     /// Waiting gate access for reports (polls with backoff); `None` if poisoned.
     pub(super) fn lock(&self) -> Option<PoolAccess<'_>> {
         // SAFETY: as for `try_lock`.
-        unsafe { self.image.tables.lock(&self.control) }
+        let access = unsafe { self.image.tables.lock(&self.control) };
+        if access.is_some() {
+            self.count_hold();
+        }
+        access
+    }
+
+    /// The caller holds the pool gate across the load and store, so increments to [`holds`](Self::holds) cannot
+    /// interleave.
+    #[inline(always)]
+    fn count_hold(&self) {
+        let holds = self.holds.load(Ordering::Relaxed);
+        self.holds.store(holds.wrapping_add(1), Ordering::Relaxed);
     }
 
     /// Both ledgers and the run index's drops under one waiting hold; `None` if poisoned.

@@ -650,6 +650,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     quiesce: Option<crate::storage::QuiesceProgress>,
     /// The turn time at which the maintenance stage's rest ends, while it rests.
     maintain_rest_until_us: Option<u64>,
+    /// For a settled report with `more_work`, `Some(true)` means reclaim remains pending; `Some(false)` means reclaim finished. While `now_us < u64::MAX` and [`Storage::maintain_due`](crate::storage::Storage::maintain_due) returns `false`, pending reclaim keeps the `u64::MAX` deadline; completed reclaim starts a `MAINTAIN_REST_US` rest.
+    maintain_settled: Option<bool>,
     /// Steps the last turn's maintenance call spent, and whether its allowance stopped it.
     #[cfg(test)]
     maintain_spent: (usize, bool),
@@ -1829,6 +1831,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             close_effects: CloseEffects::Awaiting,
             quiesce: None,
             maintain_rest_until_us: None,
+            maintain_settled: None,
             #[cfg(test)]
             maintain_spent: (0, false),
             #[cfg(test)]
@@ -3091,6 +3094,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Each turn permits at most one storage maintenance call with a budget of `maintain_work` steps. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
+    ///
+    /// During a settled rest with deadline `u64::MAX`, the owner checks [`Storage::maintain_due`](crate::storage::Storage::maintain_due) each maintenance turn. If `maintain_due` returns `false`, the owner checks again next turn when `maintain_settled` is `Some(true)`, or starts a rest of [`MAINTAIN_REST_US`] microseconds when `maintain_settled` is `Some(false)`.
     fn maintain(&mut self, now_us: u64) {
         #[cfg(test)]
         {
@@ -3101,10 +3106,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if let Some(until) = self.maintain_rest_until_us {
             if now_us < until {
-                return;
+                let Some(more_work) = self.maintain_settled.filter(|_| until == u64::MAX) else {
+                    return;
+                };
+                if !self.volume.storage().maintain_due() {
+                    if !more_work {
+                        self.maintain_settled = None;
+                        self.maintain_rest_until_us = Some(now_us.saturating_add(MAINTAIN_REST_US));
+                    }
+                    return;
+                }
             }
             self.maintain_rest_until_us = None;
         }
+        self.maintain_settled = None;
         let mut work = WorkBudget::new(self.config.maintain_work);
         let maintained = self.volume.storage().maintain(&mut work);
         #[cfg(test)]
@@ -3133,6 +3148,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     }
                     if !report.more_work {
                         self.maintain_rest_until_us = Some(now_us.saturating_add(MAINTAIN_REST_US));
+                    } else if report.settled {
+                        self.maintain_settled = Some(!report.reclaim.done);
+                        self.maintain_rest_until_us = Some(u64::MAX);
                     }
                 }
             }
@@ -5824,6 +5842,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(super) fn maintain_rest_until_us(&self) -> Option<u64> {
         self.maintain_rest_until_us
+            .filter(|_| self.maintain_settled.is_none())
     }
 
     /// The key epoch of this owner's ring, which every frame it seals names.
