@@ -105,6 +105,27 @@ fn an_input_that_is_the_file_at_a_name_the_service_writes_is_refused() {
     assert_eq!(refused.to_string(), refusal("status_key", &state));
 }
 
+/// A conversion of the watermark moves its file to `watermark.displaced` and exchanges that name with
+/// `watermark`, so the entry at that name is one the service writes. An input that is a hard link to the
+/// entry there is refused with the line of an input in the state directory, and the same inputs pass once
+/// the name holds no entry.
+#[test]
+fn an_input_that_is_the_file_at_the_watermark_s_displaced_name_is_refused() {
+    let scratch = Scratch::new("aliased-displaced");
+    let path = configured(&scratch, |_, _| {});
+    let state = scratch.path().join("state");
+    let locked = LockedState::open(&state).unwrap();
+    let displaced = state.join("watermark.displaced");
+    fs::hard_link(scratch.path().join("directory.json"), &displaced).unwrap();
+    let guarded = || {
+        let service = load(&path).expect("each input passes its own checks");
+        service.outside(&locked).map_err(|error| error.to_string())
+    };
+    assert_eq!(guarded(), Err(refusal("directory", &state)));
+    fs::remove_file(&displaced).unwrap();
+    assert_eq!(guarded(), Ok(()), "control: no entry at the displaced name");
+}
+
 /// The path reaches the directory file by `..` from the state directory, so the only lookup the walk makes in
 /// that directory is of `..`. The load reads the file, and the guard refuses the path.
 #[test]

@@ -3374,9 +3374,10 @@ it, a link in it to a file outside, a path that goes through a link that
 stands in it, and a link that named a file there at the load. With the same
 line they refuse an input that is the same file, by device and inode
 number, as the entry at a name the service writes there, `watermark`,
-`watermark.tmp`, `status.json`, `status.sealed`, `.status.json.staged` or
-`.status.sealed.staged`, as a bind mount of `status.json` at the input's
-path or a hard link to it outside the directory is. They look each of
+`watermark.tmp`, `watermark.displaced`, `status.json`, `status.sealed`,
+`.status.json.staged` or `.status.sealed.staged`, as a bind mount of
+`status.json` at the input's path or a hard link to it outside the directory
+is. They look each of
 those names up twice, as the entry there and as the file that its
 resolution ends at, so a symbolic link at `status.json` that leads to the
 directory file is refused as a hard link there is, with the same line and
