@@ -45,7 +45,7 @@ pub enum FillPublishError {
     ForeignVolume,
     /// The volume is lost; no record was bound and no shard gate taken.
     Lost,
-    /// A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken.
+    /// A write of the record is outstanding or failed, or the record was never wholly submitted.
     Incomplete,
     /// The in-bracket sample was at or past the deadline.
     Expired,
@@ -293,7 +293,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// An `IndexFull` refusal whose commit would have exhausted the shard's sequence also makes the shard terminal, where every lookup refuses `Contended`, so that incumbent stays stored and stops being readable.
     /// Publication visibility is scoped to the live process; a new storage starts with an empty index.
     ///
-    /// The record must be ready on `volume`: every unit reached a successful terminal and none failed ([`is_ready`](Self::is_ready)).
+    /// The record must be ready on `volume` ([`is_ready`](Self::is_ready)).
     /// The last write terminal released the write set's right before readiness, so a right still counted refuses at the anchor's install.
     ///
     /// # Errors

@@ -7122,7 +7122,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// drain that installs a stage or meets the owner draining records `draining` on the exit that
     /// [`Owner::exit_received`] recorded, so an operation that replaced the tracked one during the drain reads
     /// `draining` after the next request.
-    /// `DrainStage::Mutations` refuses each payload run that waits for a flush.
     /// An unwind during the drain's volume-loss check poisons the owner.
     pub fn drain(&mut self, stage: DrainStage, now_us: u64) {
         self.observe_unwind();

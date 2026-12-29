@@ -298,9 +298,7 @@ fn a_page_that_ends_badly_fails_each_member_and_keeps_its_unit_and_their_first_p
         emptied(&storage, &mut dev, &[]);
         let (held, units) = write_holds(&storage);
         let runs = held.into_iter();
-        let mut held: Vec<u64> = runs
-            .flat_map(|(start, len)| start..start + u64::from(len))
-            .collect();
+        let mut held: Vec<u64> = runs.flat_map(|(start, len)| start..start + len).collect();
         held.sort_unstable();
         assert_eq!((held, units), (kept, 3), "{case}");
         assert_eq!(

@@ -373,7 +373,7 @@ pub(super) enum Mode {
 }
 
 impl Mode {
-    /// The anchor store installs one right for the anchor, plus the publisher's right for `Lease` and the row's right when `retained` is true. `Restored` returns zero because the restored install already counted the anchor.
+    /// `Restored` returns zero because the restored install already counted the anchor.
     pub(super) fn rights(self) -> usize {
         match self {
             Self::Lease { retained, paged } => 2 + usize::from(retained) + usize::from(paged),

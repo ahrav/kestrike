@@ -368,11 +368,11 @@ impl Ending {
     }
 }
 
-/// A write command lies inside one held extent, whose locator the same limits admitted.
 fn units_of(extent: ExtentLocator) -> u16 {
     u16::try_from(extent.len_units()).expect("a held extent spans at most 64 units")
 }
 
+/// A write command lies inside one held extent, whose locator the same limits admitted.
 fn span_of(first_unit: u64, units: u32) -> ExtentLocator {
     ExtentLocator::new(first_unit, units).expect("a command inside a held extent fits a locator")
 }
