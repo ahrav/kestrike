@@ -148,12 +148,21 @@ fn each_way_an_id_names_no_test_of_its_file_has_its_sentence() {
         assert_eq!(gap(root, test).as_deref(), Some(sentence));
     }
     let (longest, longer) = ("a".repeat(200), "a".repeat(201));
-    for test in [format!("absent::{longest}"), format!("{longest}::held")] {
+    let two_byte = format!("a{}", "\u{e9}".repeat(199));
+    for test in [
+        format!("absent::{longest}"),
+        format!("{longest}::held"),
+        format!("absent::{two_byte}"),
+    ] {
         let undeclared =
             format!("fix.regression 'crates/demo/src/lib.rs' declares no #[test] fn '{test}'");
         assert_eq!(gap(root, id(&test)), Some(undeclared));
     }
-    for test in [format!("absent::{longer}"), format!("{longer}::held")] {
+    for test in [
+        format!("absent::{longer}"),
+        format!("{longer}::held"),
+        format!("absent::{longer}::held"),
+    ] {
         let refused = format!("fix.regression test '{test}' is no test ID");
         assert_eq!(gap(root, id(&test)), Some(refused));
     }

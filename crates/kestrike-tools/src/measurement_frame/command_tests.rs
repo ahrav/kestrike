@@ -15,7 +15,7 @@ use super::{
 use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::hardware_lane::ENVELOPE;
-use crate::heap::limited;
+use crate::heap::{asked, limited};
 use crate::hit_gate::run_support::{Arranged, EPISODE, client_named, text as gate_text};
 use crate::hit_gate::test_support::{
     CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, repeated, top,
@@ -1195,6 +1195,24 @@ fn a_top_that_does_not_resolve_is_refused_on_one_line() {
     );
     assert_eq!(line.matches('\n').count(), 1, "{line}");
     assert!(line.ends_with("loop\n"), "{line}");
+}
+
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a marked
+/// refusal and returns 2, returns 120 where the stream refuses the write, and asks for no byte.
+#[test]
+fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
+    let mark = Refusal::unfit();
+    let mut err = Vec::with_capacity(64);
+    let ((taken, failed), bytes) = limited(0, || {
+        asked(|| (refused(&mut err, &mark), refused(&mut Full, &mark)))
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(
+        std::str::from_utf8(&err),
+        Ok("measurement-frame: refused: \n")
+    );
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 #[test]

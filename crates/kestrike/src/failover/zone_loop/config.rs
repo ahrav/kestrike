@@ -17,6 +17,7 @@ use crate::failover::bounds::{Bounds, BoundsError};
 use crate::failover::identity::is_az;
 use crate::failover::loss::causes_written;
 use crate::failover::reconcile::OperatorRelease;
+use crate::failover::single_reach::CLOCK_RATE_PPM;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::Directory;
 
@@ -106,8 +107,8 @@ pub const HOST_HOLD: Fraction = Fraction {
     numerator: 1,
     denominator: 4,
 };
-/// Default: census entries that may name one host, 6.
-pub const STANDBYS_PER_HOST_MAX: u32 = 6;
+/// Default: census entries that may name one host, 10, so a host that owns no shard can fill each of its roles.
+pub const STANDBYS_PER_HOST_MAX: u32 = HOST_ROLES_MAX;
 /// The roles one host holds, owned shards and census entries together, 10: the value an operator writes into a
 /// directory's `host_roles_max`.
 pub const HOST_ROLES_MAX: u32 = 10;
@@ -136,12 +137,13 @@ impl Fraction {
 
 /// The inputs of the owners' serving bounds, [`Bounds::new`]'s arguments, which the loop's attach rule reads through
 /// [`Bounds::pair_cap`]. The times are in the owners' serving-clock unit, which the soak binary's operator inputs
-/// give in microseconds. Validation checks the values among themselves; the operator matches them to the running
-/// owners' settings.
+/// give in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerBounds {
     pub registrant_max: u32,
     pub retry_max: u32,
+    /// Under WINDOW-BELOW-SETTLE, the operator keeps each owner's serving window below
+    /// [`ZoneConfig::detach_settle_us`] by the clock-drift margin.
     pub window: u64,
     pub report_deadline: u64,
     /// The device Report period, apart from the host report period.
@@ -186,6 +188,13 @@ pub struct ZoneConfig {
     pub loss_ticks: u32,
     pub attach_settle_us: u64,
     pub attach_stuck_us: u64,
+    /// WINDOW-BELOW-SETTLE requires the operator to set `detach_settle_us` above every zone owner's serving window
+    /// (`window_us` of the owner's file, repeated in [`OwnerBounds::window`]) by more than the clock-drift margin.
+    /// A takeover's compare-and-swap follows two listings `detach_settle_us` apart that omit the displaced instance
+    /// (TAKEOVER-FENCE in `failover::takeover`), and that owner's last Report precedes the first under the rows
+    /// DETACH-RELEASE and FENCE-EXCLUSION of `docs/storage-assumptions.md`, so its window ends ahead of the second.
+    /// Under a window at or above `detach_settle_us`, a displaced owner whose process outlives its detach can reply
+    /// inside that window after its successor's first acknowledgement.
     pub detach_settle_us: u64,
     /// The longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`). It must exceed
     /// `detach_settle_us`; [`debt_max_default`] derives the default from that value.
@@ -319,16 +328,22 @@ pub enum ConfigRefusal {
     /// Validation returns `ReportPeriod` when `report_period_us` is at or below its floor,
     /// [`REPORT_PERIOD_FLOOR_US`] for [`ZoneConfig::validate`].
     ReportPeriod,
-    /// A dwell is at or above `standby_target_us`. For [`Field::StoppedDwellUs`] and [`Field::ImpairedDwellUs`] the
-    /// dwell is the field's value; for [`Field::AbsentTicks`] and [`Field::LossTicks`] it spans `ticks - 1`
-    /// intervals of `tick_us`.
+    /// The named time is at or above `standby_target_us`. For [`Field::StoppedDwellUs`], [`Field::ImpairedDwellUs`],
+    /// [`Field::DetachSettleUs`] and [`Field::CreateSettleUs`] it is the field's value; for [`Field::AbsentTicks`] and
+    /// [`Field::LossTicks`] it spans `ticks - 1` intervals of `tick_us`.
     Dwell(Field),
     /// `attach_stuck_us` is not above `attach_settle_us`.
     AttachStuck,
     /// `detach_settle_us` is at most [`DETACH_SETTLE_FLOOR_US`] plus `tick_us`.
     DetachSettle,
+    /// `enroll_stuck_us` is at or below [`STANDBY_WAIT_US`] in [`ZoneConfig::validate`].
+    EnrollStuck,
     /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
     FenceBound,
+    /// WINDOW-BELOW-SETTLE: `owner.window` times `1_000_000 + CLOCK_RATE_PPM` is at or above `detach_settle_us`
+    /// times `1_000_000 - CLOCK_RATE_PPM`, both read as microseconds. A window counted on a clock that slow
+    /// lasts at least as long as the settle time counted on a clock that fast.
+    WindowSettle { window: u64, detach_settle_us: u64 },
     /// `debt_max_us <= detach_settle_us`.
     DebtMax,
     /// `create_backoff_max_us` is below `create_backoff_us`.
@@ -380,9 +395,20 @@ impl fmt::Display for ConfigRefusal {
                 f,
                 "`detach_settle_us` must be above {DETACH_SETTLE_FLOOR_US} plus `tick_us`"
             ),
+            Self::EnrollStuck => write!(f, "`enroll_stuck_us` must be above {STANDBY_WAIT_US}"),
             Self::FenceBound => write!(
                 f,
                 "`detach_settle_us` times {FENCE_PERIODS} must fit 64 bits"
+            ),
+            Self::WindowSettle {
+                window,
+                detach_settle_us,
+            } => write!(
+                f,
+                "`owner.window`, {window}, times {} must be below `detach_settle_us`, {detach_settle_us}, times \
+                 {}: raise `detach_settle_us`, or lower each owner's window and `owner.window` with it",
+                1_000_000 + CLOCK_RATE_PPM,
+                1_000_000 - CLOCK_RATE_PPM
             ),
             Self::DebtMax => f.write_str("`debt_max_us` must be above `detach_settle_us`"),
             Self::Backoff => {
@@ -564,15 +590,22 @@ impl ZoneConfig {
     /// [`ConfigRefusal::ReportPeriod`], [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
-    /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`],
+    /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::WindowSettle`], [`ConfigRefusal::DebtMax`],
+    /// [`ConfigRefusal::Backoff`],
     /// [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
-    /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`] and
-    /// [`ConfigRefusal::Silence`]. The relations with `standby_target_us` are necessary conditions on the timers at
-    /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
-    /// leaves to the operator.
+    /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`],
+    /// [`ConfigRefusal::Silence`], [`ConfigRefusal::Dwell`] when either `detach_settle_us` or `create_settle_us` is
+    /// at or above `standby_target_us`, and [`ConfigRefusal::EnrollStuck`]. The relations with
+    /// `standby_target_us` are necessary conditions on the timers at one listing per tick; the target also has to
+    /// cover attach, enrollment and designation time, which `validate` leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
         let floor_us = DETACH_SETTLE_FLOOR_US.saturating_add(self.tick_us);
-        self.validated(floor_us, TICK_FLOOR_US, REPORT_PERIOD_FLOOR_US)
+        self.validated(
+            floor_us,
+            TICK_FLOOR_US,
+            REPORT_PERIOD_FLOOR_US,
+            STANDBY_WAIT_US,
+        )
     }
 
     /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'
@@ -582,7 +615,7 @@ impl ZoneConfig {
         self,
         floor_us: u64,
     ) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(floor_us, 1, 0)
+        self.validated(floor_us, 1, 0, 0)
     }
 
     /// The checks of [`ZoneConfig::validate`], with `floor_us` the value `detach_settle_us` must exceed.
@@ -592,6 +625,7 @@ impl ZoneConfig {
         floor_us: u64,
         tick_floor_us: u64,
         period_floor_us: u64,
+        enroll_floor_us: u64,
     ) -> Result<ZoneBounds, ConfigRefusal> {
         if !is_az(&self.name) {
             return Err(ConfigRefusal::Name);
@@ -655,6 +689,15 @@ impl ZoneConfig {
         let fence_us = (self.detach_settle_us)
             .checked_mul(FENCE_PERIODS)
             .ok_or(ConfigRefusal::FenceBound)?;
+        // WINDOW-BELOW-SETTLE. Each product of two `u64` values fits `u128`.
+        let rated = |us: u64, rate_ppm: u64| u128::from(us) * u128::from(rate_ppm);
+        let (slowest, fastest) = (1_000_000 + CLOCK_RATE_PPM, 1_000_000 - CLOCK_RATE_PPM);
+        if rated(o.window, slowest) >= rated(self.detach_settle_us, fastest) {
+            return Err(ConfigRefusal::WindowSettle {
+                window: o.window,
+                detach_settle_us: self.detach_settle_us,
+            });
+        }
         if self.debt_max_us <= self.detach_settle_us {
             return Err(ConfigRefusal::DebtMax);
         }
@@ -681,6 +724,19 @@ impl ZoneConfig {
         let (fresh_us, silent_us) = (window(self.fresh_periods)?, window(self.silent_periods)?);
         if silent_us >= self.standby_target_us {
             return Err(ConfigRefusal::Silence);
+        }
+        let settles = [
+            (self.detach_settle_us, Field::DetachSettleUs),
+            (self.create_settle_us, Field::CreateSettleUs),
+        ];
+        if let Some((_, field)) = settles
+            .into_iter()
+            .find(|(settle, _)| *settle >= self.standby_target_us)
+        {
+            return Err(ConfigRefusal::Dwell(field));
+        }
+        if self.enroll_stuck_us <= enroll_floor_us {
+            return Err(ConfigRefusal::EnrollStuck);
         }
         Ok(ZoneBounds {
             config: self,
@@ -760,6 +816,13 @@ impl ZoneBounds {
     /// [`ConfigRefusal::FenceBound`].
     pub fn fence_us(&self) -> u64 {
         self.fence_us
+    }
+
+    /// The takeover's bound, `fence_us + silent_us`. A nomination holds its standby's place for this span, counted
+    /// from the slot's failure (`unlisted_standby` in `zone_loop::plan`) or from the first survey that read the
+    /// standby's takeover waiting (`ZoneLoop::silent`).
+    pub fn takeover_us(&self) -> u64 {
+        self.fence_us.saturating_add(self.silent_us)
     }
 
     pub fn unserved_us(&self) -> u64 {

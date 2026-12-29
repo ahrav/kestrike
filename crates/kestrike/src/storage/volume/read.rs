@@ -4,7 +4,6 @@
 //! On a volume that reads ahead, an operation also holds up to `read_ahead` later commands outstanding, one per grant that asks for one while the current command is outstanding or verifying, the first command included; their bytes wait, unverified, until every command before them handed off, and the oldest then becomes the current command.
 //! A command ahead of a first command whose header is unverified starts at the previous command's end window, planned from its extent's end; the header's verification fixes the chunks each command ahead carries, in order.
 //! [`Volume::read`](super::Volume::read) submits the first command; each later command needs one [`Volume::grant_read`](super::Volume::grant_read), which submits it, submits it ahead on a volume that reads ahead, or keeps the grant while a command is outstanding or while the pool, the read share, the table or the device queue is full, so the caller decides when the operation may hold another response buffer.
-//! Commands read whole record-aligned windows of `chunk_len` bytes, as many as fit the command limit, and the last one ends at the read's end: the locator's record end rounded up to the device block, so a read moves no unit padding past the record's last block.
 //! The first command starts at the record's first byte and holds every window of the largest admissible local header, so it carries the header and the chunks of the windows it covers; every later command starts at a window boundary.
 //! The layout is fixed when the header, read from those bytes with its lengths checked against the locator's units and the read's end, verifies; the locator's tail only bounds the read, and nothing from RAM supplies a length or a checksum.
 //! The header is verified before any chunk, chunks verify in order within the tick's byte budget, and a buffer hands off its verified chunks only once all of them verified or the first failing chunk ended the operation.
@@ -24,6 +23,7 @@ use super::super::record::{
     Crc32c, ExpectedHeader, HeaderMismatch, RecordIdentity, RecordLayout, RunningCrc, ZeroRuns,
     window_crc,
 };
+use super::hit_checks::{HitChecks, HitNote, HitResult, Lent, Settled, hands};
 
 /// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +50,19 @@ pub struct ReadOp {
 pub(crate) trait ChunkFold {
     /// `fold` receives payload bytes for `op` in object order. `at` gives the starting payload offset; `opens` marks the first bytes of a chunk.
     fn fold(&mut self, op: ReadOp, at: u64, opens: bool, bytes: &[u8], running: &mut RunningCrc);
+
+    fn note(&mut self, _op: ReadOp) -> Option<HitNote> {
+        None
+    }
+
+    fn handed(&mut self, _op: ReadOp, _range: Range<u64>, _note: &HitNote, _result: &HitResult) {}
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Carried {
+    pub(super) note: Option<HitNote>,
+    pub(super) offset: u64,
+    pub(super) total: u64,
 }
 
 pub(super) struct Plain;
@@ -83,6 +96,8 @@ pub enum ReadRefusal {
     /// The lease is over another storage's object.
     ForeignLease,
     HolderRights,
+    /// `admit` returned `false` for the object's byte bound.
+    Declined,
     /// The volume closed, it has not passed its attach gate, its serving authority refused the read, or the storage left its live phase.
     Closed,
     /// The volume is lost: the device is gone, a tick, a `close` or a submit's driver call unwound, or the refusal of this read's first command lost it.
@@ -342,7 +357,6 @@ pub(super) struct ReadRecord<'a> {
     pub(super) deadline: u64,
     /// The current extent's first unit; zero for a sequence until its first locator is read.
     pub(super) start_unit: u64,
-    /// Bytes from the current extent's record start the read covers: its locator's record end rounded up to the device block, within the extent; zero for a sequence until its first locator is read. A header claiming more fails its length check.
     pub(super) end: u64,
     /// First chunk of the current extent's next command, reset to 0 when the read advances. Two writers: every current-extent submit after its
     /// header verified stores its command's end, and submits before it leave 0
@@ -371,6 +385,140 @@ pub(super) struct ReadRecord<'a> {
     pub(super) holder: u16,
     /// The object's extent sequence, for an object of several extents; `start_unit`, `end` and the expected header's position and units describe its current extent.
     pub(super) sequence: Option<Sequence>,
+    /// `lent` retains the read's bytes while the checking thread still holds a job over them after `end`.
+    pub(super) lent: Option<Lent<ReadDone<'a>>>,
+}
+
+/// `extent` and `offset` identify the failed command. `crc` is `Some` for a header or chunk mismatch and `None` for a device error or short read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Failed {
+    pub(super) extent: u32,
+    pub(super) offset: u64,
+    pub(super) crc: Option<u32>,
+}
+
+impl Failed {
+    pub(super) fn of(command: &Command, crc: Option<u32>) -> Self {
+        Self {
+            extent: command.extent,
+            offset: command.offset,
+            crc,
+        }
+    }
+
+    /// `ends` matches the recorded command and failure class. When `first` is true, `ends` returns `false` for `HeaderMismatch::Key` even if the command matches and `crc` is `Some`.
+    pub(super) fn ends(&self, command: &Command, status: ReadStatus, first: bool) -> bool {
+        let named = self.extent == command.extent && self.offset == command.offset;
+        let class = match status {
+            ReadStatus::DeviceError | ReadStatus::Short => self.crc.is_none(),
+            ReadStatus::HeaderMismatch(HeaderMismatch::Key) if first => false,
+            ReadStatus::HeaderMismatch(_) | ReadStatus::ChunkMismatch { .. } => self.crc.is_some(),
+            _ => false,
+        };
+        named && class
+    }
+}
+
+pub(super) const SECONDS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Noted {
+    pub(super) slot: u32,
+    pub(super) failed: Failed,
+    pub(super) reading: Option<(CommandToken, AllocationId, ExtentLocator)>,
+}
+
+pub(super) struct Seconds {
+    noted: [Option<Noted>; SECONDS],
+    held: u8,
+}
+
+impl Seconds {
+    pub(super) const fn new() -> Self {
+        Self {
+            noted: [None; SECONDS],
+            held: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn any(&self) -> bool {
+        self.held != 0
+    }
+
+    pub(super) fn note(&mut self, slot: u32, failed: Failed, current: bool) {
+        let noted = (self.noted.iter_mut().flatten())
+            .find(|noted| noted.slot == slot && noted.reading.is_none());
+        match noted {
+            Some(noted) => {
+                let earlier =
+                    (failed.extent, failed.offset) < (noted.failed.extent, noted.failed.offset);
+                if current || earlier {
+                    noted.failed = failed;
+                }
+            }
+            None => {
+                if let Some(free) = self.noted.iter_mut().find(|entry| entry.is_none()) {
+                    *free = Some(Noted {
+                        slot,
+                        failed,
+                        reading: None,
+                    });
+                    self.held += 1;
+                }
+            }
+        }
+    }
+
+    pub(super) fn take(&mut self, slot: u32) -> Option<Failed> {
+        let entry = self.noted.iter_mut().find(|entry| {
+            entry.is_some_and(|noted| noted.slot == slot && noted.reading.is_none())
+        })?;
+        self.held -= 1;
+        entry.take().map(|noted| noted.failed)
+    }
+
+    pub(super) fn read(&mut self, noted: Noted) -> bool {
+        let Some(free) = self.noted.iter_mut().find(|entry| entry.is_none()) else {
+            return false;
+        };
+        *free = Some(noted);
+        self.held += 1;
+        true
+    }
+
+    pub(super) fn full(&self) -> bool {
+        usize::from(self.held) == SECONDS
+    }
+
+    pub(super) fn reading(&self, slot: u32) -> bool {
+        (self.noted.iter().flatten()).any(|noted| noted.slot == slot && noted.reading.is_some())
+    }
+
+    pub(super) fn reads(&self, object: AllocationId) -> bool {
+        (self.noted.iter().flatten())
+            .any(|noted| noted.reading.is_some_and(|(_, read, _)| read == object))
+    }
+
+    pub(super) fn ended(&mut self, slot: u32, token: CommandToken) -> Option<Noted> {
+        let entry = self.noted.iter_mut().find(|entry| {
+            entry.is_some_and(|noted| {
+                noted.slot == slot && noted.reading.is_some_and(|(read, _, _)| read == token)
+            })
+        })?;
+        self.held -= 1;
+        entry.take()
+    }
+}
+
+/// `Tail` identifies the byte source for the record's last unit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tail {
+    /// `Device` applies before command submission and when the command requests every unit from the device.
+    #[default]
+    Device,
+    Open,
+    Kept,
 }
 
 /// An object of several extents a read moves through in order. The read's right keeps the sequence's block and its extents fixed.
@@ -379,17 +527,8 @@ pub(super) struct Sequence {
     /// The object whose block names the extents.
     pub(super) id: AllocationId,
     pub(super) count: u32,
-    /// The extents after the current one that a command ahead was planned into, nearest first and filled from the first entry: entry `i` is the extent `i + 1` past the current one. A read holds at most [`MAX_READ_AHEAD`] commands ahead and plans into an extent only after a command in every extent before it, so the entries hold every extent its commands ahead reach.
-    pub(super) next: [Option<Extent>; MAX_READ_AHEAD as usize],
     /// The current extent's locator is still to be read from the block: set at admission and when the read moves to an extent no command was planned into.
     pub(super) locate: bool,
-}
-
-impl Sequence {
-    /// The extent `ahead` extents past the current one, `ahead >= 1`, once a command ahead was planned into it.
-    pub(super) fn planned(&self, ahead: u32) -> Option<Extent> {
-        self.next.get(ahead as usize - 1).copied().flatten()
-    }
 }
 
 /// Where one extent of a read lies: its first unit, the bytes from its record's start the read covers, and its units.
@@ -402,10 +541,10 @@ pub(super) struct Extent {
 
 impl Extent {
     /// The extent `locator` names, read whole blocks of `block` bytes at a time.
-    pub(super) fn of(locator: ExtentLocator, block: u32) -> Self {
+    pub(super) fn of(locator: ExtentLocator, block: u32, whole_unit: bool) -> Self {
         Self {
             start_unit: locator.start_unit(),
-            end: super::attach::read_end(locator, block),
+            end: super::attach::read_end(locator, block, whole_unit),
             len_units: locator.len_units(),
         }
     }
@@ -414,16 +553,55 @@ impl Extent {
 /// Commands one read may hold ahead of its current command.
 pub const MAX_READ_AHEAD: u8 = 7;
 
-/// A read's commands submitted ahead of its current one, oldest first, at most [`MAX_READ_AHEAD`], held inline so a read allocates nothing.
-pub(super) struct Aheads<'a> {
+/// A read borrows `Places` to keep its commands ahead together with the sequence extents they reach.
+pub(super) struct Places<'a> {
     slots: [Option<Ahead<'a>>; MAX_READ_AHEAD as usize],
+    /// Entry `i` identifies the extent `i + 1` past the current extent. Each new extent reached requires a command ahead in that extent, so [`MAX_READ_AHEAD`] entries cover the full reach.
+    next: [Option<Extent>; MAX_READ_AHEAD as usize],
+}
+
+impl Places<'_> {
+    pub(super) fn new() -> Box<Self> {
+        Box::new(Self {
+            slots: [const { None }; MAX_READ_AHEAD as usize],
+            next: [None; MAX_READ_AHEAD as usize],
+        })
+    }
+}
+
+/// `Slots` exposes an empty slice until the read borrows its places.
+struct Slots<'a>(Option<Box<Places<'a>>>);
+
+impl<'a> std::ops::Deref for Slots<'a> {
+    type Target = [Option<Ahead<'a>>];
+
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            Some(places) => &places.slots,
+            None => &[],
+        }
+    }
+}
+
+impl std::ops::DerefMut for Slots<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.0 {
+            Some(places) => &mut places.slots,
+            None => &mut [],
+        }
+    }
+}
+
+/// `Aheads` stores up to [`MAX_READ_AHEAD`] submitted commands in borrowed places, oldest first.
+pub(super) struct Aheads<'a> {
+    slots: Slots<'a>,
     len: u8,
 }
 
 impl<'a> Aheads<'a> {
     pub(super) const fn new() -> Self {
         Self {
-            slots: [const { None }; MAX_READ_AHEAD as usize],
+            slots: Slots(None),
             len: 0,
         }
     }
@@ -432,8 +610,50 @@ impl<'a> Aheads<'a> {
         self.len
     }
 
+    pub(super) fn placed(&self) -> bool {
+        self.slots.0.is_some()
+    }
+
+    pub(super) fn lend(&mut self, places: Box<Places<'a>>) {
+        debug_assert!(!self.placed(), "a read borrows its places once");
+        self.slots.0 = Some(places);
+    }
+
+    /// `give_back` drops the commands ahead the places still hold and returns the emptied places for reuse.
+    pub(super) fn give_back(&mut self) -> Option<Box<Places<'a>>> {
+        let mut places = self.slots.0.take()?;
+        places.slots = [const { None }; MAX_READ_AHEAD as usize];
+        places.next = [None; MAX_READ_AHEAD as usize];
+        self.len = 0;
+        Some(places)
+    }
+
+    /// The extent `ahead` extents past the current one, `ahead >= 1`, once a command ahead was planned into it.
+    pub(super) fn planned(&self, ahead: u32) -> Option<Extent> {
+        let places = self.slots.0.as_ref()?;
+        places.next.get(ahead as usize - 1).copied().flatten()
+    }
+
+    pub(super) fn plan(&mut self, reach: u32, extent: Extent) {
+        let Some(places) = self.slots.0.as_mut() else {
+            unreachable!("a read plans a command ahead in the places it borrowed")
+        };
+        places.next[reach as usize] = Some(extent);
+    }
+
+    pub(super) fn advance(&mut self) -> Option<Extent> {
+        let places = self.slots.0.as_mut()?;
+        let next = places.next[0].take();
+        places.next.rotate_left(1);
+        next
+    }
+
     /// Appends the newest command ahead. Precondition: fewer than [`MAX_READ_AHEAD`] are held.
     pub(super) fn push(&mut self, ahead: Ahead<'a>) {
+        debug_assert!(
+            self.placed(),
+            "a command ahead stands in the places its read borrowed"
+        );
         debug_assert!(
             self.len < MAX_READ_AHEAD,
             "a read holds at most MAX_READ_AHEAD commands ahead"
@@ -468,6 +688,50 @@ impl<'a> Aheads<'a> {
         self.slots[..usize::from(self.len)].iter_mut().flatten()
     }
 
+    pub(super) fn wants(&self, layout: &RecordLayout, extent: u32) -> bool {
+        self.iter().any(|ahead| {
+            ahead.command.extent == extent
+                && matches!(&ahead.arrived, Some(Ok(lent)) if ahead.command.wants(layout, ahead.command.first, lent))
+        })
+    }
+
+    pub(super) fn hand(
+        &self,
+        layout: &RecordLayout,
+        extent: u32,
+        hits: &mut HitChecks,
+        carried: &Carried,
+    ) {
+        for ahead in self.iter().filter(|ahead| ahead.command.extent == extent) {
+            if let Some(Ok(lent)) = &ahead.arrived {
+                ahead
+                    .command
+                    .hand(layout, ahead.command.first, lent, hits, carried);
+            }
+        }
+    }
+
+    pub(super) fn settle(&mut self, hits: &mut HitChecks) {
+        let len = usize::from(self.len);
+        let mut kept = 0;
+        for at in 0..len {
+            let back = self.slots[at].as_ref().is_some_and(|ahead| {
+                matches!(&ahead.arrived, Some(Ok(lent)) if lent.is_out() && !matches!(lent.settle(hits), Settled::Out))
+            });
+            if back
+                && self.slots[at]
+                    .as_ref()
+                    .is_some_and(|ahead| ahead.token.is_none())
+            {
+                self.slots[at] = None;
+            } else {
+                self.slots.swap(kept, at);
+                kept += 1;
+            }
+        }
+        self.len = kept as u8;
+    }
+
     /// The tokens of the commands ahead still outstanding.
     pub(super) fn tokens(&self) -> impl Iterator<Item = CommandToken> + '_ {
         self.iter().filter_map(|ahead| ahead.token)
@@ -499,7 +763,7 @@ impl<'a> Aheads<'a> {
         for at in 0..len {
             if self.slots[at]
                 .as_ref()
-                .is_some_and(|ahead| ahead.token.is_some())
+                .is_some_and(|ahead| ahead.token.is_some() || ahead.out())
             {
                 self.slots.swap(kept, at);
                 kept += 1;
@@ -509,7 +773,9 @@ impl<'a> Aheads<'a> {
             *slot = None;
         }
         for ahead in self.slots[..kept].iter_mut().flatten() {
-            ahead.arrived = None;
+            if !ahead.out() {
+                ahead.arrived = None;
+            }
         }
         self.len = kept as u8;
     }
@@ -521,7 +787,13 @@ pub(super) struct Ahead<'a> {
     /// The command's token until its terminal arrives.
     pub(super) token: Option<CommandToken>,
     /// The command's outcome once its terminal arrived: its bytes, held unverified, or the status that ends the read once the current command handed off.
-    pub(super) arrived: Option<Result<ReadDone<'a>, ReadStatus>>,
+    pub(super) arrived: Option<Result<Lent<ReadDone<'a>>, ReadStatus>>,
+}
+
+impl Ahead<'_> {
+    pub(super) fn out(&self) -> bool {
+        matches!(&self.arrived, Some(Ok(lent)) if lent.is_out())
+    }
 }
 
 pub(super) enum Stage<'a> {
@@ -546,9 +818,44 @@ pub(super) enum Place {
 }
 
 impl ReadRecord<'_> {
-    /// Whether the table holds a command of this operation: the current command's or a command ahead's mapped token, or a submit whose driver call unwound.
     pub(super) fn outstanding(&self) -> bool {
-        self.token.is_some() || self.unmapped || self.ahead.tokens().next().is_some()
+        self.token.is_some()
+            || self.unmapped
+            || self.ahead.tokens().next().is_some()
+            || self.lends()
+    }
+
+    pub(super) fn lends(&self) -> bool {
+        self.lent.is_some() || self.ahead.iter().any(Ahead::out)
+    }
+
+    pub(super) fn end(&mut self, status: ReadStatus) {
+        let Self { stage, lent, .. } = self;
+        if let Stage::Verifying(verifying) = std::mem::replace(stage, Stage::Ending(status))
+            && verifying.done.is_out()
+        {
+            *lent = Some(verifying.done);
+        }
+    }
+
+    pub(super) fn settle(&mut self, hits: Option<&mut HitChecks>) -> bool {
+        let Some(hits) = hits else {
+            return false;
+        };
+        if self
+            .lent
+            .as_ref()
+            .is_some_and(|lent| !matches!(lent.settle(hits), Settled::Out))
+        {
+            self.lent = None;
+        }
+        self.ahead.settle(hits);
+        let Self { stage, .. } = self;
+        let verifying = match stage {
+            Stage::Verifying(verifying) => matches!(verifying.done.settle(hits), Settled::Out),
+            _ => false,
+        };
+        verifying || self.lends()
     }
 
     pub(super) fn newest(&self) -> &Command {
@@ -570,7 +877,7 @@ impl ReadRecord<'_> {
         if newest.extent == current {
             return self.more_in_current() || self.extent_follows();
         }
-        sequence
+        self.ahead
             .planned(newest.extent - current)
             .is_some_and(|extent| newest.leaves(extent.end))
             || newest.extent + 1 < sequence.count
@@ -583,7 +890,7 @@ impl ReadRecord<'_> {
         match self.sequence.as_ref() {
             Some(sequence) if newest.extent > current => {
                 let reach = newest.extent - current;
-                sequence
+                self.ahead
                     .planned(reach)
                     .is_some_and(|extent| newest.leaves(extent.end))
                     || (newest.extent + 1 < sequence.count && reach < u32::from(MAX_READ_AHEAD))
@@ -637,8 +944,7 @@ impl ReadRecord<'_> {
         let Some(sequence) = self.sequence.as_mut() else {
             unreachable!("only a sequence has a next extent")
         };
-        let next = sequence.next[0].take();
-        sequence.next.rotate_left(1);
+        let next = self.ahead.advance();
         sequence.locate = next.is_none();
         let position = &mut self.expected.position;
         position.offset += layout.payload_len();
@@ -661,6 +967,15 @@ impl ReadRecord<'_> {
         self.sequence.is_none() && self.command.offset == 0 && !self.command.leaves(self.end)
     }
 
+    pub(super) fn read_again(&mut self) {
+        self.expected.lengths = None;
+        self.layout = None;
+        self.next_chunk = 0;
+        self.command = Command::default();
+        self.stage = Stage::Next;
+        self.granted = true;
+    }
+
     /// Whether a tick has work for the operation: bytes to verify, an outcome to deliver, a granted command to submit, or, once the volume `closed`, a next command to end `Quiesced`; a record whose submit unwound waits for the proven stop.
     pub(super) fn has_work(&self, closed: bool) -> bool {
         !matches!(self.place(closed), Place::Outside)
@@ -670,6 +985,7 @@ impl ReadRecord<'_> {
     pub(super) fn place(&self, closed: bool) -> Place {
         match self.stage {
             Stage::Verifying(_) | Stage::Ending(_) => Place::Ready,
+            Stage::Ended if self.lends() => Place::Ready,
             Stage::Next if self.unmapped => Place::Outside,
             Stage::Next if closed => Place::Ready,
             Stage::Next if self.granted => Place::Waiting,
@@ -700,6 +1016,7 @@ pub(super) struct Command {
     pub(super) end_window: u32,
     pub(super) first: u32,
     pub(super) end: u32,
+    pub(super) tail: Tail,
 }
 
 /// The checksum tables one read's verification writes: the operation's copy of its header's chunk table, and the volume's rows of window checksums by buffer, `windows` entries each.
@@ -710,7 +1027,7 @@ pub(super) struct ChunkTables<'t> {
 }
 
 pub(super) struct Verifying<'a> {
-    pub(super) done: ReadDone<'a>,
+    pub(super) done: Lent<ReadDone<'a>>,
     /// Next chunk to verify; while the header is unverified, the header is the item in progress.
     pub(super) cursor: u32,
     /// Bytes of the item in progress already folded into `running`.
@@ -719,6 +1036,15 @@ pub(super) struct Verifying<'a> {
 }
 
 impl Command {
+    pub(super) fn span(&self) -> Option<ExtentLocator> {
+        let unit = super::super::device::IO_UNIT as u64;
+        let first = self.start_unit.checked_add(self.offset / unit)?;
+        let units = (self.offset % unit)
+            .checked_add(u64::from(self.len))?
+            .div_ceil(unit);
+        ExtentLocator::new(first, u32::try_from(units).ok()?).ok()
+    }
+
     /// The next command of a read covering `end` bytes from the record's start: the first one from the record's start while `layout` is unknown, else the one starting at chunk `next`'s window; `windows` whole `chunk_len` windows, ending early at `end`.
     ///
     /// Attach guarantees `windows` holds every window of the largest header plus one chunk, so every command carries at least one chunk, except the first of an empty payload.
@@ -760,6 +1086,40 @@ impl Command {
             end: 0,
             ..*self
         }
+    }
+
+    pub(super) fn wants(
+        &self,
+        layout: &RecordLayout,
+        from: u32,
+        lent: &Lent<ReadDone<'_>>,
+    ) -> bool {
+        from < self.end
+            && !lent.is_out()
+            && hands(&self.in_buffer(layout, &layout.chunks(from, self.end)))
+    }
+
+    pub(super) fn hand(
+        &self,
+        layout: &RecordLayout,
+        from: u32,
+        lent: &Lent<ReadDone<'_>>,
+        hits: &mut HitChecks,
+        carried: &Carried,
+    ) -> bool {
+        if !self.wants(layout, from, lent) {
+            return false;
+        }
+        let span = layout.chunks(from, self.end);
+        let range = self.in_buffer(layout, &span);
+        let first = layout.chunks(from, from + 1);
+        let first = (first.end - first.start) as u32;
+        let noted = carried.note.map(|note| super::hit_checks::Noted {
+            note,
+            at: carried.offset + span.start,
+            total: carried.total,
+        });
+        lent.hand(hits, range, first, layout.chunk_len(), noted)
     }
 
     /// Whether the read's `end` lies past this command's bytes.
@@ -856,7 +1216,7 @@ impl<'a> Verifying<'a> {
         let offset = expected.position.offset;
         let chunk = ValidatedChunk {
             range: bytes,
-            buffer: self.done.into_buffer(),
+            buffer: self.done.into_held().into_buffer(),
             window_len: layout.chunk_len(),
         };
         let verified = &tables.crcs[first as usize..upto as usize];

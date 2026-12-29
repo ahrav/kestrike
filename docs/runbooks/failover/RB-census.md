@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -52,7 +52,15 @@
   runs it (`TBD - BLOCKS EXECUTION`). So a shard the directory lists reads `CensusFull` under a cap at or above
   the directory's shard count only while such entries hold places, and `cap_below` then reads null. On a document
   with no `Unobserved` row they number `census` less the shard rows that print a `target`.
-- A shard with no slot reads `NoCandidate` with the blocker `CensusFull`; FRESH-FIRST may withhold a standby
+- A shard with no slot reads `NoCandidate` with the blocker `CensusFull`, past the in-flight limit as with a unit
+  free and ahead of a hold or the start window: the plan counts the places that the tick's earlier reservations
+  take. On a tick whose plan also releases an entry, the release can leave a place for that start, so the row can
+  print `CensusFull` on one document and not on the next, and `census-refused-full` can open its ticket on the one:
+  keep both documents and raise no cap for it. A shard whose named standby the loop reads silent keeps the row of
+  that standby where the census refuses its successor's start (`Zone::name_silent` in
+  `failover/zone_loop/plan.rs`), at each `enroll_inflight_max`: beside an owner that does not read lost it prints
+  the blocker `StandbySilent` and no `CensusFull`, in state `StandbySilent`, or `StandbyUnhealthy` where the
+  standby's live host stands at three unhealthy reports. FRESH-FIRST may withhold a standby
   re-reservation so a fresh need takes the freed place, and that shard reads `CensusFull` too
   (`failover/zone_loop/plan.rs`). So does a standby re-reservation that the tick leaves out because that fresh
   need took the in-flight unit or the start credit it needed, when the tick releases its entry. Both read
@@ -61,7 +69,9 @@
   stop anyway waits for that hold or window: under a hold it reads no `CensusFull`, and under the full window it
   reads `CensusFull` only when the fresh need took a start credit.
 - A row prints one blocker: the enrollment's own or, where the enrollment names none, the shard's host-side
-  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). The row of a shard whose
+  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). Where neither stands and the
+  zone host hold alone stops a standby need's new attach, the row prints `NoEligibleHost` (`Zone::admit`), and
+  `holds.zone_host` names the cause. The row of a shard whose
   named standby the loop reads silent prints `StandbySilent` in place of both (`ShardPlan::name_silent`). The host-side blocker is
   `RestartHeld` for a held restart, else `RecordedHolderHold` or `DeviceFailureHold` by the owner's entry, else
   the named standby's `SelfSuspect` (`Zone::host_side`). `CensusFull` is the enrollment's own, so a full census
@@ -105,8 +115,9 @@
   one status is its whole window; the row fires again once a status has ended the firing, as one outside
   warm-up that counts none and reads `zones.flags.store` true does (`run` of the reference evaluator in
   `failover/report/alarm_tests/mod.rs`). A non-null `cap_below` beside no `CensusFull` row goes on to step 4 where
-  the owner chose the cap and to step 3 where nobody did. The run's line of the tick at which `cap_below` turned
-  non-null tells the two apart: it reads `the census cap stays` where `{config}` holds no `population_cap`, and
+  the owner chose the cap and to step 3 where nobody did. `{config}` tells the two apart, by holding
+  `population_cap` or not, and the run's line of the tick at which `cap_below` turned non-null says the same: it
+  reads `the census cap stays` where `{config}` holds no `population_cap`, and
   ``above the configuration's `population_cap` `` where it holds one.
 - **Expected invariant:** `census` at most `cap`, unless the cap was lowered under it.
 - **Timeout:** none.
@@ -227,10 +238,10 @@
   decoder's message; it
   shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. A row
   whose shard record cannot be read names no owner: where the commands print `read failed` and the AWS CLI's
-  message on standard error names the store or the read's deadline, follow
+  message on standard error names the store or the read's deadline and refuses no right, follow
   [RB-store-degraded](RB-store-degraded.md) and return here when reads succeed; where they print `read failed`
-  with any other message, the fault is of the operator's side, a profile that does not resolve or credentials
-  that have expired among them, and where they print `key refused`
+  with any other message, the fault is of the operator's side, a profile that does not resolve, credentials
+  that have expired or a role that may not read the table among them, and where they print `key refused`
   or `no decoder`, the record is unread: correct the fault, the key or the decoder's build, and read again; where they print `no item` or
   `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's, record the printed lines, the `ver:` and
   `val:` lines among them where the commands printed them, and the decoder's message, take no owner from it, and
@@ -335,7 +346,11 @@
   which keeps the owner, the group and the mode, where a plain `cp` by root makes a file of root's whose mode
   root's umask cuts. A restart that
   returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the
-  recorded owner, group and mode. Where one of these is
+  recorded owner, group and mode. Make the copy ahead of the comparison's last readings: behind that step's readings
+  ahead of a read, make the copy, read `directory` from the copy, show by `sudo cmp -- {config} COPY`, which exits 0,
+  that `{config}` equals it, and then take the two change times and the resolution of the path once more. A file
+  put at `{config}` ahead of the copy shows in those last readings, and one put there behind the copy in the
+  `cmp` or in them. Where one of these is
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
   stands: remove the proposed file, release `{directory_lock}` and resume the deploy dispatch from the stop that
   this step set.
@@ -515,7 +530,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. Behind the release of
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. Behind the form with
+  no proposed file the previous file holds no `population_cap`, so the earlier cap comes back only as an explicit
+  `population_cap`. Behind the release of
   `{directory_lock}` the return of the cap is an edit of its own, since `{config}` and the directory file can have
   changed: under a new lock take the Precondition's deploy checks, the Target proof with a new copy, and the Action
   from the proposed file to the restart, with the previous value as the approved one. While a hold of
@@ -552,7 +569,9 @@
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
 - **Timeout:** none.
 - **Deviation:** `{config}` holds no `population_cap`: nobody chose this cap. A shard was added behind the unit's
-  start, and step 3 applies.
+  start, and step 3 applies. To keep that cap, write it as `population_cap` under step 3's approval, by the copy,
+  the proposed file, the locks and the rename of step 3, with no restart, ahead of the unit's next start, which
+  takes the directory's count otherwise.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 3.
 - **Evidence:** the decision.

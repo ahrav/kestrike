@@ -597,6 +597,17 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     );
     let stored = include_bytes!("../src/failover/fixtures/volume-v3.rec");
     assert_prints("volume#vol-0b", stored, &v3);
+    let v5 = v3
+        .replacen("format: 3", "format: 5", 1)
+        .replacen("shard: none", "shard: 7", 1)
+        .replacen(
+            "attach 3\n",
+            "attach 3 limits slots 64 payload_units 4096 reserve_units 1 chunk_len 65536 encoding sealed \
+             largest_units 17 admitted true\n",
+            1,
+        );
+    let stored = include_bytes!("../src/failover/fixtures/volume-v5.rec");
+    assert_prints("volume#vol-0b", stored, &v5);
     let empty = CoveragePage {
         fence: 0,
         saturated: false,
@@ -656,7 +667,7 @@ fn the_decoder_takes_the_written_versions_that_lie_inside_the_read_range_version
         written,
         [
             (Family::ShardRecord, vec![2, 3, 4, 5, 6, 7]),
-            (Family::VolumeRecord, vec![2, 3, 4]),
+            (Family::VolumeRecord, vec![2, 3, 4, 5]),
             (Family::CoveragePage, vec![1]),
             (Family::Census, vec![1]),
             (Family::Receipt, vec![1, 3]),

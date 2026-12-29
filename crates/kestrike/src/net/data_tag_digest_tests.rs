@@ -34,6 +34,9 @@ fn rings() -> (KeyRing, KeyRing) {
 /// A header of [`CLIENT`]'s session under key epoch 1; `kind` and the transfer fields are the caller's.
 fn session_header(kind: Kind) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind,
         principal: CLIENT,
         key_epoch: 1,
@@ -104,8 +107,7 @@ fn sealed_and_received(
         .tag(PeerId(0), &input)
         .expect("premise: peer 0 holds a key");
     seal(&mut encoded, tag);
-    let mut datagram = encoded.to_vec();
-    datagram.extend_from_slice(body);
+    let datagram = sender.datagram(PeerId(0), (ENDPOINT, direction), &encoded, body);
     let answer = |bytes: &[u8]| {
         parse(crc, bytes, false).ok().map(|frame| {
             receiver
@@ -114,11 +116,12 @@ fn sealed_and_received(
         })
     };
     let sent = answer(&datagram).expect("premise: the sealed datagram parses");
+    let body_at = datagram.len() - body.len();
     let (mut unparsed, mut admitted) = (0, Vec::new());
     for at in 0..body.len() {
         for bit in 0..8 {
             let mut changed = datagram.clone();
-            changed[HEADER_LEN + at] ^= 1 << bit;
+            changed[body_at + at] ^= 1 << bit;
             match answer(&changed) {
                 None => unparsed += 1,
                 Some(Err(AuthError::Tag)) => {}

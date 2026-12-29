@@ -1,8 +1,9 @@
 //! The served case on the serving gate's shape: an owner that [`HostGate::serving`] started on an `ebs` composition
 //! serves a PUT and then a GET of one whole extent through `serve`, for a client that holds source slots on a link
 //! the case keeps. The cases read how that transfer runs on the shape: one command for the extent each way, one
-//! response buffer from the read's admission through the turn in which its last fragment leaves, the extent's
-//! verification inside one turn's budget or across turns, and the client's grant as the pace of the fragments.
+//! response buffer from the read's admission through the turn in which its last fragment leaves, which the owner
+//! keeps until the client's final acknowledgement, the extent's verification inside one turn's budget or across
+//! turns, and the client's grant as the pace of the fragments.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,18 +19,19 @@ use crate::host::serve::loop_tests::{CLIENT_END, OWNER_END, ROUND_US};
 use crate::host::serve::tests::{Wire, endpoint_on};
 use crate::host::serve::{Attachment, serve};
 use crate::net::link::{Faults, LinkEnd, Net, network};
-use crate::net::owner_tests::{collect, payload, sourced_client};
+use crate::net::owner_tests::{OWNER, collect, payload, sourced_client};
+use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::net::{
-    Client, FRAGMENT_LEN, Header, Kind, Outcome as Fetched, PrepareRefused, Releases, RequestId,
-    SessionState, UploadOutcome,
+    Client, FRAGMENT_LEN, FragmentGeometry, Header, Kind, Outcome as Fetched, PrepareRefused,
+    Releases, RequestId, SessionState, UploadOutcome,
 };
 use crate::storage::device::sim::SimControl;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK};
 use crate::storage::warm_sim::{object_key, storage, storage_sized};
 use crate::storage::{
-    AttachShape, CacheVersion, Crc32c, EXTENT_PAYLOAD, EngineBudget, PoolKind, ShapeMember,
-    ShapeRefusal, Storage, TickConfig,
+    AttachShape, CacheVersion, Crc32c, EXTENT_PAYLOAD, EngineBudget, Operation, PoolKind,
+    ShapeMember, ShapeRefusal, Storage, TickConfig,
 };
 
 /// The fragments of one whole extent's payload.
@@ -129,8 +131,15 @@ impl Transfer<'_> {
             );
             self.prepared = prepared.is_ok();
         }
-        for piece in (self.object.chunks(FRAGMENT_LEN as usize)).skip(self.supplied) {
-            if !self.prepared || client.supply(put, self.supplied as u32, piece).is_err() {
+        let total = self.object.len() as u64;
+        while let Some(first) = client.put_first(put).filter(|_| self.prepared) {
+            let next = self.supplied as u32;
+            if u64::from(next) >= FragmentGeometry::cut_fragments(first, total) {
+                break;
+            }
+            let range = FragmentGeometry::cut_fragment(first, next, total);
+            let piece = &self.object[range.start as usize..range.end as usize];
+            if client.supply(put, next, piece).is_err() {
                 break;
             }
             self.supplied += 1;
@@ -157,6 +166,16 @@ struct Turn {
     verified: u64,
     /// The read-response buffers out of the owner's arena.
     held: u32,
+    /// Of those, the buffers behind a live handle. A buffer whose handle dropped while a device reads it is out and
+    /// is none of these.
+    retained: u32,
+    /// The references the case's two devices hold to the arena's buffers: the read commands the disk holds, each
+    /// of which names a read buffer, and the transmit references the link holds, for the datagrams in flight and
+    /// for the delivered ones.
+    referred: (usize, usize),
+    /// The kind and index of each frame in flight toward the owner behind its poll, which the link kept from that
+    /// poll. An ACK's index is the client's receipt base: the fragments it holds in order from the first.
+    kept: Vec<(Kind, u32)>,
     /// The index of each DATA fragment in flight toward the client.
     data: Vec<u32>,
     /// [`Outside::granted`] at the owner's poll.
@@ -166,6 +185,11 @@ struct Turn {
 /// A PUT and then a GET of `object`, served by an owner that [`HostGate::serving`] started on an `ebs` composition
 /// whose volume ticks under `tick`: the GET's bytes and each of its serving turns.
 fn served(object: &[u8], tick: TickConfig) -> (Vec<u8>, Vec<Turn>) {
+    served_over(object, tick, Vec::new())
+}
+
+/// [`served`] over a link that runs `rules` at each send.
+fn served_over(object: &[u8], tick: TickConfig, rules: Vec<Rule>) -> (Vec<u8>, Vec<Turn>) {
     let gate = HostGate::serving();
     let registry = shared_table(Vec::new());
     let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
@@ -179,7 +203,9 @@ fn served(object: &[u8], tick: TickConfig) -> (Vec<u8>, Vec<Turn>) {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let sourcing = crate::storage::owner_fixture::arena(4);
     let sources = crate::net::sources(&sourcing, 4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
+    let rules = Chain::new(rules, &[], &MANIFEST).expect("rules inside the link's bounds");
+    net.borrow_mut().set_rules(rules);
     let nonce = |nonce: &mut [u8; 16]| {
         nonce[0] = 2;
         Ok(())
@@ -210,16 +236,23 @@ fn served(object: &[u8], tick: TickConfig) -> (Vec<u8>, Vec<Turn>) {
     });
     let mut turns = Vec::new();
     let stop = AtomicBool::new(false);
+    let left = Cell::new(None::<u64>);
     let served = serve(
         &gate,
         owner,
         &stop,
         || {
-            let fetched =
-                (transfer.borrow_mut()).step(&mut outside.client.borrow_mut(), outside.now());
-            if let Some(outcome) = fetched {
-                assert_eq!(outcome, Fetched::Complete);
-                stop.store(true, Ordering::Release);
+            match left.get() {
+                None => {
+                    let fetched = (transfer.borrow_mut())
+                        .step(&mut outside.client.borrow_mut(), outside.now());
+                    if let Some(outcome) = fetched {
+                        assert_eq!(outcome, Fetched::Complete);
+                        left.set(Some(crate::net::owner_tests::RECEIPT_TURNS));
+                    }
+                }
+                Some(0) => stop.store(true, Ordering::Release),
+                Some(rounds) => left.set(Some(rounds - 1)),
             }
             outside.round()
         },
@@ -230,11 +263,18 @@ fn served(object: &[u8], tick: TickConfig) -> (Vec<u8>, Vec<Turn>) {
                 let data = (outside.in_flight(CLIENT_END).into_iter())
                     .filter(|header| header.kind == Kind::Data)
                     .map(|header| header.index);
+                let reads = (outside.control.held().into_iter())
+                    .filter(|command| command.operation == Operation::Read);
+                let kept = (outside.in_flight(OWNER_END).into_iter())
+                    .map(|header| (header.kind, header.index));
                 turns.push(Turn {
                     commands: (report.reads_submitted, report.writes_submitted),
                     complete: report.complete,
                     verified: report.validated_bytes,
                     held: responses.count - responses.free,
+                    retained: responses.application,
+                    referred: (reads.count(), outside.net.borrow().nic_held()),
+                    kept: kept.collect(),
                     data: data.collect(),
                     granted: outside.granted.get(),
                 });
@@ -253,6 +293,14 @@ fn served(object: &[u8], tick: TickConfig) -> (Vec<u8>, Vec<Turn>) {
 fn verification(turns: &[Turn]) -> Vec<u64> {
     let steps = (turns.windows(2)).map(|pair| pair[1].verified - pair[0].verified);
     steps.filter(|&step| step > 0).collect()
+}
+
+/// The index of each fragment in flight toward the client in one of `turns`, in order and once each.
+fn fragments(turns: &[Turn]) -> Vec<u32> {
+    let mut sent: Vec<u32> = turns.iter().flat_map(|turn| turn.data.clone()).collect();
+    sent.sort_unstable();
+    sent.dedup();
+    sent
 }
 
 /// A PUT of one whole extent's payload, 31 fragments, publishes through an owner the serving gate started on the
@@ -281,10 +329,7 @@ fn a_put_and_then_a_get_of_one_whole_extent_are_served_on_the_ebs_composition() 
         "one turn verified the extent"
     );
 
-    let mut sent: Vec<u32> = turns.iter().flat_map(|turn| turn.data.clone()).collect();
-    sent.sort_unstable();
-    sent.dedup();
-    assert_eq!(sent, (0..FRAGMENTS).collect::<Vec<_>>());
+    assert_eq!(fragments(&turns), (0..FRAGMENTS).collect::<Vec<_>>());
     assert!(turns[..=last].iter().all(|turn| turn.held == 1));
     assert_eq!(turns.last().map(|turn| turn.held), Some(0));
 
@@ -302,6 +347,65 @@ fn a_put_and_then_a_get_of_one_whole_extent_are_served_on_the_ebs_composition() 
             turn.granted
         );
     }
+}
+
+/// The polls of the owner from which the link of the case below keeps the client's final acknowledgement. They
+/// pass in less than the retry time behind which the owner sends an unacknowledged fragment again.
+const WITHHELD: u64 = 3;
+const _: () = assert!(WITHHELD * ROUND_US < OWNER.serve.retry_us);
+
+/// The owner keeps the read's one response buffer until the client's final acknowledgement, and the poll that
+/// takes the acknowledgement returns the buffer to the arena. The served case reads the buffer out through the
+/// turn in which its last fragment leaves, where the link's reference to a fragment in flight keeps it out
+/// whether or not the owner holds it. This case's link delivers each ACK whose receipt base is the extent's 31
+/// fragments [`WITHHELD`] turns late, so the client holds every fragment while that many polls of the owner
+/// cannot take its final acknowledgement. At each of those polls the buffer is out behind a live handle while
+/// the disk holds no read command and the link no transmit reference, so the owner's retained chunk alone keeps
+/// it out. The next poll takes the acknowledgement, and the buffer is back behind it. An owner that released
+/// the buffer once its last fragment had left would have it back at the first of those polls.
+#[test]
+fn the_owner_keeps_the_response_buffer_until_the_final_acknowledgement_and_returns_it_behind_it() {
+    let final_acks = Selector::All(vec![
+        Selector::Toward(OWNER_END),
+        Selector::Kind(Kind::Ack),
+        Selector::Fragments {
+            first: FRAGMENTS,
+            last: FRAGMENTS,
+        },
+    ]);
+    let late = Rule::new(final_acks, Effect::Delay(WITHHELD));
+    let object = payload(EXTENT_PAYLOAD as usize, 0x5e2d);
+    let (bytes, turns) = served_over(&object, TICK, vec![late]);
+    assert!(bytes == object, "the GET's bytes are the PUT's");
+
+    let first = turns.iter().position(|turn| !turn.kept.is_empty());
+    let first = first.expect("the link kept a frame from a poll of the owner");
+    assert_eq!(
+        fragments(&turns[..first]),
+        (0..FRAGMENTS).collect::<Vec<_>>(),
+        "premise: every fragment left ahead of the withheld polls"
+    );
+    let (waiting, behind) = (turns[first..].split_at_checked(WITHHELD as usize))
+        .expect("the owner polls on while the acknowledgement is withheld");
+    for turn in waiting {
+        assert_eq!(
+            turn.kept,
+            [(Kind::Ack, FRAGMENTS)],
+            "premise: the link keeps the one ACK that says the client holds every fragment, and no other frame"
+        );
+        assert_eq!(turn.referred, (0, 0), "no device refers to a buffer");
+        assert_eq!(
+            (turn.held, turn.retained),
+            (1, 1),
+            "the owner's handle keeps the response buffer out"
+        );
+    }
+    let taken = behind.first().expect("a poll behind the withheld ones");
+    assert!(taken.kept.is_empty(), "that poll takes the acknowledgement");
+    assert!(
+        behind.iter().all(|turn| turn.held == 0),
+        "the buffer is back behind the acknowledgement"
+    );
 }
 
 /// Under a turn budget of 32,768 verified bytes the extent's one read command verifies across eight turns or more,

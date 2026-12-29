@@ -8,7 +8,7 @@ use super::bound::{index, object, texts};
 use super::campaign::{admit_hosts, campaign_id, check_shape, registration, unregistered};
 use super::cell::{Summarized, judge_cell};
 use super::check::check;
-use super::columns::{columns, frame_gaps, hardware_gaps, identity_values};
+use super::columns::{columns, frame_gaps, frame_term, hardware_gaps, identity_values};
 use super::controls::controls;
 use super::level::level;
 use super::measure::{Derived, list, measure, word};
@@ -78,11 +78,17 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// campaign's own `campaign` member holds, and a campaign it judges under the records' policy has
 /// every block's order seeded with that id. Where the campaign's policy pin names a version above
 /// `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also takes the class,
-/// the field and the projected stratum of the cell key its `target` names, where that key passes the
-/// test [`cited`] applies to those three words of a cited cell's key. For such a campaign [`cited`]
-/// also resolves the target only where the cited receipt's entry for the cell holds one of the four
-/// evidence kinds and the key names the receipt's campaign as a nonempty text; those three words
-/// are all that the id takes from the target. The pin decides the id's form, whatever policy
+/// the field and the projected stratum of the cell key its `target` names, where that key names a
+/// term: the test [`cited`] applies to the form of those three words of a cited cell's key. Those
+/// three parts are all that the id takes from the target, and the id takes them whether or not the
+/// target resolves. For such a campaign [`cited`] resolves the target on further conditions, which
+/// give the id nothing: the cited receipt's entry for the cell holds one of the four evidence
+/// kinds, the key names the receipt's campaign as a nonempty text, and the frame of `records`
+/// defines the key's field, as a field or as a stage, does not exclude the key's class for it
+/// (`comparison.row_classes` does not name the field without the class, and the field is no
+/// warm-only one under the cold class) and admits the entry's kind and the key's evidence word
+/// under it, as [`cited`] states. The pin decides the id's form,
+/// whatever policy
 /// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
 /// which strata are phases can change it. A pin whose version differs from the one the policy record
 /// at the campaign's commit states is a reason of the receipt, and so is a pin above
@@ -189,8 +195,9 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// of a campaign file's JSON gives for a failed reservation. It is returned for the target's key
 /// under a policy pin above `LAST_TARGETLESS`, ahead of the id and of every receipt behind it, a
 /// `retained` one included; for the cited cell's key in [`cited`]; and for a judged cell's key in
-/// [`columns`] and in the sizing hand-off. A key that is no JSON fails no reservation and names no
-/// cell. `report` faults
+/// [`columns`] and in the sizing hand-off. A key that is no JSON names no cell, unless its parse
+/// fails a reservation ahead of the syntax error: the failed reservation outranks it, as
+/// `identity_values` states. `report` faults
 /// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report, and so do a fault of the held read of
@@ -697,10 +704,8 @@ fn report_with(
     };
     let platforms = index(document, "manifest", "platforms")?;
     let envelope = index(frame, "frame", "envelope")?;
-    let terms = [
-        object(index(frame, "frame", "stages")?, "frame's stages")?,
-        object(index(frame, "frame", "fields")?, "frame's fields")?,
-    ];
+    let stages = object(index(frame, "frame", "stages")?, "frame's stages")?;
+    let frame_fields = object(index(frame, "frame", "fields")?, "frame's fields")?;
     let mut samples = Samples {
         cache: HashMap::new(),
         reader,
@@ -734,7 +739,7 @@ fn report_with(
             continue;
         }
         let term = match at("field")? {
-            Value::String(field) => terms.iter().find_map(|table| table.get_text(field)),
+            Value::String(field) => frame_term(stages, frame_fields, field),
             _ => None,
         };
         let judged = judge_cell(
@@ -802,7 +807,7 @@ fn report_with(
                 }
             };
             if revision_contrast {
-                let (target, problem) = match cited(get("target"), targeted)? {
+                let (target, problem) = match cited(get("target"), targeted.then_some(frame))? {
                     Ok(target) => (Value::Object(target), None),
                     Err(problem) => (Value::Null, Some(problem)),
                 };

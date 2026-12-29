@@ -50,7 +50,7 @@ use super::command::{Judged, admission_refusals, judged};
 use super::contract::{git_ended, untraced};
 use super::credit::Refused;
 use super::envelope::Executed;
-use super::evidence::{named, recorded};
+use super::evidence::named;
 use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
@@ -59,7 +59,7 @@ use super::pointer_links::{
     valued,
 };
 use super::pointer_sides::{Side, Tree, plain};
-use super::receipt::{COMMIT_RECORD, other_commit};
+use super::receipt::{COMMIT_RECORD, recorded_commit};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
 use super::row_loom::Loom;
@@ -309,17 +309,7 @@ const ARMS: [&dyn Arm; 4] = [&Workspace, &Quint, &Loom, &Tlc];
 ///
 /// The record is absent, or its bytes differ from the commit's id and one line feed.
 pub(super) fn ran_on(commit: &str, evidence: &Path) -> Result<String, Fault> {
-    let Some(record) = recorded(evidence, COMMIT_RECORD)? else {
-        return Err(unbound(format!(
-            "its evidence holds no {COMMIT_RECORD}, which the lane writes ahead of its first build in a checkout at one commit"
-        )));
-    };
-    match other_commit(&record, commit.as_bytes()) {
-        None => Ok(hexdigest(&record)),
-        Some(stated) => Err(unbound(format!(
-            "its {COMMIT_RECORD} holds {stated}, and the judged commit is {commit}"
-        ))),
-    }
+    recorded_commit(evidence, commit.as_bytes())?.map_err(unbound)
 }
 
 fn unbound(why: String) -> Fault {

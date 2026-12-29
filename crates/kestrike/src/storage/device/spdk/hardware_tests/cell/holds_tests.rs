@@ -466,21 +466,21 @@ fn a_device_that_ends_every_write_inside_one_poll_passes_data_sent_unheld() {
 
 /// Each entry gives the expected device counts at one clock reading when the held act's script runs unheld.
 const UNHOOKED: [Counts; 15] = [
-    (34, 2, 2),
-    (35, 2, 2),
-    (43, 9, 9),
-    (50, 15, 15),
-    (51, 15, 15),
-    (52, 15, 15),
-    (53, 15, 15),
-    (54, 15, 15),
-    (62, 22, 22),
-    (69, 28, 28),
-    (69, 28, 28),
-    (69, 28, 28),
-    (69, 28, 28),
-    (69, 28, 28),
-    (72, 29, 29),
+    (52, 2, 2),
+    (53, 2, 2),
+    (61, 9, 9),
+    (68, 15, 15),
+    (69, 15, 15),
+    (70, 15, 15),
+    (71, 15, 15),
+    (72, 15, 15),
+    (80, 22, 22),
+    (87, 28, 28),
+    (87, 28, 28),
+    (87, 28, 28),
+    (87, 28, 28),
+    (87, 28, 28),
+    (90, 29, 29),
 ];
 
 /// Each entry gives the expected device counts at one clock reading when `binding.rs` matches `binding_start.rs`.
@@ -516,7 +516,10 @@ fn with_no_word_the_tenure_makes_the_device_calls_of_the_tree_ahead_of_the_hooks
         true => &UNHOOKED,
         false => &UNHOOKED_START,
     };
-    assert_eq!(ran.turns, unhooked);
+    assert_eq!(
+        ran.turns, unhooked,
+        "the first count of each turn is the driver's calls, 18 of them for the nine reads of the open's second reading of its delta region"
+    );
 }
 
 #[test]
@@ -1232,6 +1235,7 @@ fn gated_noted(stood: &Stood, ordinal: u64) {
         "first_publish": {"cause": "time-ceiling", "turn_us": 7},
         "seed": SEED,
         "keys": KEYS,
+        "queue": null,
     });
     stood.put("gated", ordinal, &format!("{noted}\n"));
 }

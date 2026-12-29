@@ -458,6 +458,59 @@ fn a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_
     assert_eq!(unlisted, (Err(Untenured::refused(none)), 0, None));
 }
 
+#[test]
+fn a_start_with_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_can_move_a_huge_page()
+{
+    const HEAD: &str = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: ";
+    const AREA: &str = "CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host";
+    const SWITCH: &str = "vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let table = "/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    place.host.mounts(table);
+    let (proc, sys) = (place.host.proc(), place.host.sys());
+    let mode = sys.join("module/vfio/parameters");
+    fs::create_dir_all(&mode).unwrap();
+    fs::write(mode.join("enable_unsafe_noiommu_mode"), "Y\n").unwrap();
+    fs::write(proc.join("sys/vm/memory_failure_recovery"), "1\n").unwrap();
+    let set = |area: &str, switch: &str| {
+        let meminfo = format!(
+            "MemTotal:       259244576 kB\nCmaTotal: {area} kB\nCmaFree:               0 kB\nHugepagesize:       2048 kB\n"
+        );
+        fs::write(proc.join("meminfo"), meminfo).unwrap();
+        fs::write(proc.join("sys/vm/enable_soft_offline"), switch).unwrap();
+    };
+    let rows = [
+        ("65536", "0\n", format!("{HEAD}{AREA}")),
+        ("0", "1\n", format!("{HEAD}{SWITCH}")),
+        ("65536", "1\n", format!("{HEAD}{AREA}; and {SWITCH}")),
+    ];
+    let double = Double::over(Scene::killed());
+    let mut seen = Vec::new();
+    for (area, switch, why) in rows {
+        set(area, switch);
+        let early = place.begin(&double, true);
+        seen.push((why, early, !place.marker().exists()));
+    }
+    let late = place.begin(&double, false);
+    let unit = sys.join("class/iommu/dmar0");
+    fs::create_dir_all(&unit).unwrap();
+    let pinned = place.begin(&double, true);
+    fs::remove_dir(&unit).unwrap();
+    set("0", "0\n");
+    let closed = place.begin(&double, true);
+    drop((double, place));
+    for (why, early, clear) in seen {
+        let refused = Err(Untenured::refused(why.clone()));
+        assert_eq!(early, (refused, 0, None), "with no IOMMU");
+        assert!(clear, "a mark behind {why}");
+    }
+    let started = (Ok(()), 1, Some(0));
+    assert_eq!(late, started, "both roads open and `early` clear");
+    assert_eq!(pinned, started, "both roads open under a guest IOMMU");
+    assert_eq!(closed, started, "both roads closed with no IOMMU");
+}
+
 /// STANDING-READS: the read of the mark ahead of an environment is the standing read for every mark but this boot's. No mark and another boot's mark pass and leave the mark as it stood, and a malformed mark, or a mark that equals a malformed boot id, refuses with its standing line and stands, each with no call of the controller. A mark of this boot goes to the proof, and the start's own read, [`quiet`], makes it over the host's own function, which the rooted host does not have: the proof is refused at its first step and the mark stands.
 #[test]
 fn the_start_s_read_of_the_mark_takes_the_proof_for_a_mark_of_this_boot_alone() {

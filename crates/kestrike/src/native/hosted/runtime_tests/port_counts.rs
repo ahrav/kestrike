@@ -428,7 +428,7 @@ fn the_seven_read_absent_over_the_transport_that_no_datagram_crosses() {
     let scene = Scripted::new();
     let runtime = dark_start(&scene, None);
     absent_at_each_look(&runtime.handle(), &scene.gate, "the silent transport");
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// The other transports, the second: over the simulated link, beside an owner whose session is open, there is no port read, and the six and the instant read absent at every look.
@@ -441,5 +441,5 @@ fn the_seven_read_absent_over_the_simulated_link() {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
     absent_at_each_look(&runtime.handle(), &gate, "the simulated link");
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }

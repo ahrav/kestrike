@@ -196,7 +196,7 @@ fn a_request_in_flight_at_the_stop_gets_no_row_and_the_driver_offers_and_turns_n
     assert_eq!(file.lines[..file.lines.len() - 1], rows[..]);
     // The turn of the stop is the run's last: the driver waits for no request in flight.
     let begin_us = file.span("saturation").begin_us;
-    let turns = rig.turns.iter().filter(|(at_us, _)| *at_us >= begin_us);
+    let turns = rig.turns().iter().filter(|(at_us, _)| *at_us >= begin_us);
     assert_eq!(turns.count(), 2);
     // It offers no request behind that turn either: the turn that handed the wrong byte over
     // is the driver's last offer or turn, and the phase's GETs are the two full loops ahead

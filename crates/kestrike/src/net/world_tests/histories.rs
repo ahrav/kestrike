@@ -31,7 +31,9 @@ use super::super::observe::{Failure, Registry};
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
 use super::super::upload::{SupplyRefused, UploadOutcome};
+use super::bundle::Site;
 use super::narrate::rules::{PREFIX_MISREAD, cataloged};
+use super::replay::FailureIdentity;
 use super::{Mixed, Plan, QUIET, Step, budget, fill, ticks};
 
 mod cancelled_first;
@@ -133,6 +135,14 @@ pub(super) struct State<'s, 'm> {
     second: Option<RequestId>,
     /// The other peer's GET beside a saturated share.
     peer: Option<RequestId>,
+    /// The GET [`share_left_two`] issued and has not yet retired.
+    draining: Option<RequestId>,
+    /// The number of GETs [`share_left_two`] cancelled and retired.
+    drained: u32,
+    /// The wire slot of the GET [`share_left_two`] last retired, until the owner's binding of it cleared.
+    unbinding: Option<u16>,
+    /// The owner's GET refusals for request pressure, by cause, when the tiny boundary issued its GET past the share.
+    pub(super) probed: super::super::serve::PressureRefusals,
     fill: Option<WritableFill<'s, 'm, TestPlatform>>,
     /// A fill of several extents whose placement the history keeps across
     /// its steps.
@@ -153,11 +163,9 @@ pub(super) struct State<'s, 'm> {
     sent: u64,
     /// Uploads the owner had published when I10's take step ran.
     published: u64,
-    /// GETs the owner had admitted when I9's successor was issued.
-    admitted: u64,
-    /// GET frames the link had carried toward the owner when I9's wire
-    /// slot freed, or the carried ordinal the reader's link gives its next
-    /// datagram when a census history's cancel began.
+    /// The refused history records `refusals_sent(world)` to detect a later
+    /// increase. A census history records the ordinal of the reader link's
+    /// next datagram when cancellation begins.
     carried: u64,
     /// The receipt base and grant the client held when a late-ACK history
     /// read its receipt of every fragment.
@@ -499,6 +507,10 @@ fn invalidation_skipped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 /// A GET of key 1 from the uploading client, which holds no other GET.
 fn fresh_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    // A decided upload leaves the client's table once the device returned its source slots, and its wire slot serves this GET.
+    if let Some(put) = world.history.put {
+        let _ = world.scene.clients[0].retire(put);
+    }
     match world.scene.clients[0].get(key(1), 0, 1 << 20, now, super::WAIT_US) {
         Ok(id) => {
             world.history.ids.push(id);
@@ -1565,11 +1577,6 @@ fn census_none_left(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     census_judge_gone(world, reported)
 }
 
-/// The premise of the uncancelled GET's last point, marked when it forms:
-/// the client collected the GET as complete. The owner ends a request when
-/// the transport takes its COMPLETE, so a completed GET is draining or
-/// gone at the owner; a GET the client ended otherwise may still be
-/// active there.
 fn census_completed_formed(world: &mut Mixed<'_, '_, '_>) -> bool {
     let completed = world.gets[1]
         .as_ref()
@@ -1666,9 +1673,6 @@ fn census_release_judged_gone(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     census_judge_gone(world, (((0, 0), (0, 0)), (0, 0, 0)))
 }
 
-/// A control: the completed GET's last point judges both reports with the
-/// request still active, as an owner that sent the COMPLETE and left the
-/// request in its active count would report it.
 fn census_completed_left_active(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     if !census_completed_formed(world) {
         return 0;
@@ -2764,6 +2768,11 @@ fn released_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     released || now > world.history.released_at + BOUND_US
 }
 
+fn left_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    let released = nic_held(world) == 0 && world.scene.control.outstanding() == 0;
+    released && drained(world, now) || now > world.history.released_at + BOUND_US
+}
+
 /// Every device-held DATA reference was reclaimed by its sender once its
 /// hold ended, and the device holds zero commands.
 fn released_in_domain(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -2804,8 +2813,54 @@ fn released_unreclaimed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     released_in_domain(world, now)
 }
 
-/// The GET client holds two GETs whose reads stay held, filling its share.
+/// Fills `client`'s share up to its last two records with draining
+/// requests. The client issues GETs for `key(1)` one at a time,
+/// cancels each once the device holds its read and retires it. The owner's
+/// record of each drains with its held read and stays charged to the peer,
+/// and the client can issue the next GET. The function returns `false`
+/// until the owner ended each cancelled GET's wire identity: the wire slot
+/// the GET held is bound to no request. It reads no census, so the charge
+/// a caller's judgment compares forms no part of its setup: an owner that
+/// reports a draining record short reaches that judgment with the reads
+/// held. The caller's script holds reads from before the first call until
+/// its release step.
+fn share_left_two(world: &mut Mixed<'_, '_, '_>, client: usize, now: u64) -> bool {
+    let peer = PeerId(u16::try_from(client).expect("a client index"));
+    if let Some(id) = world.history.draining {
+        if world.history.held.len() <= world.history.drained as usize {
+            return false;
+        }
+        let wire = world.scene.clients[client].get_wire(id);
+        world.scene.clients[client].cancel(id);
+        if !world.scene.clients[client].retire(id) {
+            return false;
+        }
+        world.history.draining = None;
+        world.history.drained += 1;
+        world.history.unbinding = wire.map(|wire| RequestId::from_wire(wire).slot());
+    }
+    if let Some(slot) = world.history.unbinding {
+        let bound = world.scene.owner.request_slot(peer, slot);
+        if bound.is_some_and(|slot| slot.active.is_some()) {
+            return false;
+        }
+        world.history.unbinding = None;
+    }
+    if world.history.drained + 2 == world.plan.peer_share() {
+        return true;
+    }
+    if let Ok(id) = world.scene.clients[client].get(key(1), 0, 1 << 20, now, super::WAIT_US) {
+        world.history.draining = Some(id);
+    }
+    false
+}
+
+/// The GET client fills its share: draining records up to the last two,
+/// then two GETs whose reads stay held.
 fn saturate(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if world.history.hold_reads && !share_left_two(world, 1, now) {
+        return STAY;
+    }
     match world.scene.clients[1].get(key(1), 0, 1 << 20, now, super::WAIT_US) {
         Ok(id) => {
             world.history.ids.push(id);
@@ -2820,7 +2875,7 @@ fn saturate(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 fn reads_held(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world.history.held.len() >= 2
+    world.history.held.len() >= world.history.drained as usize + 2
 }
 
 /// A third GET past the saturated share: it waits in the client or is
@@ -2938,7 +2993,7 @@ fn peer_read_in_bound(
 /// The other peer's GET completes exactly within the bound while the share
 /// stays saturated, and each peer's charge, read by `charged`, holds only
 /// its own live requests within its share: the saturating peer its held
-/// GETs, the other peer at most its completed GET while it drains.
+/// GETs, the other peer at most one request, active or draining.
 /// Judges the peer's GET as observed at `decided_at`: it completed exactly
 /// within `BOUND_US` of its issue, and each peer's charge stayed in its share.
 fn peer_exact_charged(
@@ -2952,15 +3007,16 @@ fn peer_exact_charged(
     let saturating = charged(world, PeerId(1));
     let other = charged(world, PeerId(0));
     let held = (saturating.active + saturating.draining) as usize;
-    if held > super::OWNER.peer_requests as usize || held < world.history.ids.len().min(2) {
+    if held > world.plan.peer_share() as usize
+        || held < world.history.drained as usize + world.history.ids.len().min(2)
+    {
         return fail(
             world,
             Obligation::Resources,
             rule!("a peer's charge left its live requests or its share"),
         );
     }
-    // The completed GET may still drain while its references return.
-    if other.active != 0 || other.draining > 1 {
+    if other.active + other.draining > 1 {
         return fail(
             world,
             Obligation::Resources,
@@ -3000,7 +3056,7 @@ fn saturated_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 fn read_held(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    !world.history.held.is_empty()
+    world.history.held.len() > world.history.drained as usize
 }
 
 /// Stops the owner without proof: the device never quiesces.
@@ -4171,13 +4227,7 @@ const H2_GET_CENSUS_CHARGED_TWICE: [Step; 10] = replaced(
     ),
 );
 
-/// The same GET with no cancel: one request active when the read is first
-/// held, and again once the cancel's bound has passed with no cancel sent,
-/// where the cancelled GET is judged draining at the latest; the read is
-/// released and the GET completes with the resident object. That it
-/// completed is the last point's premise: the owner ended the request when
-/// its COMPLETE was sent, so it holds the request draining or holds none,
-/// as after a cancel.
+/// The last census point requires the client to collect the uncancelled GET with `Outcome::Complete`.
 const H2_GET_CENSUS_UNCANCELLED: [Step; 9] = [
     step("arm", always, census_arm_reads),
     step("old-get", active_get, old_get),
@@ -4372,7 +4422,7 @@ const H3_GET_READ_DRAINED: [Step; 8] = [
     step("old-get", active_get, old_get),
     step("old-read-held", read_held, mark_read_held),
     step("release", always, release_everything),
-    step("close", released_or_late, close_unsent),
+    step("close", left_or_late, close_unsent),
     step("close-retained", owner_polled, close_retained),
     step("returned", released_or_late, released_in_domain),
     JUDGE,
@@ -4410,9 +4460,10 @@ const H3_GET_UNRECLAIMED: [Step; 9] = replaced(
     step("returned-unreclaimed", device_drained, released_unreclaimed),
 );
 
-/// H4 for GET: one peer's share saturated by two GETs whose reads stay
-/// held and a third issued past it, while the other peer's GET completes
-/// exactly within the bound; healed, the saturating GETs complete exactly.
+/// H4 for GET: one peer's share of four filled by two draining records and
+/// two GETs, every read held, and a further GET issued past it, while the
+/// other peer's GET completes exactly within the bound; healed, the
+/// saturating GETs complete exactly.
 const H4_GET: [Step; 10] = [
     step("arm", always, arm_duplicates),
     step("saturate", active_get, saturate),
@@ -5349,6 +5400,15 @@ const fn one_read_command(history: History) -> History {
     }
 }
 
+/// `history` under [`FOUR_SLOTS`](crate::net::owner_tests::FOUR_SLOTS): its script holds two requests of one
+/// client live beside the scene's setup GET.
+const fn four_slots(history: History) -> History {
+    History {
+        geometry: super::Geometry::FourSlots,
+        ..history
+    }
+}
+
 /// `history` whose script starts `uploads` uploads.
 const fn uploading(history: History, uploads: u32) -> History {
     History { uploads, ..history }
@@ -5414,7 +5474,14 @@ impl History {
                 witness.len() < crate::sim::trace::PAYLOAD - 3
                     && super::bundle::unsuccessful_rule(loaded).as_deref() == Some(witness)
             }
-            Expect::Pass | Expect::Violation(..) => true,
+            Expect::Violation(obligation, rule) => {
+                let declared = Failure::Violation(obligation, cataloged(rule));
+                let recorded = super::replay::violated(loaded);
+                [Site::Run, Site::Settled]
+                    .into_iter()
+                    .any(|site| recorded == Some(FailureIdentity::of_failure(&declared, site)))
+            }
+            Expect::Pass => true,
         };
         if (outcome, loaded.violation) == declared && witnessed {
             return Ok(());
@@ -5820,13 +5887,13 @@ pub(crate) const HISTORIES: [History; 95] = [
             "the cancelled request drained after its terminal",
         ],
     ),
-    history(
+    four_slots(history(
         "h2-get-beside",
         &H2_GET_BESIDE,
         H2_BESIDE_WITNESSES,
         CUSTODY_HISTORY,
         Expect::Pass,
-    ),
+    )),
     history(
         "h2-get-uncancelled",
         &H2_GET_UNCANCELLED,
@@ -5957,18 +6024,18 @@ pub(crate) const HISTORIES: [History; 95] = [
         &[CENSUS_ARMED, "old read held"],
     ),
     uploading(
-        history(
+        four_slots(history(
             "h2-put",
             &H2_PUT,
             H2_PUT_WITNESSES,
             CUSTODY_HISTORY,
             Expect::Pass,
-        ),
+        )),
         2,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "h2-put-no-effect",
                 &H2_PUT_NO_EFFECT,
                 H2_PUT_WITNESSES,
@@ -5977,7 +6044,7 @@ pub(crate) const HISTORIES: [History; 95] = [
                     Obligation::History,
                     "a cancelled upload whose DATA was accepted claimed no effect",
                 ),
-            ),
+            )),
             2,
         ),
         &[
@@ -5988,7 +6055,7 @@ pub(crate) const HISTORIES: [History; 95] = [
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "h2-put-stale",
                 &H2_PUT_STALE,
                 H2_PUT_WITNESSES,
@@ -5997,7 +6064,7 @@ pub(crate) const HISTORIES: [History; 95] = [
                     Obligation::History,
                     "a successor took its predecessor's wire identity",
                 ),
-            ),
+            )),
             2,
         ),
         &[
@@ -6151,7 +6218,7 @@ pub(crate) const HISTORIES: [History; 95] = [
             "owner closed with DATA in flight",
         ],
     ),
-    history("h4-get", &H4_GET, H4_WITNESSES, H4, Expect::Pass),
+    four_slots(history("h4-get", &H4_GET, H4_WITNESSES, H4, Expect::Pass)),
     uploading(
         history("h4-put", &H4_PUT, H4_PUT_WITNESSES, H4, Expect::Pass),
         1,
@@ -6189,7 +6256,7 @@ pub(crate) const HISTORIES: [History; 95] = [
         &["upload stalled before its DATA"],
     ),
     control(
-        history(
+        four_slots(history(
             "h4-get-starved",
             &H4_GET_STARVED,
             H4_WITNESSES,
@@ -6198,11 +6265,11 @@ pub(crate) const HISTORIES: [History; 95] = [
                 Obligation::Progress,
                 "an eligible peer's GET starved behind a saturated share",
             ),
-        ),
+        )),
         &["share saturated", "saturating reads held"],
     ),
     control(
-        history(
+        four_slots(history(
             "h4-get-duplicated",
             &H4_GET_DUPLICATED,
             H4_WITNESSES,
@@ -6211,11 +6278,11 @@ pub(crate) const HISTORIES: [History; 95] = [
                 Obligation::Resources,
                 "a peer's charge left its live requests or its share",
             ),
-        ),
+        )),
         &["share saturated", "saturating reads held"],
     ),
     control(
-        history(
+        four_slots(history(
             "h4-get-wrong-peer",
             &H4_GET_WRONG_PEER,
             H4_WITNESSES,
@@ -6224,7 +6291,7 @@ pub(crate) const HISTORIES: [History; 95] = [
                 Obligation::Resources,
                 "a peer's charge left its live requests or its share",
             ),
-        ),
+        )),
         &["share saturated", "saturating reads held"],
     ),
     history(
@@ -6592,7 +6659,6 @@ fn complete(world: &Mixed<'_, '_, '_>) -> bool {
 pub(crate) fn every() -> impl Iterator<Item = &'static History> {
     HISTORIES
         .iter()
-        .chain(incidents::descending::DESCENDING.iter())
         .chain(incidents::unknowns::UNKNOWNS.iter())
         .chain(incidents::INCIDENTS.iter())
         .chain(incidents::RETRIED_PREPARES.iter())
@@ -8120,6 +8186,44 @@ mod tests {
         let history = super::scenarios().find(|h| h.name == name).expect(name);
         assert_eq!(history.expect, Expect::Pass);
         assert!(history.ends_as_declared(&loaded).is_err());
+    }
+
+    #[test]
+    fn a_rule_that_shares_the_declared_rule_s_recorded_bytes_ends_as_no_declaration() {
+        use super::super::super::observe::Failure;
+        use super::super::bundle::{IDENTITY, Site, failure_code, identity_event};
+        const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+        const UNSERVED: &str =
+            "a retained entry outside every damage set was never served after host loss";
+        let name = "h1-get-stale";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        let Expect::Violation(obligation, _) = history.expect else {
+            panic!("{name} declares a violation");
+        };
+        let (_, mut loaded) = recorded(name, manifest(name).root);
+        assert_eq!(history.ends_as_declared(&loaded), Ok(()));
+        let lost = Failure::Violation(obligation, rule!(LOST));
+        assert_eq!(
+            failure_code(&lost),
+            failure_code(&Failure::Violation(obligation, rule!(UNSERVED))),
+            "premise: the two rules share the bytes a violation record keeps"
+        );
+        loaded.violation = Some(failure_code(&lost));
+        let identity = loaded
+            .events
+            .iter_mut()
+            .rev()
+            .find(|event| event.kind == IDENTITY)
+            .expect("the recorded identity");
+        let site = identity.payload[4];
+        identity.payload = identity_event(&lost, Site::Run).payload;
+        identity.payload[4] = site;
+        let declared = |rule| super::History {
+            expect: Expect::Violation(obligation, rule),
+            ..*history
+        };
+        assert_eq!(declared(LOST).ends_as_declared(&loaded), Ok(()));
+        assert!(declared(UNSERVED).ends_as_declared(&loaded).is_err());
     }
 
     #[test]

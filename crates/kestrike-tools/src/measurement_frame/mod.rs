@@ -252,7 +252,8 @@
 //!   the decode of a cell key fails a reservation of memory, `report` writes no receipt and
 //!   refuses as it does where the parse of the campaign's JSON fails one, with an empty sentence:
 //!   for the target's key under a pin above version 6, for a cited cell's key and for a judged
-//!   cell's key. A key that is no JSON fails no reservation; it names no cell. As for every
+//!   cell's key. A key that is no JSON names no cell, unless its parse fails a reservation ahead of
+//!   the syntax error: the failed reservation outranks it, as `identity_values` states. As for every
 //!   refusal of the command, the exit is 2 where the refusal line reaches standard error and 120
 //!   where that write fails.
 //! - `header`: every path checks that a supplied header is an object. Under the records' policy its
@@ -336,7 +337,17 @@
 //!   policy version above 6, the receipt's entry for that cell must also hold one of the four
 //!   evidence kinds, which a report writes for a cell whose field, class and kind it knows and
 //!   whose field admits that kind, and for no other cell, and the cell key must name the receipt's
-//!   campaign as a nonempty text. Under a
+//!   campaign as a nonempty text. The frame the campaign is judged under must then define the
+//!   key's field, as a field or as a stage; the key's class must be one that frame does not
+//!   exclude for the field: a class that `comparison.row_classes` lists for the field, where
+//!   it lists the field, and never the cold class for the warm-only retained-hit recovery or held
+//!   capacity; and the frame's term of that name must admit the entry's evidence kind and the
+//!   evidence word of the key. These tests show that the judging frame defines the key's field,
+//!   does not exclude the key's class for it, and admits the key's evidence word and the entry's
+//!   kind, and not that the receipt is genuine. The conditions under a policy version above 6 are
+//!   conditions of the citation alone: an id that takes a target takes the class, the field and
+//!   the projected stratum of the key, as `campaign` above states, whether or not the target
+//!   resolves. Under a
 //!   policy version whose campaign id takes the target, the target must be named before the blocks
 //!   are scheduled, since the id that seeds their orders holds its class, field and posture
 //!   selection; that is what the frame requires, and nothing the seed proves. The campaign's

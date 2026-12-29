@@ -19,6 +19,7 @@
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! kestrike-client --version
+//! kestrike-client format-set
 //! ```
 //!
 //! `docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
@@ -26,6 +27,17 @@
 //! `main` answers through `version::answer` and returns its status where `--version` or `-V` stands among
 //! the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
 //! `stop` runs.
+//!
+//! `format-set` addresses no client: it prints the format set this build
+//! declares under the SHA-256 of the regular file at `/proc/self/exe`, which
+//! on the kernel's own `/proc` is the file the kernel started, this program's
+//! own executable where the program is started by its path, in the form
+//! `kestrike-inspect format-set` prints its own
+//! (`kestrike::failover::rollout::print::word`), and exits 0, or 2 with no
+//! set where the executable could not be read and 2 where the set could not
+//! be written. It takes no lock and reads no state directory, and a word
+//! behind it is refused with exit 2, except `--version` and `-V`, which
+//! answer the version.
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
@@ -92,7 +104,8 @@
 //! as the kernel's overflow user ID (`/proc/sys/kernel/overflowuid`), the
 //! ID every user unmapped in the process's user namespace shows, counts as
 //! another user for a directory, a record and the mappings file alike,
-//! and a step that cannot read that ID is refused. A start holds the lock of
+//! and a step that names a directory and cannot read that ID is refused;
+//! `format-set` names none and reads no such ID. A start holds the lock of
 //! `<bind dir>` and the lock of `<dir>`, so a second start that names
 //! either leaves the records of a unit that is up as they are. A start that
 //! finds the lock of `<dir>` in another holder's hands waits for it up to
@@ -507,7 +520,8 @@
 //! among them, with the usage line, before any
 //! effect. The usage line is a best effort: the step waits at most two
 //! seconds on an error stream that does not take the line, and exits 2
-//! whether or not the line went out. A start, a stop and a check exit 1 where the step could not run
+//! whether or not the line went out. A `format-set` exits 2 as well where it printed no set whole, with its
+//! own line, a best effort as the usage line is, and no usage line. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
@@ -575,6 +589,16 @@
 //! can end that park with no further act, and neither that timeout's
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.
+//! A turn of the serving loop that unwinds contains the client as well,
+//! and no supervisor is asked: the program then writes none of that
+//! native log and parks no thread at the unwind. The polling thread goes
+//! on to the ordered release, which makes the port's stop and gives a
+//! stage back only behind that stop's proof, so the memory stays held
+//! only where that stop stays unproven, and there the port asks to
+//! contain as above. From the unwind on each request word is answered
+//! `failed code=check:contained`; the stop returns on the containment's
+//! notice, and the starter then parks and publishes no `end` record, as
+//! the end of this section says.
 //!
 //! A start that ends at or behind its environment's native initialization
 //! with no stop of its port proven has its network function shown
@@ -588,7 +612,13 @@
 //! it does not, the start parks the same way in place of exiting: behind
 //! its attempt at the same `end` record where its starter did not
 //! unwind, whether or not that record's publication succeeded, and with
-//! no attempt at the record where the starter unwinds. The device may
+//! no attempt at the record where the starter unwinds. The starter can
+//! park so with no attempt at the record and no unwind of its own as
+//! well: where its start or its stop returned on a containment's notice
+//! and the polling thread had armed the hold by then, as it does behind
+//! a turn's unwind whose release leaves the function in reach. A starter
+//! that returns ahead of that arming parks with the contained line
+//! below instead. The device may
 //! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
@@ -605,6 +635,10 @@
 //! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
+//! The starter of a contained start parks as well, behind its reply to a
+//! loaded stop where one waits, since its start or its stop returned on the
+//! containment's notice and nothing else then holds the process; it makes
+//! one attempt at that same line, so a journal can hold the line twice.
 //! The parking thread first blocks SIGXFSZ, SIGPIPE and SIGTTOU on
 //! itself, so the line of a park that runs as a background job goes to
 //! its terminal under the terminal's `TOSTOP` and stops no thread. It
@@ -664,6 +698,7 @@
 //! The thread writes a line only if it blocks SIGXFSZ, SIGPIPE and SIGTTOU. The process reports readiness only if it writes the `READY` line.
 //! On AArch64 Linux, the CPU check runs before `main`. If the host CPU lacks a required feature, the check attempts to write its own refusal line to standard error and exits with status 126 regardless of the write result (`crates/spdk-sys/src/lib.rs`, under "CPU check", and `docs/client-host.md`).
 //! A `check` and every step whose words are refused block SIGXFSZ on the writing thread. If a `RESULT` or usage line reaches the process's file size limit, the write fails and the step exits with status 1 or 2.
+//! A `format-set` ignores SIGXFSZ ahead of its set: a set that meets that limit fails as a write, and the step exits 2.
 //! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the `ready` record's publication, up to two seconds for the `READY`
