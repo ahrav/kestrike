@@ -14,7 +14,7 @@ User=root
 LimitMEMLOCK=infinity
 LimitCORE=1
 TimeoutStopSec=180
-ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:1x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
+ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:8x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
 ```
 
 `serve` sends `READY=1` once the dataplane is up, so the unit is
@@ -101,15 +101,30 @@ the word changes nothing. A host with no guest IOMMU cannot start under
 
 ## The size words
 
-The `--pool` and `--page` words above back the arena with nine pages of
+The `--pool` and `--page` words above back the arena with ten pages of
 2 MiB: 1,024 receive buffers of 16,384 bytes, 508 header buffers of 4,096
-bytes and one response buffer of 16,384 bytes are 18,874,368 bytes, nine
-times 2,097,152. A case of the crate reads the `ExecStart` line of this page
-and holds its pools and their nine pages.
+bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and
+ten times 2,097,152 are 20,971,520. A case of the crate reads the
+`ExecStart` line of this page and holds its pools and their ten pages.
+
+The response buffers are the client's source slots: a put copies each
+fragment into one and holds it until the owner receipts it. The unit lends
+eight for its one endpoint, 131,072 bytes. A client of several endpoints
+divides the pool, so it lends eight for each. With one slot the puts in
+flight leave one behind another:
+
+| Source slots a client | 1 | 2 | 4 | 6 | 8 | 16 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ebs`, 16 puts a client in flight | 9,953 | 19,753 | 34,542 | 35,015 | 34,731 | 34,713 |
+| `nvme`, 11 puts a client in flight | not read | 19,993 | 27,490 | 27,492 | 27,492 | 25,201 |
+
+The cells are puts of 4,096 bytes published a second by a planned owner of
+1,024 keys under two clients, over 2 s. They come from the crate's simulated link and
+device in virtual time, one run a cell, and state no host's rate.
 
 The program's window is 16 fragments, for its session and for each get, and
 its gets may hold 16 receive buffers for each of the `--slots` at once: 32
-here, 524,288 bytes of the nine pages. They come from the receive buffers
+here, 524,288 bytes of the ten pages. They come from the receive buffers
 that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at
 the most, and a start with more is refused at its driver's stage.
 
@@ -136,11 +151,11 @@ the page size. A start refuses any other length ahead of its first stage.
 
 ## Hugepages
 
-The arena takes nine pages of the `--page` size on `--node`. The native
+The arena takes ten pages of the `--page` size on `--node`. The native
 environment takes more, from the pool of the `--hugepage-dir` mount, and
-this page states no figure for it. One device run read 2,112 free 2 MiB
-pages ahead of a start and 2,101 with the dataplane up: a drop of eleven on
-the host. That is one run on one host and no peak. A start
+this page states no figure for it. One device run, whose arena took nine
+pages, read 2,112 free 2 MiB pages ahead of a start and 2,101 with the
+dataplane up: a drop of eleven on the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
 
