@@ -291,6 +291,11 @@ pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
 #[cfg(test)]
+pub(crate) use ena_reset::{
+    At, DEV_CTL, DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS, Register,
+    reset_shown,
+};
+#[cfg(test)]
 pub(crate) use env::init_tests::held_start;
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
 #[cfg(test)]
