@@ -40,6 +40,14 @@
 //! - `KESTRIKE_EXERCISE_PASSES` is the count of `fill`'s passes, a whole number of 32 bits from 1, 1
 //!   where unset. Each pass PUTs the same keys at the next generation: the generation of the input plus
 //!   the number of the pass, wrapping at 64 bits.
+//! - `check` reads the keys from 0 at the stated generation, in one pass, and follows neither of the two
+//!   words that `fill` alone takes: it refuses a `KESTRIKE_EXERCISE_FIRST_KEY` other than 0 and a
+//!   `KESTRIKE_EXERCISE_PASSES` other than 1, each by its name, ahead of its bring-up. A load that a
+//!   signal or an unpublished PUT ends stops inside a pass, so the generation its keys stand at follows
+//!   from its closing line and not from its words; and a load from a first key above the filled keys
+//!   runs beside them, where a check that followed the first key would read the load's keys in their
+//!   place. A fill of several passes that ran to the end of its count is checked at its last pass's
+//!   generation, given to `check` as its own; keys from another first key are read by no `check`.
 //! - `KESTRIKE_OPEN_LINE` is the carried copy of the serving owner's open file, `open` of its state
 //!   directory: the newest open line and its line feed.
 //!
@@ -831,14 +839,29 @@ fn check() {
 }
 
 /// The load `check` reads, from the words `word` gives: the keys from 0 at the stated generation, in one
-/// pass. The two words that only `fill` takes are not read, whatever they hold.
+/// pass. `check` follows neither of the two words that only `fill` takes, and a value of either that
+/// would move a fill's load is refused by the word's name, ahead of the other words: a check that passed
+/// such a word over would read keys that the fill it is asked about never wrote, and a miss of such a
+/// key is no fault behind a warm or a cold open.
 ///
 /// # Errors
 ///
-/// As [`Load::of`], for the words `check` reads.
+/// The line of a first key that is set and is not 0, then of a count of passes that is set and is not 1;
+/// behind them as [`Load::of`].
 fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
-    let fills = ["KESTRIKE_EXERCISE_FIRST_KEY", "KESTRIKE_EXERCISE_PASSES"];
-    Load::of(&|name| word(name).filter(|_| !fills.contains(&name)))
+    let fills = [
+        ("KESTRIKE_EXERCISE_FIRST_KEY", 0, "the keys from 0"),
+        ("KESTRIKE_EXERCISE_PASSES", 1, "one pass"),
+    ];
+    for (name, only, reads) in fills {
+        let moved = word(name).filter(|text| text.parse::<u64>() != Ok(only));
+        if let Some(text) = moved {
+            return Err(format!(
+                "{name}={text} is not {only}: `check` reads {reads}"
+            ));
+        }
+    }
+    Load::of(word)
 }
 
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
@@ -1299,10 +1322,12 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
 }
 
 /// The words of a load: the defaults of the two words that only `fill` takes, each word's range, and the
-/// one bound of a key's number, which a first key and a count of keys pass together. `check` reads
-/// neither of the two words of `fill`: given both, with values that move a fill's load, its load is the
-/// keys from 0 in one pass, where a check that honoured the first key would read the keys a load beside
-/// it is writing.
+/// one bound of a key's number, which a first key and a count of keys pass together. `check` follows
+/// neither of the two words of `fill` and refuses each by its name where it would move a fill's load:
+/// given both, it names the first key; given the passes alone, it names them; and given each at the
+/// value it has where unset, its load is the keys from 0 in one pass. A check that passed the two words
+/// over would answer the first two as it answers the third, and read keys that no fill of those words
+/// wrote.
 #[test]
 fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number() {
     let of = |words: &[(&str, &str)]| {
@@ -1359,11 +1384,21 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
         ..load
     };
     assert_eq!(of(&moved), Ok(filling));
-    let given = |name: &str| {
-        let word = moved.iter().find(|(word, _)| *word == name);
-        word.map(|(_, value)| (*value).to_owned())
+    let read = |words: &[(&str, &str)]| {
+        read_load(&|name| {
+            let word = stated.iter().chain(words).find(|(word, _)| *word == name);
+            word.map(|(_, value)| (*value).to_owned())
+        })
     };
-    assert_eq!(read_load(&given), Ok(load));
+    assert_eq!(
+        read(&[(first, "7"), (passes, "3")]),
+        Err("KESTRIKE_EXERCISE_FIRST_KEY=7 is not 0: `check` reads the keys from 0".to_owned())
+    );
+    assert_eq!(
+        read(&[(passes, "3")]),
+        Err("KESTRIKE_EXERCISE_PASSES=3 is not 1: `check` reads one pass".to_owned())
+    );
+    assert_eq!(read(&[(first, "0"), (passes, "1")]), Ok(load));
     let refused: [(&str, &str, &str); 9] = [
         (
             first,
