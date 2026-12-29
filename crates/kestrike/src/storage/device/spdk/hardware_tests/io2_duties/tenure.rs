@@ -13,8 +13,9 @@
 //!   helpers' pool, puts back what it read at its return, and refuses the thread where it reads on at one of those three
 //!   places. A pool started under the switch waits at a poll for a running job's end, an encode or the discard of a
 //!   pass's leftovers, for up to 60 seconds, and the owner serves no request, adopts no view and reads no stop meanwhile.
-//!   A shipped build has no such wait. The tenure of any other plan leaves the switch on, so that its turns count alike
-//!   on every host, and no span is timed over it.
+//!   A shipped build has no such wait. The tenure of any other plan leaves the switch as the thread has it. A test build
+//!   starts each thread with it on, by which such a tenure's turns count alike on every host, and no span is timed over
+//!   it.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
 //!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table
@@ -177,7 +178,8 @@ pub(super) struct Turn<'t, 'l> {
     /// The one client of the owner's endpoint, over its end of the owner's link. It sends and receives nothing but where
     /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
     pub(super) client: &'t RefCell<TapeClient<'l>>,
-    /// The tenure's storage, for what both trees let a borrower read of it. A watch changes nothing of it.
+    /// The tenure's storage, for what both trees let a borrower read of it. A watch changes no membership and no pass of
+    /// it. A question that takes the capture mutex can cost a step of the lane its try.
     pub(super) storage: &'t Storage<TestPlatform>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
     stray: &'t dyn Fn(),
@@ -682,7 +684,10 @@ where
                     let torn = contain(|| teardown(&gate, *owner, || turns.now(), PATIENCE_US));
                     match torn {
                         Ok(Ok(shutdown)) => stopped(shutdown.disk),
-                        Ok(Err(held)) => Err(kept(&rig, held, &what)),
+                        Ok(Err(held)) => {
+                            let what = format!("{what} {:?}", held.1);
+                            Err(kept(&rig, held, &what))
+                        }
                         Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
                     }
                 }

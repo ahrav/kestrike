@@ -943,7 +943,7 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     INTERPOSE_AFTER_ISSUE.set(Some(|_| panic!("a planted issue of the facade")));
     let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
-    assert!(INTERPOSE_AFTER_ISSUE.get().is_none(), "no facade issued");
+    assert!(INTERPOSE_AFTER_ISSUE.take().is_none(), "no facade issued");
     assert_eq!(ended, Err(Cut::unproven("the bring-up unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
 }
@@ -951,21 +951,38 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
 /// A bring-up that passes the open's bound behind the attach leaves the owner in the tenure's hands. The tenure tears that
 /// owner down and stops its driver: one stop, nothing kept with the rig, and a cut that names the bound and reads proven,
 /// so its caller can hand the volume back. The turn clock reads eleven seconds later from the bring-up's issue of the
-/// storage's facade on, which comes behind the attach.
+/// storage's facade on, which comes behind the attach. A stop that is refused leaves the driver with the rig, and a clock
+/// that never reads again leaves the owner there, with no stop and with its blockers named: both cuts read unproven.
 #[test]
 fn a_bring_up_past_the_open_s_bound_gives_its_driver_back() {
-    let setup = owner_setup();
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, &shape);
-    let _clocked = Clocked::by(None);
-    INTERPOSE_AFTER_ISSUE.set(Some(|_| PLANT.set(Some((0, Plant::Later(PAST))))));
-    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
-    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
-    assert!(INTERPOSE_AFTER_ISSUE.get().is_none(), "no facade issued");
-    let cut = ended.expect_err("a bring-up past the bound");
-    let named = cut.what.starts_with("bring-up: ") && cut.what.ends_with(", past the open's bound");
-    assert_eq!((named, cut.unproven), (true, false), "{cut:?}");
-    assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+    let late: fn(&AtomicBool) = |_| PLANT.set(Some((0, Plant::Later(PAST))));
+    let fails: fn(&AtomicBool) = |_| PLANT.set(Some((0, Plant::StaysFailed)));
+    for (issued, stop_refuses, ends, left) in [
+        (late, false, ", past the open's bound", (false, 1, 0)),
+        (
+            late,
+            true,
+            ", past the open's bound; stop stop-driver",
+            (true, 1, 1),
+        ),
+        (fails, false, "quiesce: None }", (true, 0, 1)),
+    ] {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(&arena, &shape);
+        rig.stop_refuses = stop_refuses;
+        let _clocked = Clocked::by(None);
+        INTERPOSE_AFTER_ISSUE.set(Some(issued));
+        let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+        assert!(INTERPOSE_AFTER_ISSUE.take().is_none(), "no facade issued");
+        let cut = ended.expect_err("a bring-up that ended short of live");
+        assert!(
+            cut.what.starts_with("bring-up: ") && cut.what.ends_with(ends),
+            "{cut:?}"
+        );
+        assert_eq!((cut.unproven, rig.stops, rig.contained), left, "{cut:?}");
+    }
 }
