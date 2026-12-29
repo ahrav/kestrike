@@ -1127,7 +1127,10 @@ fn open_to_sigterm(pid: libc::pid_t) -> usize {
 /// that ended, by `ENOENT` and by `ESRCH`, give the count 1, and a read that fails with `EACCES`
 /// and a status with no `SigBlk` line each end the scan with a panic. A scan that drops every
 /// status it cannot read returns 1 for both, and the interrupter then sends its signal beside a
-/// thread whose mask it did not read.
+/// thread whose mask it did not read. Two listings hold other numbers of open and of blocking
+/// threads: blocking threads alone give 0, and two open threads beside one blocking thread give
+/// 2. A scan that counts the blocking threads gives 2 and 1 for them, and one that stops at its
+/// first open thread gives 1 for the second.
 #[test]
 fn the_thread_scan_refuses_a_living_thread_whose_mask_it_did_not_read() {
     let masked = |mask: &str| -> io::Result<String> {
@@ -1142,6 +1145,10 @@ fn the_thread_scan_refuses_a_living_thread_whose_mask_it_did_not_read() {
         gone(libc::ESRCH),
     ];
     assert_eq!(unblocked(ended.into_iter()), 1, "two threads that ended");
+    let blocked = [masked(blocking), masked(blocking)];
+    assert_eq!(unblocked(blocked.into_iter()), 0, "blocking threads alone");
+    let opened = [masked(open), masked(blocking), masked(open)];
+    assert_eq!(unblocked(opened.into_iter()), 2, "two open threads");
     let unread = [
         ("a read refused", gone(libc::EACCES)),
         ("no SigBlk line", Ok("Name:\tlane\nSigIgn:\t0\n".to_owned())),
