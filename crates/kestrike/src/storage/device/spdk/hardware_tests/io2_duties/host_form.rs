@@ -178,9 +178,13 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 }
 
 mod lent_tests {
-    use super::super::super::cell::ops::Op;
+    use std::collections::BTreeMap;
+
+    use super::super::super::cell::ops::{Op, Outcome};
     use super::super::client::Objects;
     use super::super::client_tests::{SEED, frames, mixed, now_us, request, watched};
+    use super::super::sizing::RECORD;
+    use super::super::sizing_tests::small;
     use crate::net::Kind;
 
     /// The owner writes a fill of the largest class from the packets that brought it. Its READY frame says so: it names a
@@ -209,6 +213,44 @@ mod lent_tests {
             client.turn(&mut || Some(now), end).unwrap();
             false
         });
+    }
+    /// An object of one whole extent, the largest that a class of the module can have: 253,952 bytes, which are 31 fragments
+    /// of 8,192 bytes and 32 where the first one is short. The fill sends index 31 with the object's last bytes and no index
+    /// behind it, each fragment starts where the one ahead of it ends, and the owner acknowledges the object.
+    #[test]
+    fn a_fill_of_a_whole_extent_sends_its_32nd_fragment_last() {
+        let sized = (small(4, &[(0, 253_952)], RECORD).unwrap(), vec![4]);
+        let objects = Objects {
+            seed: SEED,
+            classes: &sized.0.classes,
+        };
+        let (mut sent, mut acked) = (BTreeMap::new(), false);
+        watched(&sized, &mut |turn| {
+            let mut client = turn.client.borrow_mut();
+            let now = now_us();
+            if client.ready() && client.in_flight() == 0 {
+                let fill = request(Op::Fill, 0);
+                client.start((now, now), fill, objects).unwrap();
+            }
+            let end = &mut |_, outcome, _| {
+                acked = outcome == Outcome::Acked;
+                Ok(())
+            };
+            client.turn(&mut || Some(now), end).unwrap();
+            let data = frames(&client.net, 1).into_iter();
+            for frame in data.filter(|frame| frame.kind == Kind::PutData) {
+                // The offset field holds the fragment's place in its low 48 bits.
+                let place = frame.offset & ((1 << 48) - 1);
+                sent.insert(frame.index, (place, u64::from(frame.datagram_len)));
+            }
+            acked || sent.len() > 32
+        });
+        let mut end = 0;
+        for (nth, (index, (place, len))) in (0..).zip(&sent) {
+            assert_eq!((*index, *place), (nth, end));
+            end += len;
+        }
+        assert_eq!((sent.len(), end, acked), (32, 253_952, true));
     }
 }
 
