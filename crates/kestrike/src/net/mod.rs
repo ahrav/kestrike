@@ -395,6 +395,8 @@ mod put_lend_tests;
 #[cfg(test)]
 mod put_newest_member_tests;
 #[cfg(test)]
+mod put_one_answer_tests;
+#[cfg(test)]
 mod put_permission_rekey_tests;
 #[cfg(test)]
 mod put_receipt_base_tests;

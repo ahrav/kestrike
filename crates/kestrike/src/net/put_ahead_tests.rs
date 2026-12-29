@@ -20,11 +20,11 @@ use super::put_tests::{
 use super::put_turn_tests::THREE;
 use super::upload::UploadOutcome;
 
-const PEER: usize = 1;
-const NAME: u8 = 5;
+pub(super) const PEER: usize = 1;
+pub(super) const NAME: u8 = 5;
 const DECLINED: usize = DropReason::Declined as usize;
 
-fn acting(run_wait_us: u64) -> OwnerConfig {
+pub(super) fn acting(run_wait_us: u64) -> OwnerConfig {
     OwnerConfig {
         put: PutConfig {
             ahead: 1,
@@ -35,7 +35,11 @@ fn acting(run_wait_us: u64) -> OwnerConfig {
     }
 }
 
-fn set(scene: &mut Scene<'_, '_>, at: u64, object: &[u8]) -> (Header, Header, Header, Vec<u8>) {
+pub(super) fn set(
+    scene: &mut Scene<'_, '_>,
+    at: u64,
+    object: &[u8],
+) -> (Header, Header, Header, Vec<u8>) {
     let begin = scene.frame(PEER, Kind::PutBegin, at, NAME, |_| {});
     let lengths = scene.frame(PEER, Kind::PutPrepare, at, NAME, |header| {
         prepare(0, object.len() as u32, 60_000)(header);
@@ -50,7 +54,7 @@ fn set(scene: &mut Scene<'_, '_>, at: u64, object: &[u8]) -> (Header, Header, He
     (begin, lengths, data, body)
 }
 
-fn kinds(replies: &[Header]) -> Vec<Kind> {
+pub(super) fn kinds(replies: &[Header]) -> Vec<Kind> {
     replies.iter().map(|reply| reply.kind).collect()
 }
 
@@ -74,23 +78,8 @@ fn the_three_frames_of_one_batch_publish_the_object() {
         scene.inject_edited(PEER, &data, &body, |_| {});
         scene.turns(12);
         let replies = scene.replies(PEER);
-        assert_eq!(
-            kinds(&replies),
-            [
-                Kind::PutAuthority,
-                Kind::PutReady,
-                Kind::PutAck,
-                Kind::PutResult
-            ],
-            "{replies:?}"
-        );
-        let (authority, ready, ack) = (replies[0], replies[1], replies[2]);
-        assert_ne!(authority.allocation, 0);
-        assert_eq!(
-            (ready.flags, ready.allocation, ready.offset, ready.grant),
-            (PUT_AHEAD, authority.allocation, 0, 1)
-        );
-        assert_eq!((ack.index, ack.allocation), (1, authority.allocation));
+        assert_eq!(kinds(&replies), [Kind::PutResult], "{replies:?}");
+        assert_ne!(replies[0].allocation, 0);
         assert_eq!(ahead(&scene.owner.put_report()), (0, 0, 0, 0));
         assert_eq!(scene.fetch(NAME), object);
     });
@@ -105,17 +94,11 @@ fn a_prepare_that_comes_again_behind_a_fragment_taken_ahead_draws_ready_and_then
         scene.inject(PEER, &begin);
         scene.inject(PEER, &lengths);
         scene.inject_edited(PEER, &data, &body, |_| {});
-        let mut first = Vec::new();
-        for _ in 0..4 {
-            scene.polls(1);
-            first.extend(scene.replies(PEER));
-            if kinds(&first).contains(&Kind::PutAck) {
-                break;
-            }
-        }
+        scene.polls(16);
+        let first = scene.replies(PEER);
         assert_eq!(
             kinds(&first),
-            [Kind::PutAuthority, Kind::PutReady, Kind::PutAck],
+            [Kind::PutReady, Kind::PutAck],
             "premise: the fragment is taken and acknowledged, and the upload is open: {first:?}"
         );
         let (_, again, _, _) = set(&mut scene, at, &object);
@@ -169,11 +152,7 @@ fn a_prepare_ahead_of_its_begin_settles_nothing_and_the_begin_then_begins() {
         scene.inject_edited(PEER, &data, &body, |_| {});
         scene.turns(12);
         let replies = scene.replies(PEER);
-        assert_eq!(
-            kinds(&replies),
-            [Kind::PutReady, Kind::PutAck, Kind::PutResult],
-            "{replies:?}"
-        );
+        assert_eq!(kinds(&replies), [Kind::PutResult], "{replies:?}");
         assert_eq!(scene.fetch(NAME), object);
     });
 }
@@ -221,12 +200,7 @@ fn a_fragment_ahead_waits_for_the_grant_and_is_taken_at_it() {
         assert_eq!(scene.owner.receive_pool().report().data, 1);
         scene.turns(12);
         let replies = scene.replies(PEER);
-        assert_eq!(
-            kinds(&replies),
-            [Kind::PutReady, Kind::PutAck, Kind::PutResult],
-            "{replies:?}"
-        );
-        assert_eq!((replies[0].flags, replies[0].offset), (PUT_AHEAD, 0));
+        assert_eq!(kinds(&replies), [Kind::PutResult], "{replies:?}");
         assert_eq!(scene.owner.report().dropped, after.dropped);
         assert_eq!(scene.owner.put_report().published, 1);
         drop(pins);
@@ -405,7 +379,7 @@ fn each_altered_bit_of_a_prepare_s_places_and_of_a_fragment_s_header_is_refused(
         );
         assert_eq!(scene.replies(PEER), [], "no altered PREPARE is answered");
         scene.nets[PEER].borrow_mut().inject(1, &prepare);
-        scene.turns(4);
+        scene.turns(16);
         let replies = scene.replies(PEER);
         assert_eq!(kinds(&replies), [Kind::PutReady], "{replies:?}");
         assert_eq!(replies[0].flags, PUT_AHEAD);
@@ -492,9 +466,9 @@ fn fill(ahead: u32) -> Fill {
 }
 
 #[test]
-fn a_fill_of_1000_bytes_takes_the_same_datagrams_and_fewer_turns_with_its_bytes_ahead() {
+fn a_fill_of_1000_bytes_draws_one_datagram_and_takes_fewer_turns_with_its_bytes_ahead() {
     let (ahead, today) = (fill(1), fill(0));
-    assert_eq!((ahead.received, ahead.sent), (3, 4), "{ahead:?}");
+    assert_eq!((ahead.received, ahead.sent), (3, 1), "{ahead:?}");
     assert_eq!((today.received, today.sent), (3, 4), "{today:?}");
     assert_eq!((ahead.turns, today.turns), (3, 7));
 }
@@ -716,7 +690,7 @@ fn recorded(scene: &mut Scene<'_, '_>, way: Way) -> [(Header, Vec<u8>); 3] {
         datagram[last] ^= 1;
         scene.nets[PEER].borrow_mut().inject(1, &datagram);
     }
-    scene.turns(8);
+    scene.turns(16);
     let replies = scene.replies(PEER);
     let last = replies.last().expect("the BEGIN's answer");
     match way {
@@ -940,7 +914,7 @@ fn a_flagged_set_replayed_in_every_order_at_a_live_upload_begins_no_second_one()
 }
 
 #[test]
-fn a_whole_upload_whose_write_waits_for_a_later_turn_draws_one_ack() {
+fn a_whole_upload_sent_ahead_whose_write_waits_for_a_later_turn_draws_no_ready_and_no_ack() {
     let narrow = OwnerConfig {
         put: PutConfig {
             ahead: 1,
@@ -980,17 +954,15 @@ fn a_whole_upload_whose_write_waits_for_a_later_turn_draws_one_ack() {
                 put.command_waits > 0,
                 "a checked fragment waited for a command"
             );
-            let mut acks = Vec::new();
             for peer in [0, 1] {
-                let replies = scene.replies(peer);
-                for slot in [0, 1] {
-                    let named = |reply: &&Header| {
-                        reply.request == request(slot, 1) && reply.kind == Kind::PutAck
-                    };
-                    acks.push(replies.iter().filter(named).count());
-                }
+                let mut told = kinds(&scene.replies(peer));
+                told.retain(|&kind| kind != Kind::PutAuthority);
+                assert_eq!(
+                    told,
+                    [Kind::PutResult; 2],
+                    "a wait for room draws AUTHORITY"
+                );
             }
-            assert_eq!(acks, [1; 4]);
         },
     );
 }
