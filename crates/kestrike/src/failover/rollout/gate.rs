@@ -3373,6 +3373,12 @@ impl Gate {
         let canary = (self.bound())
             .and_then(|release| self.canary(release.id, None))
             .map(|row| row.action.id);
+        let left = |back: WayBack<'_>| {
+            let uncounted = |record: &&ShardRecord| !back.counts(record, observation);
+            let records = observation.records().filter(uncounted);
+            records.map(|record| record.shard).collect()
+        };
+        let left: BTreeSet<Shard> = self.way_back().map(left).unwrap_or_default();
         let Some(started) = self.wave.as_mut().filter(|started| !started.finished()) else {
             return;
         };
@@ -3385,8 +3391,9 @@ impl Gate {
                 Progress::Unverified => canary == Some(row.action.id),
                 _ => false,
             };
-            if counted && row.reads_end(target, observation) {
-                ended.insert(row.action.shard.0);
+            let at = row.action.shard.0;
+            if counted && row.reads_end(target, observation) && !left.contains(&at) {
+                ended.insert(at);
             }
         }
         started.ends.own += ended.len();
@@ -3404,7 +3411,7 @@ impl Gate {
             let before = started.ends.read.entry(record.shard).or_insert(at);
             let later = at.0 == before.0 && at > *before;
             *before = at.max(*before);
-            if later && unplanned(entry) {
+            if later && unplanned(entry) && !left.contains(&record.shard) {
                 started.ends.beside.insert(record.owner);
             }
         }
