@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 83 |
+| Revision | 85 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 and 126 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4 126`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. `status.json` prints those two fields as `part.hosts.silent` and `part.events.refused.tag` ([reading the reconciler status](README.md#reading-the-reconciler-status)); or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
 | Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_store}` for an overrun whose store reads took the tick's time ([a late status](#a-late-status)); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 2, a listing's `failed at Connect` beside a passing CLI listing; step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
-| Entry points | `enumeration-unlisted`, `status-absent`, `status-late` (ticket, this slug); the control-plane guide's rows `sources-unread`, `instances-unread` and `volumes-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`); `moved-unserved` (page, through the standby-capacity guide `RB-route-standby-capacity`), to step 3. |
+| Entry points | `enumeration-unlisted`, `status-absent`, `status-late`, `surveys-late` (ticket, this slug); the control-plane guide's rows `sources-unread`, `instances-unread` and `volumes-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`); `moved-unserved` (page, through the standby-capacity guide `RB-route-standby-capacity`), to step 3. |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
 ## What the code does
@@ -195,6 +195,7 @@
     reads `tick <n> took <d> us, longer than tick_us (<t> us)`, and [a late status](#a-late-status) tells it from the
     gap line and both from the `status_schema=<n>` line.
   - `status-late` fired beside a unit that is active: [a late status](#a-late-status) routes it.
+  - `surveys-late` fired: [a late status](#a-late-status) reads the run of late surveys.
   - A document that counts reads `refused` or `unread` under `directory_read.outcome`, beside a null
     `directory_version` and, where it lists a shard, rows that read `Unobserved` with source `Directory` or
     `Succession`: the loop refused, or could not read, the directory file it rereads at each tick (`fn read_directory` in
@@ -2065,14 +2066,18 @@ for the escalation that the items below name by the source that took the time: a
 the zone takes no lost owner's shard over, replaces no standby and writes no end
 ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). The run reads as `overran` true on
 consecutive documents of one run and as the overrun line of each of those ticks. `overran` and the line's `<d>` hold
-the tick's whole time, the seal included. The survey took `tick_us` or longer on a tick whose line's `<i>`, `<v>`,
-`<s>` and `<w>` come to its `<t>` or more. No row of the alarm catalog reads
-either: the sealed status holds no such field, and `status-late` fires only where two accepted statuses stand more
-than its window apart, so a run of ticks between `tick_us` and that window raises no row. What fires later is what
-the missing steps leave behind them, `enrolling-past-stuck-bound` and `shard-unserved` among them: in the loop's
-double a zone of 2,672 shards on 167 hosts at 20 ms a store call, whose every survey outlasts its tick, raises
-`no-standby-past-target` at tick 61, `enrolling-past-stuck-bound` at tick 96 and `shard-unserved` at tick 111 behind
-the loss of one host. This section reads only. It
+the tick's whole time, the seal included, so the journal is no clock of the survey: a slow seal alone prints the
+line behind a survey in time, and a survey of exactly `tick_us` counts where the tick prints no line. The zone
+part holds the run: `part.surveys_late` counts the ticks in a row that made no step, by a survey of `tick_us` or
+longer or by an act that the loop refused as too late, and reads 0 in a new run and from a survey in time that
+follows no such refusal. The line's `<i>`, `<v>`, `<s>` and `<w>` say which source took the time. The row
+`surveys-late` fires on the status whose count reads above 2, so one late survey, or two in a row, raise
+nothing. `status-late` fires at the first status or evaluation instant more than its window behind the zone's
+last accepted status. What
+fires later is what the missing steps leave behind them, `enrolling-past-stuck-bound` and `shard-unserved` among
+them: in the loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store call, whose every survey outlasts
+its tick, raises `surveys-late` at tick 4, `no-standby-past-target` at tick 61, `enrolling-past-stuck-bound` at
+tick 96 and `shard-unserved` at tick 111 behind the loss of one host. This section reads only. It
 gives no start and no repair: each of those is step 3's, behind that step's read of the unit's holds
 under the unit's lock, immediately ahead of it, as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) states the rule.
@@ -2095,7 +2100,8 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   service still pages again for a volume that stays lost ([What the code does](#what-the-code-does)).
   Leave the unit running.
 - The unit is active and its ticks printed overrun lines, with or without lines on a slow publish, and neither
-  a gap line nor a line on no progress: the zone's ticks run long. Record each
+  a gap line nor a line on no progress: the zone's ticks run long, and a `surveys-late` ticket names this
+  item. Record `part.surveys_late` of the last document with its `tick`. Record each
   line whole and, from the document whose `tick` equals that line's `<n>`, `ended_us - observed_us`,
   `overran`, `complete` and the count of shard rows. Record each line `tick <n>: store: ...` of those ticks as
   well: the absence of that line shows that every store read of the tick answered, and `complete.store` true
