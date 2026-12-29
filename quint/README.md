@@ -6020,8 +6020,7 @@ under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
 Node.js v24.22.3 and Temurin 21.0.12.1.
 
 Quint hands Apalache a case as one JSON text and Apalache takes at most
-20,000,000 characters. The cases of `coveragePreserve` make about 17.1 million
-and those of `passPublication` about 17.3 million,
+20,000,000 characters. The cases of `coveragePreserve` make about 17.1 million,
 so a case holds one projection and its sources, and `joins.qnt` itself is
 past the bound.
 
@@ -6035,9 +6034,7 @@ distinct states the `join-coverage-preserve-safety` row counts, and their
 steps are from a run of that text; `acknowledged-entry-stays-live`, whose
 acknowledgment adds the entry to `acked` and leaves it live, is from one
 run of this text on aarch64, and the rows of coverage-replacement and of
-pass-publication are from the runs that their bounds rows name. The shortest
-traces of `witnessLostBeforeCommit` and of `witnessAppliedBehindLoss` have 19
-and 22 steps:
+pass-publication are from the runs that their bounds rows name:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
@@ -6051,9 +6048,7 @@ The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
 fallback's two cases and the `acknowledged-entry-stays-live` mutant. The
 fourteen cases of coverage-replacement took 614 seconds one case at a time in
-the run that its bounds row names. The seven of pass-publication took 1,055
-seconds one case at a time in the run of its bounds row. These are not lane
-measurements.
+the run that its bounds row names. These are not lane measurements.
 
 The mutant `generation-write-clears-the-pages` breaks by this history: tenure
 1 writes page 0 for its INVALIDATE of key 0, the write commits, tenure 1

@@ -2551,8 +2551,6 @@ when the step's test selection or the nightly pin changes.
   the seven join cases of the projection `pass-publication`, which took 1,055
   case-seconds at eight workers one case at a time on a 16-vCPU Graviton4
   (Neoverse V2) host under the same versions, beside another search there,
-  `join-pass-publication-safety` 617 seconds for 2,070,391 distinct states on
-  shard 0,
   the 100 payload cases, which took 1,793 case-seconds at eight workers one case
   at a time on a 32-vCPU share of a Graviton4 host under the same versions,
   `payload-safety` 416 seconds for 9,039,731 distinct states and
