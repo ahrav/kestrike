@@ -1936,17 +1936,7 @@ struct Asked {
 
 fn a_restart_asked_under_a_stream(phase: u64) -> Asked {
     let (plan, bytes, volume) = standby_named();
-    let gathered = crate::storage::checkpoint::SuffixBounds {
-        limits: crate::storage::checkpoint::SuffixLimits {
-            flush_ns: 2_000_000,
-            ..plan.suffix.limits
-        },
-        ..plan.suffix
-    };
-    let stepping = Stepping {
-        bounds: Some(gathered),
-        ..LAB
-    };
+    assert_eq!(plan.suffix.limits.flush_ns, 2_000_000);
     REQUESTS.set(Some(Vec::new()));
     let (mut open_rounds, mut resting) = (0_u64, None::<bool>);
     let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
@@ -1971,7 +1961,7 @@ fn a_restart_asked_under_a_stream(phase: u64) -> Asked {
             &plan,
             bytes,
             (Role::Fresh, &volume),
-            (1, Some(stepping)),
+            (1, Some(LAB)),
             &mut asking,
         )
         .0
@@ -1988,8 +1978,7 @@ fn a_restart_asked_under_a_stream(phase: u64) -> Asked {
 }
 
 #[test]
-fn twelve_planned_restarts_under_a_stream_of_puts_at_a_flush_interval_of_two_milliseconds_leave_each_acknowledged_put_for_the_next_start()
- {
+fn twelve_planned_restarts_under_a_stream_of_puts_leave_each_acknowledged_put_for_the_next_start() {
     let mut resting = 0;
     for phase in (0..12).map(|n| 2 * n) {
         let asked = a_restart_asked_under_a_stream(phase);

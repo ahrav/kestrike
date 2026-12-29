@@ -509,8 +509,13 @@ impl SuffixLog {
 
     pub fn due(&self) -> Option<u64> {
         self.run_at().or_else(|| {
-            self.opened
-                .map(|opened| (opened.saturating_add(self.flush_ns())).max(self.paced(opened)))
+            self.opened.map(|opened| {
+                let aged = match self.urged > self.head {
+                    true => opened,
+                    false => opened.saturating_add(self.flush_ns()),
+                };
+                aged.max(self.paced(opened))
+            })
         })
     }
 
@@ -531,7 +536,18 @@ impl SuffixLog {
     }
 
     pub fn ask(&mut self) {
-        self.urged = self.head;
+        self.urged = self.urged.max(self.head);
+    }
+
+    /// Makes `block` go ahead of the flush interval: the open block is sealed at the next [`flush_due`](Self::flush_due)
+    /// that finds no sealed block ahead of it and its pace passed, and a sealed block waits for no further block of its
+    /// command. A durable block changes nothing, and neither does the open block while it holds no record. The call
+    /// moves no end of the log.
+    pub fn hasten(&mut self, block: u64) {
+        let holds = block < self.head || (block == self.head && self.opened.is_some());
+        if holds && block >= self.durable {
+            self.urged = self.urged.max(block + 1);
+        }
     }
 
     pub fn ready(&self, now: u64) -> bool {
@@ -881,7 +897,7 @@ impl SuffixLog {
         }
         self.opened = self.opened.filter(|_| !self.packer.open.is_empty());
         if (self.open).is_some_and(|(limits, _)| 2 * self.sealed.len() >= limits.queue_blocks) {
-            self.urged = self.head;
+            self.ask();
         }
     }
 
@@ -903,12 +919,12 @@ impl SuffixLog {
         self.collect(self.opened.unwrap_or_default());
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
-    /// durability.
+    /// Seals the open block when its oldest record has waited the flush interval, or when the block is
+    /// [`hasten`](Self::hasten)ed, once the pace of its seal passed and no sealed block awaits durability.
     pub fn flush_due(&mut self, now: u64) {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
             && self.sealed.is_empty()
-            && now.saturating_sub(opened) >= u64::from(limits.flush_ns)
+            && (self.urged > self.head || now.saturating_sub(opened) >= u64::from(limits.flush_ns))
             && now >= self.paced(opened)
         {
             self.seal_open();
