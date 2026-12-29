@@ -154,9 +154,13 @@
 //!   fresh. The intake's answer is
 //!   the receipt. A request the intake refuses, or whose intake unwinds, comes back in [`Ending::unreceived`],
 //!   becomes no status, and no answer starts or bars the park. A fresh acquisition's request and a bring-up's
-//!   are handed to no intake: their park publishes them (REQUEST-PARK). So is the request of a restart role's
-//!   resumed first acquisition, which is a fresh acquisition's: each request to retire goes one way, to its
-//!   park as the status built for it or, where none is built, to the intake, and never both.
+//!   are handed to no intake: each has a parked status built for it (REQUEST-PARK), and so has the request of
+//!   a restart role's resumed first acquisition, which is a fresh acquisition's. So an incarnation that ends
+//!   ahead of serving on a request to retire either has a parked status built for that request, which its
+//!   park alone offers, or hands the request to the intake, and never both. A park follows only a proven stop
+//!   (STOP-BEFORE-WAIT): behind a stop that is not proven a request of the first kind is published by nobody
+//!   and handed to no intake, and the incarnation's exit alone names its target, while a request of the
+//!   second kind is handed to the intake all the same, with no park behind it.
 //!
 //! What ends each wait of an incarnation: [`begin`]'s wait for the agent's take polls `now_us` and yields the
 //! thread between readings; a sequence's device steps are timed on [`Device::clock`]; a standby's wait is
@@ -2048,10 +2052,14 @@ where
                 refusal = refused;
                 read = role;
                 repairable = unrepaired.is_some();
-                // RETIRE-HANDED: each request to retire goes one way, never both and never neither: to the park, as
-                // its status, where `requested` stands, and to the caller's intake, behind the stop, in every
-                // other case. `begin` builds `requested` for every fresh acquisition's request, so the other
-                // case is a restart role's whose own sequence refused.
+                // RETIRE-HANDED: a request to retire that `begin` ends on has one of two forms, never both and never
+                // neither: the parked status `requested`, which the park alone offers, or, where `begin` built
+                // none, the handover built here for the caller's intake. `begin` builds `requested` for every
+                // fresh acquisition's request, so the handover is the request of a restart role whose own
+                // sequence refused. What the request reaches turns on the caller's stop: the park runs only
+                // behind a proven stop, so behind a stop that is not proven a request with a status is offered
+                // by no park and handed to no intake, and the exit alone names its target, while the intake is
+                // handed the handover whatever the stop answered.
                 // The refusal's check, store class and next step are the recovery part's, whose age is not read.
                 if let (Exit::Retire(target), Some(Role::Restart), None) = (&exit, role, &requested)
                 {
