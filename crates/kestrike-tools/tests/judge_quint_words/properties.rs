@@ -483,6 +483,7 @@ const MODELS: [(&str, &[&str]); 56] = [
             "AuthorityIsReadAgain",
             "DeadlineIsNoEnd",
             "FailedPlaceStaysHeld",
+            "FailedRecordIsNoSource",
             "FailedRecordLeaves",
             "HitReturnsItsOwnBytes",
             "HitWaitsForOneRewrite",

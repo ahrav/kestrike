@@ -10,7 +10,8 @@
 ///   (`giveUp`); each of its blocks lands by itself (`land`), and it ends with success (`endWell`), with an error or
 ///   short (`endBadly`) or passes its deadline (`deadline`);
 /// - an eviction (`evict`), an INVALIDATE (`invalidate`), a fill (`fill`, `start`, `publish`), a journal block's
-///   durable write (`flush`) and the return of a place (`giveBack`);
+///   durable write (`flush`), the maintenance call that takes a failed record out (`maintain`) and the return of a
+///   place (`giveBack`);
 /// - a close, a loss of the authority or a loss of the grant (`lose`);
 /// - a reset of the controller or a kill of the process (`stop`), and a warm or a cold open behind it (`open`).
 ///
@@ -54,17 +55,18 @@ module rewrite {
   type Block = {gone: Set[Entry], new: Set[Entry]}
   /// `phase` is "serving" or "down". `lost` is what the owner lost: "none", "close", "authority" or "grant". `index` is
   /// the owner's memory, `named` what a load finds in the checkpoint and the durable journal, `queue` the blocks behind
-  /// it, and `barred` the acknowledged INVALIDATEs in the store. `leaving` are the objects that left the index and
-  /// whose places are still to come back, `free` the places to give, and `failed` the ones held for the attach.
+  /// it, and `barred` the acknowledged INVALIDATEs in the store. `due` are the records that the next maintenance call
+  /// takes out. `leaving` are the objects that left the index and whose places are still to come back, `free` the
+  /// places to give, and `failed` the ones held for the attach.
   ///
   /// Ghosts: `out` and `overdue` are the rewrites with no terminal ahead of their deadline and behind it, and `ended`
   /// the ones whose terminal was no success or came behind the deadline. `doubted` are the objects of which a rewrite's
   /// buffer went to another hand with a block still to land, and `broken` the rules that a step broke.
   type State = {
     phase: str, tenure: int, lost: str, index: Set[Entry], named: Set[Entry], queue: List[Block], barred: Set[int],
-    leaving: Set[Entry], free: Set[int], failed: Set[int], hits: int -> Hit, rewrites: int -> Rewrite,
-    flying: Set[Attempt], filling: Fill, issued: int, medium: int -> int -> int, out: Set[Entry], overdue: Set[Entry],
-    ended: Set[Entry], doubted: Set[int], broken: Set[str]
+    leaving: Set[Entry], free: Set[int], failed: Set[int], due: Set[Entry], hits: int -> Hit,
+    rewrites: int -> Rewrite, flying: Set[Attempt], filling: Fill, issued: int, medium: int -> int -> int,
+    out: Set[Entry], overdue: Set[Entry], ended: Set[Entry], doubted: Set[int], broken: Set[str]
   }
   var st: State
   var turn: int
@@ -85,7 +87,7 @@ module rewrite {
   /// What another hand puts into a buffer: no record, or the record of an object of the other key.
   pure def foreign(id: int): Set[int] = Set(JUNK, if (id == 2) 1 else 2)
   /// The stages of a rewrite behind which a new hit of its place waits.
-  def closed: Set[str] = if (CLOSES == "decision") Set("decided", "open") else Set("open")
+  def closed: Set[str] = if (CLOSES == "decision") Set("decided", "open", "overdue") else Set("open", "overdue")
 
   def seats: Set[int] = 1.to(HITS)
   def hit(h: int): Hit = st.hits.get(h)
@@ -110,7 +112,8 @@ module rewrite {
   action tick = all {BOUND == 0 or turn < BOUND, turn' = if (BOUND == 0) 0 else turn + 1}
   action init = all {
     st' = {phase: "serving", tenure: 1, lost: "none", index: Set(FIRST, SECOND), named: Set(FIRST, SECOND),
-      queue: List(), barred: Set(), leaving: Set(), free: Set(), failed: Set(), hits: seats.mapBy(_ => NO_HIT),
+      queue: List(), barred: Set(), leaving: Set(), free: Set(), failed: Set(), due: Set(),
+      hits: seats.mapBy(_ => NO_HIT),
       rewrites: PLACES.mapBy(_ => NO_REWRITE), flying: Set(), filling: NO_FILL, issued: 2,
       medium: PLACES.mapBy(p => BLOCKS.mapBy(_ => p)), out: Set(), overdue: Set(), ended: Set(), doubted: Set(),
       broken: Set()},
@@ -125,14 +128,18 @@ module rewrite {
     else {...s, index: s.index.exclude(exact), leaving: s.leaving.union(exact),
       queue: s.queue.append({gone: exact, new: Set()})}
   }
-  /// The same behind a bad end, a deadline or a failed read: the place is held for the rest of the attach as well.
-  pure def lost(s: State, e: Entry): State = {
-    val gone = left(s, e)
-    {...gone, failed: gone.failed.union(Set(e.place))}
+  /// The mark behind a bad end, a deadline or a failed read. The record stays listed until the next maintenance call,
+  /// and its place is held for the rest of the attach.
+  pure def lost(s: State, e: Entry): State = {...s, due: s.due.union(Set(e)), failed: s.failed.union(Set(e.place))}
+  /// The maintenance call takes the marked record `e` out, and no other object.
+  action maintain(e: Entry): bool = {
+    val gone = left(st, e)
+    all {
+      tick, serving, st.due.contains(e),
+      st' = noted({...gone, due: gone.due.exclude(Set(e))}, "successor",
+        st.index.exclude(Set(e)).forall(x => gone.index.contains(x)))
+    }
   }
-  /// A completion or a deadline of the rewrite of `e` takes that record out at most.
-  def exactly(s: State, e: Entry): State =
-    noted(s, "successor", st.index.exclude(Set(e)).forall(x => s.index.contains(x)))
 
   /// A hit of `k` arrives. It waits where a rewrite closes its place, and reads at once elsewhere.
   action ask(h: int, k: int): bool = {
@@ -142,7 +149,7 @@ module rewrite {
     all {
       tick, serving, st.lost == "none", hit(h).stage == "none", seats.forall(g => g < h implies hit(g).stage != "none"),
       st' = noted(withHit(st, h, {...NO_HIT, stage: if (waits) "waiting" else "reading", entry: e,
-        waited: if (waits) 1 else 0}), "start", waits or (stage != "decided" and stage != "open"))
+        waited: if (waits) 1 else 0}), "start", waits or stage == "none")
     }
   }
   /// What a hit asks of a block ahead of its bytes: of the first one the record's identity, of each its checksum.
@@ -154,8 +161,8 @@ module rewrite {
   /// The next block of a hit. `last` ends the hit behind it, and a hit can end behind its first block. A hit that read
   /// the whole record can leave its buffer to a rewrite (`asks`). The rewrite is decided with a slot of the drive's
   /// queue in hand (`room`), below the limit of the rewrites, while no fill waits for a slot and no hit waits for the
-  /// place. Without a slot nothing is decided. A block that fails its check ends the hit as a miss, and that record
-  /// leaves.
+  /// place, and never on a place that a failed write or read marked. Without a slot nothing is decided. A block that
+  /// fails its check ends the hit as a miss, and that record is marked.
   action read(h: int, last: bool, asks: bool, room: bool): bool = {
     val e = hit(h).entry
     val at = hit(h).got
@@ -164,6 +171,7 @@ module rewrite {
     val few = PLACES.filter(p => rewrite(p).stage != "none").size() < LIMIT
     val yields = st.filling.stage != "waits"
     val unawaited = waitsFor(e.place) == Set()
+    val unmarked = not(st.failed.contains(e.place))
     val decides = asks and room
     val judged = noted(st, "own", byte == e.id)
     val over = withHit(judged, h, NO_HIT)
@@ -173,20 +181,22 @@ module rewrite {
         else over.hits.get(g))}
     all {
       tick, serving, hit(h).stage == "reading", at == 1 implies last, asks implies (last and whole),
-      asks implies (rewrite(e.place).stage == "none" and few and yields and unawaited),
+      asks implies (rewrite(e.place).stage == "none" and few and yields and unawaited and unmarked),
       st' = if (not(passes(e, at, byte))) lost(withHit(st, h, NO_HIT), e)
         else if (not(last)) withHit(judged, h, {...hit(h), got: at + 1, first: byte})
         else if (decides) noted(decided, "fill", st.filling.stage != "waits")
         else over
     }
   }
-  /// A hit that waited goes on once its place is open. It reads the owner's state and its record's listing again.
+  /// A hit that waited goes on once its place is open or its record has left. It reads the owner's state and the
+  /// record's listing again.
   action release(h: int): bool = {
     val e = hit(h).entry
     val goesOn = st.lost == "none"
     val still = st.index.contains(e)
     all {
-      tick, serving, hit(h).stage == "waiting", not(closed.contains(rewrite(e.place).stage)),
+      tick, serving, hit(h).stage == "waiting",
+      not(closed.contains(rewrite(e.place).stage)) or not(st.index.contains(e)),
       st' = if (goesOn and still)
           noted(withHit(st, h, {...NO_HIT, stage: "reading", entry: e}), "release",
             st.lost == "none" and st.index.contains(e))
@@ -247,7 +257,7 @@ module rewrite {
   pure def closedOut(s: State, e: Entry, bad: bool): State =
     {...s, out: s.out.exclude(Set(e)), overdue: s.overdue.exclude(Set(e)),
       ended: if (bad) s.ended.union(Set(e)) else s.ended}
-  /// A success: every block has landed, and the names stay as they are. Behind the deadline the record left earlier.
+  /// A success: every block has landed.
   action endWell(p: int): bool = {
     val e = rewrite(p).entry
     all {
@@ -255,25 +265,25 @@ module rewrite {
       st' = quiet(closedOut(withRewrite(st, p, NO_REWRITE), e, st.overdue.contains(e)))
     }
   }
-  /// An error, whatever landed, or a short end with a block that did not land. The exact record leaves, its place is
-  /// held for the attach, and the buffer goes back.
+  /// An error, whatever landed, or a short end with a block that did not land. The record is marked, and the buffer
+  /// goes back.
   action endBadly(p: int, end: str): bool = {
     val e = rewrite(p).entry
     val bad = true
     val over = withRewrite(st, p, NO_REWRITE)
     all {
       tick, serving, atDrive(rewrite(p)), end == "short" implies toLand(e) != Set(),
-      st' = exactly(closedOut(loosened(if (bad) lost(over, e) else over, e), e, true), e)
+      st' = quiet(closedOut(loosened(if (bad) lost(over, e) else over, e), e, true))
     }
   }
-  /// The deadline of a rewrite with no terminal. The record leaves, as behind a bad end, and the rewrite keeps its
+  /// The deadline of a rewrite with no terminal. The record is marked, as behind a bad end, and the rewrite keeps its
   /// place and its buffer until the terminal.
   action deadline(p: int): bool = {
     val e = rewrite(p).entry
     val over = withRewrite(st, p, {...rewrite(p), stage: "overdue"})
     all {
       tick, serving, rewrite(p).stage == "open",
-      st' = exactly({...lost(over, e), out: st.out.exclude(Set(e)), overdue: st.overdue.union(Set(e))}, e)
+      st' = quiet({...lost(over, e), out: st.out.exclude(Set(e)), overdue: st.overdue.union(Set(e))})
     }
   }
 
@@ -335,7 +345,8 @@ module rewrite {
   action stop(kind: str, n: int): bool = all {
     tick, serving, st.tenure < TENURES, n <= st.queue.length(),
     st' = {...st, phase: "down", lost: "none", index: Set(), queue: List(), leaving: Set(), free: Set(),
-      failed: Set(), hits: seats.mapBy(_ => NO_HIT), rewrites: PLACES.mapBy(_ => NO_REWRITE), filling: NO_FILL,
+      failed: Set(), due: Set(), hits: seats.mapBy(_ => NO_HIT), rewrites: PLACES.mapBy(_ => NO_REWRITE),
+      filling: NO_FILL,
       named: st.queue.slice(0, n).foldl(st.named, (x, b) => x.exclude(b.gone).union(b.new)),
       flying: st.flying.map(a => {...a, loose: a.loose or kind == "kill"}),
       doubted: if (kind == "kill") st.doubted.union(st.flying.map(a => a.entry.id)) else st.doubted,
@@ -380,6 +391,8 @@ module rewrite {
     nondet e = st.index.oneOf()
     any { evict(e), invalidate(e) },
     flush, start, publish,
+    nondet e = st.due.oneOf()
+    maintain(e),
     nondet e = st.leaving.oneOf()
     giveBack(e),
     nondet k = KEYS.oneOf()
@@ -404,11 +417,12 @@ module rewrite {
     PLACES.forall(p => weakFair(all { st.lost != "none" or not(st.index.contains(rewrite(p).entry)), giveUp(p) },
       (st, turn))),
   } implies always(PLACES.forall(p => rewrite(p).stage == "decided" implies eventually(rewrite(p).stage != "decided")))
-  /// Where the count of ticks ends, each open rewrite has its deadline and each held hit goes on once its place opens,
-  /// no hit waits for ever, also beside an open read that never ends.
+  /// Where the count of ticks ends, each open rewrite has its deadline, each marked record leaves and each held hit
+  /// goes on once it can, no hit waits for ever, also beside an open read that never ends.
   temporal holdEnds = and {
     PLACES.forall(p => weakFair(giveUp(p), (st, turn))),
     PLACES.forall(p => weakFair(deadline(p), (st, turn))),
+    Set(FIRST, SECOND).forall(e => weakFair(maintain(e), (st, turn))),
     seats.forall(h => weakFair(release(h), (st, turn))),
   } implies always(seats.forall(h => hit(h).stage == "waiting" implies eventually(hit(h).stage != "waiting")))
 
@@ -416,18 +430,23 @@ module rewrite {
   val HitReturnsItsOwnBytes = not(st.broken.contains("own"))
   /// While the owner waits for a rewrite's terminal, each block still to land holds the record's own bytes.
   val RewriteChangesNoByte = st.flying.forall(a => st.out.contains(a.entry) implies a.byte == a.entry.id)
-  /// A rewrite's submit and its success leave the index, the journal, the checkpoint and the store as they were, and
-  /// issue no identity.
+  /// A rewrite's submit and each of its ends leave the index, the journal, the checkpoint and the store as they were,
+  /// and issue no identity.
   val RewriteNamesNothingAnew = not(st.broken.contains("names"))
   /// The place of `e` is not free, and no fill and no other object has it.
   def untaken(e: Entry): bool = not(st.free.contains(e.place)) and st.filling.entry.place != e.place
     and st.index.forall(x => x.place == e.place implies x == e)
   val OpenPlaceGoesToNobody = st.out.forall(e => untaken(e))
-  /// A record whose rewrite ended badly or passed its deadline is in no index, and its removal is in the journal.
-  val FailedRecordLeaves = st.ended.union(st.overdue).forall(e => not(st.index.contains(e))
-    and (st.named.contains(e) implies st.queue.indices().exists(i => st.queue[i].gone.contains(e))))
+  /// A record whose rewrite ended badly or passed its deadline is marked for the next maintenance call while it is
+  /// listed. Once it is not, its removal is in the journal.
+  val FailedRecordLeaves = st.ended.union(st.overdue).forall(e =>
+    if (st.index.contains(e)) st.due.contains(e)
+    else st.named.contains(e) implies st.queue.indices().exists(i => st.queue[i].gone.contains(e)))
   val FailedPlaceStaysHeld = st.ended.forall(e => untaken(e))
-  /// The end of a rewrite, and its deadline, take no other object out of the index.
+  /// From such a terminal on the record is no source of another rewrite, since a block of the first can still land.
+  val FailedRecordIsNoSource = PLACES.forall(p =>
+    Set("decided", "open").contains(rewrite(p).stage) implies not(st.ended.contains(rewrite(p).entry)))
+  /// The removal of a failed record takes no other object out of the index.
   val SuccessorIsUntouched = not(st.broken.contains("successor"))
   /// Behind a deadline with no terminal the place and the buffer are held as ahead of it.
   val DeadlineIsNoEnd = st.overdue.forall(e => untaken(e) and toLand(e).forall(a => not(a.loose)))
@@ -451,18 +470,18 @@ module rewrite {
   val HitWaitsForOneRewrite = waiting.forall(h => hit(h).waited == 1)
   /// No read starts on a place between the decision to write it again and the give-up or the terminal. So a hit that
   /// waits there waits for the reads that were open at the decision or for the give-up, whichever ends first, and for
-  /// one terminal.
+  /// one terminal, or behind the deadline for the maintenance call.
   val NoReadStartsBehindTheDecision = not(st.broken.contains("start"))
   /// The owner's state and the record's listing stood at each submit and where each held hit went on.
   val AuthorityIsReadAgain = not(st.broken.contains("submit")) and not(st.broken.contains("release"))
-  val RewriteIsAlone = st.out.forall(e => readsOf(e.place) == Set())
+  val RewriteIsAlone = st.out.union(st.overdue).forall(e => readsOf(e.place) == Set())
   val RewritesAreFew = PLACES.filter(p => rewrite(p).stage != "none").size() <= LIMIT
   val RewriteYieldsToFills = not(st.broken.contains("fill"))
   /// The rules that hold on each kind of `DRIVE`.
   val anyDrive = HitReturnsItsOwnBytes and RewriteChangesNoByte and RewriteNamesNothingAnew and OpenPlaceGoesToNobody
-    and FailedRecordLeaves and FailedPlaceStaysHeld and SuccessorIsUntouched and DeadlineIsNoEnd
-    and RestartServesWholeOrMisses and NoHitWaitsForASlot and SlotGoesBack and HitWaitsForOneRewrite
-    and NoReadStartsBehindTheDecision and AuthorityIsReadAgain and RewriteIsAlone and RewritesAreFew
-    and RewriteYieldsToFills
+    and FailedRecordLeaves and FailedPlaceStaysHeld and FailedRecordIsNoSource and SuccessorIsUntouched
+    and DeadlineIsNoEnd and RestartServesWholeOrMisses and NoHitWaitsForASlot and SlotGoesBack
+    and HitWaitsForOneRewrite and NoReadStartsBehindTheDecision and AuthorityIsReadAgain and RewriteIsAlone
+    and RewritesAreFew and RewriteYieldsToFills
   val safety = ListedObjectLiesWhole and anyDrive
 }

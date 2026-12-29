@@ -13,15 +13,18 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_property_and_
     let temporal = "expected 'Error: Temporal property q_temporalProps was violated.' (exit 0)";
     let completed = "expected a completed check without violation (exit 0)";
     let default = r#"TENURES = 2, FILLS = 0, READ = Set(1), HITS = 2, LIMIT = 1, CLOSES = "decision", DRIVE = "whole", DISABLE = true"#;
-    let broad = default.replace("FILLS = 0", "FILLS = 1");
+    let filled = default.replace("FILLS = 0", "FILLS = 1");
+    let broad = filled
+        .replace("TENURES = 2", "TENURES = 3")
+        .replace("HITS = 2", "HITS = 1");
     let torn = default.replace("whole", "torn");
     let late = default.replace("decision", "submit");
-    let outlive = broad.replace("DISABLE = true", "DISABLE = false");
+    let outlive = filled.replace("DISABLE = true", "DISABLE = false");
     #[rustfmt::skip]
     let rows: [(&str, &str, &str, usize, &str, usize); 10] = [
         ("rewrite-safety", completed, "safety", 0, default, 0),
         ("rewrite-torn-any-drive", completed, "anyDrive", 0, &torn, 0),
-        ("rewrite-broad-safety", completed, "safety", 0, &broad, 0),
+        ("rewrite-broad-third-tenure-safety", completed, "safety", 0, &broad, 0),
         ("rewrite-progress", completed, "progress", 0, default, 0),
         ("rewrite-hold-ends", completed, "holdEnds", 0, default, 0),
         ("rewrite-reach-ends-well", invariant, "unreached", 7, default, 0),
@@ -58,15 +61,15 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("rewrite", &CASES, "payload-", Some("displaced-typecheck"));
 }
 
-const CASES: [(&str, &str); 71] = [
+const CASES: [(&str, &str); 74] = [
     ("rewrite-typecheck", "ok"),
     ("rewrite-safety", "ok safety"),
     ("rewrite-third-tenure-safety", "ok safety"),
     ("rewrite-fill-safety", "ok safety"),
     ("rewrite-both-keys-safety", "ok safety"),
+    ("rewrite-two-rewrites-safety", "ok safety"),
     ("rewrite-torn-any-drive", "ok anyDrive"),
     ("rewrite-wide-any-drive", "ok anyDrive"),
-    ("rewrite-broad-safety", "ok safety"),
     ("rewrite-broad-third-tenure-safety", "ok safety"),
     ("rewrite-broad-both-keys-safety", "ok safety"),
     ("rewrite-progress", "ok progress"),
@@ -104,6 +107,14 @@ const CASES: [(&str, &str); 71] = [
     ),
     (
         "rewrite-reach-error-lands-late-and-its-removal-is-lost",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-failed-record-is-read-ahead-of-its-removal",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-held-hit-ends-behind-the-deadline",
         "violation unreached",
     ),
     (
@@ -185,6 +196,10 @@ const CASES: [(&str, &str); 71] = [
     (
         "rewrite-control-failed-rewrite-lands-over-a-successor",
         "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-control-failed-record-decided-again",
+        "violation FailedRecordIsNoSource",
     ),
     (
         "rewrite-control-late-completion-removes-the-successor",
