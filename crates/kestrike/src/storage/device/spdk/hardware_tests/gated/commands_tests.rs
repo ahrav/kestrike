@@ -5179,11 +5179,12 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
 
 /// A start refuses a segment state where a class of its workload gives a record that is no fill of more than
 /// one write command in one extent. The fixture's first class gives a record of 4,160 bytes, its 4,096 and 64 of
-/// metadata, under the buffer's 16,384. A record of exactly the buffer's bytes and one a byte past an extent's
-/// payload of 253,952 are refused, and a workload whose records are a byte past the buffer and exactly an
-/// extent's payload passes. Every other state passes each workload, and so do the control arm, a start with no
-/// instant and a crash's point at `segment-write`. A workload that is no longer the bytes the start read first
-/// is refused. The start asks ahead of its launch and ends with the usage's exit on the refusal.
+/// metadata, under the buffer's 16,384. Each boundary of the bound stands in a row of its own, beside a class
+/// well inside it: a record of exactly the buffer's bytes is refused and one a byte longer passes, and a record
+/// of exactly an extent's payload of 253,952 passes and one a byte longer is refused. Every other state passes
+/// each workload, and so do the control arm, a start with no instant and a crash's point at `segment-write`. A
+/// workload that is no longer the bytes the start read first is refused. The start asks ahead of its launch and
+/// ends with the usage's exit on the refusal.
 #[test]
 fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
     use super::super::cell::tools::sha256_of;
@@ -5212,8 +5213,9 @@ fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
     let rows = [
         (Some(4160), fixture.clone()),
         (Some(16384), classes(16384, 200_256)),
-        (None, classes(16385, 253_952)),
-        (Some(253_953), classes(16385, 253_953)),
+        (None, classes(16385, 200_256)),
+        (None, classes(65_600, 253_952)),
+        (Some(253_953), classes(65_600, 253_953)),
     ];
     let others = [
         "activation-write",
@@ -5277,6 +5279,132 @@ fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
     assert!(
         places.is_sorted(),
         "the refusal stands behind the sizing and ahead of the launch: {places:?}"
+    );
+}
+
+/// The bytes of the workload file `name` of the tree's targets directory, read at run time.
+fn committed_workload(name: &str) -> Vec<u8> {
+    let targets = "../../verification/measurement/targets";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(targets)
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// A manifested cycle whose words name `state` under the event arm: the seed 1, the exercise's 32 keys, the
+/// 64 GiB that both committed workloads state as their volume, and `workload` at the cycle's workload path.
+fn segment_cycle(state: &str, workload: &[u8]) -> custody::Cycle {
+    let mut cycle = custody::Cycle::new();
+    cycle.manifested();
+    let words = [
+        ("ARM", "event"),
+        ("INSTANT", state),
+        ("SEED", "1"),
+        ("BYTES", "68719476736"),
+        ("KEYS", "32"),
+    ];
+    for (name, word) in words {
+        let name = format!("KESTRIKE_CELL_{name}");
+        cycle.vars.insert(name, word.to_owned());
+    }
+    std::fs::write(cycle.root.join("workload.json"), workload).unwrap();
+    cycle
+}
+
+const SEGMENT_STATES: [&str; 2] = ["segment-write", "segment-landed"];
+
+/// Under each segment state the start admits the committed workload of the kind `power-segments` at its own
+/// shape: the launch is reached once, and the start returns the launch's exit.
+#[test]
+fn a_start_under_a_segment_state_reaches_its_launch_over_the_committed_segments_workload() {
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    let workload = committed_workload("workload-power-segments.json");
+    for state in SEGMENT_STATES {
+        let cycle = segment_cycle(state, &workload);
+        assert_eq!(
+            gated_started(&cycle, &host),
+            (7, 1, 1),
+            "{state}: the launch is reached once"
+        );
+    }
+}
+
+/// Under each segment state the start refuses the committed workload of the kind `ebs` at its own shape, ahead
+/// of its launch: three of that file's four classes give a record of at most the buffer. The refusal names the
+/// first such record and the bound, and holds the text of the two words.
+#[test]
+fn a_start_under_a_segment_state_refuses_the_committed_ebs_workload_with_the_bound() {
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::a_start_under_a_segment_state_refuses_the_committed_ebs_workload_with_the_bound",
+        Duration::from_secs(120),
+        || {
+            let workload = committed_workload("workload-ebs.json");
+            for state in SEGMENT_STATES {
+                let cycle = segment_cycle(state, &workload);
+                let (started, told) = super::instant_tests::heard(|| gated_started(&cycle, &host));
+                assert_eq!(started, Some((2, 1, 0)), "{state}: no launch: {told}");
+                let texts = [
+                    "a class of the workload gives a record of 8240 bytes",
+                    "above the buffer's 16384 bytes and at most 253952",
+                    super::instant::WORDS,
+                ];
+                for text in texts {
+                    assert!(told.contains(text), "{state}: {text}: {told}");
+                }
+            }
+        },
+    );
+}
+
+/// The committed workload of the kind `power-segments` gives each of its four classes one weight, and under the
+/// gated tenure's record format and buffer a fill of each class is 2, 5, 9 and 15 write commands: the class's
+/// record behind its local header, in one extent, a buffer's length to a command.
+#[test]
+fn the_committed_segments_workload_gives_fills_of_two_five_nine_and_fifteen_write_commands() {
+    use super::super::cell::exercise::Exercise;
+    use super::super::cell::inputs::Workload;
+    use crate::storage::layout::ObjectGeometry;
+    let workload = committed_workload("workload-power-segments.json");
+    let read = Workload::parse(&workload).unwrap();
+    assert_eq!(read.weights(), [1, 1, 1, 1], "each class has one weight");
+    let cycle = segment_cycle("segment-write", &workload);
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    let digest = super::super::cell::tools::sha256_of(&workload);
+    let crash = super::instants::Given::default();
+    let (pattern, width) = super::commands::carried(&exercise, &digest, &crash, None).unwrap();
+    let (_, shape) = exercise.shaped(&workload, None).unwrap();
+    let shape = sizing::kinded(shape).unwrap();
+    let wide = sizing::Wide {
+        shape: &shape,
+        width,
+        cut: None,
+    };
+    let layout = sizing::sized(&wide, pattern, &wide.bounds())
+        .unwrap()
+        .layout;
+    let storage = sizing::storage(&wide, pattern, &layout).unwrap();
+    let buffer = u64::from(shape.values().buffer_bytes);
+    let commands = |class: &super::super::cell::ops::Class| {
+        let record = class.staged() as u64;
+        let geometry = ObjectGeometry::new(record, &storage.record).unwrap();
+        assert_eq!(geometry.extents(), 1, "a record of {record} bytes");
+        (geometry.header_bytes(0) + record).div_ceil(buffer)
+    };
+    let fills: Vec<u64> = shape.classes.iter().map(commands).collect();
+    assert_eq!(
+        fills,
+        [2, 5, 9, 15],
+        "the write commands of a fill of each class, its header's among them"
     );
 }
 

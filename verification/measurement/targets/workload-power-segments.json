@@ -1,0 +1,84 @@
+{
+ "kind": "power-segments",
+ "inputs": [
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/exercise.rs",
+   "sha256": "ffdc99d9023b78e58b454725fdbfa7d9ab2f45c054ee6b7889a3b980ab0f1642"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs",
+   "sha256": "59fa77ca7d421c060749a7b4ac71b73038be2a599b35e331ac54f33a32bfc21b"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs",
+   "sha256": "566d9c039a9e027e6c191aa495a234a2a3d9f1f3e0c24cdd66a4a5f2ac9f33d5"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/owner.rs",
+   "sha256": "e0ba6dc401587891ab4189c00117b088f92f822b407318c5d40f1a284bb71f28"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shape.rs",
+   "sha256": "f0f5fca37ea130379b2702e4d03b091fc08f13ebbe2002e4b870e135469f252d"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/commands.rs",
+   "sha256": "73e82bb12b2ac9498cd06bc33c4c4ce082c150daeb3184236a7b9499d29458ee"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/sizing.rs",
+   "sha256": "02c28cc59cde9b94cfd61141ecd241d5f231e28cfc8cca8c43abcee63be28757"
+  },
+  {
+   "path": "crates/kestrike/src/storage/geometry.rs",
+   "sha256": "1831f2c0471065e6555931c6edef8e04994e19efd472d72742dd085294f7b777"
+  },
+  {
+   "path": "crates/kestrike/src/storage/record/arithmetic.rs",
+   "sha256": "abd9584e94fa3b1bc230bfb515864ec7740c7894b814fba627318dc076eb1fce"
+  }
+ ],
+ "sizes": {
+  "object_bytes": [
+   16384,
+   65536,
+   131072,
+   241011
+  ],
+  "metadata_bytes": [
+   48,
+   48,
+   48,
+   48
+  ],
+  "weights": [
+   1,
+   1,
+   1,
+   1
+  ],
+  "large_object_bytes": 241011,
+  "volume_gib": 64,
+  "population_objects": 600000,
+  "keys": "uniform"
+ },
+ "rates": {
+  "concurrency": 8,
+  "requests_per_second": 1200,
+  "miss_share": 0.05,
+  "raw_flush": false
+ },
+ "durations": {
+  "steady_s": 300,
+  "saturation_s": 60,
+  "restart_span_s": 60,
+  "refill_cap_s": 1800
+ },
+ "seeds": [
+  1,
+  2,
+  3,
+  4,
+  5
+ ]
+}
