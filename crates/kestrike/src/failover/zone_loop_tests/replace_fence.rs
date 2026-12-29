@@ -4133,10 +4133,11 @@ fn with_the_mark_s_writer_held_the_fence_stores_a_receipt_of_format_one() {
 /// read answered `answer`: the scene of `fenced_zone` up to the survey that keeps the fence's first listing in
 /// `fenced_zone`'s own run, where shard 1's record gains an ended entry of a host with no role, whose instance no
 /// listing shows, so the call's `ReleaseAttach` of that host reads the volume ahead of the `Replace` step. Returns
-/// the cell, the survey time of that call, that call's release outcome and the time of the flip.
+/// the survey time of that call, the verdicts of that call's release and of its `Replace` step, what the fence
+/// keeps behind that call and ahead of the next survey, and the time of the flip.
 fn fenced_behind_release(
     answer: Result<Vec<String>, crate::failover::attachments::Unlisted>,
-) -> (Cell, u64, Option<Outcome>, u64) {
+) -> (u64, [Option<Verdict>; 2], Option<Option<u64>>, u64) {
     let first = {
         let Fenced { mut cell, .. } = fenced_zone();
         keeping(&mut cell)
@@ -4173,29 +4174,41 @@ fn fenced_behind_release(
     let release = outcomes.iter().find(|outcome| {
         matches!(outcome.step, crate::failover::zone_loop::plan::Step::ReleaseAttach { host, .. } if host == released)
     });
+    let verdicts = [
+        release.map(|outcome| outcome.verdict),
+        replace_of(&outcomes, 1).map(|outcome| outcome.verdict),
+    ];
+    let kept = cell.zone.fence_kept(shard(1));
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     generation_once(&cell, &lost);
-    (cell, at, release.copied(), flip_at)
+    (at, verdicts, kept, flip_at)
 }
 
 /// FLIP-FENCE: a fence step behind an unread answer for the displaced volume earlier in the same call waits
 /// `Unlisted` and keeps no first listing, though its own listing and the survey's row read clean, so the flip follows
 /// two clean listings a settle time apart behind that answer. In the control the earlier step's answer reads clean,
-/// the fence keeps its first listing at that call, the next survey dates it and the flip follows a settle time
-/// behind that survey.
+/// the fence's step waits `Settling` and keeps its first listing at that call, with no time; the next survey dates
+/// it and the flip follows a settle time behind that survey.
 #[test]
 fn a_fence_step_behind_an_unread_answer_earlier_in_the_call_keeps_no_first_listing() {
     let unlisted = Err(crate::failover::attachments::Unlisted);
-    let (_, at, release, flip_at) = fenced_behind_release(unlisted);
-    let release = release.map(|outcome| outcome.verdict);
-    assert_eq!(release, Some(Verdict::Wait(Reason::Unlisted)));
+    let (at, verdicts, kept, flip_at) = fenced_behind_release(unlisted);
+    let unread = Some(Verdict::Wait(Reason::Unlisted));
+    assert_eq!(verdicts, [unread, unread], "the release and the fence");
+    assert_eq!(
+        kept, None,
+        "the fence keeps no listing behind the unread answer"
+    );
     assert!(
         flip_at >= at + 2 * TICK_US + SETTLE_US,
         "flip {flip_at}, the unread answer at {at}"
     );
-    let (_, at, release, flip_at) = fenced_behind_release(Ok(Vec::new()));
-    assert!(release.is_some());
+    let (at, verdicts, kept, flip_at) = fenced_behind_release(Ok(Vec::new()));
+    assert!(verdicts[0].is_some());
+    let settling = Some(Verdict::Wait(Reason::Settling));
+    assert_eq!(verdicts[1], settling, "control: the fence's step");
+    assert_eq!(kept, Some(None), "control: a first listing with no time");
     assert!(
         flip_at < at + 2 * TICK_US + SETTLE_US,
         "control: flip {flip_at}, the clean answer at {at}"
@@ -4485,4 +4498,30 @@ fn each_drop_of_a_fence_s_first_listing_drops_one_that_has_no_time() {
         );
         generation_once(&cell, &lost);
     }
+}
+
+/// A kept first listing with no time settles nothing. A second fence step of the keeping call reads both listings
+/// clean, at a survey time more than a settle time above zero, so a step that read the missing time as a time
+/// would settle. It stops settling instead and leaves the listing kept with no time, and no flip is written. The
+/// loop's own plan holds one fence step a call and the next survey's start dates the listing ahead of the next
+/// step, so the step is called directly, as the rows of the drops' case call it.
+#[test]
+fn a_clean_fence_step_over_a_first_listing_that_has_no_time_settles_nothing() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let survey = keeping_survey(&mut cell);
+    let (_, _, surveyed_us) = cell.zone.survey.times().expect("a survey");
+    assert!(
+        surveyed_us > SETTLE_US,
+        "the keeping survey at {surveyed_us}"
+    );
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(None), "no time yet");
+    let stepped = second_step(&mut cell, &survey, false, None);
+    let settling = Verdict::Wait(Reason::Settling);
+    assert!(
+        matches!(stepped, Stepped::Stop(verdict) if verdict == settling),
+        "{stepped:?}"
+    );
+    let kept = cell.zone.fence_kept(shard(1));
+    assert_eq!(kept, Some(None), "still kept, still with no time");
+    assert!(!flipped(&cell, &lost));
 }
