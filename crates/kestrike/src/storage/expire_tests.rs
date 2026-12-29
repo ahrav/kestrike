@@ -800,13 +800,17 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
     }
 }
 
-/// As `ready`, on a volume whose `write_join` is one unit, so its tables
+/// As `roomy`, on a volume whose `write_join` is one unit, so its tables
 /// place in address order.
 fn joining(slots: usize) -> Storage<TestPlatform> {
     let limits = [slots];
     let fills = [2usize];
     let index = IndexConfig {
         fills: &fills,
+        load: Ratio {
+            numerator: 1,
+            denominator: 4,
+        },
         ..index_config(&limits, (1, 1), 1)
     };
     let mut config = StorageConfig {
@@ -906,4 +910,90 @@ fn the_scan_passes_a_leased_oldest_member_to_the_expired_behind_it() {
     assert_eq!(hit_key(&lease), key(1));
     drop(lease);
     assert_eq!(removed(&expire(&storage)), Some(slots[0]));
+}
+
+/// A full table of `5 + living` slots whose oldest member lives. Behind it
+/// the queue holds the first member of deadline 10, `living` members of
+/// deadline 100, and three more of deadline 10 in returned slots: the second
+/// and the third in the slots two members of deadline 3 left at sample 3,
+/// and the fourth in the slot between them, which a member of deadline 4
+/// left at sample 4. Returns the four slots in publication order. The hand
+/// rests on the first of them, which stood behind each of the three victims.
+fn behind_a_living_oldest(storage: &Storage<TestPlatform>, living: u8) -> Vec<usize> {
+    publish(storage, 1, 100);
+    let early = [
+        publish(storage, 2, 3),
+        publish(storage, 3, 4),
+        publish(storage, 4, 3),
+    ];
+    let mut slots = vec![publish(storage, 5, 10)];
+    for n in 0..living {
+        publish(storage, 10 + n, 100);
+    }
+    ticks(storage, &[Some(3)]);
+    for slot in [early[0], early[2]] {
+        assert_eq!(removed(&expire(storage)), Some(slot), "premise");
+        drain(storage);
+    }
+    slots.push(publish(storage, 6, 10));
+    slots.push(publish(storage, 7, 10));
+    ticks(storage, &[Some(4)]);
+    assert_eq!(removed(&expire(storage)), Some(early[1]), "premise");
+    drain(storage);
+    slots.push(publish(storage, 8, 10));
+    assert_eq!(
+        (slots[1], slots[3], slots[2]),
+        (early[0], early[1], early[2]),
+        "premise: the returned slots are taken again, the lowest first"
+    );
+    slots
+}
+
+/// The oldest member lives, and one living member stands between the first
+/// and the second expired member. The expired leave in the order of their
+/// publications: each step reads the oldest member and scans from the hand,
+/// the second step past the living member. A step that leaves the choice
+/// behind a living oldest member to the slot walk takes the third expired
+/// member first, whose slot the cursor rests on.
+#[test]
+fn behind_a_living_oldest_member_the_expired_leave_in_queue_order_from_the_hand() {
+    let storage = joining(6);
+    let slots = behind_a_living_oldest(&storage, 1);
+    ticks(&storage, &[Some(10)]);
+    let mut left = Vec::new();
+    let mut visits = Vec::new();
+    for _ in 0..slots.len() {
+        let report = expire(&storage);
+        visits.push(report.visited);
+        left.push(removed(&report).expect("an expired member"));
+        drain(&storage);
+    }
+    assert_eq!(left, slots);
+    assert_eq!(visits, [2, 3, 2, 2]);
+    assert_eq!(removed(&expire(&storage)), None);
+    let mut reader = storage.register().unwrap();
+    for n in [1, 10] {
+        drop(lookup(&mut reader, &key(n), RETRIES).expect("a living member is served"));
+    }
+}
+
+/// Nine living members stand between the first and the second expired
+/// member, one more than a scan from the hand reads. The second step's scan
+/// names none and the slot walk takes the member at its cursor, the third
+/// expired one; the hand then rests on the fourth, which leaves next, and
+/// the last step finds no hand behind the queue's newest member and walks to
+/// the second. A scan from the hand with no bound takes the four in the
+/// order of their publications.
+#[test]
+fn a_scan_from_the_hand_reads_eight_members_and_leaves_the_rest_to_the_slot_walk() {
+    let storage = joining(14);
+    let slots = behind_a_living_oldest(&storage, 9);
+    ticks(&storage, &[Some(10)]);
+    let mut left = Vec::new();
+    for _ in 0..slots.len() {
+        left.push(removed(&expire(&storage)).expect("an expired member"));
+        drain(&storage);
+    }
+    assert_eq!(left, [slots[0], slots[2], slots[3], slots[1]]);
+    assert_eq!(removed(&expire(&storage)), None);
 }
