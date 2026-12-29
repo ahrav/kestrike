@@ -2012,11 +2012,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         pressed / 1_000_000,
         paced / 1_000_000
     ));
-    page.states("On an EBS volume and a rotating disk the pressed rate is the paced one.");
-    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
-        let (paced, pressed) = crate::storage::AttachShape::pass_share(kind);
-        assert_eq!(paced, pressed, "{kind}");
-    }
+    page.states(&format!(
+        "On a rotating disk the pressed rate is the paced one. On an EBS volume a pass goes on at twice its \
+         share once the journal has less than half of its region left to its capacity, and at {} MiB a \
+         second, four times its share, once it has less than a quarter left or at most the blocks a paced \
+         pass lets in.",
+        crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1 >> 20
+    ));
+    assert_eq!(
+        [DeviceKind::Ebs, DeviceKind::Hdd].map(crate::storage::AttachShape::pass_share),
+        [(64 << 20, 256 << 20), (64 << 20, 64 << 20)]
+    );
     page.states(&format!(
         "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \
          at 4,096 keys or more, runs the pass itself",

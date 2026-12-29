@@ -842,15 +842,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|record| record.cut)
     }
 
-    fn journal_presses(&mut self, storage: &crate::storage::Storage<P>) -> bool {
+    fn press_by_journal(&mut self, storage: &crate::storage::Storage<P>, now_ns: u64) {
         let margin = self.bounds.margin;
         let capture = self.counts();
-        if capture.policy.unit_price().is_some() {
-            return false;
+        if capture.policy.pressed() {
+            return;
         }
         let lets = capture.lets.max(margin);
-        let left = storage.with_suffix_counted(|log| log.headroom());
-        matches!(left, Ok(Some((left, _))) if left <= lets)
+        let graded = capture.policy.graded();
+        let read = storage.with_suffix_counted(|log| (log.headroom(), log.exit_reach()));
+        let Ok((Some((left, _)), half)) = read else {
+            return;
+        };
+        let capture = self.counts();
+        if left <= lets || (graded && left < half / 2) {
+            capture.policy.press(now_ns);
+        } else if graded && left < half {
+            capture.policy.press_half(now_ns);
+        }
     }
 
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
@@ -1126,8 +1135,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 };
                 // The walk took the side list, and no removal saves into it after that.
                 let due = self.counts().policy.unit_due(nanos(now), 0);
-                if due && self.journal_presses(storage) {
-                    self.counts().policy.press(nanos(now));
+                if due {
+                    self.press_by_journal(storage, nanos(now));
                 }
                 owner.price_units(self.counts().policy.unit_price());
                 if due && owner.unit_share_holds(count) {

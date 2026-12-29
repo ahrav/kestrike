@@ -1202,8 +1202,11 @@ larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
 blocks left to the capacity are at most the blocks a paced pass lets in and
 the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
 for the same units, and every other charge to the share stays under 200 MB
-a second. On an EBS volume and a rotating disk the pressed rate is the paced
-one. A
+a second. On a rotating disk the pressed rate is the paced one. On an EBS
+volume a pass goes on at twice its share once the journal has less than half
+of its region left to its capacity, and at 256 MiB a second, four times its
+share, once it has less than a quarter left or at most the blocks a paced
+pass lets in. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
 go on. A tenure that opens with its capacity more than 128 blocks under its
 last block, because its predecessor's roll took a checkpoint that far

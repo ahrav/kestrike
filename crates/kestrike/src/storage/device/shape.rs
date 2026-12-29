@@ -831,7 +831,8 @@ impl AttachShape {
     pub(crate) const fn pass_share(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (200_000_000, 400_000_000),
-            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 64 << 20),
+            DeviceKind::Ebs => (64 << 20, 256 << 20),
+            DeviceKind::Hdd => (64 << 20, 64 << 20),
         }
     }
 
@@ -1218,13 +1219,13 @@ mod tests {
     fn a_pass_takes_200_and_400_mb_a_second_on_nvme_and_64_mib_on_ebs_and_hdd() {
         let rows = [
             (DeviceKind::Nvme, (200_000_000, 400_000_000)),
-            (DeviceKind::Ebs, (67_108_864, 67_108_864)),
+            (DeviceKind::Ebs, (67_108_864, 268_435_456)),
             (DeviceKind::Hdd, (67_108_864, 67_108_864)),
         ];
         for (kind, share) in rows {
             assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
         }
-        assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 67_108_864));
+        assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 268_435_456));
     }
 
     #[test]

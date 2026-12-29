@@ -56,6 +56,7 @@ pub struct CapturePolicy {
     next_unit: u64,
     in_flight: bool,
     boosted: bool,
+    halved: bool,
     run_units: u32,
     walk_slots: u32,
     defer_blocks: u64,
@@ -137,6 +138,7 @@ impl CapturePolicy {
             next_unit: now,
             in_flight: false,
             boosted: false,
+            halved: false,
             run_units: 1,
             walk_slots: UNIT_ENTRIES as u32,
             defer_blocks: 0,
@@ -191,6 +193,7 @@ impl CapturePolicy {
         }
         self.in_flight = true;
         self.boosted = false;
+        self.halved = false;
         self.bytes = 0;
         self.last_start = now;
         self.next_unit = now;
@@ -213,8 +216,29 @@ impl CapturePolicy {
         }
     }
     pub fn unit_price(&self) -> Option<(u64, u64)> {
-        (self.in_flight && self.boosted)
-            .then_some((self.config.fast_unit_ns, self.config.paced_unit_ns))
+        let pressed = self.in_flight && (self.boosted || self.halved);
+        pressed.then_some((self.interval(), self.config.paced_unit_ns))
+    }
+    pub fn graded(&self) -> bool {
+        self.config.fast_unit_ns.saturating_mul(2) < self.config.paced_unit_ns
+    }
+    pub fn pressed(&self) -> bool {
+        self.in_flight && self.boosted
+    }
+    /// During a graded pass, the first `press_half` before `press` sets the unit interval to `2 * fast_unit_ns`
+    /// and makes a unit due immediately.
+    pub fn press_half(&mut self, now: u64) {
+        if self.in_flight && self.graded() && !self.boosted && !self.halved {
+            self.halved = true;
+            self.next_unit = self.next_unit.min(now);
+        }
+    }
+    fn interval(&self) -> u64 {
+        match (self.boosted, self.halved) {
+            (true, _) => self.config.fast_unit_ns,
+            (false, true) => self.config.fast_unit_ns.saturating_mul(2),
+            (false, false) => self.config.paced_unit_ns,
+        }
     }
     /// `submitted` schedules the next unit one interval after the actual submission time `now`, using the fast interval once boosted and the paced interval otherwise.
     ///
@@ -240,11 +264,7 @@ impl CapturePolicy {
         if now < self.next_unit {
             return Err(CaptureError::NotDue);
         }
-        let interval = if self.boosted {
-            self.config.fast_unit_ns
-        } else {
-            self.config.paced_unit_ns
-        };
+        let interval = self.interval();
         self.next_unit = interval
             .checked_mul(u64::from(units))
             .and_then(|span| now.checked_add(span))

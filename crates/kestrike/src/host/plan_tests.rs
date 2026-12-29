@@ -816,12 +816,14 @@ fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_twice_that_on_an_in
         paced(Some(mapped(DeviceKind::Nvme))),
         (200_000_000, 40_960, 20_480)
     );
-    for entry in [
-        None,
-        Some(mapped(DeviceKind::Ebs)),
-        Some(mapped(DeviceKind::Hdd)),
-        Some(direct_hdd()),
-    ] {
+    for entry in [None, Some(mapped(DeviceKind::Ebs))] {
+        assert_eq!(
+            paced(entry.clone()),
+            (67_108_864, 122_071, 30_518),
+            "{entry:?}: 8,192 bytes over 256 MiB a second are 30,517.6 ns"
+        );
+    }
+    for entry in [Some(mapped(DeviceKind::Hdd)), Some(direct_hdd())] {
         assert_eq!(
             paced(entry.clone()),
             (67_108_864, 122_071, 122_071),
