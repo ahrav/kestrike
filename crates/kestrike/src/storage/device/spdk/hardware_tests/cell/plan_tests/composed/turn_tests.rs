@@ -172,6 +172,7 @@ impl Driven<'_, '_> {
     fn turn(&mut self, at_us: u64, starts: &[Request]) -> Vec<Option<Outcome>> {
         self.now.set(at_us);
         let before = self.made();
+        self.ops.turn(at_us);
         self.ops.poll();
         if self.made() > before {
             self.calls.push(at_us);
@@ -391,6 +392,22 @@ fn the_planned_turn_refuses_by_name_a_workload_whose_largest_object_takes_more_t
     let refused = super::turn::marked(&plan, turn, 0).unwrap_err();
     let named = "KESTRIKE_CELL_TURN: plan: cell for a workload whose largest object takes more than one extent";
     assert!(refused.starts_with(named), "{refused}");
+}
+
+#[test]
+fn a_wait_that_begins_in_a_phase_s_first_turn_ends_its_run_wait_behind_that_turn_s_reading() {
+    let waits: [Play; 60] = [Play::Kept; 60];
+    let plays: [(u64, &[Play]); 1] = [(1, &waits)];
+    driven(Some(TURN), &plays, |driven| {
+        assert_eq!(driven.turn(300, &[request(Op::Fill, 1)]), [None]);
+        for at_us in (400..5_300).step_by(100) {
+            driven.turn(at_us, &[]);
+            assert_eq!(driven.ended, [], "{at_us}: the wait began at 300");
+        }
+        driven.turn(5_300, &[]);
+        assert_eq!(driven.ended, [(1, Outcome::Refused)]);
+        assert_eq!(driven.ops.tally.refused.get("run wait"), Some(&1));
+    });
 }
 
 #[test]

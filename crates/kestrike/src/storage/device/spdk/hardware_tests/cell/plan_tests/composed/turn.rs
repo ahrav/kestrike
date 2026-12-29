@@ -141,6 +141,10 @@ impl Shipped {
         WorkBudget::new(self.work)
     }
 
+    pub(super) fn read(&mut self, now_us: u64) {
+        self.now_us = now_us;
+    }
+
     pub(super) fn window_rests(&mut self, resting: bool) {
         self.window_resting = resting;
     }

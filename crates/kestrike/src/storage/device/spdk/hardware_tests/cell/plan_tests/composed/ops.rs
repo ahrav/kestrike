@@ -844,6 +844,9 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
     }
 
     fn turn(&mut self, at_us: u64) {
+        if let Some(turn) = &mut self.turn {
+            turn.read(at_us);
+        }
         self.ops.turn(at_us);
     }
 
