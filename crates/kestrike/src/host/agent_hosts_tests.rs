@@ -126,7 +126,7 @@ pub(crate) struct Node {
     pub(crate) host: Host,
     pub(crate) agent: Agent,
     boots: u8,
-    clock_skew: u64,
+    pub(crate) clock_skew: u64,
     pub(crate) reads_store: bool,
     pub(crate) stopped: bool,
     pub(crate) paused_until: u64,
@@ -135,7 +135,6 @@ pub(crate) struct Node {
     last_read_on_network_clock: Option<u64>,
     latest_read_of_a_sender_whose_heartbeat_arrived: Option<u64>,
     newest_sent_heartbeat_taken_from: Vec<Option<(u64, u64)>>,
-    turned: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +144,6 @@ pub(crate) struct Witness {
     pub(crate) boot: u8,
     pub(crate) owner: Host,
     pub(crate) owner_heard_in_last_window: bool,
-    pub(crate) suspecting: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,7 +153,6 @@ pub(crate) struct Sent {
     pub(crate) at: u64,
     pub(crate) probe: bool,
     pub(crate) kind: u8,
-    pub(crate) bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +161,6 @@ pub(crate) struct Taken {
     pub(crate) to: usize,
     pub(crate) from: usize,
     pub(crate) sent: u64,
-    pub(crate) boot: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,12 +170,11 @@ pub(crate) struct Wire {
     pub(crate) from: usize,
     pub(crate) to: usize,
     pub(crate) from_boot: u8,
-    pub(crate) to_boot: u8,
     pub(crate) asker_boot: u8,
     pub(crate) kind: u8,
-    pub(crate) reading: u8,
     pub(crate) suspect: u64,
     pub(crate) generation: u64,
+    pub(crate) issued: u64,
     pub(crate) verified: bool,
 }
 
@@ -199,20 +194,12 @@ pub(crate) struct Hosts {
     /// When a process reaches `read_due`, its next read eligibility begins `view_us` after the host's local `now`.
     /// [`Hosts::new`] sets `view_us` to `Q`, one turn.
     pub(crate) view_us: u64,
-    pub(crate) asked: std::collections::BTreeMap<(usize, u64), Vec<u64>>,
     pub(crate) wire: Vec<Wire>,
     pub(crate) mute: Spans,
     pub(crate) distrust: Spans,
     pub(crate) views: Vec<(u64, usize, Placed)>,
-    pub(crate) counts: Vec<(u64, usize, Placed, bool)>,
-    pub(crate) gaps: Vec<(usize, u64, u64)>,
-    pub(crate) booted: Vec<(usize, u8, u64)>,
     turns: Vec<(u64, usize)>,
     bounds: WatchBounds,
-}
-
-fn counted(_: &Agent) -> Vec<(Host, Partition)> {
-    Vec::new()
 }
 
 fn agent_of(own: Host, boots: u8) -> Agent {
@@ -268,7 +255,6 @@ impl Hosts {
                 last_read_on_network_clock: None,
                 latest_read_of_a_sender_whose_heartbeat_arrived: None,
                 newest_sent_heartbeat_taken_from: vec![None; hosts],
-                turned: None,
             })
             .collect();
         Self {
@@ -282,14 +268,10 @@ impl Hosts {
             first_deliveries: Vec::new(),
             reads_dated_late: Vec::new(),
             view_us: Q,
-            asked: std::collections::BTreeMap::new(),
             wire: Vec::new(),
             mute: Vec::new(),
             distrust: Vec::new(),
             views: Vec::new(),
-            counts: Vec::new(),
-            gaps: Vec::new(),
-            booted: Vec::new(),
             turns: (0..hosts)
                 .map(|at| (at as u64 * Q / hosts as u64, at))
                 .collect(),
@@ -320,15 +302,6 @@ impl Hosts {
             return;
         }
         let sender_read = self.nodes[from].last_read_on_network_clock;
-        if let Datagram::Probe(bytes) = &datagram
-            && (bytes[2] == 1 || bytes[2] == 3)
-        {
-            let suspect = u64::from_be_bytes(bytes[28..36].try_into().unwrap());
-            let times = self.asked.entry((from, suspect)).or_default();
-            if times.last() != Some(&sent) {
-                times.push(sent);
-            }
-        }
         let identity = Sent {
             from,
             to,
@@ -337,10 +310,6 @@ impl Hosts {
             kind: match &datagram {
                 Datagram::Beat(_) => 0,
                 Datagram::Probe(bytes) => bytes[2],
-            },
-            bytes: match &datagram {
-                Datagram::Beat(bytes) => bytes.len(),
-                Datagram::Probe(bytes) => bytes.len(),
             },
         };
         let boots = self.nodes[from].boots;
@@ -379,12 +348,6 @@ impl Hosts {
         }
         let own = node.host;
         let now = network + node.clock_skew;
-        let limit = self.bounds.detect.h + self.bounds.detect.jitter;
-        if let Some(last) = node.turned.replace(network)
-            && network - last > limit
-        {
-            self.gaps.push((at, last, network));
-        }
         let within = |spans: &Spans| {
             (spans.iter()).any(|(node, span)| *node == at && span.contains(&network))
         };
@@ -440,7 +403,6 @@ impl Hosts {
                             to: at,
                             from: carried.from,
                             sent: carried.sent,
-                            boot: carried.boots,
                         });
                     }
                 }
@@ -455,12 +417,11 @@ impl Hosts {
                         from: carried.from,
                         to: at,
                         from_boot: carried.boots,
-                        to_boot: node.boots,
                         asker_boot: bytes[12],
                         kind: bytes[2],
-                        reading: bytes[3],
                         suspect: u64::from_be_bytes(bytes[28..36].try_into().unwrap()),
                         generation: u64::from_be_bytes(bytes[40..48].try_into().unwrap()),
+                        issued: u64::from_be_bytes(bytes[60..68].try_into().unwrap()),
                     });
                 }
             }
@@ -483,17 +444,10 @@ impl Hosts {
             host: HostSample::UNAVAILABLE,
         };
         let out = node.agent.turn(now, inputs);
-        let left = node.agent.watch().census().suspect_left;
-        let suspecting = left.is_some_and(|left| left > 0);
         let view = node.agent.watch().placement();
         let seen = self.views.iter().rev().find(|(_, node, _)| *node == at);
         if seen.is_none_or(|(_, _, seen)| seen != view) {
             self.views.push((network, at, view.to_vec()));
-        }
-        let counted = counted(&node.agent);
-        let seen = self.counts.iter().rev().find(|(_, node, ..)| *node == at);
-        if seen.is_none_or(|(_, _, seen, was)| (seen, *was) != (&counted, suspecting)) {
-            self.counts.push((network, at, counted, suspecting));
         }
         let boot = node.boots;
         for (volume, message) in &out.messages {
@@ -510,7 +464,6 @@ impl Hosts {
                     boot,
                     owner: witness.target.owner,
                     owner_heard_in_last_window: false,
-                    suspecting,
                 }),
                 Inbound::Request(_) => {}
             }
@@ -592,7 +545,7 @@ impl Hosts {
         node.agent = agent_under(node.host, node.boots, self.bounds);
     }
 
-    pub(crate) fn restart_agent_keyed(&mut self, at: usize, lower: bool, key: [u8; 32], now: u64) {
+    pub(crate) fn restart_agent_keyed(&mut self, at: usize, lower: bool, key: [u8; 32]) {
         let node = &mut self.nodes[at];
         node.boots += 1;
         let stamp = match lower {
@@ -600,8 +553,7 @@ impl Hosts {
             false => u64::from(node.boots) * 1_000,
         };
         node.agent = agent_keyed(node.host, (node.boots, stamp), self.bounds, key);
-        (node.stopped, node.turned) = (false, None);
-        self.booted.push((at, node.boots, now));
+        node.stopped = false;
     }
 
     pub(crate) fn set_records(&mut self, records: Vec<ShardRecord>) {
