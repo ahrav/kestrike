@@ -115,6 +115,27 @@ pub(super) struct Places {
     pub(super) client_small: u32,
 }
 
+/// What a plan was asked for and what its owner runs at, for the caller's record. A member is `None` where the module's tree
+/// has nothing of the kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stated {
+    /// The operations and the bytes a second that the host planned from.
+    pub(super) rates: Option<(u64, u64)>,
+    /// The requests that the shape's caller keeps in flight, which is no member of the owner.
+    pub(super) load: u32,
+    pub(super) places: Places,
+    /// The fragments of a get's window and of a PUT's.
+    pub(super) windows: (u32, u32),
+    /// The packets of the owner's receive pool, and those of them that it keeps from data use.
+    pub(super) pool: (u32, u32),
+    /// The bytes that one write joins at most.
+    pub(super) write_join: Option<u32>,
+    /// The datagrams that one poll receives and sends at most.
+    pub(super) batch: u32,
+    /// The bytes that one turn copies out of packets at most.
+    pub(super) copy_bytes: usize,
+}
+
 /// The host's side of a plan: what the owner that the module's tree deploys for the kind gives a shape.
 #[derive(Debug, Clone)]
 pub(super) struct Host {
@@ -131,6 +152,9 @@ pub(super) struct Host {
     pub(super) reserve: u32,
     /// The live requests that the storage holds leases and object rights for.
     pub(super) requests: u32,
+    /// The rates that this side of the plan was made from, and the join of its attach.
+    pub(super) rates: Option<(u64, u64)>,
+    pub(super) write_join: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +255,22 @@ impl Plan {
     /// The shape that the plan runs, which its rig is built from.
     pub(super) fn shape(&self) -> &Shape {
         &self.host.shape
+    }
+
+    /// What the plan was asked for and what the tenure's owner runs at: the endpoint, the pool and the attach that
+    /// [`tenure`](super::tenure::tenure) starts from this plan, so it holds ahead of the tenure and while it serves.
+    pub(super) fn stated(&self) -> Stated {
+        let (host, owner) = (&self.host, &self.host.owner);
+        Stated {
+            rates: host.rates,
+            load: host.shape.concurrency,
+            places: host.places,
+            windows: (owner.caps.window, owner.put.window),
+            pool: (host.arena.pool(PoolKind::PacketReceive).count, host.reserve),
+            write_join: host.write_join,
+            batch: owner.batch,
+            copy_bytes: owner.put.copy_bytes,
+        }
     }
 
     /// The arena of a rig for this plan, on `platform`: a case's on a heap and a device's on huge pages.

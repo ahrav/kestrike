@@ -109,6 +109,8 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         },
         reserve: owner.batch,
         requests: puts,
+        rates: None,
+        write_join: None,
         shape: shape.clone(),
         arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
     })
@@ -263,7 +265,7 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 }
 
 mod endpoint_tests {
-    use super::super::sizing::RECORD;
+    use super::super::sizing::{Places, Plan, RECORD, Stated};
     use super::super::sizing_tests::{asked, small};
     use crate::net::{MAX_REQUEST_SLOTS, OwnerConfig};
 
@@ -316,5 +318,30 @@ mod endpoint_tests {
         let why = endpoint(&[("buffer_bytes", 2 << 20)]).expect_err("a write past a turn");
         let named = "buffer_bytes: a write of 2097152 bytes passes the endpoint's 1048576 a turn";
         assert_eq!(why, named);
+    }
+
+    /// What a plan states on this tree: the fixture's values, no rate and no join. The pool holds a window of 4 for each of
+    /// the 8 PUTs and a batch of 8, and a turn copies 8 fragments of 8,192 bytes.
+    #[test]
+    fn a_plan_states_the_fixture_s_values_with_no_rate_and_no_join() {
+        let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+        let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+        let places = Places {
+            large: 8,
+            small: 0,
+            client_large: 8,
+            client_small: 0,
+        };
+        let stated = Stated {
+            rates: None,
+            load: 8,
+            places,
+            windows: (4, 4),
+            pool: (40, 8),
+            write_join: None,
+            batch: 8,
+            copy_bytes: 65_536,
+        };
+        assert_eq!(plan.stated(), stated);
     }
 }

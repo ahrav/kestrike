@@ -154,6 +154,8 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         owner,
         reserve: data.reserve,
         requests: owner.request_slots,
+        rates: Some(asked.rates),
+        write_join: Some(plan.shaped().shape.write_join),
         shape: Shape {
             record,
             ..shape.clone()
@@ -306,11 +308,12 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 
 mod deployed_tests {
     use super::super::super::cell::owner::Shape;
+    use super::super::client_tests::mixed;
     use super::super::sizing::{Plan, RECORD};
     use super::super::sizing_tests::{asked, small};
     use crate::net::OwnerConfig;
-    use crate::storage::AttachShape;
     use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::{AttachShape, PoolKind};
 
     /// A plan runs the attach that the host plans at the same rates: the rig's shape and storage poll, the pools of its
     /// arena, and the join of its storage. The case takes each value from the host's own plan and states none, so a form
@@ -337,27 +340,37 @@ mod deployed_tests {
         assert_eq!(plan.storage().unwrap().write_join, ran.write_join);
     }
 
-    /// The endpoint that a tenure starts and the packets that it keeps from data use are the host's own, member by member and
+    /// The endpoint that a tenure starts is the host's own, member by member, and so is each value that its plan states,
     /// at two sizings: the small rig's, which has no small place, and the kind's workload, which has some. The case takes
     /// each value from the host's plan and states none, so a form that states one of them itself fails here.
     #[test]
     fn a_plan_s_endpoint_is_the_host_s_own_at_the_small_rig_and_at_the_workload_s_sizes() {
-        let small = small(24, &[(48, 241_011)], RECORD).unwrap();
+        let (small, few) = mixed(24);
         let workload = Shape {
             bytes: 64 << 30,
             keys: 600_000,
             ..small.clone()
         };
-        for (shape, classed) in [(small, false), (workload, true)] {
+        let many = vec![150_000; 4];
+        for (shape, residents, classed) in [(small, few, false), (workload, many, true)] {
             let host = super::deployed::plan(&shape, &asked()).unwrap();
             let storage = host.storage(TestPlatform::heap(4096)).unwrap();
             let owner = host.owner(&storage).unwrap();
-            let formed = super::host(&shape, &asked()).unwrap();
-            let batch = formed.owner.batch;
-            assert_eq!(formed.owner, OwnerConfig { batch, ..owner });
-            assert_eq!(formed.reserve, host.dataplane().reserve);
+            let plan = Plan::new(&shape, &residents, shape.keys, 8).unwrap();
+            let batch = plan.host.owner.batch;
+            assert_eq!(plan.host.owner, OwnerConfig { batch, ..owner });
             assert!(host.lends(), "the plan's pool backs its lending");
-            let (shaped, places) = (host.shaped(), formed.places);
+            let (data, shaped, stated) = (host.dataplane(), host.shaped(), plan.stated());
+            let mut pools = data.arena.pools.iter();
+            let packets = pools.find(|pool| pool.kind == PoolKind::PacketReceive);
+            assert_eq!(stated.rates, Some(asked().rates));
+            assert_eq!(stated.load, shape.concurrency);
+            assert_eq!(stated.windows, (owner.caps.window, owner.put.window));
+            assert_eq!(stated.pool, (packets.unwrap().count, data.reserve));
+            assert_eq!(stated.write_join, Some(shaped.shape.write_join));
+            assert_eq!(stated.batch, batch);
+            assert_eq!(stated.copy_bytes, owner.put.copy_bytes);
+            let places = stated.places;
             assert_eq!(
                 (places.large, places.small),
                 (shaped.puts, shaped.small_puts)
