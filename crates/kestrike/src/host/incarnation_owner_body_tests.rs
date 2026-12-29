@@ -40,6 +40,7 @@ enum Act {
     LeakReader,
     Refuse(Step),
     StrikeInRegister,
+    LoseLease,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +121,7 @@ struct Sim {
     room: AtomicU64,
     serial: Mutex<()>,
     unserial: AtomicU32,
+    unproven: AtomicBool,
     dir: PathBuf,
 }
 
@@ -155,6 +157,7 @@ impl Sim {
             room: AtomicU64::new(room),
             serial: Mutex::default(),
             unserial: AtomicU32::new(0),
+            unproven: AtomicBool::new(false),
             dir,
         }
     }
@@ -454,7 +457,8 @@ impl<'s> owner_body::Owner for Rig<'s> {
     }
 
     fn patience(&self) -> Duration {
-        Duration::from_secs(20)
+        let lost = self.0.unproven.load(Ordering::Acquire);
+        Duration::from_millis(if lost { 300 } else { 20_000 })
     }
 
     fn room(&self, _: &mut Place<'s>, kept: Kept) -> bool {
@@ -573,6 +577,14 @@ fn tenure<'s>(
     let ending = ran.ending.expect("the incarnation's end");
     let stopped = ran.custody == Some(Handed::Driver) && ending.stopped == Stopped::Custody(Ok(()));
     let lease = stopped.then(|| leased.lease.take()).flatten();
+    let lease = match act {
+        Act::LoseLease => {
+            sim.unproven.store(true, Ordering::Release);
+            std::mem::forget(lease);
+            None
+        }
+        _ => lease,
+    };
     sim.log(Line::Opened {
         owner,
         warm: matches!(ending.open, Opening::Warm(..)),
@@ -982,6 +994,41 @@ fn a_refused_finalize_keeps_its_bytes_counted_and_a_full_table_ends_the_process_
             "the sibling ends whole at the process's planned end: {lines:?}"
         );
         settled(&sim, &lines);
+    });
+}
+
+#[test]
+fn an_end_with_no_stop_proof_keeps_its_arena_counted_and_the_next_start_enters_with_it() {
+    let id = format!(
+        "{MODULE}::an_end_with_no_stop_proof_keeps_its_arena_counted_and_the_next_start_enters_with_it"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let played = played(&[Act::LoseLease], true, 2, 1 << 40);
+        let lines = &played.lines;
+        assert_eq!(played.over, Over::Requested, "{lines:?}");
+        let (kept, unwound, noted, unproven, undone) = ends(lines, 0)[0];
+        assert!(
+            kept.storage == 0 && kept.arena > 0,
+            "the storage is finalized and the arena stays registered and mapped: {lines:?}"
+        );
+        assert_eq!(
+            (unwound, noted, unproven, undone),
+            (false, false, true, false),
+            "the end reads unproven and its undo refused: {lines:?}"
+        );
+        let entered = |line: &Line| match line {
+            Line::Placed { owner: 0, kept } => Some(*kept),
+            _ => None,
+        };
+        let entered: Vec<Kept> = lines.iter().filter_map(entered).collect();
+        assert_eq!(
+            entered,
+            [Kept::default(), kept],
+            "the next start enters with the arena's bytes: {lines:?}"
+        );
+        assert_eq!(played.sim.count(&Line::Served(0)), 2, "{lines:?}");
+        sibling_served(&played);
+        settled(&played.sim, lines);
     });
 }
 
