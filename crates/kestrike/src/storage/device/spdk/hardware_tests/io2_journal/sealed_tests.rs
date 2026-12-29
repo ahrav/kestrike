@@ -82,11 +82,11 @@ const LATER: [(&str, &str); 16] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
-        "452695fbc0bd81303c9f5e19b8c842e58675a470e7a76e116bd78e310ffae46a",
+        "142d0d83a25cf8453de99d75f7729ee4685fbfbbae4a2cd649a07a260353d9f2",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
-        "a656ade8e9940be39fc750c4ebe88c4d4f491bc6df118084209c869c8f946fda",
+        "d9b2a89b2b0fb3309fda7b7fe756136f1bac51417a5cf9f2332bf1138fc1ae6e",
     ),
 ];
 
