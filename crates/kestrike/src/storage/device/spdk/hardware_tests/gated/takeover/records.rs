@@ -169,8 +169,9 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
         true
     }
 
-    /// Whether the record states each of the named extents `ranges` in its order and no row contradicts itself. One that
-    /// does not is no evidence of an extent, equal or not.
+    /// Whether the record states each of the named extents `ranges` in its order and no row contradicts itself; the
+    /// stream's states the number of its first block too, which is never 0. One that does not is no evidence of an extent,
+    /// equal or not.
     fn states(&self, _ranges: &Ranges) -> bool {
         true
     }
@@ -195,11 +196,11 @@ impl Answer for Pending {
     }
 
     fn answers(&self) -> bool {
-        self.ended.is_none() && self.first > 0
+        self.ended.is_none()
     }
 
     fn states(&self, ranges: &Ranges) -> bool {
-        self.extents == ranges
+        self.first > 0 && self.extents == ranges
     }
 }
 
