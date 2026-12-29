@@ -351,9 +351,9 @@ const IP_LOOKUPS: [&str; 6] = ["-4", "-json", "-N", "-force", "-batch", "-"];
 /// the error's own text, and one built without it the error's text alone.
 /// No other wording shows an entry absent: on a host whose kernel words
 /// the message otherwise, or whose `ip` prints none, no hop is shown
-/// absent and no bind of an ENI takes a MAC. Such a bind refuses with
-/// `neighbors`, or with `Neighbor` for a proxy entry that a listing or a
-/// lookup shows.
+/// absent and no bind of an ENI takes a MAC. A bind that resolves a next
+/// hop refuses there with `neighbors`, or with `Neighbor` for a proxy
+/// entry that a listing or a lookup shows.
 const NO_PROXY_ENTRY: &str = "Error: Proxy neighbour entry not found.";
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses, and

@@ -128,8 +128,8 @@
 //!   other `ip` process and a release ahead of its first driver write. A
 //!   bind that names an ENI also needs an `ip` that prints the kernel's
 //!   message for an absent proxy entry, which the version does not show:
-//!   with another `ip` no next hop is shown absent, and the bind is
-//!   refused. A
+//!   with another `ip` no next hop is shown absent, and each bind that
+//!   resolves a next hop is refused. A
 //!   release that clears the record of an earlier boot starts no `ip`
 //!   and meets no floor, under its own checks. A
 //!   bind reads its capture's address listing, the two listings of each

@@ -293,8 +293,10 @@ released only once the host holds one. A bind of an ENI needs one
 thing more of its `ip`, which `ip -V` does not show: that it prints the
 kernel's own message for a request the kernel refuses, as an `ip` built
 with libmnl does. With an `ip` that prints none, no next hop is shown
-free of a proxy entry and each bind of an ENI is refused, as stated
-under `Unverifiable` below, beside a command that tells. A release, and
+free of a proxy entry and each bind that resolves a next hop is refused,
+as stated under `Unverifiable` below, beside a command that tells. A
+bind with no next hop to resolve feeds no lookup and is not refused. A
+release, and
 a bind that names no ENI, look no proxy entry up. The tool starts the
 first `ip`
 it finds in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, in that order,
@@ -391,7 +393,8 @@ ahead of the first of them and behind the second, and the bind is
 refused with `neighbors` where the count moved or cannot be read. The
 kernel counts the events of every device there: a device that is added,
 removed or renamed anywhere on the host inside those few milliseconds
-refuses the bind as well, and the bind is then run again. A release
+refuses the bind as well: the tool refuses once and ends, and the
+operator runs the bind again. A release
 reads the host's links as the
 JSON `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
@@ -478,11 +481,13 @@ of none, in two to six runs where the read succeeds, and for
 `ip -4 -json -N -force` with a `neigh get proxy <ip> dev <name>` for
 each next hop follows them. A run that shows every next hop's entry
 absent, and one that prints an entry for every next hop, are read as
-they stand. Where a run shows some next hops' entries absent and not
-all, `ip` ends it with a failure and the bind gets no entry it printed:
-a second run then asks for the first next hop not shown absent alone,
-to name the refusal. That run gives `Neighbor(<ip>)` where it prints the
-entry and `neighbors` otherwise, as for a not-found, and admits nothing.
+they stand. Where a run ends with a failure and its standard error
+shows not every next hop's entry absent and holds nothing else, a
+failed run with no text there among them, the bind gets no entry the
+run printed: a second run then asks for the first next hop not shown
+absent alone, to name the refusal. That run gives `Neighbor(<ip>)`
+where it prints the entry and `neighbors` otherwise, as for a not-found,
+and admits nothing.
 A run that was stopped, or that wrote any other text to its standard
 error, refuses with `neighbors` and no second run. Each run may
 print 1 MiB, the proxy listing with the proxy entries of other devices
@@ -1719,9 +1724,10 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   prints from the kernel's own message. Under a kernel that words that
   message otherwise, or with an `ip` that prints no message of the
   kernel, as one built without libmnl, no next hop is shown absent, so
-  no bind of an ENI in the host's network namespace completes: it is
-  refused with `neighbors`, or with `Neighbor(<ip>)` where a listing or
-  a lookup shows a proxy entry. The command
+  no bind that resolves a next hop of an ENI in the host's network
+  namespace completes: it is refused with `neighbors`, or with
+  `Neighbor(<ip>)` where a listing or a lookup shows a proxy entry. The
+  command
   `ip -4 neigh get proxy 192.0.2.1 dev lo`, given to the `ip` the bind
   starts, shows it: it changes nothing, and must print that sentence
   alone, on its standard error, unless a proxy entry of that address
