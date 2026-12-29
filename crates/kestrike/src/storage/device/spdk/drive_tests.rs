@@ -1979,7 +1979,7 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
     use crate::host::time_namespace::Source;
 
     let drive = read_drive("loop-blank", || {});
-    let (clock, waited) = (Cell::new(0_u64), Cell::new(0_u32));
+    let (clock, waited, turns) = (Cell::new(0_u64), Cell::new(0_u32), Cell::new(0_u32));
     let (go, stop) = (AtomicBool::new(false), AtomicBool::new(false));
     let began: Mutex<Vec<(usize, bool)>> = Mutex::default();
     let counts = Cell::new((0, 0));
@@ -2031,6 +2031,11 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
         clock.get()
     };
     let mut park = || {
+        turns.set(turns.get() + 1);
+        assert!(
+            turns.get() < 4_000_000,
+            "the later range started in none of the loop's turns behind the report"
+        );
         let waiting = begun(0) == 2 && !go.load(Ordering::Acquire);
         waited.set(waited.get() + u32::from(waiting));
         if waiting && waited.get() == 20 {
