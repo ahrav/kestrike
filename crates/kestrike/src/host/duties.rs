@@ -170,6 +170,10 @@
 //! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries of a page
 //!   write whose acknowledged commit the turn adopted: the entries the write carried, and with a saturated commit
 //!   every entry held on its page.
+//! - Submitting a listing sets `listed_last`, and a turn that ends with a shard-record or page job outstanding
+//!   clears `listed_last`. When `listed_last` is clear, the turn gives a due listing priority over page writes, the
+//!   suffix step, Publish and certify. When `listed_last` is set, the turn gives those jobs priority over a due
+//!   listing.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
@@ -485,6 +489,9 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// view without the volume record judges its listing against this set, which is the set the record admitted.
     peers: Option<Stamped<Vec<Peer>>>,
     listing_at: u64,
+    /// [`Duties::list`] sets it when the lane takes a listing, and a turn that ends with a shard-record or page job
+    /// outstanding clears it.
+    listed_last: bool,
     /// The last listing with its adoption time and stamp.
     listed: Option<(Vec<String>, u64, u64)>,
     listing_sent_on_serving_clock: u64,
@@ -659,6 +666,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             views: 0,
             peers: None,
             listing_at: 0,
+            listed_last: false,
             listed: None,
             listing_sent_on_serving_clock: 0,
             listed_sent_on_serving_clock: 0,
@@ -727,11 +735,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// duties built through [`Duties::requesting`], and adopts at most one lane completion; adopting a View runs the
     /// owner poll and the reclaim step. While a withdrawn tenure's transfer waits for its outcome the turn submits no
     /// view and no listing. The turn then submits, in order: the view when due and no view, shard-record or page job
-    /// is outstanding; the open's next job when the lane is idle and the owner admits the job; the listing when due
-    /// and no view, shard-record, page or drop job is outstanding; the drop of the pairs the adopted View's reclaim
-    /// step returned when no drop job is outstanding; and, when the lane is idle, a due suffix step and the page
-    /// writes of a turn that adopted no page completion, as one job. The planned exit's step runs last, and it can withdraw the authority, close the owner and
-    /// submit the transfer job in that turn. It publishes the owner's status last; a turn that returns an exit, or
+    /// is outstanding; the open's next job when the lane is idle and the owner admits the job; the listing when due,
+    /// `listed_last` is clear and no view, shard-record, page or drop job is outstanding; the drop of the pairs the
+    /// adopted View's reclaim step returned when no drop job is outstanding; and, when the lane is idle, a due suffix
+    /// step and the page writes of a turn that adopted no page completion, as one job. The planned exit's step runs
+    /// behind them, and it can withdraw the authority, close the owner and submit the transfer job in that turn. When
+    /// `listed_last` is set, the turn submits a due listing after the planned exit's step if no view, shard-record,
+    /// page or drop job is outstanding. The turn publishes the owner's status last; a turn that returns
+    /// an exit, or
     /// that leaves the owner in a state for which [`super::serve::ended`] names one, publishes it whatever the status
     /// period.
     ///
@@ -809,7 +820,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if matches!(self.open, Open::Confirming | Open::Opening) || self.settling.is_some() {
             self.write(owner, now);
         }
-        if now >= self.listing_at && self.plane.is_some() && !transferring {
+        let listing = now >= self.listing_at && self.plane.is_some() && !transferring;
+        let yields = listing && self.listed_last;
+        if listing && !yields {
             self.list(now, owner.serving_sample());
         }
         if let Some((read, pairs)) = self.reclaimed.take() {
@@ -852,6 +865,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.step(owner, now, &mut Vec::new());
         }
         let exit = self.roll(owner, now);
+        if self.writing || self.paging {
+            self.listed_last = false;
+        } else if yields && exit.is_none() && !self.transfer_waits(owner) {
+            self.list(now, owner.serving_sample());
+        }
         self.publish(owner, now, exit.is_some());
         exit
     }
@@ -1039,6 +1057,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Ok(()) => {
                 self.listing_at = now.saturating_add(self.periods.listing_us);
                 self.listing_sent_on_serving_clock = serving_sample;
+                self.listed_last = true;
             }
             Err(job) => {
                 if let Job::Listing { plane, .. } = *job {
