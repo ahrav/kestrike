@@ -75,7 +75,16 @@ under `crates/spdk-sys/src/generated/installs/` holds the install's target and
 compile flags, which name its core, and the digest of its headers. Where such
 a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
-install already under `PREFIX`.
+install already under `PREFIX`. One of those headers is DPDK's
+`rte_build_config.h`, which holds a line for each optional library that DPDK's
+configuration found on the build host, among them `libfdt`, `libarchive`,
+`libbsd`, `jansson` and `libpcap`. An install built on a host that holds the
+development files of such a library where the record's host held none, or the
+other way round, has a digest that no record holds, whatever its core: the
+command then names the record's digest and the install's in its last line,
+and a Cargo build refuses the install by that digest.
+`crates/spdk-sys/regenerate.sh` takes the record of an install that no record
+covers, and its head comment names the programs it needs, each at one version.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
