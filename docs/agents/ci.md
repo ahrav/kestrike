@@ -929,7 +929,9 @@ Pull requests and pushes to `main` run, in dependency order:
    since a refused build leaves the kernel library to build again. The
    lab step's directory is the run's own: the lane makes it under the
    checkout's `target` and removes it at its end, so no lane of another
-   checkout builds a binary there or holds its build lock.
+   checkout builds a binary there or holds its build lock. A lane that
+   is killed with no handler run leaves its directory under `target`,
+   which a clean of the checkout takes.
 
    The step's limits. Under the cfg clippy lints the targets of that
    one package and the library of each workspace crate it depends on,
@@ -5870,7 +5872,9 @@ group can write, as one made under a umask of 002, a case of such a row that
 takes the scratch root panics until that write bit is cleared. A target
 directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
-in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build,
+in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build
+(the lab step's is a directory that each run makes under the checkout's
+`target` and removes),
 and on a host where `$HOME/.cache` did not exist before that build Cargo
 makes that directory too, with the same mode. So on a host whose lanes run
 under a umask of 002, run
