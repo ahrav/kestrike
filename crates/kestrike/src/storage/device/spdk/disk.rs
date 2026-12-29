@@ -1827,9 +1827,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         };
         qopts.io_queue_size = limits.io_queue_size;
         qopts.io_queue_requests = qopts.io_queue_requests.max(limits.io_queue_requests);
-        // A submit writes its queue entry; the next completion poll rings the
-        // submission doorbell once for all entries written since the last ring.
-        qopts.__bindgen_anon_1.delay_cmd_submit = true;
+        qopts.__bindgen_anon_1.delay_cmd_submit = false;
         let mut pairs = Vec::new();
         while (pairs.len() as u64) < u64::from(config.queue_pairs) {
             super::connect::admit_within(
