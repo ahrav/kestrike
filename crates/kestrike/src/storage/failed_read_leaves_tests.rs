@@ -465,3 +465,22 @@ fn ten_least_calls_run_each_stage_while_a_held_shard_gate_refuses_the_pending_ev
     assert!(missing(&storage, 1));
     settle(&mut dev.volume, &dev.control);
 }
+
+#[test]
+fn a_replacement_that_aborts_leaves_the_unreadable_object_to_the_next_tries() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    fails_twice(&storage, &mut dev);
+    let attempt = super::attempt_tests::begin(&storage, &key(1)).unwrap();
+    let report = maintain(&storage);
+    assert_eq!((report.evicted, report.replacing), (0, 1), "{report:?}");
+    assert!(report.more_work, "{report:?}");
+    assert!(!missing(&storage, 1));
+    attempt.abort();
+    let evicted: usize = (0..3).map(|_| maintain(&storage).evicted).sum();
+    assert_eq!(evicted, 1);
+    assert!(missing(&storage, 1));
+    settle(&mut dev.volume, &dev.control);
+}
