@@ -9,9 +9,9 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use kestrike::native::hosted::{
@@ -815,4 +815,81 @@ fn the_words_name_the_run_and_the_owner_s_pair_and_a_fault_of_them_is_refused() 
         let under = format!("adapter_slots is {slots}, under the plan's concurrency of 2");
         assert_eq!(refused(&["measure", &settings]), Some(under));
     }
+}
+
+/// The SHA-256 of the samples file that a run of the fixture's tape over [`serving`] writes
+/// where nothing answers the driver's asks of the volume's page, taken of the program as it
+/// stood ahead of the setting `page_command`, in a build with debug assertions.
+const UNASKED_SHA256: &str = "fd225fb6838af8001d4d9b8765afb88b3883dc5051a775955401171cce00cd94";
+
+/// The SHA-256 of `file`, the text of a samples file, with the header's word on debug
+/// assertions read as `true`, the word [`UNASKED_SHA256`] was taken under.
+fn digest(file: &str) -> String {
+    let (stated, debug) = ("\"debug_assertions\":false}", "\"debug_assertions\":true}");
+    let digest = Sha256::digest(file.replacen(stated, debug, 1));
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Without `page_command` a run writes the bytes it wrote ahead of the setting: the file of
+/// the fixture's tape over the double has the digest taken of the earlier program. A program
+/// that stated the setting in the header, asked a page of a run with no child or wrote a line
+/// for a reading that nothing gave fails.
+#[test]
+fn without_page_command_a_run_writes_the_bytes_it_wrote_ahead_of_the_setting() {
+    let dir = scratch("unasked");
+    let samples = dir.0.join("samples");
+    let double = serving(&[Some(true)]);
+    let ended = ran(double, &ordered(false, &samples), &mut Vec::new());
+    assert_eq!(ended, (0, None));
+    let file = fs::read_to_string(&samples).expect("the run created its samples file");
+    assert_eq!(digest(&file), UNASKED_SHA256);
+}
+
+/// `page_command` leads to a regular file with an execute bit, or the entry refuses the run
+/// at status 2, ahead of the client's start and of any child, by the setting and never by the
+/// path: here the key's own digits name the directory of each path. A path that leads to no
+/// file is told with the system's word, as a plan that is not read is, and a directory and a
+/// file with no execute bit as no file to run. A program that took such a path, to fail at
+/// its child, or that named the fault by the path fails.
+#[test]
+fn a_page_command_that_leads_to_no_file_to_run_is_refused_by_its_setting_at_status_2() {
+    let dir = scratch("command");
+    let key = LINES.iter().find(|(name, _)| *name == "key");
+    let key = key.expect("the key's line").1;
+    let held = dir.0.join(key);
+    fs::create_dir(&held).expect("the directory of the case's paths");
+    let path = |name: &str| held.join(name).display().to_string();
+    let (plan, tape, settings) = (path("plan"), path("tape"), path("settings"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    for (name, mode) in [("plain", 0o644), ("runs", 0o755)] {
+        fs::write(path(name), "#!/bin/sh\n").expect("a file of the case");
+        let mode = Permissions::from_mode(mode);
+        fs::set_permissions(path(name), mode).expect("the file's mode");
+    }
+    let read = |command: &str| {
+        let lines = LINES.map(|(name, value)| match name {
+            "plan" => (name, &plan[..]),
+            "tape" => (name, &tape[..]),
+            _ => (name, value),
+        });
+        let text = format!("{}page_command {command}\n", text(&lines));
+        fs::write(&settings, text).expect("the settings file");
+        let words = ["measure", &settings].map(OsString::from);
+        let client = Ok(pair(DIGESTS[0], DIGESTS[1]));
+        entered(|| Ok(true), &words, client, &mut Vec::new()).err()
+    };
+    // The system's word for a path whose file does not stand, ENOENT.
+    let absent = io::Error::from_raw_os_error(2);
+    let unread = format!("the file of the setting page_command is not read: {absent}");
+    let unfit = "the file of the setting page_command: no regular file with an execute bit";
+    for (command, said) in [
+        (path("absent"), unread),
+        (path(""), unfit.to_owned()),
+        (path("plain"), unfit.to_owned()),
+    ] {
+        assert!(!said.contains(key), "{said}");
+        assert_eq!(read(&command), Some((2, Some(said))));
+    }
+    assert_eq!(read(&path("runs")), None);
 }

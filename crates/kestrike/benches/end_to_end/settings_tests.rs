@@ -197,6 +197,28 @@ fn a_missing_an_unknown_and_a_repeated_name_are_each_refused() {
     assert_eq!(refused, Some("line 57 holds no value".to_owned()));
 }
 
+/// STATED SETTINGS, the one name that may be absent: a file that holds `page_command` with an
+/// absolute path reads, a space in the path among its bytes, and its members stay the 49 whole
+/// numbers, since a path is none. NO BYTE OF THE FILE IN A SENTENCE: a relative path, here the
+/// key's own digits alone and under a directory, and an empty value are refused under the
+/// setting's name, and a second line of the name by its number. A reader that refused the
+/// name, took a relative path, kept the second line or answered with the value fails.
+#[test]
+fn page_command_may_stand_once_as_an_absolute_path_and_adds_no_member() {
+    let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    let with = |value: &str| format!("{}page_command {value}\n", text(&LINES));
+    let read = Settings::read(&with("/opt/kestrike/page command"));
+    assert_eq!(read.map(|settings| settings.members.len()), Ok(49));
+    for value in [key, &format!("bin/{key}"), ""] {
+        let refused = Settings::read(&with(value)).err();
+        let formed = "page_command is out of its form";
+        assert_eq!(refused.as_deref(), Some(formed), "{value:?}");
+    }
+    let twice = format!("{}page_command /{key}\n", with("/bin/true"));
+    let above = "line 59 names a setting that a line above it names";
+    assert_eq!(Settings::read(&twice).err().as_deref(), Some(above));
+}
+
 /// A value out of its form is refused under its name: a number that is not its own digits or
 /// passes its field's width, a page size that is no hugepage size, a switch that is neither 0
 /// nor 1, and a credential, a peer and a node set out of their forms. NO BYTE OF THE FILE IN A
