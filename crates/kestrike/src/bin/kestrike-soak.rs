@@ -35,6 +35,14 @@ const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mapping
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
+/// Refuses a soak run for `input`, one of the four inputs this file reads, with status 2. The line names the
+/// input in the form of the lines of the reservation and serving inputs, and the usage line follows it in the
+/// same write.
+fn unstated(input: &str) -> u8 {
+    complain(format_args!("kestrike-soak: run inputs: {input}\n{USAGE}"));
+    2
+}
+
 fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
     let value = match value {
         None => {
@@ -152,14 +160,28 @@ fn soak(
     revision: Option<&'static str>,
     ran: impl FnOnce(Run<'_>) -> Ran,
 ) -> u8 {
-    let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
+    let inputs = (
         read("KESTRIKE_MAPPINGS"),
         read("KESTRIKE_SOAK_RECEIPT"),
         number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0),
         number(read("KESTRIKE_SOAK_SEED"), 1),
-    ) else {
-        complain(USAGE);
-        return 2;
+    );
+    let (mappings, receipt, seconds, seed) = match inputs {
+        (Some(mappings), Some(receipt), Some(seconds), Some(seed)) => {
+            (mappings, receipt, seconds, seed)
+        }
+        (None, ..) => return unstated("missing KESTRIKE_MAPPINGS"),
+        (_, None, ..) => return unstated("missing KESTRIKE_SOAK_RECEIPT"),
+        (_, _, None, _) => {
+            return unstated(
+                "invalid KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds, in decimal digits with no sign and no leading zero",
+            );
+        }
+        (.., None) => {
+            return unstated(
+                "invalid KESTRIKE_SOAK_SEED: 0 to 18446744073709551615, in decimal digits with no sign and no leading zero",
+            );
+        }
     };
     let mappings = Path::new(&mappings);
     if !names_mappings(mappings) {

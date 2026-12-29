@@ -198,6 +198,62 @@ fn a_zero_second_run_is_a_usage_error_before_the_receipt_exists() {
     assert!(!receipt.exists(), "no receipt for a refused run");
 }
 
+/// The usage line names every input, so a run that answered each row here with that line alone would pass a
+/// search of its text for the input's name: the row's own line is held whole.
+#[test]
+fn each_input_the_program_reads_itself_is_named_on_a_line_ahead_of_the_usage_line() {
+    const DIGITS: &str = "in decimal digits with no sign and no leading zero";
+    let dir = scratch("named");
+    let (mappings, receipt) = (dir.join("absent-mappings"), dir.join("receipt"));
+    let without = |name: &str| {
+        let mut command = soak_command(&mappings, &receipt, "1");
+        command.env_remove(name);
+        command
+    };
+    let with = |name: &str, value: &str| {
+        let mut command = soak_command(&mappings, &receipt, "1");
+        command.env(name, value);
+        command
+    };
+    let seconds =
+        format!("invalid KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds, {DIGITS}");
+    let rows = [
+        (
+            without("KESTRIKE_MAPPINGS"),
+            "missing KESTRIKE_MAPPINGS".to_owned(),
+        ),
+        (
+            without("KESTRIKE_SOAK_RECEIPT"),
+            "missing KESTRIKE_SOAK_RECEIPT".to_owned(),
+        ),
+        (with("KESTRIKE_SOAK_SECONDS", "0"), seconds.clone()),
+        (with("KESTRIKE_SOAK_SECONDS", "60s"), seconds),
+        (
+            with("KESTRIKE_SOAK_SEED", "0x10"),
+            format!("invalid KESTRIKE_SOAK_SEED: 0 to 18446744073709551615, {DIGITS}"),
+        ),
+    ];
+    for (mut command, named) in rows {
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut lines = stderr.lines();
+        assert_eq!(
+            (output.status.code(), lines.next()),
+            (
+                Some(2),
+                Some(format!("kestrike-soak: run inputs: {named}").as_str())
+            ),
+            "{stderr}"
+        );
+        let usage = lines.next().unwrap_or_default();
+        assert!(
+            usage.starts_with("kestrike-soak: usage: KESTRIKE_MAPPINGS=") && lines.next().is_none(),
+            "{named}: the usage line alone follows: {stderr}"
+        );
+        assert!(!receipt.exists(), "{named}: no receipt for a refused run");
+    }
+}
+
 #[test]
 fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_lock() {
     let dir = scratch("bounds");
@@ -1082,6 +1138,7 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
         (
             usage,
             concat!(
+                "kestrike-soak: run inputs: missing KESTRIKE_MAPPINGS\n",
                 "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
                 "KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
                 "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> ",
