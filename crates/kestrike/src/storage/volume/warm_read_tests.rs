@@ -7302,6 +7302,134 @@ fn a_nominal_slot_beside_a_matching_root_ends_unsupported_on_another_version_and
     }
 }
 
+fn longer_slot_a(bytes: &mut [u8], len: u32, unit: u32) {
+    use super::super::super::recovery::sealed_tests::reseal;
+    use super::super::super::recovery::{FormatId, Slot};
+    use super::super::super::volume_fixture::root_of_unit;
+    let (len, b) = (len as usize, unit as usize);
+    let mut root = root_of_unit(len as u32, FormatId([0x5a; 16]), 3, Slot::A);
+    root[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+    bytes[..b].copy_from_slice(&root[..b]);
+    bytes[(2 * b).min(len)..len].fill(0);
+    reseal(&mut bytes[..len]);
+}
+
+const LONGER: [u32; 4] = [20_480, 24_576, 28_672, 32_768];
+
+#[test]
+fn a_whole_slot_a_of_20480_to_32768_bytes_beside_a_matching_slot_b_ends_a_labeled_warm_attach_unsupported()
+ {
+    use super::super::super::recovery::Slot;
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            let third_block_read = unit == 12_288 && len > 24_576;
+            assert_eq!(
+                warmed(unit, |bytes| longer_slot_a(bytes, len, unit), None),
+                Warmed {
+                    outcome: MetadataOutcome::Unsupported {
+                        slot: Slot::A,
+                        version: 0x8003,
+                    },
+                    restored: 0,
+                    writes: 0,
+                    past: third_block_read,
+                },
+                "unit {unit}, slot A of {len} bytes: a read past the root area is the area's third block alone"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slot_a_of_20480_to_32768_bytes_with_a_failed_checksum_beside_a_matching_slot_b_opens_warm() {
+    type Edit = fn(&mut [u8]);
+    let edits: [(&str, Edit); 3] = [
+        ("one bit changed at byte 300", |bytes| bytes[300] ^= 1),
+        ("the second sector of another write", |bytes| {
+            bytes[512..1024].fill(0xA5);
+        }),
+        ("the first sector zeroed", |bytes| bytes[..512].fill(0)),
+    ];
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            for (case, edit) in edits {
+                let plant = |bytes: &mut [u8]| {
+                    longer_slot_a(bytes, len, unit);
+                    edit(bytes);
+                };
+                assert_eq!(
+                    warmed(unit, plant, None),
+                    Warmed {
+                        outcome: MetadataOutcome::Open,
+                        restored: 3,
+                        writes: 0,
+                        past: true,
+                    },
+                    "unit {unit}, slot A of {len} bytes: {case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_labeled_warm_attach_behind_a_format_over_a_20480_byte_layout_opens_warm() {
+    use super::super::super::recovery::sealed_tests::reseal;
+    use super::super::super::recovery::{FormatId, Slot};
+    use super::super::super::volume_fixture::root_of_unit;
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        let plant = |bytes: &mut [u8]| {
+            let mut earlier = root_of_unit(20_480, FormatId([0x5a; 16]), 3, Slot::B);
+            earlier[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+            reseal(&mut earlier);
+            let from = (2 * unit as usize).max(20_480);
+            bytes[from..32_768].copy_from_slice(&earlier[from - 20_480..12_288]);
+        };
+        assert_eq!(
+            warmed(unit, plant, None),
+            Warmed {
+                outcome: MetadataOutcome::Open,
+                restored: 3,
+                writes: 0,
+                past: true,
+            },
+            "unit {unit}"
+        );
+    }
+}
+
+#[test]
+fn a_labeled_atomic_warm_attach_over_its_own_roots_reads_the_root_area_s_blocks_and_no_more() {
+    use super::super::super::recovery::Labeled;
+    use super::super::super::volume_fixture::Unit;
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        let (store, named, layout, own) = imaged(unit);
+        let _unit = Unit::hold(unit);
+        let size = u64::from(unit);
+        let blocks = |from: u64| (from..32_768u64.div_ceil(size)).map(|n| (n * size, unit));
+        assert_eq!(
+            labeled_attach(&store, Labeled::Committed(own), (named, layout), None),
+            (
+                MetadataOutcome::Open,
+                blocks(0).chain(blocks(2)).collect::<Vec<_>>()
+            ),
+            "unit {unit}"
+        );
+    }
+    let (store, named, layout, own) = imaged(16_384);
+    let _unit = Unit::hold(16_384);
+    assert_eq!(
+        labeled_attach(
+            &store,
+            Labeled::Committed(own),
+            (named, layout),
+            Some((16_384, 0))
+        ),
+        (MetadataOutcome::Open, vec![(0, 16_384), (16_384, 16_384)]),
+        "a 16,384-byte unit, the read of slot B failed"
+    );
+}
+
 #[test]
 fn a_root_at_another_layout_s_position_ends_a_labeled_warm_attach_at_an_8192_byte_unit() {
     use super::super::super::recovery::{FormatId, Slot};

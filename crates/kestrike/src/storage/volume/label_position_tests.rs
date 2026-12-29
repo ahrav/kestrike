@@ -791,3 +791,134 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
         );
     }
 }
+
+const LONGER: [u32; 4] = [20_480, 24_576, 28_672, 32_768];
+
+fn longer_slot_a_beside_slot_b(len: u32, unit: u32) -> Media {
+    use super::super::super::recovery::sealed_tests::reseal;
+    let store = own_roots(unit);
+    let (len, at) = (len as usize, unit as usize);
+    let mut root = atomic_root(len as u32, OTHER, Slot::A);
+    another_version(&mut root);
+    let mut bytes = store.borrow_mut();
+    bytes[..at].copy_from_slice(&root[..at]);
+    reseal(&mut bytes[..len]);
+    drop(bytes);
+    store
+}
+
+#[test]
+fn a_cold_open_beside_a_whole_slot_a_of_20480_to_32768_bytes_is_refused_with_no_write() {
+    let ended = MetadataOutcome::Unsupported {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    for unit in [4096, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+                let store = longer_slot_a_beside_slot_b(len, unit);
+                assert_eq!(
+                    unchanged(&store, || open(&store, unit, label, None)),
+                    refused(ended, &[0, u64::from(unit)]),
+                    "unit {unit}, slot A of {len} bytes, {label:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cold_open_beside_a_slot_a_of_20480_to_32768_bytes_with_a_failed_checksum_ends_as_its_nominal_pair_decides()
+ {
+    let ended = MetadataOutcome::Unsupported {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    for unit in [4096, 8192, 12_288, 16_384] {
+        let block = u64::from(unit);
+        for len in LONGER {
+            for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+                let case = format!("unit {unit}, slot A of {len} bytes, {label:?}");
+                let changed = longer_slot_a_beside_slot_b(len, unit);
+                changed.borrow_mut()[300] ^= 1;
+                let torn = longer_slot_a_beside_slot_b(len, unit);
+                torn.borrow_mut()[512..1024].fill(0xA5);
+                for store in [changed, torn] {
+                    assert_eq!(
+                        unchanged(&store, || open(&store, unit, label, None)),
+                        refused(ended, &[0, block]),
+                        "{case}: a changed byte or sector behind the head"
+                    );
+                }
+                let headless = longer_slot_a_beside_slot_b(len, unit);
+                headless.borrow_mut()[..512].fill(0);
+                let once = every_block(unit);
+                let again = once.iter().filter(|&&at| at != block);
+                assert_eq!(
+                    open(&headless, unit, label, None),
+                    Opened {
+                        outcome: MetadataOutcome::Open,
+                        reads: once.iter().chain(again).copied().collect(),
+                        writes: vec![0, block],
+                    },
+                    "{case}: the first sector zeroed"
+                );
+            }
+        }
+    }
+}
+
+fn formatted_over_a_20480_byte_layout(unit: u32, written: usize) -> Media {
+    use super::super::super::recovery::sealed_tests::reseal;
+    let store = media(MEDIA);
+    let mut bytes = store.borrow_mut();
+    for slot in [Slot::A, Slot::B] {
+        let mut root = atomic_root(20_480, OTHER, slot);
+        another_version(&mut root);
+        reseal(&mut root);
+        let at = slot.block() as usize * 20_480;
+        bytes[at..at + 20_480].copy_from_slice(&root);
+    }
+    let own = written * unit as usize;
+    bytes[..own].copy_from_slice(&own_roots(unit).borrow()[..own]);
+    drop(bytes);
+    store
+}
+
+#[test]
+fn a_cold_open_behind_each_root_write_of_a_format_over_a_20480_byte_layout_resets_its_own_roots() {
+    for unit in [4096, 8192, 12_288, 16_384] {
+        let block = u64::from(unit);
+        let once = every_block(unit);
+        for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+            assert_eq!(
+                open(
+                    &formatted_over_a_20480_byte_layout(unit, 1),
+                    unit,
+                    label,
+                    None
+                ),
+                Opened {
+                    outcome: MetadataOutcome::Open,
+                    reads: once.iter().chain(once.iter().skip(1)).copied().collect(),
+                    writes: vec![block, 0],
+                },
+                "unit {unit}, {label:?}: behind the first root write"
+            );
+            assert_eq!(
+                open(
+                    &formatted_over_a_20480_byte_layout(unit, 2),
+                    unit,
+                    label,
+                    None
+                ),
+                Opened {
+                    outcome: MetadataOutcome::Open,
+                    reads: scan_twice(unit),
+                    writes: vec![0, block],
+                },
+                "unit {unit}, {label:?}: behind the second root write"
+            );
+        }
+    }
+}
