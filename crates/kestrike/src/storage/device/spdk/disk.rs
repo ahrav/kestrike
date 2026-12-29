@@ -3132,10 +3132,11 @@ macro_rules! pick_through {
             // alone, which under a holder on another thread follows this driver's last native call (`drive`,
             // DISABLE-LAST). This thread alone polls it through the call: a running driver of such a holder
             // serves a range that reads `Lent` or `Overdue`, where the holder polls none of the range's pairs
-            // (LEND-QUIET). The callbacks either poll runs are `staging::complete` and the controller's timeout
-            // callback, `staging::timed_out` or under such a holder `drive::timed_out`, which reports to the cell
-            // of the polled pair's range, this driver's cell. They write that cell alone, and none frees a queue
-            // pair or polls one, which the reaping poll requires.
+            // (LEND-QUIET), and the driver that holds a drive's controller has no command out and polls none
+            // (`Drive::over`). The callbacks either poll runs are `staging::complete` and the controller's
+            // timeout callback, `staging::timed_out` or under such a holder `drive::timed_out`, which reports
+            // to the cell of the polled pair's range, this driver's cell. They write that cell alone, and none
+            // frees a queue pair or polls one, which the reaping poll requires.
             let $rc = unsafe { N::$poll($disk.pairs[pair].as_ptr(), limit) };
             $disk.staging().poll(None);
             // SAFETY: reads the controller's failure flag, which only a successful poll consults.
@@ -3385,18 +3386,18 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     /// on the driver's I/O queue pairs. The attach of the driver that holds the controller made each of them
     /// with delayed submission (`configure`, which alone makes a queue pair), and a driver whose holder is
     /// another thread serves pairs of that attach. Each stays live until the holding driver's proven stop.
-    /// While this driver can call the native layer no other thread polls its pairs: such a holder polls a
-    /// lent pair only behind its driver's drop (`drive`, LEND-QUIET). The callbacks a poll runs neither free a
-    /// pair nor poll one. The poll writes the completion queue's head doorbell as any poll does and no
-    /// submission doorbell: an entry a submit wrote since the last `pick_completions` stays unrung (I13), and
-    /// so would one the library wrote again inside the poll for a completion it retried. The connect of each
-    /// controller a driver serves, its own or its holder's, sets the transport's retry count to 0
-    /// (`connect_entry`), so the library writes no command again. On a device of kind `nvme` the pick sends
-    /// the reads the driver held to their pair, as the ordinary pick does, and rings none of them. The fail on
-    /// a loss the holder saw, certification with its bar on a crossed terminal, the failure flag, a staged
-    /// controller event and `drained` are the ordinary pick's. The count is the sum of the counts its polls
-    /// returned, the entries they took from the completion queues: a pick that made no poll counts 0, a poll
-    /// that returned an error adds 0, and a terminal that an earlier pick took and this one delivers adds
+    /// While this driver can call the native layer no other thread polls a pair this driver has a command on:
+    /// such a holder polls a lent pair only behind its driver's drop (`drive`, LEND-QUIET). The callbacks a
+    /// poll runs neither free a pair nor poll one. The poll writes the completion queue's head doorbell as any
+    /// poll does and no submission doorbell: an entry a submit wrote since the last `pick_completions` stays
+    /// unrung (I13), and so would one the library wrote again inside the poll for a completion it retried.
+    /// The connect of each controller a driver serves, its own or its holder's, sets the transport's retry
+    /// count to 0 (`connect_entry`), so the library writes no command again. On a device of kind `nvme` the
+    /// pick sends the reads the driver held to their pair, as the ordinary pick does, and rings none of them.
+    /// The fail on a loss the holder saw, certification with its bar on a crossed terminal, the failure flag,
+    /// a staged controller event and `drained` are the ordinary pick's. The count is the sum of the counts its
+    /// polls returned, the entries they took from the completion queues: a pick that made no poll counts 0, a
+    /// poll that returned an error adds 0, and a terminal that an earlier pick took and this one delivers adds
     /// nothing.
     fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
         pick_through!(self, sink, reap_completions, 0, |taken, rc| taken
