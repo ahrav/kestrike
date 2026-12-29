@@ -286,7 +286,7 @@ pub(in crate::storage::device::spdk::hardware_tests) struct Step {
     seen: Option<Seen>,
     pub(in crate::storage::device::spdk::hardware_tests) retire: Option<Retire>,
     pub(in crate::storage::device::spdk::hardware_tests) verified: Option<Verified>,
-    pub(super) refused_as: Option<String>,
+    pub(in crate::storage::device::spdk::hardware_tests) refused_as: Option<String>,
 }
 
 impl Step {
