@@ -1,5 +1,5 @@
 //! The client of a tenure's owner over the simulated rig: the run of a tenure that the front's cases share, requests past
-//! their deadline, an owner that is unheard, eight large fills at once, and what each
+//! their deadline, an owner that is unheard, eight large fills at once, a stop with a get's data in the link, and what each
 //! end of a request reads as.
 
 use std::cell::RefCell;
@@ -246,6 +246,38 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
         let data = sent.filter(|frame| frame.kind == Kind::PutData);
         sending.extend(data.map(|frame| frame.request));
         sending.len() == 8
+    });
+}
+
+/// A tenure whose watch stops it while a get's data stands in the link, and turns the client no more, still drains and
+/// ends clean: the link gives the owner's buffers back at the teardown. [`watched`] asserts the end.
+#[test]
+fn a_tenure_that_stops_with_a_get_s_data_in_the_link_ends_clean() {
+    let sized = mixed(4);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let mut op = Op::Fill;
+    watched(&sized, &mut |turn| {
+        let mut client = turn.client.borrow_mut();
+        let arrived = frames(&client.net, 0);
+        if arrived.iter().any(|frame| frame.kind == Kind::Data) {
+            assert!(client.net.borrow().nic_held() > 0, "no buffer is held");
+            return true;
+        }
+        let now = now_us();
+        if client.ready() && client.in_flight() == 0 {
+            client.start((now, now), request(op, 2), objects).unwrap();
+        }
+        let end = &mut |_: Flight, outcome, _| {
+            if outcome == Outcome::Acked {
+                op = Op::Get;
+            }
+            Ok(())
+        };
+        client.turn(&mut || Some(now), end).unwrap();
+        false
     });
 }
 

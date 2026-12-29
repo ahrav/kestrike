@@ -60,6 +60,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::num::NonZeroU16;
 use std::os::unix::fs::DirBuilderExt;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 use super::super::cell::owner::{CellRig, Cut, MARKED, condemned_at_draw};
@@ -426,7 +427,8 @@ fn seed<S: Store, L: WatermarkLog>(
 /// [`Exit::Stopped`]. The store is the soak's file store, which this call makes under the state directory that `local`'s
 /// lock holds, and the lane thread can own the store's client. The owner's endpoint admits one wire client, which the
 /// tenure makes over the owner's link and each turn shows `watch` ([`Turn::client`]). Where no watch turns it, no request
-/// reaches the owner.
+/// reaches the owner. Behind the last serving turn nothing turns it either: what the owner sent it and it has not
+/// received is dropped there, with the references to the owner's buffers, so the teardown's drain waits for none of it.
 ///
 /// `stop` is read behind each serving turn, and a set-up that failed ends the tenure at the first one whatever `stop`
 /// reads. One that is set while the tenure opens waits for that turn, or for the refusal that ends the open. Cutting the
@@ -491,6 +493,7 @@ where
     };
     let links = [Default::default(); 2];
     let (near, transport, net) = crate::net::link::network(64, MAX_DATAGRAM, 21, links);
+    let link = Rc::clone(&net);
     let wire = RefCell::new(TapeClient::new((&memory, &pool), (near, net))?);
     OWN.set(0);
     turns.own()?;
@@ -657,14 +660,25 @@ where
             capturing(&gate, lane, (holder, periods), (plan, now))
         });
         let mut duties = setup.unwrap_or_else(|_| Err("the duties' setup unwound".to_owned()));
+        // Set by the hook of each serving turn and cleared by each reading of the loop's clock, so a reading that finds it
+        // clear stands behind the last turn, where nothing takes the client's datagrams out of the link any more.
+        let turned = Cell::new(true);
         // The owner's last release runs outside the loop's own unwind boundary, with the driver in its hands.
         let served = contain(|| {
             crate::host::serve(
                 &gate,
                 owner,
                 stop,
-                || turns.now(),
+                || {
+                    if !turned.replace(false) {
+                        let mut link = link.borrow_mut();
+                        link.kill(0);
+                        link.release_tx();
+                    }
+                    turns.now()
+                },
                 |owner, now| {
+                    turned.set(true);
                     let duties = match (&mut duties, threaded()) {
                         (Ok(duties), Ok(())) => duties,
                         (Err(why), _) => return Some(Exit::Fault(why.clone())),
