@@ -260,10 +260,13 @@
 //!   ran long ahead of its volume read. A listing that shows the
 //!   instance starts that pair again, and so does a sighting of a refused listing that holds
 //!   the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in `zone_loop::reclaim`). The replacement
-//!   step starts the pair again by the volume alone (`Debts::sighted`), with no read of the debt's host: where
-//!   its read of the volume's attachments shows the instance of the host in the attach event of the volume
-//!   record it read, and where its attach request is answered
-//!   `Accepted`, `AlreadyListed` or `Unknown`. A refused listing
+//!   step's read of the volume's attachments starts the pair again where it holds the instance of the host the
+//!   debt charges, as the survey's view lists that host (`Debts::shown`). A read that holds another host's
+//!   instance alone changes nothing, the instance of the attacher in the volume record the step read among
+//!   them, and neither does a view with no entry of the debt's host. The step's attach request starts the pair
+//!   again by the volume alone (`Debts::sighted`), with no read of the debt's host, where it is answered
+//!   `Accepted`, `AlreadyListed` or `Unknown`: it can only hold a slot longer, up to the debt's bound, and never
+//!   ends a debt early. A refused listing
 //!   counts for neither of the two. By a listing the text means one that a survey read: no reply that a survey
 //!   read between the two may show the volume on the instance, and the listing and the sightings of a view that
 //!   `ZoneLoop::observe` returns to another caller reach no debt. A report that such a call accepted stays in the
@@ -4425,12 +4428,18 @@ impl Debt {
         }
     }
 
+    /// The instance `view` lists for the debt's host, `None` where the view holds no entry of that host.
+    fn instance(&self, view: &ZoneView) -> Option<InstanceId> {
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == self.host);
+        seen.map(|seen| seen.entry.instance)
+    }
+
     /// True at the second of two surveys whose listings omit the host's instance on `volume`, where `now_us`,
     /// the survey's loop time, is `settle_us` or more after the first survey's. A listing that shows the
     /// instance, or a refused listing's sighting of it, starts the pair again.
     fn absent(&mut self, view: &ZoneView, volume: VolumeId, now_us: u64, settle_us: u64) -> bool {
-        let seen = view.hosts.iter().find(|seen| seen.entry.host == self.host);
-        let attached = seen.and_then(|seen| lists_attached(view, volume, seen.entry.instance));
+        let instance = self.instance(view);
+        let attached = instance.and_then(|instance| lists_attached(view, volume, instance));
         match (attached, self.absent_us) {
             (Some(true), _) => self.absent_us = None,
             (Some(false), None) => self.absent_us = Some(now_us),
@@ -4490,8 +4499,24 @@ impl Debts {
         }
     }
 
+    /// An attach request for `volume` that can land starts the debt's pair of omitting listings again by the
+    /// volume alone, with no read of the debt's host: it can only hold a slot longer, up to the debt's bound.
     pub(super) fn sighted(&mut self, volume: VolumeId) {
         if let Some(debt) = self.held.get_mut(&volume) {
+            debt.absent_us = None;
+        }
+    }
+
+    /// The replacement step's read of `volume`'s attachments, `listed`: where it holds the instance of the host
+    /// that the volume's debt charges, as `view` lists that host, the debt's pair of omitting listings starts
+    /// again. A read without that instance changes nothing, whatever else it holds, and neither does a view with
+    /// no entry of the host, as a survey's listing changes nothing there (`Debt::absent`).
+    pub(super) fn shown(&mut self, view: &ZoneView, volume: VolumeId, listed: &[String]) {
+        let Some(debt) = self.held.get_mut(&volume) else {
+            return;
+        };
+        let instance = debt.instance(view);
+        if instance.is_some_and(|instance| listed.iter().any(|id| id == instance.as_str())) {
             debt.absent_us = None;
         }
     }
