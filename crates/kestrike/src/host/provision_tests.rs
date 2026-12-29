@@ -1768,7 +1768,10 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
 /// name there that ends in a period, and a plain name no owner uses is admitted there. The same names in a
 /// directory that holds no lock file are admitted. A path that runs through a link under `report` there is
 /// refused as running through an entry, as it is through the own state directory, the link stands, and the
-/// same link in the directory with no lock file is a path like any other.
+/// same link in the directory with no lock file is a path like any other. A path through a directory
+/// there whose name ends in the record writer's displaced suffix, which no owner uses there and no command
+/// removes, is refused the same way, since the name is reserved as a staging name is, and is admitted in
+/// the directory with no lock file.
 /// A path at or below that directory's store directory,
 /// under the store's name in either ASCII case, is refused the same way, since that configuration's reset
 /// removes the store's files, and the same path below a directory with no lock file is admitted. The
@@ -1825,6 +1828,21 @@ fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
         let linked = fs::read_link(held.path("report")).unwrap();
         assert_eq!(linked, files, "the link stands");
     }
+    // A directory under a displaced name of the record writer, with no record of that name beside it.
+    for held in [&other, &apart] {
+        let displaced = held.path("archive.displaced");
+        fs::DirBuilder::new().mode(0o700).create(displaced).unwrap();
+    }
+    let through = fs::canonicalize(other.path("")).unwrap();
+    assert_eq!(
+        with_keys(other.path("archive.displaced").join("principals.1")),
+        Some(Unplaced::Through(
+            Place::Keys,
+            through.join("archive.displaced")
+        ))
+    );
+    let admitted = with_keys(apart.path("archive.displaced").join("principals.1"));
+    assert_eq!(admitted, None, "a displaced name beside no lock file");
     for store in ["soak-store", "Soak-Store"] {
         for held in [&other, &apart] {
             for dir in [held.path(store), held.path(store).join("below")] {
