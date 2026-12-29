@@ -4912,7 +4912,7 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             other => panic!("no gap for {other}"),
         }
     };
-    let table: [(&str, &[&str]); 4] = [
+    let table: [(&str, &[&str]); 5] = [
         (
             "quorum-unreachable",
             &[
@@ -4931,6 +4931,10 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         ),
         (
             "volume-unnamed",
+            &["zones.flags.store", "zones.flags.volumes"],
+        ),
+        (
+            "shard-blocked",
             &["zones.flags.store", "zones.flags.volumes"],
         ),
         (
@@ -5165,7 +5169,7 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
         part.flags.volumes = true;
     };
     let rows: [(&str, u64, Set, Set); 3] = [
-        ("shard-blocked", 30, blocked, |_| {}),
+        ("shard-blocked", 30, blocked, listed),
         ("store-unread", 30, unread, |_| {}),
         ("owner-lost-unfenced", 36, unfenced, listed),
     ];

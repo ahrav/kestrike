@@ -1362,6 +1362,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("shard_blocked", |row, f| {
             let blocked = shard_blocked().pick(f);
             zones(span(row), |_, z| {
+                z.flags.volumes = true;
                 z.classes[slot(CLASSES, Class::Blocked)] = blocked
             })
         }),
