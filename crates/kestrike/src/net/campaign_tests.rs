@@ -1259,9 +1259,9 @@ fn isolated(admitted: &Admitted, plant: Plant, arena_a: &BufferArena<TestPlatfor
     let storage_a = storage(&derived);
     let (storage_b, arena_b) = (storage(&derived), arena(&derived));
     let seed = |n: u64| admitted.root.wrapping_mul(3).wrapping_add(n);
-    let (client_end_a, owner_end_a, net_a) = network(64, 8384, seed(1), [Faults::default(); 2]);
-    let (client_end_b, owner_end_b, net_b) = network(64, 8384, seed(2), [Faults::default(); 2]);
-    let (_spare_client, spare_end, _spare_net) = network(64, 8384, seed(3), [Faults::default(); 2]);
+    let (client_end_a, owner_end_a, net_a) = network(64, 8400, seed(1), [Faults::default(); 2]);
+    let (client_end_b, owner_end_b, net_b) = network(64, 8400, seed(2), [Faults::default(); 2]);
+    let (_spare_client, spare_end, _spare_net) = network(64, 8400, seed(3), [Faults::default(); 2]);
     let routed = plant == Plant::StarvePeer;
     let (ends_a, ends_b) = if routed {
         (vec![owner_end_a, owner_end_b], vec![spare_end])

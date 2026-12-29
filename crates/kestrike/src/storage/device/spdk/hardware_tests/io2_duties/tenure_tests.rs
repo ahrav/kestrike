@@ -264,10 +264,12 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }
 
-/// A layout of `slots` checkpoint slots takes as many passes, since each pass writes a slot of its own and none is
-/// freed. The start behind them finds no slot and is the tenure's one refused start. The tenure ends there as a fault,
-/// behind its driver's stop, where nobody asked it to stop. The store then names the last pass's checkpoint: the
-/// captures count from one, and none was abandoned. Three slots are the least that a layout holds, and four are not.
+/// A write of the metadata area that ends otherwise than written ends a tenure's second use of its slots, and the case
+/// plants that end at the first turn. A layout of `slots` checkpoint slots then takes as many passes, since each pass
+/// writes a slot of its own and none is freed. The start behind them finds no slot and is the tenure's one refused
+/// start. The tenure ends there as a fault, behind its driver's stop, where nobody asked it to stop. The store then
+/// names the last pass's checkpoint: the captures count from one, and none was abandoned. Three slots are the least
+/// that a layout holds, and four are not.
 /// The pool stays empty, so the passes behind the first come due by the time ceiling in the start commit's tree and by an
 /// owed publication in this one, where the duties start a pass at the ceiling only over a change.
 #[test]
@@ -288,6 +290,7 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
             &stop,
             &mut |turn| {
                 captures = Some((turn.captures.refused, turn.captures.abandoned));
+                turn.stray();
                 turn.owed.set(true);
                 if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
                     stop.store(true, Ordering::Release);

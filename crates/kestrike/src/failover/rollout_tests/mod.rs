@@ -44,6 +44,7 @@ mod names;
 mod operator_hold;
 mod order;
 mod own_build;
+mod pairs;
 mod parked;
 mod presumed;
 mod print;
@@ -59,6 +60,7 @@ mod succession;
 mod sweep;
 mod unhealthy;
 mod unknown_build;
+mod unsent;
 mod wait;
 mod ways_on;
 mod wide;
@@ -104,6 +106,7 @@ pub(crate) enum Plant {
     SavedUnread,
     EndsUncompared,
     NamesByCheck,
+    PairsUnread,
 }
 
 thread_local! {
@@ -672,6 +675,7 @@ pub(crate) fn damaged() -> Option<Retention> {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     })

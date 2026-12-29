@@ -261,16 +261,14 @@ fn the_tool_lists_each_case_of_the_family_with_the_outcome_the_registry_pins() {
         |(name, family): &(String, String)| name.starts_with("siblings-") || family == "siblings";
     let first = whole.iter().position(own);
     let first = first.expect("the listing holds the family");
-    let behind = first + CASES.len();
-    let listed: Vec<&str> = whole[first..behind]
-        .iter()
+    let listed: Vec<&str> = (whole[first..].iter())
+        .take_while(|case| own(case))
         .map(|(name, _)| name.as_str())
         .collect();
     assert_eq!(listed, named);
+    assert_eq!(whole.iter().filter(|case| own(case)).count(), named.len());
     let ahead = &whole[first - 1].0;
     assert!(ahead.starts_with("starting-"), "{ahead}");
-    assert_eq!(whole[behind].0, "shell-typecheck");
-    assert_eq!(whole.iter().filter(|case| own(case)).count(), CASES.len());
 
     let (code, out, err) = listing(&["--case", "siblings-typecheck", "--case", "siblings-replay"]);
     assert_eq!((code, out.as_str()), (Some(2), ""));

@@ -186,8 +186,18 @@ fn staging_keeps_the_first_event_any_staged_status_word_shows() {
         let first = state(&mut slots).accept(1).unwrap();
         let second = state(&mut slots).accept(2).unwrap();
         callback(&slots, first, Some(raw));
-        let shown = ControllerEvent::of_status(DeviceStatus::Nvme(raw));
+        // 0x8004 encodes generic NVMe status code 0x02 with only the Do Not Retry flag (bit 15) set.
+        let unsent = raw == 0x8004;
+        let shown = match unsent {
+            true => Some(ControllerEvent::Reset),
+            false => ControllerEvent::of_status(DeviceStatus::Nvme(raw)),
+        };
         assert_eq!(state(&mut slots).event, shown, "{raw:#06x}");
+        assert_eq!(
+            (state(&mut slots).staged(), state(&mut slots).accepted()),
+            (usize::from(!unsent), 2),
+            "{raw:#06x}: one word alone leaves its command with no terminal"
+        );
         callback(&slots, second, Some(0x07 << 1));
         assert_eq!(
             state(&mut slots).event,
@@ -398,6 +408,80 @@ fn a_delivery_whose_push_unwinds_behind_a_terminal_reports_that_terminal_once_an
     assert!(
         drain(&mut slots, 3).is_empty(),
         "a further delivery repeats no terminal"
+    );
+    free(slots);
+}
+
+/// The test mirrors SPDK's write-list callback sequence.
+fn walk(slots: &Slots, index: u32, offset: u32) -> Vec<(usize, u32)> {
+    let mut pieces = Vec::new();
+    // SAFETY: `slots` stays live, and every borrow of staging ends before the next callback.
+    unsafe {
+        staging::reset_list(slots.context(index), offset);
+        let (mut address, mut length) = (std::ptr::null_mut(), 0);
+        while staging::next_piece(slots.context(index), &mut address, &mut length) == 0 {
+            pieces.push((address.addr(), length));
+        }
+    }
+    pieces
+}
+
+#[test]
+fn a_list_walk_from_an_offset_starts_inside_the_piece_that_holds_it_and_ends_behind_the_last() {
+    let mut slots = Slots::new(2);
+    let other = state(&mut slots).accept(1).unwrap();
+    let index = state(&mut slots).accept(2).unwrap();
+    let at = |address: usize| std::ptr::without_provenance_mut(address);
+    let list = [
+        (at(0x10000), 8192),
+        (at(0x40000), 4096),
+        (at(0x20000), 8192),
+    ];
+    state(&mut slots).list(index, list.into_iter());
+    state(&mut slots).list(other, [(at(0x90000), 4096)].into_iter());
+    let rows = [
+        (0, vec![(0x10000, 8192), (0x40000, 4096), (0x20000, 8192)]),
+        (
+            4096,
+            vec![(0x11000, 4096), (0x40000, 4096), (0x20000, 8192)],
+        ),
+        (8192, vec![(0x40000, 4096), (0x20000, 8192)]),
+        (12288 + 512, vec![(0x20200, 8192 - 512)]),
+        (20480, vec![]),
+        (u32::MAX, vec![]),
+    ];
+    for (offset, expected) in rows {
+        assert_eq!(walk(&slots, index, offset), expected, "from byte {offset}");
+    }
+    assert_eq!(
+        walk(&slots, other, 0),
+        [(0x90000, 4096)],
+        "each record walks its own list"
+    );
+    let (mut address, mut length) = (std::ptr::null_mut(), 0);
+    // SAFETY: `slots` stays live, every borrow of staging ends before the next callback, and each callback checks its pointers for null before it uses them.
+    unsafe {
+        staging::reset_list(std::ptr::null_mut(), 0);
+        let (none, unplaced, unmeasured) = (
+            std::ptr::null_mut::<std::ffi::c_void>(),
+            std::ptr::null_mut::<*mut std::ffi::c_void>(),
+            std::ptr::null_mut::<u32>(),
+        );
+        assert_eq!(staging::next_piece(none, &mut address, &mut length), -1);
+        staging::reset_list(slots.context(index), 0);
+        assert_eq!(
+            staging::next_piece(slots.context(index), unplaced, &mut length),
+            -1
+        );
+        assert_eq!(
+            staging::next_piece(slots.context(index), &mut address, unmeasured),
+            -1
+        );
+    }
+    assert_eq!(
+        walk(&slots, index, 0).len(),
+        3,
+        "a refused call leaves the list as it was"
     );
     free(slots);
 }

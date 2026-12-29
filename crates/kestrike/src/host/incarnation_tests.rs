@@ -66,6 +66,7 @@ use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{Mux, collect, keyed_client};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 use crate::net::{KEY_LEN, Keys, Outcome as Fetched, Owner, Releases, SessionState};
+use crate::storage::checkpoint::Cut;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{
@@ -875,7 +876,7 @@ fn incarnation_over(
     let (endpoint, outside) = match keyed {
         None => (endpoint(&wire, &receive), None),
         Some((keys, held)) => {
-            let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+            let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
             let client = keyed_client(0, &held, &client_pool, &releases, client_end);
             let endpoint = Endpoint {
                 keys,
@@ -3299,7 +3300,8 @@ fn build_under<R>(
     let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT, None);
     let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
     let building = (&mut started, &mut built);
-    dutied(gates, building, records, serving, linking, (budget, now_us))?;
+    let charged = (budget, Cut::new(), now_us);
+    dutied(gates, building, records, serving, linking, charged)?;
     Ok(read(built.as_ref().expect("the build left its duties")))
 }
 
@@ -7068,7 +7070,7 @@ fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
 
 /// The agent of `own` beside `peer` and two more hosts, sealing a report a status period at most, with the
 /// placement its turns sync over.
-fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
+pub(crate) fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
     let agent = Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (own, boot_of(own), 1_000),

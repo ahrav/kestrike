@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::binder::{Trusted, owned};
+use super::binder::Trusted;
 use super::eni::is_eni_id;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, InstanceMark, Kernel, volume_id_of};
@@ -162,14 +162,16 @@ pub fn record_reads(
             );
         }
     };
-    let trusted = |entry: &fs::Metadata| owned(entry, owners);
     let held = match HeldDirectory::open(dir) {
         Ok(held) => held,
         Err(error) => {
             return said(out, &format!("record: unread: opening {dir:?}: {error}"));
         }
     };
-    let record = match Mappings::read_in_where(&held, MAPPINGS_NAME.as_ref(), trusted) {
+    let read = |rule: &dyn Fn(&fs::Metadata) -> bool| {
+        Mappings::read_in_where(&held, MAPPINGS_NAME.as_ref(), rule)
+    };
+    let record = match owners.ruled(&dir.join(MAPPINGS_NAME), read) {
         Ok(record) => record,
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return said(
