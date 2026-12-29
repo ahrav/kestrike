@@ -46,6 +46,8 @@ use crate::host::link::Incarnation;
 const TAIL_BYTES: u64 = 1 << 24;
 /// The most kept lines of the newest start that a reading returns.
 pub const KEPT_LINES: usize = 16;
+/// A line with this prefix makes the reading report `KeepsCustody` for the rest of the start.
+pub const CUSTODY: &str = "custody ";
 
 /// A `start` line: the child the shell started as `incarnation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +116,8 @@ pub struct Reading {
     pub start: Option<Started>,
     /// The phase of the newest start's last `status` line, and `None` for a start with none.
     pub phase: Option<Phase>,
+    /// Whether the newest start printed a line under [`CUSTODY`].
+    pub custody: bool,
     /// The kept lines of the newest start, oldest first (KEPT-LINES-OF-THE-NEWEST-START).
     pub lines: Vec<Kept>,
     /// The newest end with its exit label, and `None` for a record with no `end` line.
@@ -164,6 +168,7 @@ pub fn read(record: &[u8]) -> Reading {
     let mut reading = Reading {
         start: None,
         phase: None,
+        custody: false,
         lines: Vec::new(),
         end: None,
         withdrawal: None,
@@ -195,7 +200,7 @@ pub fn read(record: &[u8]) -> Reading {
             Some(b"start") => {
                 if let Some(start) = started(&head, own) {
                     reading.start = Some(start);
-                    reading.phase = None;
+                    (reading.phase, reading.custody) = (None, false);
                     kept.clear();
                     restarted = true;
                 }
@@ -211,6 +216,7 @@ pub fn read(record: &[u8]) -> Reading {
             }
             Some(b"line") if names_start => {
                 if let Some(text) = own.strip_prefix(b"text=") {
+                    reading.custody |= text.starts_with(CUSTODY.as_bytes());
                     if kept.len() == KEPT_LINES {
                         kept.pop_front();
                     }
@@ -298,7 +304,10 @@ impl fmt::Display for Reading {
             Some(start) => {
                 let (volume, incarnation) = (start.volume.as_str(), start.incarnation.get());
                 let (at_us, pid) = (start.at_us, start.pid);
-                let phase = spelled(self.phase.as_ref().map(|phase| phase as &dyn fmt::Debug));
+                let phase = match self.custody {
+                    true => "KeepsCustody".to_owned(),
+                    false => spelled(self.phase.as_ref().map(|phase| phase as &dyn fmt::Debug)),
+                };
                 writeln!(
                     f,
                     "start volume={volume} incarnation={incarnation} at_us={at_us} pid={pid} phase={phase}"
