@@ -224,10 +224,9 @@ fn an_owner_of_1_500_000_objects_starts_each_pass_at_half_its_region_under_3_500
         (&[(0, 20_000)], &[(0, 1_000), (STEP_US, 3_500)], STEP_US),
         (&[(0, 0), (STEP_US, 20_000)], &[(0, 3_500)], 0),
     ];
-    let runs =
-        rows.map(|(store_us, load, _)| std::thread::spawn(move || turned(&LARGE, store_us, load)));
-    for ((store_us, load, loaded_us), run) in rows.into_iter().zip(runs) {
-        let run = run.join().expect("the tenure ends");
+    // Each run holds an owner of 1,500,000 objects, some 950 MiB, so one is held at a time.
+    for (store_us, load, loaded_us) in rows {
+        let run = turned(&LARGE, store_us, load);
         let row = format!("a store of {store_us:?} us under {load:?} blocks a second");
         assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
         let (rest, loaded): (Vec<_>, Vec<_>) =
