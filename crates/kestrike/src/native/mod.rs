@@ -240,6 +240,8 @@ mod mempool_forget_tests;
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
+#[cfg(test)]
+mod owner_ports_tests;
 mod pci;
 #[cfg(test)]
 pub(crate) mod pci_tests;
@@ -276,8 +278,8 @@ pub use burst::{
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, marked_eni,
-    start_port, stations, stop_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port,
+    attach_port_in, marked_eni, owners_devices, start_port, stations, stop_port,
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
@@ -292,7 +294,9 @@ pub use ena::{
 };
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
-pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
+pub use env::{
+    Contained, EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Unfinished,
+};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;

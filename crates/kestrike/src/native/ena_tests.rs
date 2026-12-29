@@ -469,17 +469,15 @@ fn the_public_stop_of_a_stopped_port_gives_its_proof_and_writes_no_register() {
     }
 }
 
-/// The placement comes from the probe's one low-latency report and its entry size, the push prefix two descriptors shorter; a regular placement, a missing size, two probes or a descriptor fallback prove nothing.
+/// When every probe report specifies low-latency placement and the same entry size, `llq` sets `push` to `entry` minus two descriptors (32 bytes). A descriptor fallback changes the prefix, so `llq` returns `None`.
 #[test]
-fn llq_placement_is_read_from_one_probe_report() {
+fn llq_placement_is_read_from_probe_reports_that_agree() {
     let probe = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n";
-    assert_eq!(
-        llq(probe),
-        Some(Llq {
-            entry: 128,
-            push: 96
-        })
-    );
+    let attached = Some(Llq {
+        entry: 128,
+        push: 96,
+    });
+    assert_eq!(llq(probe), attached);
     let large = probe.replace("128B", "256B");
     assert_eq!(
         llq(&large),
@@ -490,7 +488,13 @@ fn llq_placement_is_read_from_one_probe_report() {
     );
     assert_eq!(llq("Placement policy: Regular\n"), None);
     assert_eq!(llq("Placement policy: Low latency\n"), None);
-    assert_eq!(llq(&format!("{probe}{probe}")), None);
+    assert_eq!(llq(&format!("{probe}{probe}")), attached, "two functions");
+    assert_eq!(llq(&format!("{probe}{probe}{probe}")), attached);
+    assert_eq!(llq(&format!("{probe}{large}")), None, "two sizes");
+    let regular = probe.replace("Low latency", "Regular");
+    assert_eq!(llq(&format!("{probe}{regular}")), None);
+    let bare = format!("{probe}Placement policy: Low latency\n");
+    assert_eq!(llq(&bare), None, "a report with no entry size");
     assert_eq!(llq(""), None);
     let fallback = format!(
         "[ENA_COM: ena_com_config_llq_info]Default llq num descs before header is not supported, performing fallback, default: 0x2, supported: 0x1, used: 0x1\n{probe}"

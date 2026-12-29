@@ -119,6 +119,9 @@ mod close;
 #[path = "incarnation_owners_tests.rs"]
 mod owners;
 
+#[path = "incarnation_owner_body_tests.rs"]
+mod owner_body;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -277,7 +280,7 @@ impl Drop for Bursting {
     }
 }
 
-type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
+type Reading<'d> = Box<dyn FnMut(u32, &SimControl, &AtomicBool) + 'd>;
 
 /// A case's vetting step: what the caller's closure answers the records of the role read with.
 type Vet = Box<
@@ -336,7 +339,7 @@ struct Drive<'d> {
     halted: bool,
     /// What the caller's hook returns in each turn, from the state of the duties' open, in place of `exit`: it
     /// sets no stop, so the duties, the owner's state or this hook end the tenure.
-    hooked: Option<Box<dyn FnMut(Open) -> Option<Exit>>>,
+    hooked: Option<Box<dyn FnMut(Open) -> Option<Exit> + 'd>>,
     /// The hook of the first serving turn withdraws the authority for a recorded force detach, returns no exit
     /// and sets no stop: the state it leaves the owner in ends the tenure with a request to retire.
     detached: bool,
@@ -374,7 +377,7 @@ struct Drive<'d> {
     drain: Draining,
     /// `reading` runs before each turn-clock reading with the reading's count from one, the device's control and
     /// the stop flag.
-    reading: Reading,
+    reading: Reading<'d>,
     serving: Serving,
     budget: usize,
     log: MemLog,
@@ -446,6 +449,8 @@ struct Drive<'d> {
     unlocked: Option<OsCode>,
     /// When `word` is `Some`, the harness uses it as the incarnation's stop word.
     word: Option<&'d AtomicBool>,
+    /// When `arena` is `Some`, the incarnation's device and table take their buffers from it.
+    arena: Option<&'d BufferArena<TestPlatform>>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -528,6 +533,7 @@ impl Drive<'_> {
             attached: Box::new(|| true),
             unlocked: None,
             word: None,
+            arena: None,
         }
     }
 }
@@ -821,10 +827,18 @@ fn incarnation_over(
         mut attached,
         unlocked,
         word,
+        arena: lent,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
-    let arena = arena_with(16, 9);
+    let own;
+    let arena = match lent {
+        Some(lent) => lent,
+        None => {
+            own = arena_with(16, 9);
+            &own
+        }
+    };
     if let Some(code) = unlocked {
         arena.platform().fail_at(Fail {
             op: Op::LockProgram,
@@ -944,7 +958,7 @@ fn incarnation_over(
         refusals: &mut refusals,
         device: Device {
             connect,
-            arena: &arena,
+            arena,
             clock: &*steps,
             single: None,
         },
@@ -1239,7 +1253,7 @@ fn incarnation_over(
         duty_ends: duty_ends.take(),
         charged: budget.used(),
         client: client_end.take(),
-        locks: (locked_early.get(), locks(), built_then_locked(&arena)),
+        locks: (locked_early.get(), locks(), built_then_locked(arena)),
     };
     if !twice {
         assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
