@@ -36,8 +36,8 @@
 //! - WITNESSED: the bound rests on the lane's deadline, so the storage's own word stands beside it ([`Witness`]). A span
 //!   whose bound and whose time seen in flight both read the share or more stands. Where a turn of the span, or a stretch
 //!   with no pass seen, is longer than [`GAP_US`], the bound's premise did not hold on it, and the bound can stand above
-//!   the truth by an amount that no read shows. Such a span states no bound. It stands by the time seen in flight alone,
-//!   and with no witness it does not stand.
+//!   the truth by an amount that no read shows. Such a span states no bound, and it stands by the time seen in flight
+//!   alone. A span of fills has no witness and no proof of its gaps, so it states no bound and does not stand.
 
 use super::super::io2::tenure::SHARE_PERCENT;
 use super::sizing::TIME_CEILING_NS;
@@ -79,10 +79,11 @@ impl Flight {
         self.adopted + 2
     }
 
-    /// The least time of the span for which a pass stood in flight, and none where the bound's premise broke.
+    /// The least time of the span for which a pass stood in flight, and none but where the span shows the bound's premise
+    /// kept.
     pub(super) fn in_flight_us(&self) -> Option<u64> {
         let idle = (self.gaps().saturating_mul(GAP_US)).saturating_add(self.late_us);
-        (self.gaps_kept() != Some(false)).then(|| self.length_us.saturating_sub(idle))
+        (self.gaps_kept() == Some(true)).then(|| self.length_us.saturating_sub(idle))
     }
 
     /// Whether `part` of the span comes to [`SHARE_PERCENT`] of it or more. A span of no length holds no share.
@@ -102,13 +103,14 @@ impl Flight {
         (self.in_flight_us()).is_some_and(|part_us| self.shares(part_us))
     }
 
-    /// Whether the storage's answers show the share or more. A span that asked no question stands on its bound alone.
+    /// Whether the storage's answers show the share or more. A span that asked no question shows none.
     pub(super) fn witnessed(&self) -> bool {
-        (self.shown).is_none_or(|shown| self.shares(shown.flown_us))
+        (self.shown).is_some_and(|shown| self.shares(shown.flown_us))
     }
 
     /// Whether the bound's premise held on the span: false where a turn, or a stretch without a pass seen in flight, is
-    /// longer than the bound takes for a gap. None where no turn is and the span asked no question.
+    /// longer than the bound takes for a gap. None where no turn is and the span asked no question: no read of such a span
+    /// shows the premise.
     pub(super) fn gaps_kept(&self) -> Option<bool> {
         match self.longest_us <= GAP_US {
             true => self.shown.map(|shown| shown.unseen_us <= GAP_US),
@@ -131,7 +133,8 @@ pub(super) enum Requests {
     Hits,
     /// Fills among them. The witness asks nothing in such a span: a suffix step that lost its try to the question can leave
     /// an end of the log where a fill meets it and is refused. The watch's reading of the owner's report tries the same
-    /// mutex in each serving turn of such a span as well.
+    /// mutex in each serving turn of such a span as well. No proof here bounds a gap between two passes of such a span, so it
+    /// states no bound and prints no row.
     Fills,
 }
 

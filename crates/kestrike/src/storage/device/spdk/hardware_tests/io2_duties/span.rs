@@ -65,7 +65,7 @@ impl Spanned {
     /// The word of why the span prints no line whatever the judge says: it was cut, one of its requests was refused or
     /// failed, the owner's report counts a fill refused for its class between the span's ends, its reads bound no share, or
     /// the bound or the time that the storage showed in flight falls under the share. A span whose bound's premise broke
-    /// stands by the time shown alone, and with none shown it prints no line.
+    /// stands by the time shown alone. A span of fills, for which no time is shown and no premise is proven, prints no line.
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let counts = &self.counts;
         let ends = [
@@ -79,10 +79,11 @@ impl Spanned {
             _ if self.reported_void() => Some("requests"),
             _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
             Err(_) => Some("passes"),
-            Ok(flight) => match flight.in_flight_us() {
-                None if flight.shown.is_none() => Some("premise"),
-                Some(_) if !flight.held() => Some("share"),
-                _ => (!flight.witnessed()).then_some("witness"),
+            Ok(flight) => match flight.gaps_kept() {
+                None => Some("fills"),
+                Some(false) if flight.shown.is_none() => Some("premise"),
+                Some(true) if !flight.held() => Some("share"),
+                Some(_) => (!flight.witnessed()).then_some("witness"),
             },
         }
     }

@@ -2,6 +2,7 @@
 //! bound nothing.
 
 use super::passes::{Flight, GAP_US, Passes, Requests, TURN_US};
+use super::witness::Shown;
 
 const MS: u64 = 1_000;
 
@@ -88,7 +89,7 @@ fn the_bound_is_at_most_the_time_that_the_passes_stood_in_flight() {
         let length_us = 500 * MS + draw(9_000 * MS);
         let (flight, span) = read(&line, length_us);
         let (flight, truth) = (flight.unwrap(), stood(&line, span));
-        let bound = flight.in_flight_us().unwrap();
+        let bound = kept(flight).in_flight_us().unwrap();
         assert!(
             bound <= truth,
             "line {nth}: {bound} us over {truth} us, {flight:?}"
@@ -116,11 +117,23 @@ fn the_bound_is_at_most_the_time_that_the_passes_stood_in_flight() {
     let (flight, span) = read(&line, length_us);
     let (flight, truth) = (flight.unwrap(), stood(&line, span));
     assert_eq!((flight.adopted, truth), (2, 3 * pass_us));
-    assert_eq!(truth - flight.in_flight_us().unwrap(), 2 * MS, "{flight:?}");
+    assert_eq!(
+        truth - kept(flight).in_flight_us().unwrap(),
+        2 * MS,
+        "{flight:?}"
+    );
+}
+
+/// `flight` as a span whose witness saw no stretch without a pass, so its premise reads as kept and its bound is stated.
+fn kept(flight: Flight) -> Flight {
+    Flight {
+        shown: Some(Shown::default()),
+        ..flight
+    }
 }
 
 fn flown(length_us: u64, adopted: u64, late_us: u64) -> Flight {
-    Flight {
+    kept(Flight {
         length_us,
         adopted,
         late_us,
@@ -128,7 +141,7 @@ fn flown(length_us: u64, adopted: u64, late_us: u64) -> Flight {
         refused: 0,
         abandoned: 0,
         shown: None,
-    }
+    })
 }
 
 /// The share's figures, worked by hand from a gap of 100 ms. Two adoptions leave four gaps, 400 ms, which are 5 percent
@@ -146,9 +159,9 @@ fn a_span_is_held_from_ninety_five_percent_on() {
         (flown(150_000, 0, 0), 0, "0.00", false),
         (flown(0, 0, 0), 0, "0.00", false),
     ] {
-        let read = (flight.in_flight_us(), flight.percents(), flight.held());
-        let percents = (Some(percent.to_owned()), None);
-        assert_eq!(read, (Some(in_flight_us), percents, held), "{flight:?}");
+        let read = (flight.in_flight_us(), flight.percents().0, flight.held());
+        let expected = (Some(in_flight_us), Some(percent.to_owned()), held);
+        assert_eq!(read, expected, "{flight:?}");
     }
 }
 

@@ -80,13 +80,11 @@ const JUDGED: &str =
 
 /// A span at the share prints the judge's line under the row's own id, with the judge's figures, and beside it the bound
 /// and the time seen in flight, the adoptions, the duties' counts and the span's counts. The judge's lines of other
-/// measures are no line of the span. A span that asked the storage nothing prints its row on the bound alone, and its line
-/// states no time seen.
+/// measures are no line of the span.
 #[test]
 fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
     let judged = [JUDGED.replace("p99", "p50"), JUDGED.to_owned()];
-    let mut span = spanned();
-    let lines = span.lines("io2", &judged).unwrap();
+    let lines = spanned().lines("io2", &judged).unwrap();
     assert_eq!(
         lines,
         [
@@ -98,10 +96,6 @@ fn a_span_at_the_share_prints_its_row_and_what_it_was_measured_under() {
             ),
         ]
     );
-    span.flight.as_mut().unwrap().shown = None;
-    let [line, beside] = lines;
-    let beside = beside.replace("true", "null").replace("98.75", "null");
-    assert_eq!(span.lines("io2", &judged), Ok([line, beside]));
 }
 
 /// A stretch with no pass seen in flight, or a turn, that is a microsecond longer than the bound takes for a gap breaks the
@@ -132,12 +126,13 @@ fn a_span_whose_premise_broke_states_no_bound_and_stands_by_its_witness() {
 }
 
 /// The readings of a watch over a span of fills of 12 s, which asks the storage nothing, a turn of 5 ms each but for one.
-/// Where that one takes 100 ms the bound reads the share and the row prints. Where it takes a millisecond more the
-/// premise broke, and with no witness to stand by the span prints no row under the word `premise`.
+/// Its two gaps of 100 ms and that turn leave it 97 percent, and it prints no row at that share and states none, since
+/// nothing shows the premise of the bound for fills. Where the one turn takes a millisecond over 100 the premise broke,
+/// and the span is held back under a word of that.
 #[test]
-fn a_span_with_no_witness_whose_premise_broke_prints_no_row() {
+fn a_span_of_fills_states_no_bound_and_prints_no_row() {
     let judged = [JUDGED.to_owned()];
-    for (turn_ms, printed) in [(100, None), (101, Some("premise"))] {
+    for (turn_ms, word, premise) in [(100, "fills", None), (101, "premise", Some("broke"))] {
         let (mut passes, mut at_ms) = (Passes::default(), 0);
         let mut read = |passes: &mut Passes, turn_ms, named| {
             at_ms += turn_ms;
@@ -156,11 +151,12 @@ fn a_span_with_no_witness_whose_premise_broke_prints_no_row() {
             flight: passes.flight(),
             ..spanned()
         };
-        assert_eq!(span.lines("io2", &judged).err(), printed, "{span:?}");
+        assert_eq!(span.lines("io2", &judged), Err(word), "{span:?}");
         let stated = span.json("io2", None, Some(&Ok(judged.to_vec())));
-        assert_eq!(stated["withheld"], json!(printed));
-        let broke = printed.map(|_| "broke");
-        assert_eq!(stated["flight"]["premise"], json!(broke));
+        assert_eq!(stated["withheld"], word);
+        let bound = ["premise", "in_flight_us", "in_flight_percent"];
+        let bound = bound.map(|member| &stated["flight"][member]);
+        assert_eq!(json!(bound), json!([premise, null, null]));
     }
 }
 
