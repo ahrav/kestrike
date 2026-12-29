@@ -417,7 +417,15 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 }
 
 /// Extra native arguments: the ENA driver logs its transmit placement policy and LLQ entry size at this level.
-const PROBE_LOG_LEVEL: &std::ffi::CStr = c"--log-level=pmd.net.ena.driver:info";
+const PROBE_LOG_LEVEL: &std::ffi::CStr =
+    c"--log-level=pmd.net.ena.driver:info --log-level=bus.pci:info";
+
+/// `probed` treats an empty log as inconclusive and returns `true`.
+pub(crate) fn probed(log: &str, bdf: &str) -> bool {
+    let device = format!("device: {bdf} ");
+    let called = |line: &str| line.contains("Probe PCI driver: ") && line.contains(&device);
+    log.is_empty() || log.lines().any(called)
+}
 
 unsafe extern "C" {
     static mut stderr: *mut libc::FILE;

@@ -58,7 +58,9 @@ impl Ticking {
     }
 }
 
-/// Whether `frame` ends its request. A get that hits ends on the last of its frames of the kind that the form names.
+/// Whether `frame` ends its request. A get that hits ends on the last of its frames of the kind that the form names. The
+/// link of these cases carries no reordering, so the last fragment by its index is the last to come. The product's client
+/// asks for the whole object instead, and the module takes its outcome and picks no fragment.
 fn ends(frame: &Header) -> bool {
     match frame.kind {
         Kind::Error | Kind::PutResult | Kind::PutError => true,
@@ -72,13 +74,14 @@ fn ends(frame: &Header) -> bool {
 struct Wired {
     /// Each asked request's operation and key.
     asked: BTreeMap<u64, (Op, [u8; 32])>,
-    /// The requests that the owner has taken up: a fill by its authority, and a get once its frame stands in the link no
-    /// more. An owner that has no room for a get answers it with an error frame, which fails the case.
+    /// The requests that the owner has taken up: a fill by its authority, and a get by a fragment of its reply ahead of
+    /// the object's last one.
     taken: BTreeSet<u64>,
-    /// The kind of the frame that ended each answered request.
-    answered: BTreeMap<u64, Kind>,
-    /// The answered requests whose sample was handed over.
-    sampled: BTreeSet<u64>,
+    /// The requests whose end was seen.
+    answered: BTreeSet<u64>,
+    /// The requests whose end was first seen ahead of this call of the watch, each with the kind of the frame. Each gives
+    /// its sample in this call.
+    due: BTreeMap<u64, Kind>,
     /// The most requests that stood asked and not answered behind a turn of the client.
     most: usize,
     /// The requests that the owner had taken up when it sent the first end.
@@ -92,17 +95,14 @@ impl Wired {
     /// it, as while the log is not open, with `ObjectPressure`, and where the publication meets a hold of another thread,
     /// with `Contended`. Each status has other causes too. A refusal of any other status fails the case.
     fn ahead(&mut self, net: &RefCell<Net<'_>>) {
-        let unread = frames(net, 1);
-        let read = |id: &u64| unread.iter().all(|frame| frame.request != *id);
-        let gets = self.asked.iter().filter(|(_, (op, _))| *op == Op::Get);
-        self.taken
-            .extend(gets.map(|(id, _)| *id).filter(|id| read(id)));
+        self.due.clear();
         for frame in frames(net, 0) {
             let id = frame.request;
             if !self.asked.contains_key(&id) {
                 continue;
             }
-            if frame.kind == Kind::PutAuthority {
+            let begun = frame.kind == Kind::Data && frame.index + 1 < frame.count;
+            if begun || frame.kind == Kind::PutAuthority {
                 self.taken.insert(id);
             }
             let known: &[Status] = match frame.kind {
@@ -116,7 +116,9 @@ impl Wired {
                 if self.answered.is_empty() {
                     self.together = self.taken.len();
                 }
-                self.answered.entry(id).or_insert(frame.kind);
+                if self.answered.insert(id) {
+                    self.due.insert(id, frame.kind);
+                }
             }
         }
     }
@@ -135,7 +137,8 @@ impl Wired {
     }
 
     /// Holds `sample`, which a turn hands over, to the one frame that ended its request: a frame that stood in the link
-    /// ahead of that turn, stands there no more, is of the kind that the outcome asks for, and gave no sample yet.
+    /// ahead of this call of the watch and of no earlier one, stands there no more, is of the kind that the outcome asks
+    /// for, and gave no sample yet.
     fn sampled(&mut self, net: &RefCell<Net<'_>>, sample: &Sample) {
         let asked = (sample.op, key_bytes(sample.key));
         let kind = match sample.outcome {
@@ -150,13 +153,14 @@ impl Wired {
                 .iter()
                 .any(|frame| (frame.request, frame.kind) == (*id, kind))
         };
-        let ended = self.answered.iter().find(|&(id, ended)| {
-            self.asked[id] == asked && *ended == kind && !self.sampled.contains(id) && read(id)
-        });
+        let ended = self
+            .due
+            .iter()
+            .find(|&(id, ended)| self.asked[id] == asked && *ended == kind && read(id));
         let id = *ended
             .unwrap_or_else(|| panic!("no frame ended {sample:?}"))
             .0;
-        self.sampled.insert(id);
+        self.due.remove(&id);
     }
 }
 
@@ -224,29 +228,35 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
         let net = Rc::clone(&client.net);
         wired.ahead(&net);
         let received = || net.borrow().report(0).delivered;
-        let before = received();
-        let read = &mut || clock.read(received());
+        let readings = Cell::new(0);
+        let read = &mut || {
+            readings.set(readings.get() + 1);
+            clock.read(received())
+        };
         let ended = match left.stretches.last_mut() {
             None => {
                 let none = &mut |sample| panic!("a load's sample: {sample:?}");
-                front.step(&mut client, read, none)
+                front.step(&mut client, read, none).unwrap()
             }
             Some(stretch) => {
                 left.checkpoints += usize::from(fresh);
                 let take = &mut |sample: Sample| {
                     assert!(!turn.behind, "read behind the duties' turn: {sample:?}");
                     wired.sampled(&net, &sample);
-                    assert!(received() > before, "read a call late: {sample:?}");
+                    assert_eq!(readings.get(), 2, "read a poll late: {sample:?}");
                     let read = (clock.last_us.get(), clock.received.get());
                     assert_eq!((sample.end_us, received()), read, "read behind the end");
                     stretch.samples.push(sample);
                     Ok(())
                 };
-                front.step(&mut client, read, take)
+                let ended = front.step(&mut client, read, take).unwrap();
+                let due = &wired.due;
+                assert!(due.is_empty(), "ends read with no sample: {due:?}");
+                ended
             }
         };
         wired.behind(&net);
-        if !ended.unwrap() {
+        if !ended {
             return false;
         }
         match left.stretches.last_mut() {
@@ -453,10 +463,10 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
 
 /// The front under a clock that the case sets, over a client whose session stands and that the owner answers nothing
 /// meanwhile. A row starts at the first step that reads its intended time and not a microsecond ahead of it. A front of no
-/// flight or of nine, a front over another one's flights, a clock that goes back and a load's fill that failed are each a
-/// cut. A front that was cut answers its cut from then on, also where no flight of its own is left. A caller that turns
-/// the client until it holds no flight goes on with another front. The last start whose deadline the clock can read is
-/// taken, and one a microsecond later is a cut that starts nothing.
+/// flight or of nine, a front that has fewer flights standing than the client holds, one that has more, a clock that goes
+/// back and a load's fill that failed are each a cut. A front that was cut answers its cut from then on, also where no
+/// flight of its own is left. A caller that turns the client until it holds no flight goes on with another front. The last
+/// start whose deadline the clock can read is taken, and one a microsecond later is a cut that starts nothing.
 #[test]
 fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
     fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<bool, Cut> {
@@ -501,9 +511,15 @@ fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
         }
 
-        let at = u64::MAX - WAIT_US - 10;
         let drop = &mut |_, _, _| Ok(());
+        let at = at + 10 + WAIT_US;
         client.turn(&mut || Some(at), drop).unwrap();
+        let mut left = Front::tape((&rows, at), objects, FLIGHTS);
+        assert_eq!(step(&mut left, client, at + 10), Ok(false));
+        let at = u64::MAX - WAIT_US - 10;
+        client.turn(&mut || Some(at), drop).unwrap();
+        let why = Cut::new("front: the client's count of flights is 0 and the front's 1");
+        assert_eq!(step(&mut left, client, at), Err(why));
         let rows = [get(10, 0), get(11, 1)];
         let mut tape = Front::tape((&rows, at), objects, FLIGHTS);
         assert_eq!(step(&mut tape, client, at + 10), Ok(false));
@@ -514,11 +530,85 @@ fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
     });
 }
 
+/// A load's fill that the owner refuses, over the product's wire. Eight fills of the case hold the owner's PUT shares: the
+/// client gives them up at their deadline, to which the case steps the client's clock alone, and the owner keeps each to
+/// that deadline on its own clock, 30 s on. So it refuses the load's fill. The refusal that the client reads in time is
+/// counted, and the fill is sent again. The next one is read in a turn that opens a microsecond ahead of the fill's
+/// deadline and whose second reading stands at it: that fill failed, which cuts the load, and no BEGIN leaves behind it.
+#[test]
+fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_again() {
+    fn step(
+        front: &mut Front<'_>,
+        client: &mut TapeClient<'_>,
+        (opened, then): (u64, u64),
+    ) -> Result<bool, Cut> {
+        let none = &mut |sample| panic!("a load's sample: {sample:?}");
+        let mut opened = Some(opened);
+        front.step(client, &mut || opened.take().or(Some(then)), none)
+    }
+    let sized = mixed(9);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let (load, mut begun) = ([fill(8)], None);
+    let mut front = Front::load(&load, objects, FLIGHTS);
+    watched(&sized, &mut |turn| {
+        let client = &mut *turn.client.borrow_mut();
+        let net = Rc::clone(&client.net);
+        let stand = |side: usize, kind: Kind| {
+            let frames = frames(&net, side).into_iter();
+            frames.filter(|frame| frame.kind == kind).count()
+        };
+        let Some(at) = begun else {
+            let at = now_us();
+            if client.ready() {
+                for key in 0..FLIGHTS as u64 {
+                    let fill = request(Op::Fill, key);
+                    client.start((at, at), fill, objects).unwrap();
+                }
+                begun = Some(at);
+            }
+            let end = &mut |_, outcome, _| panic!("a fill ended {outcome:?}");
+            client.turn(&mut || Some(at), end).unwrap();
+            return false;
+        };
+        let at = at + WAIT_US;
+        if stand(0, Kind::PutAuthority) == FLIGHTS {
+            let end = &mut |_, outcome, _| {
+                assert_eq!(outcome, Outcome::Error);
+                Ok(())
+            };
+            client.turn(&mut || Some(at), end).unwrap();
+            assert_eq!(client.in_flight(), 0, "the fills that hold the shares");
+            assert_eq!(step(&mut front, client, (at, at)), Ok(false));
+            assert_eq!(stand(1, Kind::PutBegin), 1, "the load's fill");
+        }
+        if stand(0, Kind::PutError) == 0 {
+            return false;
+        }
+        if front.counts().fills_refused == 0 {
+            assert_eq!(step(&mut front, client, (at, at)), Ok(false));
+            assert_eq!(front.counts().fills_refused, 1);
+            assert_eq!(stand(1, Kind::PutBegin), 1, "the refused fill, sent again");
+            return false;
+        }
+        let deadline = at + WAIT_US;
+        let failed = Err(Cut::new("load: the fill of key 8 error"));
+        assert_eq!(step(&mut front, client, (deadline - 1, deadline)), failed);
+        let counts = front.counts();
+        assert_eq!((counts.fills_refused, counts.fills_failed), (1, 1));
+        assert_eq!((client.in_flight(), stand(1, Kind::PutBegin)), (0, 0));
+        true
+    });
+}
+
 /// Nine gets of the largest class are due at once. The frames in the link show eight of them asked and unanswered
-/// together, and never a ninth, and that the owner has taken up all eight ahead of the first end that it sends. The ninth
-/// starts behind the first end of the eight, and its sample holds its wait: it keeps the intended time that it shares
-/// with them. The load's first eight fills stand at the owner together in the same way. No get is refused, so neither the
-/// owner's shares nor the client's own are short of eight.
+/// together, and never a ninth, and that the owner has sent a part of each of the eight objects ahead of the first end
+/// that it sends. The ninth starts behind the first end of the eight, and its sample holds its wait: it keeps the intended
+/// time that it shares with them. The load's first eight fills stand at the owner together in the same way, by the owner's
+/// authority for each. A pressure error, where the owner sends one, fails the case, and all nine gets hit in the end. That
+/// says nothing of a wait inside the owner.
 #[test]
 fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sample() {
     let keys = (0..36).filter(|key| request(Op::Get, *key).class == 2);

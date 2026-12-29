@@ -12,12 +12,14 @@
 //!   the last byte, the object that the request names, under that object's split into metadata and body. A get that ended
 //!   complete with anything else ends `Mismatched` over this tree's cell, and so does one that ended incomplete behind a
 //!   byte that is not the object's.
-//! - DECIDED: each flight ends once, at the latest in the first turn that starts [`WAIT_US`] behind the flight's own
-//!   start, but in a client whose link or whose session's opening failed, where each turn is a cut, and beside a later
-//!   request that the client refuses for good, as it does each one behind a lost session: up to that request's own
-//!   deadline each turn is a cut, ahead of its reads. A flight that ends in a turn past its deadline is no success. The
-//!   product's client expires a get by the turn's opening reading. A fill ends as an error where the reading that ends its
-//!   sample stands at its deadline or behind it, though the owner can have published it. So does a request that the client
+//! - DECIDED: each flight ends once, at the latest in the first turn that opens [`WAIT_US`] behind the flight's own start
+//!   or later and that no cut ends ahead of it. Each turn of a client whose link or whose session's opening failed is a
+//!   cut. So is each turn up to the deadline of a later request that the client refuses for good, as it does each one
+//!   behind a lost session. A turn that a cut of its caller's or an unread clock ends leaves the ends that it had not
+//!   handed out to the next one. The product's client expires a get that is undecided at the reading that opens a turn, so
+//!   a get that it read whole in a turn opened ahead of the deadline is a hit, also where that turn's poll returned behind
+//!   the deadline or a later turn hands the get out. A fill is held to the reading that ends its sample: at its deadline
+//!   or behind it the fill ends as an error, though the owner can have published it. So does a request that the client
 //!   took no slot for until then.
 //! - ONE-CLOCK: each reading that a turn and its caller take of the clock stands at or behind the one before it, over the
 //!   client's life. A clock that goes back or does not read is a cut.
@@ -93,8 +95,9 @@ pub(super) fn config(owner: &OwnerConfig) -> ClientConfig {
 pub(super) struct Memory {
     config: ClientConfig,
     packets: BufferArena<TestPlatform>,
-    /// A source buffer for each fragment of a largest object, for each request slot: a fill's fragments are all copied
-    /// once the owner is ready for them, ahead of the grants that send them, and no fill waits for another one's buffers.
+    /// A source buffer for each fragment of a largest object, for each request slot, and one more, since an object whose
+    /// first fragment is short can take one fragment more: a fill's fragments are all copied once the owner is ready for
+    /// them, ahead of the grants that send them, and no fill waits for another one's buffers.
     sources: BufferArena<TestPlatform>,
     releases: Releases,
     /// The PUTs that the owner's endpoint admits at once.
@@ -111,7 +114,7 @@ impl Memory {
         let config = config(owner);
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;
-        let fragments = EXTENT_PAYLOAD.div_ceil(u64::from(FRAGMENT_LEN)) as u32;
+        let fragments = (EXTENT_PAYLOAD / u64::from(FRAGMENT_LEN)) as u32 + 1;
         // The fixtures' arenas panic where they do not map.
         contain(|| Self {
             packets: packet_arena(config.fetch.boxes + config.batch, PACKET_LEN),
@@ -280,15 +283,12 @@ impl Flight {
     }
 }
 
-/// Copies the fragments of `bytes` from `next` on into the client's source slots, until it refuses one: ahead of the
-/// owner's READY, and where all slots are taken. The last free slot goes to the least fragment that the owner still
-/// waits for, which the refusal of another one names.
+/// Copies the fragments of `bytes` from `next` on, as the form file cuts them, into the client's source slots, until it
+/// refuses one: ahead of the owner's READY, and where all slots are taken. The last free slot goes to the least fragment
+/// that the owner still waits for, which the refusal of another one names.
 fn supplied(client: &mut Wire<'_>, id: RequestId, bytes: &[u8], next: &mut u32) {
-    let fragment = FRAGMENT_LEN as usize;
-    while let Some(rest) = bytes.get(*next as usize * fragment..)
-        && !rest.is_empty()
-    {
-        match client.supply(id, *next, &rest[..rest.len().min(fragment)]) {
+    while let Some(range) = host_form::fragment(client, id, *next, bytes.len()) {
+        match client.supply(id, *next, &bytes[range]) {
             // An index that the client holds, or that the owner has receipted, needs no copy.
             Ok(_) | Err(SupplyRefused::Index) => *next += 1,
             Err(SupplyRefused::Prefix(wanted)) if wanted != *next => *next = wanted,
