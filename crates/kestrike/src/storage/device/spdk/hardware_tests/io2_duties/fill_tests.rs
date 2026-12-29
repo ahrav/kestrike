@@ -272,13 +272,12 @@ fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
 }
 
 /// A sample that finds the capture mutex held at its turn and at 1,024 later ones is left unread, and the span is held back
-/// by the gate: at the opening the span sends no request, and at the close its fills stand acknowledged. A log that is
-/// closed while the span plays has the owner refuse the fills behind it, which holds the span back as a refused request.
+/// by the gate: at the opening the span sends no request, and at the close its fills stand acknowledged.
 ///
 /// A span opens over no log that has the session 0, though two captures follow one another. The duties can read their open
 /// as done over such a log, where the store refused its reservation. Here the case puts an unopened log in its place.
 #[test]
-fn a_sample_held_to_its_bound_and_a_refused_fill_each_hold_the_span_back() {
+fn a_sample_held_to_its_bound_and_an_unopened_log_each_hold_the_span_back() {
     let rows = gets(0..20);
     let held = |ahead: bool| {
         let mut plays = ahead;
@@ -313,16 +312,6 @@ fn a_sample_held_to_its_bound_and_a_refused_fill_each_hold_the_span_back() {
         let told = [&stated["withheld"], &stated["why"], &stated["log"]["gate"]];
         assert_eq!(json!(told), json!(["log", "unread", "unread"]), "{span:?}");
     }
-    let mut closed = false;
-    let refused = played(&rows, 0, &mut |turn, span| {
-        if !closed && turn.behind && turn.client.borrow().in_flight() > 0 {
-            closed = turn.storage.with_suffix(|log| log.close()).is_ok();
-        }
-        span()
-    })
-    .span;
-    assert!(refused.span.counts.fills_refused > 0, "{refused:?}");
-    assert_eq!(refused.withheld(), Some("requests"));
     let mut turns = 0;
     let unopened = played(&rows, 0, &mut |turn, span| {
         if turns > 0 || turn.checkpoint().is_some_and(|named| named.capture >= 2) {

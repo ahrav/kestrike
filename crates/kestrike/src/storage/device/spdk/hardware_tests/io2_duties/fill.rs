@@ -8,8 +8,9 @@
 //! - OPENED-LOG: the span opens only while the report's last captures follow one another, and behind a sample that read a
 //!   log. A pass starts only once the duties read their open as done, and the first Publish of a cold tenure sets that open
 //!   back. So the second capture shows that they read it done over a record that names the tenure's checkpoint.
-//! - RECORDED-OR-REFUSED: a log opens once and stays required from then on. So behind the opening sample the owner records
-//!   each fill in that log or refuses it, and a refused fill voids the span.
+//! - RECORDED-OR-VOID: a log opens once and stays required from then on. So behind the opening sample the owner acknowledges
+//!   no fill that the log did not record. A fill that it refuses, or that fails while it waits for room in the log, voids
+//!   the span.
 //! - SAMPLED-OUTSIDE: the opening sample stands ahead of the reading at which the span begins, and the closing one behind
 //!   the end of its last request. So neither lies inside a request's time.
 //! - OWN-FILE: the span has a samples file of its own, in the form of the hit span's. It holds the misses beside the fills,
