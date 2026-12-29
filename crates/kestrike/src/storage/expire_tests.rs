@@ -799,3 +799,111 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
         }
     }
 }
+
+/// As `ready`, on a volume whose `write_join` is one unit, so its tables
+/// place in address order.
+fn joining(slots: usize) -> Storage<TestPlatform> {
+    let limits = [slots];
+    let fills = [2usize];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&limits, (1, 1), 1)
+    };
+    let mut config = StorageConfig {
+        lease_limit: 64,
+        ..storage_config(slots)
+    };
+    config.volume.write_join = super::layout::IO_UNIT as u32;
+    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    ticks(&storage, &[Some(1)]);
+    storage
+}
+
+/// Five residents of deadline 10 on a storage of 16 slots, in an order a
+/// slot walk from the expiry cursor does not visit them in: two are
+/// published, two of deadline 5 behind them leave at sample 5, which rests
+/// the cursor past their slots, a third is published between, and two more
+/// once the removals returned. Returns the five slots in publication order.
+fn out_of_slot_order(storage: &Storage<TestPlatform>) -> Vec<usize> {
+    let mut slots = vec![publish(storage, 1, 10), publish(storage, 2, 10)];
+    let early = [publish(storage, 3, 5), publish(storage, 4, 5)];
+    slots.push(publish(storage, 5, 10));
+    ticks(storage, &[Some(5)]);
+    for slot in early {
+        assert_eq!(removed(&expire(storage)), Some(slot), "premise");
+        drain(storage);
+    }
+    slots.push(publish(storage, 6, 10));
+    slots.push(publish(storage, 7, 10));
+    let cursor = in_flight_and_cursor(storage).1;
+    let mut walk = slots.clone();
+    walk.sort_unstable_by_key(|&slot| (slot + 16 - cursor) % 16);
+    assert_ne!(walk, slots, "premise: a walk from slot {cursor}");
+    slots
+}
+
+/// Five residents of one deadline leave in the order of their publications,
+/// one visit a step. A sweep that walks slot numbers from its cursor removes
+/// them in the order the premise of `out_of_slot_order` holds apart.
+#[test]
+fn on_a_volume_that_places_in_address_order_the_expired_leave_in_queue_order() {
+    let storage = joining(16);
+    let slots = out_of_slot_order(&storage);
+    ticks(&storage, &[Some(10)]);
+    let mut left = Vec::new();
+    for _ in 0..slots.len() {
+        let report = expire(&storage);
+        assert_eq!(report.visited, 1, "{report:?}");
+        left.push(removed(&report).expect("an expired member"));
+        drain(&storage);
+    }
+    assert_eq!(left, slots);
+    assert_eq!(removed(&expire(&storage)), None);
+}
+
+/// The oldest member's deadline lies ahead of the sample and four younger
+/// members are expired. The steps remove the four, in the slot walk's
+/// ascending order, and the oldest member is served afterwards. A scan that
+/// takes the oldest member whatever its deadline removes a living object,
+/// and one that ends the step at a living oldest member removes none.
+#[test]
+fn a_living_oldest_member_stays_and_the_slot_walk_takes_the_expired_behind_it() {
+    let storage = joining(16);
+    publish(&storage, 1, 100);
+    let mut expired: Vec<usize> = (2..=5).map(|n| publish(&storage, n, 10)).collect();
+    expired.sort_unstable();
+    ticks(&storage, &[Some(10)]);
+    let mut left = Vec::new();
+    for _ in 0..4 {
+        left.push(removed(&expire(&storage)).expect("an expired member"));
+        drain(&storage);
+    }
+    assert_eq!(left, expired);
+    assert_eq!(removed(&expire(&storage)), None);
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(1), RETRIES).expect("the living member is served");
+    assert_eq!(hit_key(&lease), key(1));
+}
+
+/// The oldest member is expired and leased. Each step counts it held, passes
+/// it and takes the oldest expired member behind it, so the four behind it
+/// leave in the order of their publications; the leased member leaves once
+/// its lease ends. A scan that ends at a retained member leaves the four to
+/// the slot walk from the cursor.
+#[test]
+fn the_scan_passes_a_leased_oldest_member_to_the_expired_behind_it() {
+    let storage = joining(16);
+    let slots = out_of_slot_order(&storage);
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(1), RETRIES).unwrap();
+    ticks(&storage, &[Some(10)]);
+    for &behind in &slots[1..] {
+        let report = expire(&storage);
+        assert_eq!((report.visited, report.held), (2, 1), "{report:?}");
+        assert_eq!(removed(&report), Some(behind));
+        drain(&storage);
+    }
+    assert_eq!(hit_key(&lease), key(1));
+    drop(lease);
+    assert_eq!(removed(&expire(&storage)), Some(slots[0]));
+}
