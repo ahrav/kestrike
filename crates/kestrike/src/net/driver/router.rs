@@ -64,6 +64,8 @@ pub(super) struct Peer {
     /// Whether this turn's poll withheld the endpoint's session: the shard route stopped admitting the session's tenure.
     pub(super) withheld: bool,
     asking: Asking,
+    /// Whether an INVALIDATE that this turn's offers made to the endpoint was not taken while the endpoint's session stood: the transport refused or failed it, or its frame failed to encode or tag. The turn offers the endpoint's engine no further INVALIDATE behind it; each turn's poll clears it.
+    pub(super) send_refused: bool,
 }
 
 /// One configured slot.
@@ -108,6 +110,7 @@ impl Router {
                 activated: false,
                 withheld: false,
                 asking,
+                send_refused: false,
             })
             .collect();
         for (at, slot) in slots.iter().enumerate() {

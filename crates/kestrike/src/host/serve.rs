@@ -112,9 +112,10 @@ use crate::net::{
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, CaptureError, Counts, Disk, EngineBudget, FormatId, HostGrant, Labeled,
-    LoadCause, LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES,
-    Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, CaptureError, Counts, Disk, EngineBudget, FillHold, FormatId,
+    HeldCause, HostGrant, Labeled, LoadCause, LoadRefusal, MetadataOutcome, OpenReason,
+    PhysicalClock, Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig,
+    Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -1243,14 +1244,23 @@ where
     T: Datagrams<'a>,
 {
     let mut recorded = false;
+    let mut held = false;
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {
         loop {
             let at = now();
+            let unwritten = !recorded;
             let line = (&mut recorded, &mut *record);
             if let Some(exit) = turn(gate, &mut owner, stop, at, &mut duties, line) {
                 break exit;
+            }
+            if held || (unwritten && recorded) {
+                let holds = owner.holds_fills();
+                if held && !holds {
+                    fills_open(&owner, at, &mut *record);
+                }
+                held = holds;
             }
         }
     });
@@ -1357,6 +1367,18 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         // go through `write_all`, which offers the line again for as long as the sink answers `Interrupted`.
         let _ = record.write(line.as_bytes());
     }
+}
+
+#[cold]
+fn fills_open<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    at: u64,
+    record: &mut dyn std::io::Write,
+) {
+    let (generation, epoch) = owner.authority_report().tenure;
+    let (g, a) = (generation.get(), epoch.get());
+    let line = format!("fills-open g {g} a {a} at {at}\n");
+    let _ = record.write(line.as_bytes());
 }
 
 /// The exit a serving turn shows, if any. The rows apply in order:
@@ -1558,7 +1580,7 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
 /// first-safe-hit, retained-readiness, fill-readiness, each with its span and its own counts. A span's ticks are
 /// the `now()` values the owner's polls took, on the caller's timeline, and `-` stands for a tick the report does
 /// not hold at this call: a phase still open then, such as a fill readiness that follows the first hit, prints
-/// `-`. The warm load's counts by cause end the line.
+/// `-`.
 ///
 /// `recovery_line` inlines into its caller as the read of the span's end; the line is formatted out of line.
 #[inline(always)]
@@ -1617,7 +1639,91 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.failed_reads.count(),
         warm.failed_reads
     );
+    let held = owner.fills_held();
+    let (units, cause) = held.map_or((0, "none"), |held| (held.units, cause_token(held.cause)));
+    let waiting = owner.fills_waiting().map_or(0, |(waiting, _)| waiting);
+    let _ = write!(line, " fills-held {units} {cause} fills-waiting {waiting}");
+    let count =
+        |count: Option<u64>| count.map_or_else(|| "-".to_owned(), |count| count.to_string());
+    let (silent, calls) = owner.store_calls().unzip();
+    let calls = calls.flatten();
+    let _ = write!(
+        line,
+        " silent-asks {} slow-store-calls {} longest-store-call-us {}",
+        count(silent),
+        count(calls.map(|calls| calls.slow)),
+        count(calls.map(|calls| calls.longest_us))
+    );
     line
+}
+
+fn cause_token(cause: HeldCause) -> &'static str {
+    match cause {
+        HeldCause::Tail => "until-log-opens",
+        HeldCause::Unit => "until-first-publish-failed-unit",
+        HeldCause::LeftOut => "until-first-publish-left-out",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FillsWait {
+    pub held: Option<FillHold>,
+    pub held_since: Option<u64>,
+    pub waiting: Option<(u32, u64)>,
+    pub awaits_certified: bool,
+}
+
+impl std::fmt::Display for FillsWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("fills:")?;
+        if let Some(held) = self.held {
+            let until = match held.cause {
+                HeldCause::Tail => "the log opens",
+                HeldCause::Unit => {
+                    "the first Publish, behind a checkpoint unit that failed its check"
+                }
+                HeldCause::LeftOut => "the first Publish, as units the load left out",
+            };
+            write!(f, " {} units held until {until}", held.units)?;
+            match self.held_since {
+                Some(tick) => write!(f, ", since the load ended at tick {tick}")?,
+                None => f.write_str(", since the load")?,
+            }
+        }
+        if let Some((waiting, began_us)) = self.waiting {
+            let separator = if self.held.is_some() { ";" } else { "" };
+            let behind = match self.awaits_certified {
+                true => " behind a removal that waits for the certified end",
+                false => "",
+            };
+            write!(
+                f,
+                "{separator} {waiting} uploads wait for room{behind}, the first since {began_us} us"
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Option<FillsWait> {
+    let (held, waiting) = (owner.fills_held(), owner.fills_waiting());
+    if held.is_none() && waiting.is_none() {
+        return None;
+    }
+    let ended = || {
+        owner
+            .recovery_report()
+            .phase(RecoveryPhase::Initialization)
+            .end
+    };
+    Some(FillsWait {
+        held,
+        held_since: held.and_then(|_| ended()),
+        waiting,
+        awaits_certified: owner.storage().awaits_certified(),
+    })
 }
 
 /// `refusal_line` formats the tenure's GET refusal counts by cause, or returns `None` while every count is

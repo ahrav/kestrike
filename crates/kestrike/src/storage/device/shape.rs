@@ -30,9 +30,10 @@
 //! [`HostGrant::free_slots`].
 
 use super::super::checkpoint::READ_DEPTH;
-use super::super::geometry::EXTENT_CHARGE_LIMIT;
+use super::super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT};
 use super::super::os::Platform;
 use super::super::owner::Storage;
+use super::super::record::first_window_end;
 use super::super::volume::MAX_READ_AHEAD;
 use super::acceptance::serving_selected;
 use super::arena::BufferArena;
@@ -62,7 +63,6 @@ pub struct AttachShape {
     pub read_ahead: u8,
     pub buffer_bytes: u32,
     pub table_depth: u16,
-    /// `VolumeConfig::metadata_commands`: table slots the metadata commands hold together.
     pub metadata_commands: u32,
     /// `VolumeConfig::write_join` limits bytes per joined write command; 0 disables joining.
     pub write_join: u32,
@@ -133,15 +133,37 @@ impl Rest {
     pub(crate) const SHARE: u64 = 16;
 
     /// [`AttachShape::rest_stated`] caps reserve units at `units / STATED_SHARE` and reserve slots at
-    /// `slots / STATED_SHARE`.
+    /// `slots / STATED_SHARE`, or at [`AttachShape::rest_above`] in a plan with small places where that is more.
     pub(crate) const STATED_SHARE: u64 = 32;
 
     /// Two round trips of a store of 20 ms, taken twice: a step is asked once half of the rest waits, and the
     /// other half holds the removals of the step that is out and of the one behind it.
     pub(crate) const WAIT_MS: u64 = 2 * 2 * 20;
 
+    /// What the marks of a volume with a stated rate hold: half of [`Rest::WAIT_MS`] until a step is asked, and four calls
+    /// of a store of 20 ms. Three can pass before the step ends: the call that is out, the view or the publication that
+    /// goes next, and the step's own.
+    pub(crate) const STATED_WAIT_MS: u64 = Self::WAIT_MS / 2 + 4 * 20;
+
+    /// The most objects one owner removes in a second: one for each fill on a full table, at the 108,000 fills of
+    /// 4,096 bytes that one owner's thread was read to take on a volume of 256,000 operations a second.
+    pub(crate) const OWNER_REMOVES: u64 = 108_000;
+
     /// Slot estimates assume `OBJECT_BYTES` bytes per object.
     pub(crate) const OBJECT_BYTES: u64 = 68_400;
+
+    /// For `None` throughput, slot and unit estimates assume 320 commands per second at 262,144 bytes per command.
+    pub(crate) const LEAST_BYTES: u64 = 320 * 262_144;
+
+    /// The part of a stated rate's rest that the storage is told to hold, which asks for a step once half of it waits:
+    /// [`Rest::WAIT_MS`] of [`Rest::STATED_WAIT_MS`].
+    pub(crate) const fn told(self) -> Self {
+        Self {
+            units: (self.units as u128 * Self::WAIT_MS as u128 / Self::STATED_WAIT_MS as u128)
+                as u64,
+            slots: self.slots * Self::WAIT_MS as usize / Self::STATED_WAIT_MS as usize,
+        }
+    }
 
     const fn within(
         share: u64,
@@ -231,17 +253,23 @@ pub(crate) struct KindFacts {
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
     /// `DeviceAcceptance::read_share` for the kind.
     pub(crate) read_share: ReadShare,
-    /// The work of one turn's maintenance call on the kind, in multiples of the storage's least
+    /// The most work of one turn's maintenance call on the kind, in multiples of the storage's least
     /// ([`Shaped::maintain`]).
     pub(crate) maintain: u32,
+    /// Whether a call on the kind takes the storage's least while its volume has room and `maintain` times it
+    /// under need (`OwnerConfig::maintain_by_marks`). A kind that states false takes `maintain` times the least
+    /// in every call.
+    pub(crate) maintain_by_marks: bool,
     /// The most PUTs a result of the kind's row holds, at most [`PUTS_MAX`].
     pub(crate) puts: u32,
-    /// When set, `reads` limits concurrent read commands at the device.
     pub(crate) reads: Option<u32>,
+    /// `read_parts` caps the number of commands per buffer read for this device kind.
+    pub(crate) read_parts: u32,
     pub(crate) best_fit: bool,
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
     pub(crate) small_join: Option<u32>,
+    pub(crate) lends_large: bool,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
     pub(crate) classes: bool,
@@ -249,6 +277,7 @@ pub(crate) struct KindFacts {
     pub(crate) kept_tails: bool,
     /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
     pub(crate) bodies_out: Option<u64>,
+    pub(crate) read_count: bool,
 }
 
 /// Where a kind's shape follows its grants.
@@ -388,8 +417,10 @@ pub struct Shaped {
     pub shape: AttachShape,
     /// Table slots the read, metadata and reservation shares leave the writes.
     pub write_commands: u32,
-    /// Buffers of the arena's read-response pool, each of `shape.buffer_bytes`.
+    /// Buffers of the arena's read-response pool, each of `read_buffer_bytes`.
     pub read_buffers: u32,
+    /// One read command can return at most `read_buffer_bytes` bytes.
+    pub read_buffer_bytes: u32,
     /// Buffers of the arena's receive-write pool, each of `shape.buffer_bytes`.
     pub write_buffers: u32,
     /// GETs the owner holds at once.
@@ -407,8 +438,9 @@ pub struct Shaped {
     /// count. A caller's [`HostGrant::open_writes`] holds either to its own. `Volume::bound_open_writes` holds
     /// a volume to it.
     pub open_writes: u32,
-    /// The work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
-    /// storage states once it is initialized. One funds the least.
+    /// The most work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
+    /// storage states once it is initialized. One funds the least. A kind whose row goes by the marks funds the
+    /// least while its volume has room (`KindFacts::maintain_by_marks`).
     pub maintain: u32,
 }
 
@@ -430,6 +462,7 @@ impl Shaped {
             shape,
             write_commands,
             read_buffers,
+            read_buffer_bytes: shape.buffer_bytes,
             write_buffers,
             gets: shape.read_ops,
             get_bytes: None,
@@ -499,6 +532,26 @@ fn rate_need(operations: u64) -> u32 {
     u32::try_from(commands).unwrap_or(u32::MAX)
 }
 
+/// `read_parts` chooses a power-of-two command count for one buffer read.
+fn read_parts(most: u32, host: &HostGrant, buffer: u32, chunk: u32) -> u32 {
+    let (Some(operations), Some(bytes)) = (host.operations, host.bytes) else {
+        return 1;
+    };
+    let afforded = u128::from(operations) * u128::from(buffer) / u128::from(bytes.max(1));
+    let afforded = u32::try_from(afforded.min(u128::from(most))).unwrap_or(most);
+    let mut parts = afforded.checked_ilog2().map_or(1, |log| 1 << log);
+    let chunk = chunk.max(1);
+    let first = first_window_end(LOCAL_HEADER_LIMIT, u64::from(chunk));
+    while parts > 1 {
+        let part = buffer / parts;
+        if buffer.is_multiple_of(parts) && part.is_multiple_of(chunk) && u64::from(part) >= first {
+            break;
+        }
+        parts /= 2;
+    }
+    parts
+}
+
 impl ShapeHeld {
     pub(crate) fn of<P: Platform>(storage: &Storage<P>, arena: &BufferArena<P>) -> Self {
         let pools = arena.config();
@@ -514,6 +567,19 @@ impl ShapeHeld {
         }
     }
 }
+
+// Each kind's run form lies in the range this build writes, and its run fits the distance byte.
+const _: () = {
+    let written = (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_LONG);
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    let mut at = 0;
+    while at < kinds.len() {
+        let form = AttachShape::run_form(kinds[at]);
+        assert!(written.0 <= form && form <= written.1);
+        assert!(AttachShape::suffix_run(kinds[at]) <= 256);
+        at += 1;
+    }
+};
 
 impl AttachShape {
     /// The `ebs` shape supports eight concurrent whole-object reads of single-extent objects.
@@ -552,7 +618,7 @@ impl AttachShape {
         geometry: DeviceGeometry,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
-        self.departs(held, depth)?;
+        self.departs(held, depth, self.buffer_bytes)?;
         check_geometry(geometry, depth).map_err(ShapeRefusal::Table)?;
         Ok(())
     }
@@ -561,7 +627,7 @@ impl AttachShape {
     ///
     /// [`ShapeRefusal::Departs`] for the first member of `held` and `depth` that differs from the shape, in the
     /// order of [`ShapeMember`]'s variants.
-    fn departs(&self, held: &ShapeHeld, depth: u16) -> Result<(), ShapeRefusal> {
+    fn departs(&self, held: &ShapeHeld, depth: u16, read_buffer: u32) -> Result<(), ShapeRefusal> {
         let members = [
             (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
@@ -574,7 +640,7 @@ impl AttachShape {
                 u32::from(held.read_ahead),
                 u32::from(self.read_ahead),
             ),
-            (ShapeMember::ReadBuffer, held.read_buffer, self.buffer_bytes),
+            (ShapeMember::ReadBuffer, held.read_buffer, read_buffer),
             (
                 ShapeMember::ReceiveBuffer,
                 held.receive_buffer,
@@ -685,17 +751,21 @@ impl AttachShape {
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
                 maintain: 4,
+                maintain_by_marks: false,
                 puts: PUTS_MAX,
                 reads: None,
+                read_parts: 4,
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
                 small_join: Some(65_536),
+                lends_large: true,
                 whole_unit: false,
                 classes: true,
                 one_copy: false,
                 kept_tails: false,
                 bodies_out: None,
+                read_count: false,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -703,17 +773,21 @@ impl AttachShape {
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 4,
+                maintain_by_marks: true,
                 puts: 32,
                 reads: None,
+                read_parts: 1,
                 best_fit: false,
                 hold_full: false,
                 write_join: 0,
                 small_join: None,
+                lends_large: false,
                 whole_unit: true,
                 classes: false,
                 one_copy: true,
                 kept_tails: true,
                 bodies_out: Some(7_300_000),
+                read_count: true,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -721,17 +795,21 @@ impl AttachShape {
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 6,
+                maintain_by_marks: false,
                 puts: 32,
                 reads: Some(8),
+                read_parts: 1,
                 best_fit: false,
                 hold_full: false,
                 write_join: 262_144,
                 small_join: None,
+                lends_large: false,
                 whole_unit: false,
                 classes: true,
                 one_copy: true,
                 kept_tails: false,
                 bodies_out: None,
+                read_count: false,
             },
         }
     }
@@ -757,11 +835,22 @@ impl AttachShape {
         }
     }
 
-    /// An owner of a drive of `kind` asks for this many body-check threads; the recovery CPUs of its node bound what the plan assigns.
-    pub(crate) const fn body_checkers(kind: DeviceKind) -> usize {
-        match kind {
-            DeviceKind::Nvme => 2,
-            DeviceKind::Ebs | DeviceKind::Hdd => 0,
+    /// `operations` and `bytes` give the configured volume rates per second.
+    pub(crate) const fn body_checkers(
+        kind: DeviceKind,
+        operations: Option<u64>,
+        bytes: Option<u64>,
+    ) -> usize {
+        const CARRIED_ALONE: u64 = 2_980_000_000;
+        const LEAST_OPERATIONS: u64 = 100_000;
+        match (kind, operations, bytes) {
+            (DeviceKind::Nvme, _, _) => 3,
+            (DeviceKind::Ebs, Some(operations), Some(bytes))
+                if operations >= LEAST_OPERATIONS && bytes > CARRIED_ALONE =>
+            {
+                1
+            }
+            (DeviceKind::Ebs | DeviceKind::Hdd, _, _) => 0,
         }
     }
 
@@ -827,8 +916,19 @@ impl AttachShape {
     /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Hdd => 64,
-            DeviceKind::Nvme | DeviceKind::Ebs => 1,
+            DeviceKind::Hdd => 256,
+            DeviceKind::Nvme => 16,
+            DeviceKind::Ebs => 1,
+        }
+    }
+
+    /// The blocks that a tenure's sealed blocks wait to gather for one write command on a device of `kind`: the
+    /// kind's run where a sealed block waits [`suffix_wait_ns`](Self::suffix_wait_ns) for more blocks, and one
+    /// block where a command goes at once with the blocks that are sealed then.
+    pub(crate) const fn suffix_gathered(kind: DeviceKind) -> u64 {
+        match Self::suffix_wait_ns(kind) {
+            0 => 1,
+            _ => Self::suffix_run(kind),
         }
     }
 
@@ -837,6 +937,16 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme | DeviceKind::Hdd => 65_536,
             DeviceKind::Ebs => 16_384,
+        }
+    }
+
+    /// `maintenance_bytes` returns the larger of `buffer_bytes` and the bytes of `suffix_run(kind)` delta blocks.
+    pub(crate) const fn maintenance_bytes(kind: DeviceKind, buffer_bytes: u32) -> u32 {
+        let run = Self::suffix_run(kind).saturating_mul(super::super::recovery::UNIT_BYTES);
+        if run > buffer_bytes as u64 {
+            run as u32
+        } else {
+            buffer_bytes
         }
     }
 
@@ -881,7 +991,7 @@ impl AttachShape {
     pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
         match kind {
             DeviceKind::Nvme => 128,
-            DeviceKind::Hdd => 144,
+            DeviceKind::Hdd => 1_100,
             DeviceKind::Ebs => 8,
         }
     }
@@ -895,7 +1005,19 @@ impl AttachShape {
 
     pub(crate) const RUN_FORM_WRITTEN: u32 = 2;
 
-    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 3);
+    /// `RUN_FORM_LONG` is the run form of a command of more than 64 blocks.
+    pub(crate) const RUN_FORM_LONG: u32 = 3;
+
+    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 4);
+
+    /// `run_form` returns `RUN_FORM_LONG` when `suffix_run(kind)` exceeds 64 blocks and `RUN_FORM_WRITTEN` otherwise.
+    pub(crate) const fn run_form(kind: DeviceKind) -> u32 {
+        if Self::suffix_run(kind) > 64 {
+            Self::RUN_FORM_LONG
+        } else {
+            Self::RUN_FORM_WRITTEN
+        }
+    }
 
     /// [`AttachShape::new_delta_region`] uses this rate as the ceiling when `commands` is `Some` and as the
     /// estimate when `commands` is `None`.
@@ -930,28 +1052,53 @@ impl AttachShape {
         Rest::within(Rest::SHARE, (most_units, most_slots), units, slots)
     }
 
-    /// `rest_stated` sizes the reserve from the volume's configured throughput in bytes per second. Over
-    /// [`Rest::WAIT_MS`] milliseconds, `rest_stated` counts whole units of `IO_UNIT` bytes and whole object slots
-    /// of [`Rest::OBJECT_BYTES`] bytes. `rest_stated` caps the unit count at `units / Rest::STATED_SHARE` and the
-    /// slot count at `slots / Rest::STATED_SHARE`. A `None` throughput yields `Rest::NONE`.
-    pub(crate) const fn rest_stated(bytes: Option<u64>, units: u64, slots: usize) -> Rest {
-        let Some(bytes) = bytes else {
-            return Rest::NONE;
+    /// `rest_stated` sizes the reserve from the volume's configured throughput in bytes per second. It counts the
+    /// whole units of `IO_UNIT` bytes and the whole objects that the throughput fills in [`Rest::STATED_WAIT_MS`]
+    /// milliseconds, or in [`Rest::WAIT_MS`] at [`Rest::LEAST_BYTES`] for `None`, and at most
+    /// [`Rest::OWNER_REMOVES`] objects a second. An object is one unit where the plan holds `small` places, and
+    /// [`Rest::OBJECT_BYTES`] bytes otherwise. `rest_stated` caps the unit count at `units / Rest::STATED_SHARE` and
+    /// the slot count at `slots / Rest::STATED_SHARE`, or with small places at the slots that a new layout keeps
+    /// above its keys ([`rest_above`](Self::rest_above)) where those are more.
+    pub(crate) const fn rest_stated(
+        bytes: Option<u64>,
+        small: bool,
+        units: u64,
+        slots: usize,
+    ) -> Rest {
+        let (bytes, wait_ms) = match bytes {
+            Some(bytes) => (bytes, Rest::STATED_WAIT_MS),
+            None => (Rest::LEAST_BYTES, Rest::WAIT_MS),
         };
-        let waited = bytes as u128 * Rest::WAIT_MS as u128 / 1_000;
-        let most_units = waited / super::super::IO_UNIT as u128;
-        let most_slots = waited / Rest::OBJECT_BYTES as u128;
+        let unit = super::super::IO_UNIT as u128;
+        let object = if small {
+            unit
+        } else {
+            Rest::OBJECT_BYTES as u128
+        };
+        let waited = bytes as u128 * wait_ms as u128 / 1_000;
+        let most_units = waited / unit;
         let most_units = if most_units > u64::MAX as u128 {
             u64::MAX
         } else {
             most_units as u64
         };
-        let most_slots = if most_slots > usize::MAX as u128 {
-            usize::MAX
+        let removed = Rest::OWNER_REMOVES * wait_ms / 1_000;
+        let removed = if waited / object < removed as u128 {
+            (waited / object) as usize
         } else {
-            most_slots as usize
+            removed as usize
         };
-        Rest::within(Rest::STATED_SHARE, (most_units, most_slots), units, slots)
+        let rest = Rest::within(Rest::STATED_SHARE, (most_units, removed), units, slots);
+        let above = if small { Self::rest_above(slots) } else { 0 };
+        let above = if above < removed { above } else { removed };
+        Rest {
+            slots: if rest.slots > above {
+                rest.slots
+            } else {
+                above
+            },
+            ..rest
+        }
     }
 
     pub(crate) const fn rest_above(slots: usize) -> usize {
@@ -1019,7 +1166,7 @@ impl AttachShape {
         });
         let today = Shaped::today(shape, driver.report, row);
         let shaped = match facts {
-            Some(facts) => Self::follow(facts, today, driver, host)?,
+            Some(facts) => Self::follow(facts, today, driver, (host, chunk))?,
             None => today,
         };
         // The caller's bound holds every result, the kind's shape of today among them.
@@ -1087,7 +1234,7 @@ impl AttachShape {
         facts: &KindFacts,
         today: Shaped,
         driver: &DriverGrant,
-        host: &HostGrant,
+        (host, chunk): (&HostGrant, u32),
     ) -> Result<Shaped, ShapeRefusal> {
         let shape = today.shape;
         let rate = host.commands_a_second(shape.buffer_bytes);
@@ -1169,10 +1316,13 @@ impl AttachShape {
             None => gets,
         };
         let beyond = count.saturating_sub(reads);
+        let parts = read_parts(facts.read_parts, host, shape.buffer_bytes, chunk);
+        let parted =
+            (commands.saturating_mul(parts).saturating_sub(1)).min(u32::from(MAX_READ_AHEAD));
         let shape = Self {
             read_ops: count,
             read_commands: reads + beyond,
-            read_ahead: ahead as u8,
+            read_ahead: parted as u8,
             table_depth: (depth + beyond) as u16,
             ..shape
         };
@@ -1181,7 +1331,8 @@ impl AttachShape {
         Ok(Shaped {
             shape,
             write_commands: writes,
-            read_buffers,
+            read_buffers: read_buffers.saturating_mul(parts),
+            read_buffer_bytes: shape.buffer_bytes / parts,
             write_buffers,
             gets: count,
             get_bytes: (facts.bodies_out).map(|out| out / u64::from(host.owners.max(1))),
@@ -1278,7 +1429,7 @@ impl AttachShape {
             ..driver
         };
         let asked = Self::derive(kind, &row, held.chunk, host)?;
-        asked.shape.departs(held, depth)?;
+        asked.shape.departs(held, depth, asked.read_buffer_bytes)?;
         let kept = match driver.queue < u32::from(depth) {
             true => {
                 let kept = Self::derive(kind, &driver, held.chunk, host)?;
@@ -1479,27 +1630,53 @@ mod tests {
         }
     }
 
-    /// At 4,000,000,000 bytes per second, 80 ms yields 320,000,000 bytes: 78,125 units of 4,096 bytes and 4,678
-    /// objects of 68,400 bytes. At 4,194,304,000, 80 ms yields 335,544,320 bytes: 81,920 units and 4,905 objects.
-    /// At 131,072,000, 80 ms yields 10,485,760 bytes: 2,560 units and 153 objects. Rounding applies to the 80 ms
-    /// byte total when converting it to whole units and slots. A volume rests at most one part in 32 of its own
-    /// units and slots, rounded down.
+    /// At 4,000,000,000 bytes per second, 120 ms yields 480,000,000 bytes: 117,187 units of 4,096 bytes and 7,017
+    /// objects of 68,400 bytes. At 4,194,304,000, 120 ms yields 503,316,480 bytes: 122,880 units and 7,358 objects.
+    /// At 131,072,000, 120 ms yields 15,728,640 bytes: 3,840 units and 229 objects. Where the plan holds small
+    /// places each object is one unit, and 108,000 of them a second are 12,960, which 442,368,000 bytes a second
+    /// fill to the object. With no rate stated, 83,886,080 bytes a second for 80 ms are 6,710,886 bytes: 1,638 units
+    /// and 98 objects. A volume rests at most one part in 32 of its own units and slots, rounded down,
+    /// or with small places one slot in 16 up to 7,016 where those are more.
     #[test]
-    fn a_stated_rate_rests_what_it_fills_in_80_ms_and_at_most_one_part_in_32_of_the_volume() {
+    fn a_stated_rate_rests_what_it_fills_in_120_ms_and_at_most_one_part_in_32_of_the_volume() {
+        let (whole, keys) = (16_777_216, 1_000_064);
         let rows = [
-            (Some(4_000_000_000), 16_777_216, 1_000_064, 78_125, 4_678),
-            (Some(4_194_304_000), 16_777_216, 1_000_064, 81_920, 4_905),
-            (Some(131_072_000), 16_777_216, 200_064, 2_560, 153),
-            (Some(4_000_000_000), 2_500_000, 149_696, 78_125, 4_678),
-            (Some(4_000_000_000), 2_499_999, 149_695, 78_124, 4_677),
-            (Some(u64::MAX), 64, 96, 2, 3),
-            (None, 16_777_216, 1_000_064, 0, 0),
+            (Some(4_000_000_000), false, whole, keys, 117_187, 7_017),
+            (Some(4_194_304_000), false, whole, keys, 122_880, 7_358),
+            (Some(4_194_304_000), true, whole, keys, 122_880, 12_960),
+            (Some(442_368_000), true, whole, keys, 12_960, 12_960),
+            (Some(442_367_999), true, whole, keys, 12_959, 12_959),
+            (Some(131_072_000), false, whole, 200_064, 3_840, 229),
+            (Some(131_072_000), true, whole, 200_064, 3_840, 3_840),
+            (
+                Some(4_000_000_000),
+                false,
+                3_749_984,
+                224_544,
+                117_187,
+                7_017,
+            ),
+            (
+                Some(4_000_000_000),
+                false,
+                3_749_983,
+                224_543,
+                117_186,
+                7_016,
+            ),
+            (Some(u64::MAX), false, 64, 96, 2, 3),
+            (Some(u64::MAX), true, 64, 96, 2, 6),
+            (None, false, whole, keys, 1_638, 98),
+            (None, true, whole, keys, 1_638, 1_638),
+            (None, true, 32_768, 2_048, 1_024, 128),
+            (Some(4_194_304_000), true, whole, 200_064, 122_880, 7_016),
+            (Some(4_194_304_000), true, whole, 224_544, 122_880, 7_017),
         ];
-        for (bytes, payload, objects, units, slots) in rows {
+        for (bytes, small, payload, objects, units, slots) in rows {
             assert_eq!(
-                AttachShape::rest_stated(bytes, payload, objects),
+                AttachShape::rest_stated(bytes, small, payload, objects),
                 Rest { units, slots },
-                "{bytes:?} bytes a second at {payload} units and {objects} slots"
+                "{bytes:?} bytes a second at {payload} units and {objects} slots, small places {small}"
             );
         }
     }

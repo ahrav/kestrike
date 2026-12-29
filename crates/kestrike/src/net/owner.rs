@@ -9,7 +9,7 @@
 //!   work before clearing namespace evidence.
 //!
 //! - GET reserves require positive `get_reserve` and `peer_get_reserve`, with `put.puts <= request_slots - get_reserve` and `put.peer_puts <= peer_requests - peer_get_reserve` validated by checked subtraction at start. PUTs count against both caps from admission until their records release, draining included. While every slot remains usable, a table-pressure refusal of a GET implies at least `get_reserve` live GET records, and a peer-share refusal implies at least `peer_get_reserve` GET records for that peer. Generation exhaustion retires a slot for good, reducing GET headroom by one, and the request census counts retired slots; a relaunch creates a fresh table. The reserves guarantee request-slot headroom alone: a GET admitted inside them still depends on its wire-slot binding, its generation and its lookup and read outcomes. Start provisions a read operation record and response buffers for every request slot the PUT cap leaves, `request_slots - put.puts`, which hold the GET reserve, and the serve core admits a GET only while the live GET records stand below the read-backed count, the lesser of the volume's read operation records and its response buffers over one read's, so every live GET's read has capacity and a GET past that count is refused `RequestPressure` whatever slots PUTs leave free. That count is one count over every peer's GET records: where `(peers - 1) * peer_requests + peer_get_reserve` passes it, the GETs of other peers can leave a peer fewer GETs than its reserve, and its GET is then refused with slots of its share free. A PUT's record starts no read and holds neither. Device-write and receive-pool limits apply independently; the PUT caps hold the reserves, and the request table's census counts every live and retired slot.
-//! - BOUNDED: [`start`](Owner::start) checks the bundle and charges every key, PUT grant, session, request, PUT, event and receive-window structure once; a refusal returns the whole bundle with the budget unchanged. Each [`poll`](Owner::poll) handles at most one receive batch of `batch` datagrams, one storage tick, `batch` sends, `follow.wake` parked-GET visits and at most one maintenance call funded with `maintain_work` steps, and the hit path allocates nothing. The receive step is the part of a poll that handles its one receive batch. It carries at most `batch * MAX_PACKED_GETS` GET frames, and the poll handles all of them under each datagram's one receive lease, shedding and buffering none. After a call that reports no more work, the maintenance stage rests until a turn's `now_us` reaches [`MAINTAIN_REST_US`] microseconds past that call's, so a caller passes advancing turn times; the events [`MAINTAIN_REST_US`] names end the rest, so the next call sees the change.
+//! - BOUNDED: [`start`](Owner::start) checks the bundle and charges every key, PUT grant, session, request, PUT, event and receive-window structure once; a refusal returns the whole bundle with the budget unchanged. Each [`poll`](Owner::poll) handles at most one receive batch of `batch` datagrams, one storage tick, `batch` sends, `follow.wake` parked-GET visits and at most one maintenance call funded with at most `maintain_work` steps, and the hit path allocates nothing. The receive step is the part of a poll that handles its one receive batch. It carries at most `batch * MAX_PACKED_GETS` GET frames, and the poll handles all of them under each datagram's one receive lease, shedding and buffering none. After a call that reports no more work, the maintenance stage rests until a turn's `now_us` reaches [`MAINTAIN_REST_US`] microseconds past that call's, so a caller passes advancing turn times; the events [`MAINTAIN_REST_US`] names end the rest, so the next call sees the change.
 //! - The bundle is coherent: the facade, the registration and the volume serve one storage, the read path admits a [`FragmentGeometry`], every request slot the PUT cap leaves has a read operation record, and the response pool holds two whole buffers, plus one for each command the volume reads ahead, for each of those slots. The integrator dedicates the read-response pool and the volume's read operation records to this owner, which start checks: no response buffer is borrowed and no read of the volume is live at that moment; under that condition, with the live GET records held to the read-backed count, a request's read is never short of its backing.
 //! - Every received frame is parsed with its datagram's truncation flag, authenticated under its peer's key, and admitted by the session table before any request state reads it. A packed datagram is 2 to [`MAX_PACKED_GETS`] canonical GET frames back to back, each under its own session sequence and tag. The owner takes the packed path for a leased datagram from a configured peer with a clear truncation flag whose length is 2 to [`MAX_PACKED_GETS`] whole 192-byte chunks and whose every chunk's kind byte says GET. That shape test reads the metadata, the length and the kind bytes alone, before any parse, and each chunk then goes as one frame to [`parse`], the check a lone datagram meets. Its frames are handled in byte order in the receiving poll, each to its end before the next, through the lone GET path: parse, the frame's own tag, session admission, the serve core and the read start. A frame that fails a check is dropped alone under the reason a lone datagram of the same bytes gets, and later frames continue. Every other datagram takes the path of a lone datagram, where the parse refuses whole an untruncated datagram from a configured peer whose first kind byte says GET and that holds more than [`MAX_PACKED_GETS`] frames, has a ragged length or has a later chunk of another kind.
 //! - Two accounts hold while no turn unwound. Every datagram the transport reports received is counted once: as handled, or as dropped under the one [`DropReason`] of the first check it failed on its kind's path, and [`OwnerReport::dropped`] moves with that reason's counter. A slot the transport counted and left empty, and every datagram it reports past the slots it was given, count as [`DropReason::Vacant`], so `received == handled + dropped`; a packed datagram counts as handled once it passes the shape test. Every frame of a packed datagram moves exactly one frame account: [`OwnerReport::get_frames`] when it reaches the serve core, or [`OwnerReport::packed_dropped_by`] under the reason of the first check it failed.
@@ -120,12 +120,36 @@ pub struct OwnerConfig {
     pub maintain_work: usize,
     /// Setting `caller_maintains` commits the caller to invoking [`Storage::maintain`](crate::storage::Storage::maintain), or the certification and slot service calls that return retired slots, throughout the tenure. The owner checks the flag only at start and requires it when `put.puts > 0` and `maintain_work == 0`.
     pub caller_maintains: bool,
+    /// When set, a maintenance call takes the storage's maintenance minimum while the volume has room, and `maintain_work` steps under need: the last call's report reads the volume in need ([`OwnerConfig::need`]), or a PUT waits for room. When clear, every call takes `maintain_work` steps.
+    pub maintain_by_marks: bool,
     pub put: PutConfig,
     /// Caps on GETs parked behind a fill in progress and the wake pass's per-turn visits.
     pub follow: FollowConfig,
 }
 
 impl OwnerConfig {
+    /// The part of a maintenance mark under which a volume stands in need: a count under one part in `MAINTAIN_LINE` of its mark is under the line.
+    pub(crate) const MAINTAIN_LINE: u64 = 2;
+
+    /// What an open maintenance call's `report` says of the volume's need, or `None` for a call whose Headroom stage read no domain, which leaves the last reading standing. The volume stands in need under a line of its marks: its free slots under one part in [`MAINTAIN_LINE`](Self::MAINTAIN_LINE) of `min_free_slots`, or its free units beyond the builders' escrow under that part of `low_units`. The line lies under the marks themselves because the eviction of a full volume holds it at its marks: it evicts where a count falls under its mark and stops where the count meets it. The volume also stands in need where the call's Headroom stage ended unfinished with no victim: the hand's allowance ended on residents a read had marked, the window passed slots, or a commit met a busy shard.
+    pub(crate) fn need(report: &crate::storage::MaintainReport) -> Option<bool> {
+        let domain = report.domain?;
+        let free_units = domain.free_units.saturating_sub(domain.escrow_units);
+        let under = (domain.free_slots as u64)
+            < (domain.min_free_slots as u64).div_ceil(Self::MAINTAIN_LINE)
+            || free_units < domain.low_units.div_ceil(Self::MAINTAIN_LINE);
+        let empty_handed = report.evicted == 0 && report.headroom.ran && !report.headroom.done;
+        Some(under || empty_handed)
+    }
+
+    /// The steps that fund one maintenance call: `least`, the storage's maintenance minimum, while the caps go by the marks and `pressed` is false, and `maintain_work` otherwise.
+    pub(crate) fn maintain_steps(&self, least: usize, pressed: bool) -> usize {
+        match self.maintain_by_marks && !pressed {
+            true => least,
+            false => self.maintain_work,
+        }
+    }
+
     fn reserves_fit(&self) -> bool {
         let fits = |reserve: u32, slots: u32, puts: u32| {
             reserve > 0 && slots.checked_sub(reserve).is_some_and(|room| puts <= room)
@@ -197,6 +221,7 @@ mod verification {
             peer_put_reserve: 0,
             maintain_work: 0,
             caller_maintains: false,
+            maintain_by_marks: false,
             put: PutConfig {
                 puts,
                 peer_puts,
@@ -211,6 +236,7 @@ mod verification {
                 copy_bytes: 1,
                 publish_tries: 1,
                 publish_work: 1,
+                ahead: 0,
             },
             follow: FollowConfig::OFF,
         };
@@ -345,7 +371,6 @@ pub struct OwnerCharges {
     pub(crate) wire_slots: usize,
     pub(crate) serve: usize,
     pub(crate) put: usize,
-    pub(crate) hit_checks: usize,
 }
 
 impl OwnerCharges {
@@ -360,10 +385,6 @@ impl OwnerCharges {
         ]
         .into_iter()
         .try_fold(self.keys, usize::checked_add)
-    }
-
-    pub fn total_checking_hits(&self) -> Option<usize> {
-        self.total()?.checked_add(self.hit_checks)
     }
 }
 
@@ -405,7 +426,7 @@ pub enum DropReason {
     /// - INVALIDATE, after session admission: mutation is closed, its peer holds no permit, or the owner cannot
     ///   hold its interval.
     /// - PUT DATA, after session admission and the body crc check: the PUT core refuses the fragment.
-    /// - After session admission, PUT BEGIN, PUT PREPARE, and PUT CANCEL yield `Declined` when `header.flags != 0`.
+    /// - After session admission, PUT BEGIN, PUT PREPARE, and PUT CANCEL yield `Declined` when `header.flags != 0` and `put.ahead` is zero, or when [`PutCore::take`] returns `false`.
     Declined,
 }
 
@@ -550,6 +571,12 @@ pub(super) const MAINTAIN_PASS_TURNS: u32 = 4;
 
 /// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
 pub(super) const MAINTAIN_PASS_US: u64 = 15;
+
+/// While the maintenance stage rests until a watermark moves, a turn reads the watermarks once this many microseconds of turn time have passed since the last read.
+pub(super) const MAINTAIN_LOOK_US: u64 = 2;
+
+/// The most consecutive turns of such a rest that pass the watermark read.
+pub(super) const MAINTAIN_LOOK_TURNS: u32 = 4;
 
 /// The gate tries and work the planted aborting detach's invalidation takes.
 #[cfg(test)]
@@ -753,6 +780,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     put: PutCore<'m>,
     checks: BodyCheckers<'a, Place>,
     hits_apart: bool,
+    hits_told: Vec<std::sync::Arc<super::hit_walk::Hashed>>,
     ring: KeyRing,
     /// The peers the configuration granted PUT, fixed for the owner's life.
     permits: PutPermits,
@@ -779,6 +807,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     meta: Box<[Received]>,
     deferred: usize,
     offered: [Option<RequestId>; DATA_GROUP],
+    unoffered: [Option<RequestId>; HAND_OVER],
+    unoffered_len: usize,
     /// `handing` holds placed fragments pending [`hand_over`](Self::hand_over).
     handing: [Option<(Place, NicHold<'a>, PeerId)>; HAND_OVER],
     handed: usize,
@@ -835,10 +865,21 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     maintain_passed: u32,
     /// The turn time of the last turn that reached the maintenance stage.
     maintained_us: u64,
+    /// The turn time of the last watermark read of a rest that waits for a watermark.
+    maintain_looked_us: u64,
+    /// Consecutive turns of that rest that passed the watermark read.
+    maintain_look_passed: u32,
     /// Whether the last maintenance call left work, read the volume short of its watermarks, or was refused.
     maintain_owed: bool,
     /// The latest domain report sets the fill budget for maintenance deferral. Each PUT PREPARE and publication consumes one budgeted fill, down to zero.
     maintain_room: u64,
+    /// Whether the last maintenance call that read the domain left the volume in need ([`OwnerConfig::need`]). It is set until the first such call.
+    maintain_pressed: bool,
+    /// The storage's maintenance minimum, which is its configuration's and stands for the tenure.
+    maintain_least: usize,
+    /// Steps the last maintenance call was funded with, and the calls funded with more than the storage's minimum.
+    #[cfg(test)]
+    maintain_funded: (usize, u64),
     /// Steps the last turn's maintenance call spent, and whether its allowance stopped it.
     #[cfg(test)]
     maintain_spent: (usize, bool),
@@ -872,6 +913,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
+    store_calls: Option<(u64, Option<crate::storage::store::CallTimes>)>,
     /// The entries of INVALIDATEs whose removal ran and whose page write has not been acknowledged; with `kept`, at most [`INVALIDATIONS`].
     invalidations: Vec<Held>,
     /// The INVALIDATED answers of acknowledged page writes that their askers' full reply rings refused, each kept under its asker's live session, in the order the owner offered them. Each poll offers them again behind its send, and a retired peer's leave with its ring. Once a ring takes one it is that ring's reply, which a send round sends or, behind a latched device loss, withholds as it does every INVALIDATED. No drop of the held entries discards one: its entry's coverage stands committed.
@@ -1939,6 +1981,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let batch = config.batch as usize;
         let headers = batch.min(SEND_ROUND);
         let window = window_width(&config, storage);
+        let maintain_least = storage.maintain_minimum();
         let fragments = FragmentGeometry::fragments(storage.payload_cap() as u64) as u32;
         let turn = Self::charges(&config, &bundle.volume, peers)
             .map_or(usize::MAX, |charges| charges.request_table);
@@ -2005,6 +2048,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             put,
             checks,
             hits_apart: false,
+            hits_told: Vec::new(),
             ring,
             permits,
             sessions,
@@ -2024,6 +2068,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             meta: vec![Received::default(); batch].into_boxed_slice(),
             deferred: 0,
             offered: [None; DATA_GROUP],
+            unoffered: [None; HAND_OVER],
+            unoffered_len: 0,
             handing: [const { None }; HAND_OVER],
             handed: 0,
             window: vec![[0; 32]; window].into_boxed_slice(),
@@ -2060,8 +2106,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             turn_begun: false,
             maintain_passed: 0,
             maintained_us: 0,
+            maintain_looked_us: 0,
+            maintain_look_passed: 0,
             maintain_owed: false,
             maintain_room: 0,
+            maintain_pressed: true,
+            maintain_least,
+            #[cfg(test)]
+            maintain_funded: (0, 0),
             #[cfg(test)]
             maintain_spent: (0, false),
             #[cfg(test)]
@@ -2083,6 +2135,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             coverage: None,
             warm_read: None,
             published_locally: false,
+            store_calls: None,
             invalidations: Vec::with_capacity(INVALIDATIONS),
             kept: Vec::with_capacity(INVALIDATIONS),
             page_entries: Vec::with_capacity(INVALIDATIONS),
@@ -2172,7 +2225,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?.checked_add(
                 Checker::<NicHold<'a>, Place>::charge(checks_capacity(&config.put), peer_count)?,
             )?,
-            hit_checks: shape.hit_checks().unwrap_or(0),
         })
     }
 
@@ -2360,6 +2412,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn receive_pool(&self) -> &'m PacketPool<'a> {
         self.receive
+    }
+
+    /// Steps the last maintenance call was funded with, and the calls of the tenure funded with more than the storage's minimum.
+    #[cfg(test)]
+    pub(crate) fn maintain_funded(&self) -> (usize, u64) {
+        self.maintain_funded
     }
 
     /// Steps the last turn's maintenance call spent, zero for a turn that made none, and whether its allowance stopped the call in front of a stage it could not fund.
@@ -2727,6 +2785,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         {
             self.turn_stages.1 += 1;
         }
+        self.volume.uploads_owe(self.checks.owes());
         {
             let Self {
                 volume,
@@ -2767,6 +2826,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.coverage.as_ref(),
             now_us,
         );
+        self.settle_ahead(now_us);
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
         self.volume.flush_writes();
         // The refusal mark accumulates across flushes. `fail_refused` handles marked refusals after the turn's final flush and before its send round.
@@ -3392,23 +3452,33 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         )
     }
 
-    /// Each turn permits at most one storage maintenance call with a budget of `maintain_work` steps. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
+    /// Each turn permits at most one storage maintenance call. Its budget is `maintain_work` steps; under `maintain_by_marks` it is the storage's minimum while the last call that read the domain left the volume with room ([`OwnerConfig::need`]) and no PUT waits for room, so a volume with room pays the least for a call and one in need the most. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
     ///
-    /// During a rest with deadline `u64::MAX`, the owner checks [`Storage::maintain_due`](crate::storage::Storage::maintain_due) each maintenance turn. On `Settled { more_work: true }` the owner checks again next turn; on `Settled { more_work: false }` it starts a rest of [`MAINTAIN_REST_US`] microseconds.
+    /// During a rest with deadline `u64::MAX`, the owner checks [`Storage::maintain_due`](crate::storage::Storage::maintain_due). On `Settled { more_work: true }`, the rest continues; on `Settled { more_work: false }`, the owner starts a rest of [`MAINTAIN_REST_US`] microseconds.
+    ///
+    /// While [`Volume::returning`](crate::storage::Volume::returning) is set, the owner calls [`Volume::return_left`](crate::storage::Volume::return_left) once per turn when `maintain_work` is zero or `DrainStage::Mutations` is active. Otherwise, the owner makes that call after [`Self::maintenance_waits`] returns false and before checking the rest deadline.
     fn maintain(&mut self, now_us: u64) {
         #[cfg(test)]
         {
             self.maintain_spent = (0, false);
         }
-        if self.config.maintain_work == 0 || self.draining() == Some(DrainStage::Mutations) {
+        let paused =
+            self.config.maintain_work == 0 || self.draining() == Some(DrainStage::Mutations);
+        if !paused && self.maintenance_waits(now_us) {
             return;
         }
-        if self.maintenance_waits(now_us) {
+        if self.volume.returning() {
+            self.volume.return_left();
+        }
+        if paused {
             return;
         }
         if let Some(until) = self.maintain_rest_until_us {
             if now_us < until {
                 if until != u64::MAX {
+                    return;
+                }
+                if self.look_waits(now_us) {
                     return;
                 }
                 match self.volume.storage().maintain_due() {
@@ -3422,7 +3492,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             self.maintain_rest_until_us = None;
         }
-        let mut work = WorkBudget::new(self.config.maintain_work);
+        let pressed = self.maintain_pressed || self.put.waits_for_run();
+        let steps = self.config.maintain_steps(self.maintain_least, pressed);
+        #[cfg(test)]
+        {
+            let over = u64::from(steps > self.maintain_least);
+            self.maintain_funded = (steps, self.maintain_funded.1 + over);
+        }
+        let mut work = WorkBudget::new(steps);
+        let waiting = self.put.waits_for_runs();
+        let refused = self.put.take_refused_run();
+        self.volume.storage().await_runs(waiting, refused, now_us);
         let maintained = self.volume.storage().maintain(&mut work);
         #[cfg(test)]
         {
@@ -3450,13 +3530,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     if let Some(domain) = report.domain {
                         self.maintain_room = self.room(&domain);
                     }
+                    if let Some(need) = OwnerConfig::need(&report) {
+                        self.maintain_pressed = need;
+                    }
                     if report.headroom.ran {
                         self.put.window_rests(report.window_resting);
                     }
                     if !report.more_work {
                         self.maintain_rest_until_us = Some(now_us.saturating_add(MAINTAIN_REST_US));
                     } else if self.volume.storage().maintain_due() != MaintainDue::Now {
-                        self.maintain_rest_until_us = Some(u64::MAX);
+                        self.rest_for_a_watermark(now_us);
                     }
                 }
             }
@@ -3486,7 +3569,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .min(retired / record)
     }
 
-    /// A turn that reaches the maintenance stage restarts both deferral limits, even if the rest deadline postpones maintenance work.
+    /// Starts the rest that ends when a watermark moves. The caller read the storage's watermarks in this turn, so the next read is due [`MAINTAIN_LOOK_US`] microseconds of turn time from `now_us`.
+    pub(super) fn rest_for_a_watermark(&mut self, now_us: u64) {
+        self.maintain_rest_until_us = Some(u64::MAX);
+        (self.maintain_looked_us, self.maintain_look_passed) = (now_us, 0);
+    }
+
+    /// Whether this turn passes the watermark read of a rest that waits for a watermark: fewer than [`MAINTAIN_LOOK_US`] microseconds of turn time since the last read, for at most [`MAINTAIN_LOOK_TURNS`] consecutive turns.
+    fn look_waits(&mut self, now_us: u64) -> bool {
+        let waits = self.maintain_look_passed < MAINTAIN_LOOK_TURNS
+            && now_us.saturating_sub(self.maintain_looked_us) < MAINTAIN_LOOK_US;
+        if waits {
+            self.maintain_look_passed += 1;
+        } else {
+            self.maintain_look_passed = 0;
+            self.maintain_looked_us = now_us;
+        }
+        waits
+    }
+
     fn maintenance_waits(&mut self, now_us: u64) -> bool {
         let waits = (self.turn_ended || self.turn_begun)
             && !self.maintain_owed
@@ -3865,17 +3966,35 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if self.offered[at..].contains(&Some(table)) {
                 continue;
             }
-            #[cfg(test)]
-            step(Step::Offered);
-            self.put.offer(
-                &mut self.requests,
-                &mut self.serve,
-                &mut self.volume,
-                self.receive,
-                table,
-                now_us,
-            );
+            let kept =
+                (self.unoffered[..self.unoffered_len].iter()).position(|kept| *kept == Some(table));
+            if self.put.holds_granted(&mut self.requests, table) {
+                if let Some(kept) = kept {
+                    self.unoffered_len -= 1;
+                    self.unoffered.swap(kept, self.unoffered_len);
+                }
+            } else if kept.is_some() {
+                continue;
+            } else if self.unoffered_len < HAND_OVER {
+                self.unoffered[self.unoffered_len] = Some(table);
+                self.unoffered_len += 1;
+                continue;
+            }
+            self.offer(table, now_us);
         }
+    }
+
+    fn offer(&mut self, table: RequestId, now_us: u64) {
+        #[cfg(test)]
+        step(Step::Offered);
+        self.put.offer(
+            &mut self.requests,
+            &mut self.serve,
+            &mut self.volume,
+            self.receive,
+            table,
+            now_us,
+        );
     }
 
     fn receive_behind_deferred(&mut self) -> usize {
@@ -4076,10 +4195,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     let len = lease.len();
                     let body_at = put_body_at(lease.bytes());
                     let hold = self.receive.hold_inner(&mut lease, body_at..len).ok();
-                    match self
-                        .put
-                        .claim_place(&mut self.requests, (session, &header), lease)
-                    {
+                    match self.put.claim_place(
+                        &mut self.requests,
+                        (session, &header),
+                        lease,
+                        now_us,
+                    ) {
                         Claim::Claimed(place) => {
                             places[at] = Some(place);
                             holds[at] = hold.map(|hold| (hold, session.peer));
@@ -4087,6 +4208,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         }
                         Claim::Resent(lease) => resent[at] = Some((lease, meta)),
                         Claim::Dropped => outcomes[at] = Some(Err(DropReason::Declined)),
+                        Claim::Held => outcomes[at] = Some(Ok(())),
                     }
                 }
             }
@@ -4130,13 +4252,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         places
     }
 
+    /// `hand_over` processes pending fragments in reverse insertion order.
     fn hand_over(&mut self, now_us: u64) {
+        for at in 0..std::mem::take(&mut self.unoffered_len) {
+            if let Some(table) = self.unoffered[at] {
+                self.offer(table, now_us);
+            }
+        }
         let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         #[cfg(test)]
         if self.handed > 0 {
             step(Step::Handed);
         }
-        for at in 0..std::mem::take(&mut self.handed) {
+        self.checks.hits_owe(self.volume.hit_bytes_owed());
+        for at in (0..std::mem::take(&mut self.handed)).rev() {
             let Some((place, hold, peer)) = self.handing[at].take() else {
                 continue;
             };
@@ -4257,6 +4386,26 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .into_iter()
             .map(&mut settle)
             .collect()
+    }
+
+    fn settle_ahead(&mut self, now_us: u64) {
+        while let Some(place) = self.put.take_ahead() {
+            let mut outcomes = [None; DATA_GROUP];
+            let places = [Some(place), None, None, None];
+            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            if let Some(Err(reason)) = outcomes[0] {
+                self.report.handled -= 1;
+                self.drop_as(reason, 1);
+            }
+            self.put.offer_ahead(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.receive,
+                place.table(),
+                now_us,
+            );
+        }
     }
 
     fn open_put_data(
@@ -4563,7 +4712,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .sessions
                     .admit(&frame)
                     .map_err(|_| DropReason::Session)?;
-                if header.flags != 0 {
+                if header.flags != 0 && self.put.ahead() == 0 {
                     return Err(DropReason::Declined);
                 }
                 let open = self.fill_open();
@@ -4576,7 +4725,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         self.release(now_us);
                     }
                 }
-                self.put.take(
+                let taken = self.put.take(
                     &mut self.requests,
                     &mut self.serve,
                     &mut self.volume,
@@ -4587,7 +4736,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     &header,
                     now_us,
                 );
-                Ok(())
+                self.settle_ahead(now_us);
+                declined(taken)
             }
             Kind::Invalidate => {
                 let session = self
@@ -5433,7 +5583,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 continue;
             };
             let body = &body[..body_len];
+            let put_ahead = match reply.kind {
+                Kind::Ready => self.put.ahead() as u16,
+                _ => 0,
+            };
             let header = Header {
+                put_ahead,
                 principal,
                 key_epoch: ring.epoch(),
                 owner_nonce: reply.owner_nonce,
@@ -5941,10 +6096,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn start_bytes(&self) -> Option<usize> {
         let peers = u16::try_from(self.ownership.len()).ok()?;
-        let charges = Self::charges(&self.config, &self.volume, peers)?;
+        let owner = Self::charges(&self.config, &self.volume, peers)?.total()?;
         match self.checks.threads() {
-            0 => charges.total(),
-            _ => charges.total_checking_hits(),
+            0 => Some(owner),
+            threads => {
+                let hits = self.volume.read_shape().hit_checks(threads);
+                owner.checked_add(hits.unwrap_or(0))
+            }
         }
     }
 
@@ -6542,8 +6700,28 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.holds_every_fill()
     }
 
+    pub(crate) fn holds_fills(&self) -> bool {
+        self.volume.holds_fills()
+    }
+
     pub fn fills_held(&self) -> Option<crate::storage::FillHold> {
         self.volume.fills_held()
+    }
+
+    pub fn fills_waiting(&self) -> Option<(u32, u64)> {
+        self.put.room_waiting()
+    }
+
+    pub(crate) fn note_store_calls(
+        &mut self,
+        silent: u64,
+        calls: Option<crate::storage::store::CallTimes>,
+    ) {
+        self.store_calls = Some((silent, calls));
+    }
+
+    pub fn store_calls(&self) -> Option<(u64, Option<crate::storage::store::CallTimes>)> {
+        self.store_calls
     }
 
     pub(crate) fn replacing(&self) -> bool {
@@ -6566,6 +6744,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn replaced(&mut self) {
         self.volume.replaced();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lay_left(&mut self, count: u32, piece: usize) {
+        self.volume.lay_left(count, piece);
     }
 
     #[cfg(test)]
@@ -6748,6 +6931,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.hits_apart
     }
 
+    /// `hits_hashed` returns the keyed data hash and CRC32C byte counts, in that order. Each count is a saturating sum across the owner's thread and the checking threads.
+    pub fn hits_hashed(&self) -> (u64, u64) {
+        let told = self.hits_told.iter().map(|told| told.read());
+        told.fold(self.walks.hashed(), |(tag, crc), (more_tag, more_crc)| {
+            (tag.saturating_add(more_tag), crc.saturating_add(more_crc))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn hits_hashed_by_thread(&self) -> Vec<u64> {
+        self.hits_told.iter().map(|told| told.read().1).collect()
+    }
+
     #[cfg(test)]
     pub(super) fn body_verdicts(&self) -> u32 {
         self.checks.taken()
@@ -6764,8 +6960,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let capacity = checks_capacity(&self.config.put);
         let hits = match cpus {
             [] => None,
-            _ => match self.volume.check_hits_apart(budget) {
-                Ok(taker) => Some(Hits::new(taker, self.crc)),
+            _ => match self.volume.check_hits_apart(cpus.len(), budget) {
+                Ok(takers) => Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc))),
                 Err(ChecksApartRefusal::Given) => None,
                 Err(refusal) => {
                     let refused = format!("a hit's checks on the checking thread: {refusal:?}");
@@ -6775,7 +6971,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         self.hits_apart = hits.is_some();
         let started = match hits {
-            Some(hits) => BodyCheckers::start_with(capacity, cpus, &self.ring, hits)?,
+            Some(hits) => {
+                let hits: Vec<Hits> = hits.collect();
+                self.hits_told.extend(hits.iter().map(Hits::hashed));
+                BodyCheckers::start_with(capacity, cpus, &self.ring, hits)?
+            }
             None => BodyCheckers::start(capacity, cpus, &self.ring)?,
         };
         drop(std::mem::replace(&mut self.checks, started).end());

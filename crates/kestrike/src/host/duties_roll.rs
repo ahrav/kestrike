@@ -164,6 +164,55 @@ impl std::fmt::Display for StrayedRoll {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoppedFills {
+    pub kept_units: u64,
+    /// Whether the tenure asks for its own roll.
+    pub rolls: bool,
+}
+
+impl StoppedFills {
+    pub const CAUSE: &'static str = "payload-write-failed";
+}
+
+impl std::fmt::Display for StoppedFills {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (cause, units) = (Self::CAUSE, self.kept_units);
+        write!(
+            f,
+            "fills are stopped until the volume attaches again: the device ended payload writes with an error or \
+             short of their length ({cause}), and {units} units stay out of use beside the hold set; "
+        )?;
+        match self.rolls {
+            true => write!(
+                f,
+                "the tenure serves its hits and asks for its roll within {} s",
+                ASSUMED_KEPT_SPREAD_US / 1_000_000
+            ),
+            false => write!(
+                f,
+                "the tenure serves its hits until a person or another roll ends it"
+            ),
+        }
+    }
+}
+
+/// A tenure with a roll deadline qualifies for a stopped-fill roll if it is at least one hour old when it first
+/// observes stopped fills.
+const KEPT_LEAST_US: u64 = 3_600_000_000;
+
+/// Owners whose storages stop fills together stagger their roll requests over ten minutes.
+const ASSUMED_KEPT_SPREAD_US: u64 = 600_000_000;
+
+pub(super) fn kept_wait_us(shard: u32, session: u64) -> u64 {
+    let mixed = [session, u64::from(shard)]
+        .iter()
+        .fold(0_u64, |mixed, word| {
+            (mixed.rotate_left(5) ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        });
+    ((u128::from(mixed) * u128::from(ASSUMED_KEPT_SPREAD_US)) >> 64) as u64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Admission {
     Admitted,
     Awaited,
@@ -176,6 +225,10 @@ const _: () = assert!(
     AWAIT_US * 1_000 < crate::storage::portable::START_IDLE_NS,
     "an awaited check asks again inside the start reader's idle bound"
 );
+
+/// REQUEST-AGAIN applies to a restart request received less than `AGAIN_US` after a requested restart of the
+/// tenure resumed `deadline`.
+const AGAIN_US: u64 = 60_000_000;
 
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +290,8 @@ pub(super) struct Roll {
     /// `dropping` records the counter of the pass the bound roll asked to drop. While set, it limits further drop
     /// requests to that pass.
     dropping: Option<u32>,
+    /// REQUEST-AGAIN applies to a restart request received before this turn clock reading.
+    pub(super) again_until: Option<u64>,
     /// The turns the planted emitting owner kept serving after its transfer's outcome.
     #[cfg(test)]
     emitting: u32,
@@ -276,6 +331,7 @@ impl Roll {
             reread_after: None,
             count: None,
             dropping: None,
+            again_until: None,
             #[cfg(test)]
             emitting: 0,
         }
@@ -335,6 +391,33 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             false => StrayedRoll::Aged {
                 least_us: roll.least_us,
             },
+        })
+    }
+
+    pub(super) fn kept_place_roll<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) {
+        let aged = (self.open_from).is_some_and(|from| now >= from.saturating_add(KEPT_LEAST_US));
+        let capped = (self.rolling.as_ref()).is_some_and(|roll| roll.roll_deadline.is_some());
+        let tenure = owner.tenure();
+        let at = *self
+            .kept_roll_at
+            .get_or_insert_with(|| match aged && capped {
+                true => now.saturating_add(kept_wait_us(tenure.shard().get(), tenure.get())),
+                false => u64::MAX,
+            });
+        self.roll_due |= now >= at;
+    }
+
+    pub fn stopped_fills<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<StoppedFills> {
+        self.kept_roll_at.map(|at| StoppedFills {
+            kept_units: owner.storage().kept_units(),
+            rolls: at != u64::MAX,
         })
     }
 
@@ -808,7 +891,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 && self.unpublished_pass()
                 && (roll.viewed.as_ref()).is_some_and(|record| {
                     self.roll_ready(roll, record, owner, now)
-                        && self.stands_apart(owner, record) == Ok(true)
+                        && self.stands_apart(owner, record, false) == Ok(true)
                 });
             if !waits {
                 self.unfile();
@@ -981,11 +1064,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
+        again: bool,
     ) -> Result<bool, CaptureError> {
         if self.open != Open::Opened || !self.unpublished_pass() {
             return Ok(false);
         }
-        let stands = self.stands_apart(owner, record)?;
+        let stands = self.stands_apart(owner, record, again)?;
         if stands {
             self.capture
                 .as_mut()
@@ -996,7 +1080,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     /// Whether `record` names a checkpoint of this tenure, the duties' read is reconciled with `record`, and the
-    /// log's head stands within the exit's reach of the record's cut.
+    /// log's head stands within the exit's reach of the record's cut. The reach is half the delta region. With
+    /// `again` set and a projected capture pass, the reach is the larger of that half and twice the half less the
+    /// capture's `lets` (REQUEST-AGAIN).
     ///
     /// # Errors
     ///
@@ -1005,6 +1091,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
+        again: bool,
     ) -> Result<bool, CaptureError> {
         let session = owner.tenure().get();
         let own = (record.checkpoint).is_some_and(|named| named.session == session);
@@ -1012,19 +1099,28 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             return Ok(false);
         }
         let cut = record.cut;
-        (owner.storage())
-            .with_suffix_counted(|log| log.head().saturating_sub(cut) <= log.exit_reach())
+        // A newly initialized capture has `lets == 0` and uses the same reach as an absent capture.
+        let lets = (self.capture.as_ref()).map_or(0, |capture| capture.lets);
+        (owner.storage()).with_suffix_counted(|log| {
+            let half = log.exit_reach();
+            let reach = match again && lets > 0 {
+                true => half.max(half.saturating_mul(2).saturating_sub(lets)),
+                false => half,
+            };
+            log.head().saturating_sub(cut) <= reach
+        })
     }
 
     fn publication_stands<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
+        again: bool,
     ) -> Result<bool, CaptureError> {
         if self.running_pass().is_some() {
             return Ok(false);
         }
-        self.stands_apart(owner, record)
+        self.stands_apart(owner, record, again)
     }
 
     /// Starts the machine of an accepted request from a view submitted after its acceptance: a restart's on the
@@ -1043,10 +1139,15 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // first view comes late, or a restart that waits past it, resumes before any drain stage, whatever cap a
             // later builder call sets.
             let deadline_us = cap.of(Some(request.request().deadline_us));
+            let restarts = ExitKind::from(request.request().kind) == ExitKind::Restart;
             if now >= received_us.saturating_add(deadline_us) {
                 roll.accepted = None;
+                if restarts {
+                    roll.again_until = Some(now.saturating_add(AGAIN_US));
+                }
                 return self.perform(roll, Step::Resume(Resume::Deadline), owner, now);
             }
+            let again = restarts && roll.again_until.is_some_and(|until| received_us < until);
             let seen = (roll.seen).filter(|(_, view)| roll.volume_read && *view > views);
             let (record, _) = seen?;
             // The request leaves `roll.accepted` and consumes an attempt when its machine starts or it resumes.
@@ -1095,7 +1196,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // A restart can stop fills when the open stands at `Opened`, the capture pass is idle and the duties'
             // read reconciles with `record`; until then the request stays accepted with its attempt count unchanged.
             if step == Step::StopFills && !transfers(&planned) && !self.drains_from(&record) {
-                let _ = self.drop_for_exit(owner, &record);
+                let _ = self.drop_for_exit(owner, &record, again);
                 return None;
             }
             let step = match step {
@@ -1123,12 +1224,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             }
             if step == Step::StopFills {
                 if transfers(&planned) {
-                    match self.drop_for_exit(owner, &record) {
+                    match self.drop_for_exit(owner, &record, false) {
                         Ok(true) | Err(CaptureError::Unavailable) => return None,
                         Ok(false) | Err(_) => {}
                     }
                 }
-                match self.publication_stands(owner, &record) {
+                match self.publication_stands(owner, &record, again) {
                     Ok(true) => planned = planned.standing(),
                     Ok(false) => {}
                     Err(CaptureError::Unavailable) => return None,
@@ -1143,7 +1244,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let deadline = roll.roll_deadline?;
         let publish = !self.roll_unpublished && !self.open_again;
         let stands = match (publish, roll.viewed.as_ref()) {
-            (true, Some(record)) => self.publication_stands(owner, record),
+            (true, Some(record)) => self.publication_stands(owner, record, false),
             _ => Ok(false),
         };
         let publish = match stands {
@@ -1424,6 +1525,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         None => ledger.roll_resumed(),
                     }
                 }
+                let restarted = (roll.planned.as_ref())
+                    .is_some_and(|planned| planned.kind() == ExitKind::Restart);
+                let again_until = match restarted && reason == Resume::Deadline {
+                    true => Some(now.saturating_add(AGAIN_US)),
+                    false => roll.again_until,
+                };
                 *roll = Roll {
                     roll_deadline: roll.roll_deadline,
                     least_us: roll.least_us,
@@ -1437,6 +1544,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     seen: roll.seen,
                     requests: roll.requests,
                     ledger,
+                    again_until,
                     ..Roll::new()
                 };
             }

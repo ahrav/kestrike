@@ -3,13 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Config, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome, Volume, configured, domain,
-    fresh_tests, get, journal_at_rest, numbered, object_key, planned, put, rated, tenure,
-    turning_key, volume_record,
+    Config, DeviceKind, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome, Volume,
+    configured, domain, fresh_tests, get, journal_at_rest, numbered, object_key, planned,
+    planned_on, put, rated, tenure, turning_key, volume_record,
 };
 use crate::failover::records::{Layout, VolumeRecord};
 use crate::host::Exit;
 use crate::host::config::RESERVATION_COMMANDS;
+use crate::native::rx_ring_for;
 use crate::net::Status;
 use crate::net::owner_tests::OWNER;
 use crate::storage::test_platform::TestPlatform;
@@ -37,11 +38,11 @@ fn rated_lab(keys_max: u64) -> Config {
 /// holds 64 GET places and 24 PUTs, 88, and a session as many; the index holds 48 fill records; the storage
 /// holds 2 x 176 + 16 = 368 lease credits and 177 rights an object; an object of the largest size charges 63
 /// units, so 177 x 63 = 11,151 units stand apart, 2 x 48 x 63 + 1 = 6,049 may stand retired and the low-unit
-/// mark is 1 + 48 x 63 + 6,049 = 9,074; the receive pool holds a window of 16 for each PUT beside its
-/// reserve, 600 + 768 = 1,368; the arena holds 58 pages of 2 MiB; and a turn's maintenance is funded with four
+/// mark is 1 + 48 x 63 + 6,049 = 9,074; the receive pool holds 32 packets for each PUT beside its
+/// reserve, 600 + 1,536 = 2,136; the arena holds 64 pages of 2 MiB; each turn budgets maintenance work equal to four
 /// times the storage's least work. A volume of 98,303 slots keeps 95 free and takes 47 PUTs with 49 writes in
-/// a table of 180. The lab's 1,088 slots keep 64 free and take 32 PUTs in a table of 192, with the receive
-/// pool of 1,112 and the arena of 56 pages that plan held before. With no rate stated the volume of 98,304
+/// a table of 180. The lab's 1,088 slots keep 64 free and take 32 PUTs in a table of 192, with a receive
+/// pool of 1,624 and an arena of 60 pages. With no rate stated the volume of 98,304
 /// slots holds the `ebs` shape of 16 commands with 4 PUTs and the least maintenance work. The layout is the
 /// same with the rate and without it.
 ///
@@ -82,7 +83,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     assert_eq!(plan.storage.largest_geometry().total_units(), 63);
     assert_eq!(
         (marks.apart_units, marks.retired_units, marks.low_units),
-        (11_151, 6_049, 9_074)
+        (11_151, 6_049 + 1_638, 9_074 + 1_638)
     );
     assert_eq!(marks.min_free_slots, 64 + 6_144);
     assert_eq!(plan.index.fills(), [48], "a fill record for each PUT");
@@ -103,9 +104,9 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
     assert_eq!(pool(PoolKind::ReadResponse), (256, 262_144));
     assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
-    assert_eq!(pool(PoolKind::PacketReceive), (1_368, 16_384));
-    assert_eq!((dataplane.receive, dataplane.reserve), (1_368, 600));
-    assert_eq!(plan.backing(), Ok(58 << 21));
+    assert_eq!(pool(PoolKind::PacketReceive), (2_136, 16_384));
+    assert_eq!((plan.receive(), dataplane.reserve), (2_136, 600));
+    assert_eq!(plan.backing(), Ok(64 << 21));
 
     let fewer = planned(&rated_lab(KEYS - 1)).expect("98,303 slots plan");
     let shaped = fewer.shaped();
@@ -115,7 +116,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
         (47, 49, 180)
     );
     assert_eq!(fewer.index.fills(), [47]);
-    assert_eq!(fewer.dataplane().receive, 600 + 47 * 16);
+    assert_eq!(fewer.receive(), 600 + 47 * 32);
 
     let lab = planned(&rated_lab(1_024)).expect("the lab's keys plan");
     let shaped = lab.shaped();
@@ -124,10 +125,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
         (shaped.puts, shaped.write_commands, lab.depth()),
         (32, 61, 192)
     );
-    assert_eq!(
-        (lab.dataplane().receive, lab.backing()),
-        (1_112, Ok(56 << 21))
-    );
+    assert_eq!((lab.receive(), lab.backing()), (1_624, Ok(60 << 21)));
     let storage = lab
         .storage(TestPlatform::heap(4096))
         .expect("the storage initializes");
@@ -143,7 +141,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     assert_eq!((shaped.puts, unrated.depth(), shaped.maintain), (4, 16, 4));
     let unrated_marks = unrated.storage.volume().maintenance.expect("watermarks");
     assert_eq!(unrated_marks.min_free_slots, 64 + 6_144);
-    assert_eq!(unrated.dataplane().receive, 1_024);
+    assert_eq!(unrated.receive(), 1_024);
     let storage = unrated
         .storage(TestPlatform::heap(4096))
         .expect("the storage initializes");
@@ -175,6 +173,35 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
             "{volume_iops:?} operations over {keys_max} keys"
         );
     }
+}
+
+#[test]
+fn the_port_s_receive_ring_and_a_batch_fit_the_reserve_of_every_kind_and_stated_rate() {
+    let stated = |keys_max, volume_iops| Config {
+        volume_iops,
+        ..rated_lab(keys_max)
+    };
+    let rates = [None, Some(3_000), Some(16_000), Some(32_000), Some(256_000)];
+    let mut most = 0;
+    for keys in [1_024, KEYS] {
+        let volumes = rates.map(|rate| (DeviceKind::Ebs, rate));
+        let drives = [(DeviceKind::Nvme, None), (DeviceKind::Hdd, None)];
+        for (kind, rate) in volumes.into_iter().chain(drives) {
+            let named = format!("{kind:?} of {keys} keys at {rate:?}");
+            let plan = planned_on(&stated(keys, rate), kind).expect(&named);
+            most = most.max(plan.receive());
+            let dataplane = plan.dataplane();
+            let ring = rx_ring_for(dataplane.receive, 16_384);
+            assert_eq!(ring, 512, "{named}");
+            assert!(
+                usize::from(ring) + dataplane.batch <= dataplane.reserve as usize,
+                "{named}: a ring of {ring} and a batch of {} over a reserve of {}",
+                dataplane.batch,
+                dataplane.reserve
+            );
+        }
+    }
+    assert!(most > 2_047, "no pool passes 2,047 buffers: {most}");
 }
 
 /// The configuration of the cases that run a tenure of 48 PUTs: 98,240 keys of 16 KiB objects on 256 MiB,
@@ -382,12 +409,17 @@ fn a_full_volume_under_48_puts_of_the_four_sizes_refuses_none_for_want_of_a_run(
     };
     let plan = planned(&config).expect("the configuration plans");
     let largest = plan.storage.largest_geometry().total_units();
+    let rest = plan.storage.geometry().payload_units() / 32;
+    assert_eq!(
+        rest, 1_217,
+        "one part in 32 of the payload, under the 1,638 of the least rate"
+    );
     let marks = plan.storage.volume().maintenance.expect("watermarks");
     assert_eq!(
         (marks.retired_units, marks.low_units),
         (
-            2 * 48 * largest + 1,
-            1 + 48 * largest + 2 * 48 * largest + 1
+            2 * 48 * largest + 1 + rest,
+            1 + 48 * largest + 2 * 48 * largest + 1 + rest
         ),
         "the marks of 48 PUTs of {largest} units"
     );

@@ -91,10 +91,10 @@ struct Pair<'a> {
 const NO_PAIR: u16 = u16::MAX;
 
 impl Lending<'_> {
-    /// Each run reserves one `NicHold` per whole `chunk` in `write_max`, up to `LIST_HOLDS`, when `write_join == 0`, `chunk > 0`, and at least two chunks fit. Otherwise its capacity is zero.
-    pub(super) fn pieces(write_max: u32, chunk: u32, write_join: u32) -> usize {
+    /// Each run reserves one `NicHold` per whole `chunk` in `write_max`, up to `LIST_HOLDS`, when `lists` is true, `chunk > 0`, and at least two chunks fit. Otherwise its capacity is zero.
+    pub(super) fn pieces(write_max: u32, chunk: u32, lists: bool) -> usize {
         let pieces = write_max.checked_div(chunk).unwrap_or(0) as usize;
-        match write_join == 0 && pieces >= 2 {
+        match lists && pieces >= 2 {
             true => pieces.min(LIST_HOLDS),
             false => 0,
         }
@@ -516,7 +516,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Read slots the writes hold: the writes above the write and metadata shares.
-    /// A metadata command can submit only when `write_held` plus the outstanding metadata count is below the combined write and metadata shares, so writes hold read slots only while the outstanding metadata count is zero.
+    /// For commands subject to the metadata limits, `submit` requires `outstanding < share` and `write_held + outstanding < write_commands + share`. `share` equals `metadata_commands + read_free` for cold bootstrap survey reads when `write_held == 0` and `metadata_commands` otherwise.
     pub(super) fn borrowed_read_slots(&self) -> u32 {
         let shares = self.write_and_metadata_shares();
         let borrowed = self.write_held.saturating_sub(shares);
@@ -540,7 +540,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         borrowed
     }
 
-    /// The metadata gate admits a command only when `write_held` plus the outstanding metadata count is below this sum.
+    /// The metadata gate requires `write_held + outstanding` to stay below `write_commands + metadata_commands`. For cold bootstrap survey reads with `write_held == 0`, the gate raises that bound by `read_free`.
     pub(super) fn write_and_metadata_shares(&self) -> u32 {
         self.write_commands + self.storage.metadata_commands
     }
@@ -555,6 +555,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (true, Some(small)) => small.min(self.write_join),
             _ => self.write_join,
         }
+    }
+
+    /// Two records of more than `write_join / 2` bytes each exceed one joined command, so on a volume with `lends_large` set a record of that length leaves as a list of device references.
+    pub(crate) fn lists(&self, units: u32) -> bool {
+        match self.write_join {
+            0 => true,
+            join => self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(join / 2),
+        }
+    }
+
+    pub(crate) fn takes_pieces(&self, units: u32) -> bool {
+        !self.lends_large || self.lists(units)
     }
 
     /// The runs that wait for a flush, whichever call or turn added their members. A flush gives each run at most one submit attempt: the run goes out as one write command, waits behind a full table or device queue on a live device, or ends unwritten on a closed volume, a lost device or another refusal.
@@ -642,6 +654,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             id.slot().0 < self.storage.pool().records().len(),
             "a fill's slot outside the volume's storage"
         );
+        if let Some(touches) = self.touches.as_mut() {
+            touches.laid(id.slot().0);
+        }
         let record = WriteRecord {
             authority: self.serving_token(),
             start_unit: locator.start_unit(),
@@ -787,7 +802,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         offset_units: u32,
         (run, head, tail): (usize, u32, std::ops::Range<u32>),
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        let Some(pair) = self.lending.pair(set).filter(|_| self.write_join == 0) else {
+        let Some(pair) = self.lending.pair(set) else {
             return Err((buffer, Refusal::Unaligned));
         };
         let listed = (pair, run, head, tail);
@@ -846,7 +861,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
-            if ordered && remaining.min(self.write_max as usize) <= self.write_join as usize {
+            let joins = ordered && listed.is_none();
+            if joins && remaining.min(self.write_max as usize) <= self.write_join as usize {
                 return self.join_at(set, buffer, offset_units);
             }
             if ordered && !self.open_runs.is_empty() {
@@ -887,6 +903,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
         }
         if room == 0 {
+            self.fill_waits = true;
             return Err((
                 buffer,
                 Refusal::TableFull {
@@ -957,6 +974,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.report.writes_submitted += 1;
                 self.report.write_members += 1;
                 self.report.write_lists += u64::from(listed);
+                self.fill_waits = false;
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
@@ -1150,7 +1168,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// `ending_before_submit` gives recorded volume loss precedence over refusal. A poll, an accepted submit, or a quiesce can record the loss.
     /// It returns the ending with the refusal that the ended run saves on its sets and that a segment sent as its own command returns: a loss pairs `Ending::Failed` with `Refusal::DeviceLost`, and every other cause pairs `Ending::Refused` with `Refusal::Closed`.
-    fn ending_before_submit(
+    pub(super) fn ending_before_submit(
         &mut self,
         token: Option<crate::failover::serving::Token>,
     ) -> Option<(Ending, Refusal)> {
@@ -1379,7 +1397,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Counts one submitted payload command against the owner turn's allowance.
     #[inline]
-    fn count_turn_write(&mut self) {
+    pub(super) fn count_turn_write(&mut self) {
         if let Some(left) = &mut self.turn_writes {
             *left = left.saturating_sub(1);
         }

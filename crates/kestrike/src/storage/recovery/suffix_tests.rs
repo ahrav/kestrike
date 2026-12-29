@@ -3070,6 +3070,60 @@ fn a_command_carries_the_sealed_blocks_from_the_durable_end_and_its_completion_a
     assert_eq!((log.durable(), log.idle()), (6, true));
 }
 
+#[test]
+fn a_thread_held_to_one_block_a_command_sends_each_sealed_block_alone_and_takes_its_volume_s_run_once_the_hold_is_lifted()
+ {
+    let roomy = SuffixLimits {
+        queue_blocks: 16,
+        ..LIMITS
+    };
+    let mut log = opened((roomy, 40), (0, 40), 0);
+    SuffixLog::hold_runs(1);
+    log.runs(16, 0);
+    sealed_blocks(&mut log, 3);
+    for lsn in 0..3 {
+        let (first, units) = take_run(&mut log, 16).expect("a command of one block");
+        assert_eq!((first, units.len()), (lsn, 1));
+        assert_eq!(command(lsn, &units[0][..]), lsn, "the block names itself");
+        log.written(lsn);
+    }
+    let unheld = std::thread::spawn(move || {
+        let mut log = opened((roomy, 40), (0, 40), 0);
+        log.runs(16, 0);
+        sealed_blocks(&mut log, 3);
+        take_run(&mut log, 16).map(|(first, units)| (first, units.len()))
+    });
+    let unheld = unheld.join().expect("the thread ends");
+    assert_eq!(
+        unheld,
+        Some((0, 3)),
+        "a log on another thread takes its run"
+    );
+    sealed_blocks(&mut log, 3);
+    SuffixLog::hold_runs(2);
+    log.runs(16, 0);
+    let (first, units) = take_run(&mut log, 16).expect("a command of two blocks");
+    assert_eq!((first, units.len()), (3, 2));
+    log.written(3);
+    sealed_blocks(&mut log, 2);
+    SuffixLog::hold_runs(64);
+    log.runs(2, 0);
+    let (first, units) = take_run(&mut log, 16).expect("the volume's run of two");
+    assert_eq!(
+        (first, units.len()),
+        (5, 2),
+        "a hold above the volume's run leaves that run"
+    );
+    log.written(5);
+    sealed_blocks(&mut log, 3);
+    SuffixLog::hold_runs(0);
+    log.runs(16, 0);
+    let (first, units) = take_run(&mut log, 16).expect("the four sealed blocks");
+    assert_eq!((first, units.len()), (7, 4), "the hold is lifted");
+    log.written(7);
+    assert_eq!((log.durable(), log.idle()), (11, true));
+}
+
 /// After a posted error, `take_within` returns the failed command at its original LSN with byte-identical blocks.
 /// `take_within` returns `None` if the share or buffer cannot fit the whole command.
 #[test]
@@ -3130,36 +3184,67 @@ fn a_resend_behind_a_posted_error_carries_the_same_blocks_or_none() {
         "a second posted error is followed by the same command where the share holds no sixth block"
     );
     log.failed(0);
-    let (lsn, longer) = take_run(&mut log, 16).expect("a share that holds every sealed block");
+    let (lsn, unbounded) = take_run(&mut log, 16).expect("a share that holds every sealed block");
     assert_eq!(
-        (lsn, named(&longer, 0)),
-        (0, vec![0; 8]),
-        "a retry may carry the blocks sealed since behind the failed command's, under the same start"
+        (lsn, unbounded == first),
+        (0, true),
+        "a third posted error is followed by the same command where the share and the buffer hold all eight sealed blocks"
     );
-    assert_eq!(
-        longer[..5],
-        first[..],
-        "and the failed command's blocks keep their bytes in it"
-    );
-    log.failed(0);
-    assert_eq!(
-        take_run(&mut log, 7),
-        None,
-        "the retry of a command of eight blocks carries the eight or none"
-    );
-    let (lsn, whole) = take_run(&mut log, 8).expect("a buffer of eight units");
-    assert_eq!((lsn, whole == longer), (0, true));
     log.written(0);
-    assert_eq!(log.durable(), 8, "the completion of the whole command");
+    assert_eq!(log.durable(), 5, "the completion of the whole command");
     sealed_blocks(&mut log, 1);
-    let (lsn, rest) = take_run(&mut log, 16).expect("block 8");
+    let (lsn, rest) = take_run(&mut log, 16).expect("blocks 5 to 8");
     assert_eq!(
-        (lsn, named(&rest, 8)),
-        (8, vec![8]),
-        "the command behind a completed retry starts at the durable end and names it"
+        (lsn, named(&rest, 5)),
+        (5, vec![5; 4]),
+        "the command behind a completed resend starts at the durable end, names it and carries the blocks sealed since"
     );
-    log.written(8);
+    log.written(5);
     assert_eq!((log.durable(), log.idle()), (9, true));
+}
+
+#[test]
+fn a_resend_is_the_failed_command_s_three_blocks_and_the_ten_sealed_since_go_in_the_command_behind_it()
+ {
+    let named = |units: &[Box<[u8; UNIT_LEN]>], first: u64| -> Vec<u64> {
+        let named = (first..)
+            .zip(units)
+            .map(|(lsn, unit)| command(lsn, &unit[..]));
+        named.collect()
+    };
+    let roomy = SuffixLimits {
+        queue_blocks: 16,
+        ..LIMITS
+    };
+    let mut log = opened((roomy, 40), (0, 40), 0);
+    log.runs(16, 0);
+    sealed_blocks(&mut log, 3);
+    let (lsn, first) = take_run(&mut log, 16).expect("blocks 0 to 2");
+    assert_eq!((lsn, named(&first, 0)), (0, vec![0; 3]));
+    log.failed(0);
+    sealed_blocks(&mut log, 10);
+    let (lsn, again) = take_run(&mut log, 16).expect("the resend");
+    assert_eq!(
+        (lsn, again.len()),
+        (0, 3),
+        "the resend starts at the failed command's first LSN and ends at its last, so it writes the same units, \
+         while 13 blocks stand sealed and a command may carry 16"
+    );
+    assert_eq!(again, first, "with the bytes of the first attempt");
+    log.written(0);
+    assert_eq!(
+        log.durable(),
+        3,
+        "the resend's completion makes the three blocks durable"
+    );
+    let (lsn, behind) = take_run(&mut log, 16).expect("the ten blocks sealed behind the failure");
+    assert_eq!(
+        (lsn, named(&behind, 3)),
+        (3, vec![3; 10]),
+        "the command behind the resend carries the ten and names its own start"
+    );
+    log.written(3);
+    assert_eq!((log.durable(), log.idle()), (13, true));
 }
 
 #[test]
@@ -3251,19 +3336,188 @@ fn a_waiting_run_goes_at_its_length_at_its_wait_at_a_cut_at_an_ask_at_half_the_q
     assert_eq!(log.due(), Some(0), "a wait of zero");
 }
 
+/// The log under the row of an instance NVMe drive: up to 16 sealed blocks a command, no wait, a queue of 128.
+fn nvme_log(first: u64, region: u64) -> SuffixLog {
+    use crate::bind::DeviceKind::Nvme;
+    use crate::storage::device::AttachShape;
+    let limits = SuffixLimits {
+        queue_blocks: AttachShape::suffix_queue(Nvme),
+        uncertified: 256,
+        ..LIMITS
+    };
+    let mut log = opened((limits, region), (first, first + 256), first);
+    log.runs(
+        AttachShape::suffix_run(Nvme) as usize,
+        AttachShape::suffix_wait_ns(Nvme),
+    );
+    log
+}
+
+#[test]
+fn on_nvme_a_command_goes_at_once_with_the_blocks_that_stand_sealed_16_at_the_most_and_one_is_outstanding()
+ {
+    let mut log = nvme_log(0, 1 << 10);
+    assert_eq!(log.due(), None, "no block is sealed");
+    sealed_blocks(&mut log, 1);
+    assert!(log.ready(0), "one sealed block goes with no wait for more");
+    let (lsn, units) = take_run(&mut log, 16).expect("the command of one block");
+    assert_eq!((lsn, units.len()), (0, 1));
+    sealed_blocks(&mut log, 20);
+    assert!(!log.ready(u64::MAX), "one command is outstanding");
+    assert_eq!(take_run(&mut log, 16), None, "one command is outstanding");
+    log.written(0);
+    assert!(log.ready(0));
+    let (lsn, units) = take_run(&mut log, 64).expect("the command of 16 blocks");
+    assert_eq!(
+        (lsn, units.len()),
+        (1, 16),
+        "16 of the 20 sealed blocks, in a buffer that holds 64"
+    );
+    let named: Vec<u64> = (1..)
+        .zip(&units)
+        .map(|(lsn, unit)| lsn - command(lsn, &unit[..]))
+        .collect();
+    assert_eq!(named, Vec::from_iter(0..16), "distances 0 to 15");
+    assert_eq!(log.durable(), 1, "no block of the command is durable yet");
+    log.written(1);
+    assert_eq!(
+        log.durable(),
+        17,
+        "its completion moves the end over all 16"
+    );
+    let (lsn, units) = take_run(&mut log, 64).expect("the four blocks left");
+    assert_eq!((lsn, units.len()), (17, 4));
+    log.written(17);
+    assert_eq!((log.durable(), log.idle()), (21, true));
+}
+
+/// A command of 16 blocks is in flight when its owner ends, and a start reads the region behind the reset that
+/// ends the command. The start holds the certified end at the command's first LSN, since no completion moved the
+/// durable end. Each of the 65,536 sets of blocks that can have landed reads as the tail at its first hole and
+/// installs, in a first lap over fresh units and in a turned lap over the blocks of the lap before. The whole
+/// command reads as written. A resend behind a posted error carries the first attempt's bytes, so a landing of both
+/// attempts is one of those sets.
+#[test]
+fn each_landing_of_a_command_of_16_blocks_in_flight_at_its_owner_s_end_reads_as_the_tail_at_its_first_hole_and_its_resend_carries_the_same_bytes_or_none()
+ {
+    const REGION: u64 = 1 << 10;
+    const BLOCKS: usize = 16;
+    let ids =
+        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
+    let base: Vec<CaptureEntry> = (0..BLOCKS)
+        .map(|slot| wide(slot, 8 * slot as u64, 1))
+        .collect();
+    let sent = |first: u64| {
+        let mut log = nvme_log(first, REGION);
+        for entry in &base {
+            log.append(5, &remove(entry, Cause::Evict)).unwrap();
+            log.seal();
+        }
+        let (lsn, blocks) = take_run(&mut log, BLOCKS).expect("the command");
+        assert_eq!((lsn, blocks.len()), (first, BLOCKS));
+        (log, blocks)
+    };
+    let (_, lap) = sent(0);
+    let mut replays = 0_u32;
+    for first in [0, REGION] {
+        let (mut log, blocks) = sent(first);
+        assert_eq!(
+            take_run(&mut log, BLOCKS),
+            None,
+            "no second attempt ahead of the command's posted end"
+        );
+        assert_eq!(log.durable(), first, "the command certifies no block");
+        let under = |at: usize| match first {
+            0 => Box::new([0_u8; UNIT_LEN]),
+            _ => lap[at].clone(),
+        };
+        let mut read_back = |certified: u64, landed: u32| {
+            replays += 1;
+            let own = Suffix {
+                session: SESSION,
+                start: first,
+                certified,
+                end: first + BLOCKS as u64 + 2,
+            };
+            replay(
+                (Crc32c::detect(), shard(), SESSION + 1),
+                (&layout(REGION), &super::delta_replay_tests::limits()),
+                base.clone(),
+                first,
+                &[own],
+                |lsn, unit| {
+                    let at = (lsn - first) as usize;
+                    *unit = match at < BLOCKS && landed >> at & 1 == 1 {
+                        true => *blocks[at],
+                        false if at < BLOCKS => *under(at),
+                        false => [0; UNIT_LEN],
+                    };
+                    true
+                },
+            )
+            .unwrap()
+        };
+        for landed in 0..1_u32 << BLOCKS {
+            let hole = landed.trailing_ones() as usize;
+            let behind = u64::from((landed >> hole).count_ones());
+            let row = format!("from LSN {first}, the landed blocks {landed:#018b}");
+            let load = read_back(first, landed);
+            let tails: Vec<u64> = load.report.tails.iter().map(|hole| hole.lsn).collect();
+            assert_eq!(tails, [first + hole as u64], "{row}");
+            assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+            assert_eq!(load.report.excluded, ids(&base[..hole]), "{row}");
+            assert_eq!(load.entries, base[hole..], "{row}");
+            let counted: Vec<(u64, u64)> = (behind > 0)
+                .then_some((first + hole as u64, behind))
+                .into_iter()
+                .collect();
+            assert_eq!(load.report.behind, counted, "{row}");
+        }
+        // The control: a start that took the reset for the command's posted success would hold the certified end
+        // behind the command, where a block that did not land is damage.
+        let certified = first + BLOCKS as u64;
+        let load = read_back(certified, (1 << BLOCKS) - 1 - (1 << 7));
+        let damage: Vec<u64> = load.report.damage.iter().map(|hole| hole.lsn).collect();
+        assert_eq!((damage, load.installable()), (vec![first + 7], false));
+
+        log.failed(first);
+        assert_eq!(
+            take_run(&mut log, BLOCKS - 1),
+            None,
+            "a buffer of 15 units holds no part of the failed command"
+        );
+        let (lsn, again) = take_run(&mut log, BLOCKS).expect("the resend");
+        assert_eq!(lsn, first);
+        assert!(
+            again == blocks,
+            "the resend carries the first attempt's 16 blocks byte for byte"
+        );
+        log.written(first);
+        assert_eq!(log.durable(), first + BLOCKS as u64);
+    }
+    assert_eq!(replays, 2 * ((1 << BLOCKS) + 1));
+}
+
 /// The command that the log's own writer sends from LSN `first` over a region of 1,024 blocks, block `at` holding the
 /// REMOVE of `base[at]`, and behind its completion the command of one block that removes `last`.
+fn wide_limits() -> super::load_guard::LoadLimits {
+    super::load_guard::LoadLimits {
+        slot_count: 512,
+        ..super::delta_replay_tests::limits()
+    }
+}
+
 fn sent_commands(
     first: u64,
     base: &[CaptureEntry],
     last: &CaptureEntry,
 ) -> (Vec<Box<[u8; UNIT_LEN]>>, Box<[u8; UNIT_LEN]>) {
     let limits = SuffixLimits {
-        queue_blocks: 144,
-        uncertified: 256,
+        queue_blocks: 1_100,
+        uncertified: 2_048,
         ..LIMITS
     };
-    let mut log = opened((limits, 1 << 10), (first, first + 256), first);
+    let mut log = opened((limits, 1 << 10), (first, first + 512), first);
     log.runs(COMMAND_BLOCKS as usize, 0);
     for entry in base {
         log.append(5, &remove(entry, Cause::Evict)).unwrap();
@@ -3284,7 +3538,7 @@ fn sent_commands(
 }
 
 #[test]
-fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_torn_and_as_damage_where_a_block_is_lost_under_a_later_command()
+fn commands_of_13_of_64_and_of_256_blocks_from_the_log_s_writer_read_as_the_tail_where_torn_and_as_damage_where_a_block_is_lost_under_a_later_command()
  {
     const REGION: u64 = 1 << 10;
     let zeros = || Box::new([0_u8; UNIT_LEN]);
@@ -3293,9 +3547,9 @@ fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_
     let lsns = |holes: &[super::delta_replay::Hole]| -> Vec<u64> {
         holes.iter().map(|hole| hole.lsn).collect()
     };
-    let last = wide(100, 1001, 1);
+    let last = wide(300, 3001, 1);
     let mut replays = 0;
-    for n in [13, COMMAND_BLOCKS as usize] {
+    for n in [13, 16, 64, 256] {
         let base: Vec<CaptureEntry> = (0..n).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
         let (lap, lap_later) = sent_commands(0, &base, &last);
         for first in [0, REGION] {
@@ -3321,13 +3575,13 @@ fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_
                 session: SESSION,
                 start: first,
                 certified: first,
-                end: first + 256,
+                end: first + 512,
             };
             let mut read_back = |read: &dyn Fn(usize) -> Box<[u8; UNIT_LEN]>| {
                 replays += 1;
                 replay(
                     (Crc32c::detect(), shard(), SESSION),
-                    (&layout(REGION), &super::delta_replay_tests::limits()),
+                    (&layout(REGION), &wide_limits()),
                     base.clone(),
                     first,
                     &[own],
@@ -3413,7 +3667,7 @@ fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_
     }
     assert_eq!(
         replays,
-        2 * 10 * (13 + 64),
+        2 * 10 * (13 + 16 + 64 + 256),
         "in a first lap and in a turned one: four landings behind each first hole of a torn command, and each block \
          lost three ways with and without a later command"
     );
@@ -3674,4 +3928,159 @@ fn a_publication_waits_for_room_that_a_write_a_certification_an_extension_or_a_r
     assert!(!log.awaits_room(), "the wrong form waits at a closed log");
     assert_ne!(log.room_stamp(), stamp, "the close moves the stamp");
     assert_eq!(log.append(1, &widest()), Err(SuffixRefusal::Closed));
+}
+
+#[test]
+fn a_command_carries_at_most_256_blocks_at_distances_up_to_255_and_ends_at_the_region_s_last_unit()
+{
+    let limits = SuffixLimits {
+        queue_blocks: 1_100,
+        uncertified: 2_048,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 1 << 10), (0, 512), 0);
+    log.runs(1_000, 0);
+    sealed_blocks(&mut log, 257);
+    let (lsn, units) = take_run(&mut log, 300).expect("the command");
+    assert_eq!(
+        (lsn, units.len()),
+        (0, 256),
+        "of 257 sealed blocks one command carries 256"
+    );
+    for distance in [0_u64, 63, 64, 255] {
+        let unit = &units[distance as usize][..];
+        assert_eq!(command(distance, unit), 0, "distance {distance}");
+        let parts = decode(Crc32c::detect(), block(distance), SESSION, unit, Vec::new());
+        assert_eq!(parts.map(|parts| parts.len()), Ok(1), "distance {distance}");
+    }
+    log.written(0);
+    assert_eq!(log.durable(), 256);
+    let (lsn, units) = take_run(&mut log, 300).expect("the 257th block");
+    assert_eq!((lsn, units.len()), (256, 1));
+    assert_eq!(command(256, &units[0][..]), 256, "it names its own command");
+    log.written(256);
+
+    let mut log = opened((limits, 2_048), (1_900, 1_900 + 2_048), 1_900);
+    log.turns();
+    log.runs(256, 0);
+    sealed_blocks(&mut log, 300);
+    let first = crate::failover::records::FIRST_SLOT_UNIT;
+    assert_eq!(
+        [2_047, 2_048].map(|lsn| log.unit(lsn)),
+        [first + 2_047, first].map(Some),
+        "premise: LSN 2,048 lies on the region's first unit"
+    );
+    let (lsn, units) = take_run(&mut log, 256).expect("the blocks up to the region's last unit");
+    assert_eq!((lsn, units.len()), (1_900, 148));
+    log.written(1_900);
+    let (lsn, units) = take_run(&mut log, 256).expect("the blocks from the region's first unit");
+    assert_eq!((lsn, units.len()), (2_048, 152));
+    assert_eq!(command(2_048 + 151, &units[151][..]), 2_048);
+    log.written(2_048);
+    assert_eq!((log.durable(), log.idle()), (2_200, true));
+}
+
+#[test]
+fn every_subset_of_the_four_parts_of_a_command_of_256_blocks_whole_or_torn_reads_as_the_tail_at_the_lowest_block_that_did_not_land()
+ {
+    const REGION: u64 = 1 << 10;
+    const N: usize = 256;
+    const PART: usize = 64;
+    let zeros = || Box::new([0_u8; UNIT_LEN]);
+    let ids =
+        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
+    let base: Vec<CaptureEntry> = (0..N).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
+    let (blocks, _) = sent_commands(0, &base, &wide(300, 3001, 1));
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 512,
+    };
+    let mut rows = 0;
+    for landed in 0_usize..16 {
+        for torn in [None, Some(17), Some(63)] {
+            for tears in 0..4 {
+                let lands = |at: usize| {
+                    let part = at / PART;
+                    let whole = landed >> part & 1 == 1;
+                    let cut = torn.filter(|_| part == tears);
+                    whole && cut.is_none_or(|cut| at % PART < cut)
+                };
+                let absent = torn.is_some() && landed >> tears & 1 == 0;
+                if absent || torn.is_none() && tears > 0 {
+                    continue;
+                }
+                rows += 1;
+                let row = format!("parts {landed:04b}, part {tears} torn at {torn:?}");
+                let load = replay(
+                    (Crc32c::detect(), shard(), SESSION),
+                    (&layout(REGION), &wide_limits()),
+                    base.clone(),
+                    0,
+                    &[own],
+                    |lsn, unit| {
+                        let at = lsn as usize;
+                        *unit = match at < N && lands(at) {
+                            true => *blocks[at],
+                            false => *zeros(),
+                        };
+                        true
+                    },
+                )
+                .unwrap();
+                let hole = (0..N).find(|at| !lands(*at)).unwrap_or(N);
+                let behind = (hole..N).filter(|at| lands(*at)).count() as u64;
+                let tails: Vec<u64> = load.report.tails.iter().map(|hole| hole.lsn).collect();
+                assert_eq!(tails, [hole as u64], "{row}");
+                assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+                assert_eq!(load.report.excluded, ids(&base[..hole]), "{row}");
+                assert_eq!(load.entries, base[hole..], "{row}");
+                let counted: Vec<(u64, u64)> = (behind > 0)
+                    .then_some((hole as u64, behind))
+                    .into_iter()
+                    .collect();
+                assert_eq!(load.report.behind, counted, "{row}");
+            }
+        }
+    }
+    assert_eq!(
+        rows,
+        16 + 2 * 32,
+        "each subset whole, and each landed part torn at two blocks"
+    );
+}
+
+#[test]
+fn a_build_that_reads_run_forms_0_to_2_reads_a_command_of_256_blocks_as_a_content_hole_from_its_65th_block()
+ {
+    let crc = Crc32c::detect();
+    let limits = SuffixLimits {
+        queue_blocks: 1_100,
+        uncertified: 2_048,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 1 << 10), (0, 512), 0);
+    log.runs(256, 0);
+    sealed_blocks(&mut log, 256);
+    let (_, units) = take_run(&mut log, 256).expect("the command");
+    let mut refused = Vec::new();
+    for (lsn, unit) in (0_u64..).zip(&units) {
+        assert!(verifies(
+            crc,
+            BlockWrite::Atomic,
+            block(lsn),
+            SESSION,
+            &unit[..]
+        ));
+        let payload = &unit[UNIT_LEN - room()..];
+        if u64::from(payload[9]) >= 64 {
+            refused.push(lsn);
+        }
+    }
+    assert_eq!(
+        refused,
+        Vec::from_iter(64..256),
+        "the distances a form 2 reader refuses"
+    );
 }

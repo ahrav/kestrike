@@ -452,7 +452,7 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
 /// arithmetic. Every result carries `flush_ns` and `rest_ns`.
 fn suffix_bounds(
     (flush_ns, rest_ns): (u32, u32),
-    (uncertified, queue, run): (u64, usize, u64),
+    (uncertified, queue, gathered): (u64, usize, u64),
     region: u64,
 ) -> SuffixBounds {
     let (step, margin) = (uncertified, uncertified / 2);
@@ -467,9 +467,9 @@ fn suffix_bounds(
             step,
             margin,
         },
-        (false, true) if run > 1 => SuffixBounds {
+        (false, true) if gathered > 1 => SuffixBounds {
             limits: SuffixLimits {
-                queue_blocks: queue,
+                queue_blocks: queue.min(SUFFIX.limits.uncertified as usize),
                 ..SUFFIX.limits
             },
             ..SUFFIX
@@ -826,6 +826,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         peer_put_reserve: 0,
         maintain_work: 0,
         caller_maintains: false,
+        maintain_by_marks: false,
         put: PutConfig {
             puts: 0,
             peer_puts: 0,
@@ -840,6 +841,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             copy_bytes: ((batch + 1) * FRAGMENT_LEN) as usize,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
         },
         follow: FollowConfig {
             followers: 0,
@@ -1232,11 +1234,13 @@ impl Plan {
         let kept = (
             AttachShape::suffix_uncertified(kind),
             AttachShape::suffix_queue(kind),
-            AttachShape::suffix_run(kind),
+            AttachShape::suffix_gathered(kind),
         );
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
-        let asked = mapped.map_or(0, |entry| AttachShape::body_checkers(entry.kind));
+        let asked = mapped.map_or(0, |entry| {
+            AttachShape::body_checkers(entry.kind, config.volume_iops, config.volume_bytes_per_sec)
+        });
         let (recovery, checks) = checking(recovery, asked);
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
         // bounds the table; a shard of single reach issues none.
@@ -1276,7 +1280,10 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
+        let caps = OwnerConfig {
+            maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
+            ..owner(config.endpoint, &requests, AttachShape::batch(kind))
+        };
         let spare = form.spare(config.keys_max);
         let layout =
             layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;
@@ -1302,21 +1309,24 @@ impl Plan {
         // The reserve covers payload units and object slots that removals hold until the store acknowledges a
         // certified end above them.
         let above = (spare - SPARE) as usize;
-        let rest = match mapped {
-            Some(entry) => AttachShape::rest(entry.kind, payload as u64, slots - above),
-            None => {
-                AttachShape::rest_stated(config.volume_bytes_per_sec, payload as u64, slots - above)
+        let stated = AttachShape::takes_rate(kind)
+            && (mapped.is_none() || config.volume_bytes_per_sec.is_some());
+        let rest = if stated {
+            let small = shaped.small_puts != 0;
+            let bytes = config.volume_bytes_per_sec;
+            AttachShape::rest_stated(bytes, small, payload as u64, slots - above)
+        } else {
+            let rest = AttachShape::rest(kind, payload as u64, slots - above);
+            // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
+            // `min(rest.units, top(config.keys_max))` slots.
+            let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
+            match shaped.small_puts {
+                0 => rest,
+                _ => Rest {
+                    slots: rest.slots.max(small),
+                    ..rest
+                },
             }
-        };
-        // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
-        // `min(rest.units, top(config.keys_max))` slots.
-        let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
-        let rest = match shaped.small_puts {
-            0 => rest,
-            _ => Rest {
-                slots: rest.slots.max(small),
-                ..rest
-            },
         };
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
@@ -1364,11 +1374,12 @@ impl Plan {
         let marked = (requests.slots(), (shaped.puts, shaped.small_puts));
         let share = (
             AttachShape::free_slot_share(kind),
-            AttachShape::suffix_run(kind),
+            AttachShape::suffix_gathered(kind),
         );
         // A sizing whose marks do not hold the rest plans without it.
         let rested = watermarked(storage, (keys, above), marked, share, rest);
         let (rest, (configured, storage)) = match rested {
+            Ok(rested) if stated && config.volume_bytes_per_sec.is_some() => (rest.told(), rested),
             Ok(rested) => (rest, rested),
             Err(_) => {
                 let bare = watermarked(storage, (keys, above), marked, share, Rest::NONE);
@@ -1415,8 +1426,10 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let receive = receive(&shaped, &grant, AttachShape::facts(kind).puts);
-        let pools = pools(commands, report, &shaped, receive);
+        let row = AttachShape::facts(kind);
+        let receive = receive(&shaped, &grant, row.puts, row.lends_large);
+        let maintenance = AttachShape::maintenance_bytes(kind, shaped.shape.buffer_bytes);
+        let pools = pools(commands, report, &shaped, (receive, maintenance));
         let backing = arena_of(&storage, &pools).validate();
         let backing = backing
             .map(|arena| arena.charge())
@@ -1602,6 +1615,7 @@ impl Plan {
         self.layout
     }
 
+    /// The start's allowance includes the bytes for the pool's lists of slots by place.
     pub fn place_bytes(&self) -> usize {
         self.storage.place_bytes()
     }
@@ -1696,8 +1710,7 @@ impl Plan {
     }
 
     pub fn lends(&self) -> bool {
-        let dataplane = self.dataplane();
-        let data = dataplane.receive - dataplane.reserve;
+        let data = self.receive() - RECEIVE.1;
         self.owner.put.lends(data, FRAGMENT_LEN)
     }
 
@@ -1712,7 +1725,7 @@ impl Plan {
         (named < asked).then(|| {
             format!(
                 "body checks: {named} of {asked} threads: the CPUs the owner is permitted beside its \
-                 own and one for its recovery helpers number {named}"
+                 own and one for its recovery helpers number {named}, so a fill's last verdict comes later"
             )
         })
     }
@@ -1737,7 +1750,7 @@ impl Plan {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),
             queue_pairs: self.queue_pairs,
-            timeout_io_us: 30_000_000,
+            timeout_io_us: None,
             timeout_admin_us: 30_000_000,
             slice: self.range.map(|(_, slice)| slice),
         }
@@ -1760,7 +1773,7 @@ impl Plan {
     }
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
-    /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
+    /// and PUT shares, and a most maintenance work of that storage's minimum, which is the storage's own and is never
     /// zero, times the multiple the plan's shape states for its kind; the minimum reads
     /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
@@ -1829,9 +1842,10 @@ impl Plan {
     /// lists its host (`no_iommu`) and nowhere else. A start that hands such a policy to the bring-up lays the
     /// mark of the boot ahead of it.
     pub fn dataplane(&self) -> DataplaneConfig<'_> {
+        let ring_most = RECEIVE.1.saturating_sub(self.owner.batch);
         DataplaneConfig {
             arena: self.arena(),
-            receive: self.receive(),
+            receive: self.receive().min(2 * ring_most),
             reserve: RECEIVE.1,
             descriptors: 256,
             batch: self.owner.batch as usize,
@@ -2197,24 +2211,25 @@ impl Composes for Next {
 
 /// The buffers of the packet receive pool for `shaped` under `grant`, on a kind whose row holds at most `most`
 /// large PUTs: the control reserve, data buffers for the large PUTs, and [`SMALL_FRAGMENTS`] buffers for each
-/// small PUT; [`RECEIVE`] holds the least count. On a kind that joins its writes the large PUTs' share is a window
-/// for each PUT that the row, its write buffers and the volume's free slots back
-/// ([`AttachShape::puts_backed`]), so two plans of one grant over two queues hold one pool. On a kind that lends
-/// its receive buffers to its writes it is [`PutConfig::lent_buffers`] of the PUTs.
-fn receive(shaped: &Shaped, grant: &HostGrant, most: u32) -> u32 {
-    let large = match shaped.shape.write_join {
-        0 => u32::try_from(PutConfig::lent_buffers(shaped.puts, WINDOW)).unwrap_or(u32::MAX),
-        _ => AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots)
-            .saturating_mul(WINDOW),
+/// small PUT. [`RECEIVE`] sets the minimum pool size.
+fn receive(shaped: &Shaped, grant: &HostGrant, most: u32, lends_large: bool) -> u32 {
+    let backed = AttachShape::puts_backed(most, shaped.write_buffers, grant.free_slots);
+    let lent = |puts| u32::try_from(PutConfig::lent_buffers(puts, WINDOW)).unwrap_or(u32::MAX);
+    let large = match (shaped.shape.write_join, lends_large) {
+        (0, _) => lent(shaped.puts),
+        (_, true) => lent(backed),
+        (_, false) => backed.saturating_mul(WINDOW),
     };
     let data = large.saturating_add(shaped.small_puts.saturating_mul(SMALL_FRAGMENTS));
     RECEIVE.0.max(RECEIVE.1.saturating_add(data))
 }
 
-/// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the
-/// attach shape's length, `commands` buffers for the reservation commands, each long enough for a report of
-/// `report` bytes, and the two packet kinds, with `receive` buffers in the packet receive pool.
-fn pools(commands: u32, report: u32, shaped: &Shaped, receive: u32) -> Vec<PoolSpec> {
+fn pools(
+    commands: u32,
+    report: u32,
+    shaped: &Shaped,
+    (receive, maintenance): (u32, u32),
+) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -2225,12 +2240,16 @@ fn pools(commands: u32, report: u32, shaped: &Shaped, receive: u32) -> Vec<PoolS
     let small = (shaped.small_puts > 0)
         .then(|| pool(PoolKind::ReceiveSmall, shaped.small_puts, SMALL_EXTENT));
     let pools = vec![
-        pool(PoolKind::ReadResponse, shaped.read_buffers, buffer_bytes),
+        pool(
+            PoolKind::ReadResponse,
+            shaped.read_buffers,
+            shaped.read_buffer_bytes,
+        ),
         pool(PoolKind::ReceiveWrite, shaped.write_buffers, buffer_bytes),
         pool(
             PoolKind::Maintenance,
             shaped.maintenance_buffers(),
-            buffer_bytes,
+            maintenance,
         ),
         pool(PoolKind::PacketReceive, receive, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),

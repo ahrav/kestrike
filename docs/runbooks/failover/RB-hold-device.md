@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 97 |
+| Revision | 100 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -38,7 +38,7 @@ no flip, retains the volume and ends by one of these events: a rerun after the f
 takeover (the host's health bit reads false while the restart holds and the record names a standby on another
 host), the fresh-host attach to the retained volume, or a replacement on control-plane evidence of actual volume
 loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD). On a shard whose record states single reach, a `driver` hold is an
-attach error of the single-reach sequence, which step D1 reads. Outside the crate's test build no sequence reaches
+attach error of the single-reach sequence, which step D1 reads. Outside the crate's test build and a lab build of the measuring program no sequence reaches
 the device acceptance record, so no hold stands on that record's refusal.
 
 ### Step D1: Read the hold
@@ -163,7 +163,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   every other entry goes on behind that link. A check `driver` on a shard whose record states single
   reach (`Reach::Instance` or `Reach::Attached`): the single-reach sequence reports each attach error the driver
   returned as `driver` (`failover/report/recovery.rs`), a held address, lock or binding among them, which the
-  entry does not tell apart. Outside the crate's test build no serving sequence takes an `nvme` or `hdd` kind (`serves_kind`): the single-reach fencer's constructor refuses `SingleReachCheck::Unsupplied` before any sequence runs, and
+  entry does not tell apart. Outside the crate's test build and a lab build of the measuring program no serving sequence takes an `nvme` or `hdd` kind (`serves_kind`): the single-reach fencer's constructor refuses `SingleReachCheck::Unsupplied` before any sequence runs, and
   that refusal parks with `next` `stop`: its `driver` entry is no hold,
   [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) sends it to its single-reach section. So it
   reaches this step by no route, and the held owner's host formed
@@ -340,11 +340,15 @@ the device acceptance record, so no hold stands on that record's refusal.
   `no answer inside the read's bound` among them, confirms no cause and opens no provider case: escalate to
   `{escalation_owner}` with the entry and what the read printed. A read that a refusal in hand disagrees
   with ends the same way, and its escalation carries both, the read and the refusal. A `function:` line
-  that reads `another one than the bind moved` beside a `driver:` line that ends in `/vfio-pci` is a cause
-  on the host as well: the function that the bind moved left, and an attach refuses the one that stands
-  there (`IdentityPart::Instance`). Open no provider case, and take the
+  that reads `another one than the bind moved`, in a read whose `driver:` line of the address given ends in
+  `/vfio-pci`, is a cause on the host as well, whether it is that address's line or, behind `--eni`, the
+  ENI's, whatever the ENI's own `driver:` line holds, as `/ena` behind an exchange of the interface.
+  The function that the bind moved left its address: an attach refuses another one at the controller's
+  (`IdentityPart::Instance`), and a start's claim refuses another one at the ENI's (`marked_eni`).
+  Open no provider case, and take the
   item on `AlreadyBound` of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind). Where the read shows a
-  record of this instance and boot, a `driver:` line that ends in `/vfio-pci` and no such `function:` line,
+  record of this instance and boot, a `driver:` line of the address given that ends in `/vfio-pci` and no
+  `function:` line that reads so,
   this reader saw none of the three
   causes, and the attach can still have met one: a mount over an ID's file in the owner's mount namespace
   alone leaves the read as it is and the attach refusing the record as stale. Where no refusal is in hand,
@@ -407,8 +411,9 @@ driver's stop, inside the 30 s of the drain and under the 40 s of the unit's `Ti
 that ended closes the volume's admission and is no stop by itself. A stop still disables the controller with
 commands open in four cases: a command is still out at the 500 ms, whether or not others ended in the wait; the
 device shows a loss; the clock gives no sample; and the stop of a deposed owner whose withdrawal named a
-successor, which does not wait. An owner that states its volume's two rates holds open the writes of at most 32
-PUTs, 32 writes for an `io2` volume of 32,000 operations a second or more and 23 for one of 16,000. Its table
+successor, which does not wait. An owner that states its volume's two rates has open at most one write for each
+large PUT its plan holds: 32 for an `io2` volume of 32,000 operations a second or more, 48 where that volume also
+keeps the free slots of 48 large PUTs, and 23 for one of 16,000. Its table
 holds at most the commands its volume ends in half the Report deadline less 5 ms and at most the commands of 6
 ms of its stated operations, and at least the 16 of an owner with no stated rate, and the plan refuses a rate
 that ends fewer ([Under a stated rate](../../sizing.md#under-a-stated-rate)).
@@ -477,6 +482,21 @@ service has no exit from that park, and its operator exit reads `TBD - BLOCKS EX
 ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). A detach
 can so turn a hold that ended by itself in every run that was read into a shard that no start serves.
 
+Beside another host's attachment, as a standby's, a detach of the owner's host ends neither its registration
+nor its reservation. Read on 2026-12-29 on one `io2` volume with two hosts, on the kernel's driver, by an
+ordinary detach, one pass a step: behind the detach of the holder's host its registration stood and held, and
+the second host's write failed and its Acquire ended in a reservation conflict; the holder's host, attached
+anew, could not write, and could not once it had registered a new key either, since the volume counted the
+new attachment as one more registrant beside the old registration, which still held; the second host's
+preempt of the old key gave the volume a holder that writes; and the detach of both hosts left no registrant
+and no reservation. On the cache's own driver the holder's row stood behind such a detach as well
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). So a reservation
+counts as gone only behind the detach of every host the volume is attached to and a listing of the volume
+that shows no attachment left, and a standby's host that is detached for it can take over nothing until it
+is attached again. Where a standby stays attached, the road is its takeover, which preempts the holder, and
+no detach. No step of this runbook detaches: its Global abort holds a detach until a decision step names
+its command and its approver.
+
 ### Step H1: Watch the starts for the longest run that was read
 
 - **Effect:** READ-ONLY
@@ -513,7 +533,10 @@ can so turn a hold that ended by itself in every run that was read into a shard 
   the supervisor starts a rerun behind each refusal, and each such start may still come through, since no
   bound of the wait is known. Order no detach of the volume: on a volume with no other attachment a detach
   ends the owner's registration, and the start behind it parks with check `unheld`
-  ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). Then read
+  ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)), and beside a
+  standby's attachment it ends neither the owner's registration nor its reservation and leaves the owner's
+  host, attached anew, unable to write
+  ([above](#a-host-id-step-past-the-driver-limit)). Then read
   whether another host stands enrolled for the shard, since a takeover by that host is the other end of the
   hold: the shard record's
   standby and the shard's row in `status.json` (`state`, `blocker`, `target`), as
@@ -1174,7 +1197,7 @@ An output that lacks one of those lines above such a device line is a cut captur
 
 In a record that mode printed, a line starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair, as for `hdd` on `1d0f:cd02` outside the crate's test build and its `measure` build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it.
 A record whose own `verdict=` line reads `accepted` states that the record's four mechanisms judged the device and accepted each supply, as they can for `nvme` and for an `st1` volume of kind `hdd` in every build.
-It does not state that a build serves the device: outside the crate's test build no single-reach sequence connects to an accepted device of either kind.
+It does not state that a build serves the device: outside the crate's test build and a lab build of the measuring program no single-reach sequence connects to an accepted device of either kind.
 A line starting `S3 SupplyRefusal::SharedNamespace`: the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach attach of the namespace refuses once a build serves the kind.
 Route by the line's start: it carries `shared_namespace=true` where the ownership reading decoded and no such text where the reading is undecodable.
 For either, and for a `driver` entry of a single-reach shard whose device no such record was printed for, retain the volume, open no provider case by step D2 for it, and escalate to `{escalation_owner}` with the entry, the device line where the mode printed one and the slot line where one was read.

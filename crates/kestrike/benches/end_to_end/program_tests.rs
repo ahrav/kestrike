@@ -1,0 +1,818 @@
+//! The program's cases over the double: the first activation, the run of a small tape through
+//! the driver and the adapter, the lines the program prints and its exit status; and with no
+//! double, the entry ahead of the client's start, the words, a sentence's delivery and what the
+//! program does behind its client's start and stop, by the decision alone: no case starts a
+//! runtime. The tape is the fixture's: `fixture/workload.json` with the plan and the tape that
+//! the tools crate's `measure-drive plan` and `measure-tape tape` give for it at seed 1. Its
+//! steady section holds 40 GETs, 35 of them of the eight keys of the load and one of each of
+//! five new keys.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use kestrike::native::hosted::{
+    ConfigError, Failure, Outcome, Stage, StageRefusal, StartError, StopReport,
+};
+use kestrike::native::{Cause, Held, ReleaseReport, ReleaseStage};
+use sha2::{Digest as _, Sha256};
+
+use super::adapter::Adapter;
+use super::client::{Admission, Bound, Client, Counters, Decided, Decision};
+use super::double_tests::{Call, Double, Step};
+use super::driver::drive;
+use super::plan::Plan;
+use super::program::{Behind, Order, behind, closed, entered, order, ran};
+use super::samples::{Pair, Patches, Phase};
+use super::settings::Settings;
+use super::settings_tests::{LINES, text};
+use super::tape::Tape;
+
+const PLAN: &str = include_str!("fixture/plan");
+const TAPE: &str = include_str!("fixture/tape");
+
+/// Four digests in the form a pair takes, each of its own digits: the client's install and
+/// commit, then the owner's.
+const DIGESTS: [&str; 4] = [
+    "abababababababababababababababababababababababababababababababab",
+    "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+    "0101010101010101010101010101010101010101010101010101010101010101",
+];
+
+/// The pair of the install digest `install` and the commit digest `commit`.
+fn pair(install: &str, commit: &str) -> Pair {
+    Pair::new(Some(install), commit).expect("a pair of two digests")
+}
+
+/// The text of a pair in a samples header.
+fn stated(install: &str, commit: &str) -> String {
+    format!("{{\"install\":\"{install}\",\"commit\":\"{commit}\"}}")
+}
+
+/// The names [`scratch`] draws for one directory before it gives up.
+const DRAWS: u32 = 16;
+
+/// A directory of one case, which the call that returned it created and which is removed with
+/// the value, also where an assertion of the case fails.
+struct CaseDirectory(PathBuf);
+
+impl Drop for CaseDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A directory of the case `name` under the scratch root, of mode 0700, that this call alone
+/// created. Two processes of one PID number in separate PID namespaces can share the root, and
+/// a run that was killed leaves its directory, so a name of the PID alone can stand: the name
+/// holds a number drawn from the system as well, the directory is made by a call that fails
+/// on a name that stands, and a name that stands is drawn again.
+fn scratch(name: &str) -> CaseDirectory {
+    let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let mut urandom = fs::File::open("/dev/urandom").expect("premise: /dev/urandom opens");
+    for _ in 0..DRAWS {
+        let mut drawn = [0; 8];
+        let read = urandom.read_exact(&mut drawn);
+        read.expect("premise: /dev/urandom reads");
+        let (pid, drawn) = (std::process::id(), u64::from_ne_bytes(drawn));
+        let dir = base.join(format!("kestrike-end-to-end-{name}-{pid}-{drawn:016x}"));
+        match DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return CaseDirectory(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("premise: a fresh directory of this case: {error}"),
+        }
+    }
+    panic!("premise: a name of {DRAWS} draws that does not stand under the scratch root");
+}
+
+/// The fixture's tape under its plan.
+fn tape() -> Tape {
+    let plan = Plan::read(PLAN).expect("the fixture's plan reads");
+    Tape::read(TAPE, plan).expect("the fixture's tape reads")
+}
+
+/// An order of the fixture's tape with the settings of the reader's cases, the samples file at
+/// `samples` and one patch set for the client and for the owner: one digest in each of the
+/// four places, the one form of `patches` whose file the pair program reads.
+fn ordered(load: bool, samples: &Path) -> Order {
+    let mut settings = Settings::read(&text(&LINES)).expect("the lines are a settings file");
+    settings.samples = samples.to_owned();
+    let patches = Patches {
+        client: pair(DIGESTS[0], DIGESTS[0]),
+        owner: Some(pair(DIGESTS[0], DIGESTS[0])),
+    };
+    Order {
+        load,
+        settings,
+        tape: tape(),
+        patches,
+    }
+}
+
+/// A double that serves the fixture's tape: eight entries that hold the largest class, a clock
+/// that steps 250 microseconds at each reading, a count of the poll's turns that starts at a
+/// million, far above a run's own count of its calls, and rises by three with each snapshot,
+/// and `active` as the answers of its peer rows.
+fn serving(active: &[Option<bool>]) -> Double {
+    let double = Double::default();
+    {
+        let mut table = double.0.borrow_mut();
+        (table.entries, table.room, table.tick_us) = (8, 300_000, 250);
+        table.active = active.iter().copied().collect();
+        table.turns = Some(|call| Some(1_000_000 + 3 * call));
+    }
+    double
+}
+
+/// The rows of `phase` in the text of a samples file: the lines between its two phase lines.
+fn rows<'t>(file: &'t str, phase: &str) -> Vec<&'t str> {
+    let bound = |line: &&str| line.starts_with(&format!("{{\"phase\":\"{phase}\","));
+    let lines = file.lines().skip_while(|line| !bound(line)).skip(1);
+    lines.take_while(|line| !bound(line)).collect()
+}
+
+/// How many of `rows` hold both `op` and `outcome`.
+fn count(rows: &[&str], op: &str, outcome: &str) -> usize {
+    let held = |row: &&&str| row.contains(&format!("\"{op}\"")) && row.contains(outcome);
+    rows.iter().filter(held).count()
+}
+
+/// ACTIVATION FIRST: the peer rows show no active session twice and then one, and the first
+/// request reaches the handle behind that third read. With rows that never show one, and with
+/// no peer row at all, the run ends at status 2 once `start_wait_us` has passed, with its
+/// reason, no samples file and no request submitted: no key of the tape is spent. A program
+/// that called the driver at once, or that created its file ahead of the wait, fails.
+#[test]
+fn the_first_request_is_offered_behind_the_first_active_session() {
+    let dir = scratch("activation");
+    let samples = dir.0.join("samples");
+    let double = serving(&[Some(false), Some(false), Some(true)]);
+    let ended = ran(double.clone(), &ordered(false, &samples), &mut Vec::new());
+    assert_eq!(ended, (0, None));
+    let calls = double.0.borrow().calls.clone();
+    let rows = [Some(false), Some(false), Some(true)].map(Call::Active);
+    assert_eq!(calls[..3], rows);
+    let submit = |call: &Call| matches!(call, Call::Get(_) | Call::Lend | Call::Put(_));
+    assert!(calls.iter().position(submit) > Some(2));
+    fs::remove_file(&samples).expect("the run created its samples file");
+
+    let none = "no peer row of the handle's counters shows an active session";
+    let absent = "the handle's counters hold no peer row";
+    for (rows, seen) in [(Some(false), none), (None, absent)] {
+        let double = serving(&[rows]);
+        let mut out = Vec::new();
+        let ended = ran(double.clone(), &ordered(false, &samples), &mut out);
+        let said = format!("{seen} inside start_wait_us, so no request was submitted");
+        assert_eq!(ended, (2, Some(said)));
+        assert!(!samples.exists() && out.is_empty());
+        let calls = double.0.borrow().calls.clone();
+        assert!(calls.len() > 1 && calls.iter().all(|call| *call == Call::Active(rows)));
+    }
+    fs::remove_dir(&dir.0).expect("the case's directory holds no file");
+}
+
+/// ACTIVATION FIRST, the bound: a read of the peer rows counts where the clock, read behind
+/// it, still stands inside the wait. The double's clock steps 250 at each reading, so the wait
+/// begins at 250, and `start_wait_us` is 1,005. Four reads show no session, and behind the
+/// fourth the clock reads 1,250, which is 1,000 into the wait. The fifth read shows a session,
+/// and behind it the clock reads 1,500, which is 1,250 into the wait: the session was seen
+/// behind the bound, and the run ends at status 2 with no samples file and no request, as it
+/// does where no row ever shows one. At the bound itself a read counts no more: under a wait
+/// of 250 a session that the first read shows, behind which the clock reads 250 into the wait,
+/// starts no run, and under a wait of 251 the same read starts one. A program that read the
+/// clock only behind a read that showed no session takes the fifth read and the read at the
+/// bound, and fails.
+#[test]
+fn a_session_first_shown_at_or_behind_the_wait_s_bound_starts_no_run() {
+    let dir = scratch("bound");
+    let samples = dir.0.join("samples");
+    let said = "no peer row of the handle's counters shows an active session inside \
+                start_wait_us, so no request was submitted";
+    let rows = [
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(true),
+    ];
+    let double = serving(&rows);
+    let mut out = Vec::new();
+    let ended = ran(double.clone(), &ordered(false, &samples), &mut out);
+    assert_eq!(ended, (2, Some(said.to_owned())));
+    assert!(!samples.exists() && out.is_empty());
+    assert_eq!(double.0.borrow().calls, rows.map(Call::Active));
+
+    for (wait_us, status) in [(250, 2), (251, 0)] {
+        let mut order = ordered(false, &samples);
+        order.settings.start_wait_us = wait_us;
+        let double = serving(&[Some(true)]);
+        let ended = ran(double.clone(), &order, &mut Vec::new());
+        let reason = (status == 2).then(|| said.to_owned());
+        assert_eq!(ended, (status, reason), "a wait of {wait_us}");
+        assert_eq!(samples.exists(), status == 0, "a wait of {wait_us}");
+        let calls = double.0.borrow().calls.clone();
+        assert_eq!(calls[0], Call::Active(Some(true)));
+        assert_eq!(calls.len() > 1, status == 0, "a wait of {wait_us}");
+    }
+}
+
+/// The whole path with no pair of hosts: the fixture's tape through the driver and the adapter
+/// over the double closes its samples file at status 0. The program prints a `statuses` line
+/// for each of the three measured phases and none for the read-back, and then the SHA-256 of
+/// the file's bytes, which the case takes of the file itself. The header states each whole
+/// number of the settings file, the adapter's two members, this build's word on debug
+/// assertions and both pairs, of one patch set, as the pair program reads a file. The steady
+/// rows are the tape's: 35 hits, five misses and five fills, each read back. Each of the eight
+/// phase lines states the count of the poll's turns, and no count stands under the one ahead
+/// of it.
+///
+/// Where `KESTRIKE_END_TO_END_KEEP` names a path, the case leaves a copy of the samples file
+/// there, for the pair program to read. The copy is created new, as the program creates a
+/// samples file: a path that stands, a link among them, is refused with its bytes kept.
+#[test]
+fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
+    let dir = scratch("closed");
+    let samples = dir.0.join("samples");
+    let mut out = Vec::new();
+    let double = serving(&[Some(true)]);
+    assert_eq!(ran(double, &ordered(false, &samples), &mut out), (0, None));
+    let bytes = fs::read(&samples).expect("the run created its samples file");
+    if let Some(keep) = std::env::var_os("KESTRIKE_END_TO_END_KEEP") {
+        let copy = OpenOptions::new().write(true).create_new(true).open(keep);
+        let mut copy = copy.expect("a new file for the pair program's copy");
+        copy.write_all(&bytes)
+            .expect("the copy for the pair program");
+    }
+    let digest: String = (Sha256::digest(&bytes).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let printed = format!(
+        "statuses load {{}}\nstatuses steady {{}}\nstatuses saturation {{}}\nsamples_sha256 {digest}\n"
+    );
+    assert_eq!(String::from_utf8(out).as_deref(), Ok(&printed[..]));
+
+    let file = String::from_utf8(bytes).expect("a samples file is text");
+    let header = file.lines().next().expect("the header");
+    let numbers = LINES
+        .iter()
+        .filter(|(_, value)| value.parse::<u64>().is_ok());
+    for (name, value) in numbers {
+        assert!(header.contains(&format!("\"{name}\":{value}")), "{name}");
+    }
+    let one = stated(DIGESTS[0], DIGESTS[0]);
+    for member in [
+        "\"put_refused_statuses\":2040".to_owned(),
+        "\"put_staging_copies\":1".to_owned(),
+        format!("\"patches\":{{\"client\":{one},\"owner\":{one}}}"),
+        format!("\"debug_assertions\":{}}}", cfg!(debug_assertions)),
+    ] {
+        assert!(header.contains(&member), "{member} in {header}");
+    }
+
+    let steady = rows(&file, "steady");
+    let counted = [
+        ("get", "\"hit\""),
+        ("get", "\"miss\""),
+        ("fill", "\"acked\""),
+    ];
+    assert_eq!(
+        counted.map(|(op, outcome)| count(&steady, op, outcome)),
+        [35, 5, 5]
+    );
+    assert_eq!(count(&rows(&file, "load"), "fill", "\"acked\""), 8);
+    assert!(file.ends_with("\"fills\":13,\"read_back\":5}}\n"), "{file}");
+
+    let turned = turned(&file);
+    assert_eq!(turned.len(), 8);
+    assert!(turned.iter().all(Option::is_some), "{turned:?}");
+    assert!(turned.is_sorted(), "{turned:?}");
+}
+
+/// The samples file of a run of the fixture's tape on `client`, which closes.
+fn driven(client: &mut impl Client) -> String {
+    let mut file = Vec::new();
+    let ended = drive(client, &tape(), cfg!(debug_assertions), None, &mut file);
+    assert!(ended.is_ok(), "{ended:?}");
+    String::from_utf8(file).expect("a samples file is text")
+}
+
+/// The count of the poll's turns that each phase line of `file` states.
+fn turned(file: &str) -> Vec<Option<u64>> {
+    let turns = |line: &str| -> Option<u64> {
+        let (_, count) = line.split_once(",\"poll_turns\":")?;
+        count.strip_suffix('}')?.parse().ok()
+    };
+    let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
+    bounds.map(turns).collect()
+}
+
+/// An adapter over a double that serves the fixture's tape.
+fn adapter(double: &Double) -> Adapter<Double> {
+    let settings = Settings::read(&text(&LINES)).expect("the lines are a settings file");
+    Adapter::new(double.clone(), settings.tuning, settings.members)
+}
+
+/// A planted adapter that keeps the interface's provided body of `bound`: it states no thread
+/// of a runtime.
+struct Unbound(Adapter<Double>);
+
+/// A planted adapter that hands a failed get over as a miss.
+struct Missed(Adapter<Double>, BTreeSet<u64>);
+
+impl Client for Unbound {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        self.0.get(token, key)
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        self.0.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        self.0.poll(decided);
+    }
+
+    fn members(&self) -> std::collections::BTreeMap<String, u64> {
+        self.0.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.0.unix_us()
+    }
+}
+
+impl Client for Missed {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        let admission = self.0.get(token, key);
+        if admission == Admission::Admitted {
+            self.1.insert(token);
+        }
+        admission
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        self.0.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        let from = decided.len();
+        self.0.poll(decided);
+        for one in &mut decided[from..] {
+            if one.decision == Decision::Failed && self.1.contains(&one.token) {
+                one.decision = Decision::Miss;
+            }
+        }
+    }
+
+    fn members(&self) -> std::collections::BTreeMap<String, u64> {
+        self.0.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.0.unix_us()
+    }
+
+    fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
+        self.0.bound(phase, bound)
+    }
+}
+
+/// A phase line states the runtime's count of its polling thread's turns as the handle gives
+/// it at that bound: the double counts a million turns and three more for each snapshot, and
+/// a run asks eight bounds. Two controls: a double whose count falls once gives a file in
+/// which a count stands under the one ahead of it, which the check of the case above
+/// refuses; and an adapter that keeps the interface's provided body states the runtime's
+/// count on no line, whichever thread or none that body names.
+#[test]
+fn a_phase_line_states_the_runtime_s_count_of_the_poll_s_turns() {
+    let counted: Vec<Option<u64>> = (0..8).map(|call| Some(1_000_000 + 3 * call)).collect();
+    let double = serving(&[Some(true)]);
+    assert_eq!(turned(&driven(&mut adapter(&double))), counted);
+
+    let falling = serving(&[Some(true)]);
+    falling.0.borrow_mut().turns = Some(|call| Some(if call == 4 { 2 } else { 3 * call }));
+    let fell = turned(&driven(&mut adapter(&falling)));
+    assert_eq!(fell, [0, 3, 6, 9, 2, 15, 18, 21].map(Some));
+    assert!(!fell.is_sorted());
+
+    let double = serving(&[Some(true)]);
+    let kept = turned(&driven(&mut Unbound(adapter(&double))));
+    assert_eq!(kept.len(), 8);
+    assert!(
+        kept.iter()
+            .zip(&counted)
+            .all(|(kept, counted)| kept != counted),
+        "{kept:?}"
+    );
+}
+
+/// The control of the whole path: the first steady GET of key 7, a key of the load, ends
+/// `Failed`. The adapter hands it over as failed, so the steady rows hold one error beside 34
+/// hits, and the tape's five misses get their five fills and five read-backs. A planted adapter
+/// that hands that failed get over as a miss makes the driver fill and read back a sixth key:
+/// its file fails the tape's count.
+#[test]
+fn a_planted_adapter_that_hands_a_failed_get_over_as_a_miss_fails_the_driver_s_count() {
+    let failing = || {
+        let double = serving(&[Some(true)]);
+        let failed = Step::End((Outcome::Failed, Some(19), None, None));
+        (double.0.borrow_mut().script).insert(7, [Step::Store, failed].into());
+        double
+    };
+    let counts = |file: &str| {
+        let steady = rows(file, "steady");
+        let kinds = [
+            ("get", "\"hit\""),
+            ("get", "\"error\""),
+            ("get", "\"miss\""),
+            ("fill", "\"acked\""),
+        ];
+        let read_back = file.ends_with("\"read_back\":5}}\n");
+        (
+            kinds.map(|(op, outcome)| count(&steady, op, outcome)),
+            read_back,
+        )
+    };
+    let file = driven(&mut adapter(&failing()));
+    assert_eq!(counts(&file), ([34, 1, 5, 5], true));
+    let planted = driven(&mut Missed(adapter(&failing()), BTreeSet::new()));
+    assert_eq!(counts(&planted), ([34, 0, 6, 6], false));
+    assert!(planted.ends_with("\"read_back\":6}}\n"), "{planted}");
+}
+
+/// Under `load` a read-back that is no hit is the exercise's own end: the read-back of key 8,
+/// the tape's first new key, misses, and the run ends at status 0 with the driver's sentence,
+/// where `measure` ends at 1. A failed read-back leaves its opening ahead of the final failed
+/// line in the samples file. The program prints the `statuses` lines of the load and of the
+/// steady phase and none for the read-back, which opens no phase, none for the saturation,
+/// which was not reached, and no digest of a file that did not close. The steady line holds
+/// the phase's two failed fills, of keys 9 and 10, one under its wire status 5 and one under
+/// `none`. Its header states the order's four digests, each of its own digits, each in its own
+/// place. A program that printed an empty object, dropped a count, named a missing status
+/// otherwise or stated one pair in the other's place fails.
+#[test]
+fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
+    let dir = scratch("load");
+    for (load, status) in [(true, 0), (false, 1)] {
+        let samples = dir.0.join(format!("samples-{status}"));
+        let double = serving(&[Some(true)]);
+        let missing = Step::End((Outcome::Missing, None, Some(0), None));
+        let failed = |status| Step::End((Outcome::Failed, status, None, None));
+        {
+            let script = &mut double.0.borrow_mut().script;
+            script.insert(8, [Step::Store, Step::Store, missing].into());
+            script.insert(9, [Step::Store, failed(Some(5))].into());
+            script.insert(10, [Step::Store, failed(None)].into());
+        }
+        let mut out = Vec::new();
+        // Four digests of their own digits, so the header shows each in its own place.
+        let mut order = ordered(load, &samples);
+        order.patches = Patches {
+            client: pair(DIGESTS[0], DIGESTS[1]),
+            owner: Some(pair(DIGESTS[2], DIGESTS[3])),
+        };
+        let ended = ran(double, &order, &mut out);
+        let said = "the run stopped in read_back at the GET of key 8: miss".to_owned();
+        assert_eq!(ended, (status, Some(said)));
+        let printed = "statuses load {}\nstatuses steady {\"none\":1,\"5\":1}\n";
+        assert_eq!(String::from_utf8(out).as_deref(), Ok(printed));
+        let file = fs::read_to_string(&samples).expect("the run created its samples file");
+        let (client, owner) = (
+            stated(DIGESTS[0], DIGESTS[1]),
+            stated(DIGESTS[2], DIGESTS[3]),
+        );
+        let patches = format!("\"patches\":{{\"client\":{client},\"owner\":{owner}}}");
+        let header = file.lines().next().expect("the header");
+        assert!(header.contains(&patches), "{header}");
+        let last: Vec<&str> = file.lines().rev().take(2).collect();
+        let failed =
+            "{\"failed\":{\"phase\":\"read_back\",\"key\":8,\"why\":\"miss\",\"offset\":null}}";
+        assert_eq!(last[0], failed);
+        assert!(
+            last[1].starts_with("{\"phase\":\"read_back\",\"begin_us\":"),
+            "{}",
+            last[1]
+        );
+    }
+}
+
+/// An output that takes no byte.
+struct Shut;
+
+impl io::Write for Shut {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("shut"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Status 1 is every other end. Under `load` a read-back that is a hit of other bytes stays at
+/// 1: the fill of key 8 is published and stores nothing, so its read-back is a complete get of
+/// no byte, which differs from the key's content at offset 0. And a run whose lines the output
+/// does not take ends at 1 with the output's word, though its samples file closed. A program
+/// that ended every stop under `load` at 0, every stop of the read-back, or that dropped the
+/// result of the lines' write, fails.
+#[test]
+fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
+    let dir = scratch("other");
+    let samples = dir.0.join("samples");
+    let double = serving(&[Some(true)]);
+    let published = Step::End((Outcome::Published, None, Some(0), None));
+    let empty = Step::End((Outcome::Complete, None, Some(0), None));
+    (double.0.borrow_mut().script).insert(8, [Step::Store, published, empty].into());
+    let ended = ran(double, &ordered(true, &samples), &mut Vec::new());
+    let said = "the run stopped in read_back at the GET of key 8: differs at offset 0";
+    assert_eq!(ended, (1, Some(said.to_owned())));
+    fs::remove_file(&samples).expect("the run created its samples file");
+
+    let ended = ran(serving(&[Some(true)]), &ordered(false, &samples), &mut Shut);
+    let said = "a line is not written whole: shut".to_owned();
+    assert_eq!(ended, (1, Some(said)));
+}
+
+/// A run's sentence that the error stream does not take leaves no status 0. Under `load` a
+/// read-back that is no hit ends at 0 with the driver's sentence, which is the one word of
+/// that stop: on a stream that takes it the status stays 0 and the stream holds the program's
+/// name, the sentence and a line's end, and on a stream that takes no byte the status is 1.
+/// Status 1 and status 2 stay as they are on such a stream, and a run with no sentence writes
+/// nothing, so it ends at 0 there too. A program that dropped the result of the sentence's
+/// write ends the lost stop at 0; one that turned every status into 1 on such a stream, or
+/// failed a run that has no sentence, fails as well.
+#[test]
+fn a_sentence_the_error_stream_does_not_take_leaves_no_status_0() {
+    let said = || Some("the run stopped in read_back at the GET of key 8: miss".to_owned());
+    let mut taken = Vec::new();
+    assert_eq!(closed((0, said()), &mut taken), 0);
+    let line = "kestrike-end-to-end: the run stopped in read_back at the GET of key 8: miss\n";
+    assert_eq!(String::from_utf8(taken).as_deref(), Ok(line));
+    let shut = [0, 1, 2].map(|status| closed((status, said()), &mut Shut));
+    assert_eq!(shut, [1, 1, 2]);
+    assert_eq!(closed((0, None), &mut Shut), 0);
+}
+
+/// A CONTAINED CLIENT KEEPS ITS PROCESS, by rows written out here. Of a start's refusals, a
+/// refused configuration, a second start and a refused stage each end at status 2, and a
+/// contained start keeps the process, whether it names a held stage or none. Of a stop's
+/// reports, one that holds a release ends at the status the run left, 0 or 1: a release that
+/// ran to its end, one held behind the registration's undo, where the port's stop is proven,
+/// and one held at the undo itself, which shows no such stop and reads `Contained`. A report
+/// that holds no release keeps the process at either status. Each stay carries its sentence,
+/// which gives the reason in the runtime's words: no release is known to have run, and the
+/// process stays until the host or the device is confirmed contained from outside.
+///
+/// The plant is the program as it stood ahead of the runtime's notice: it reads no member of a
+/// report and no kind of a refusal, so the run's status follows every stop and status 2 every
+/// refused start. It differs from the rows at the four that stay and at no other, so a program
+/// that dropped the stop's report unread, or took a contained start for a refused one, fails.
+#[test]
+fn a_contained_start_and_a_stop_that_returns_no_release_keep_the_process() {
+    use Behind::{Ends, Stays};
+    const START: &str = "the hosted client's start was contained: no release is known to have \
+                         run, and the process stays until the host or the device is confirmed \
+                         contained from outside";
+    const STOP: &str = "the hosted client's stop returned on a containment's notice: no release \
+                        is known to have run, and the process stays until the host or the device \
+                        is confirmed contained from outside";
+    let ran = [
+        ReleaseStage::PortBack,
+        ReleaseStage::CallerStop,
+        ReleaseStage::PortStop,
+        ReleaseStage::ReceivePool,
+        ReleaseStage::HeaderPool,
+        ReleaseStage::PayloadPool,
+        ReleaseStage::Undo,
+        ReleaseStage::PortClose,
+        ReleaseStage::CallerDetach,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ViewDrop,
+        ReleaseStage::ArenaRelease,
+    ];
+    let whole = ReleaseReport {
+        stages: ran.to_vec(),
+    };
+    // The environment refused to finish: the undo ran behind the port's stop.
+    let behind_the_undo = Held {
+        stage: ReleaseStage::EnvironmentFinish,
+        cause: Cause::Registered(1),
+        ran: ran[..9].to_vec(),
+    };
+    // The teardown watchdog did not start: the release is held at the undo itself.
+    let at_the_undo = Held {
+        stage: ReleaseStage::Undo,
+        cause: Cause::Watchdog(io::ErrorKind::WouldBlock),
+        ran: ran[..6].to_vec(),
+    };
+    let stage = StageRefusal {
+        stage: Stage::Thread,
+        cause: Failure::Spawn(io::ErrorKind::WouldBlock),
+        release: Ok(ReleaseReport::default()),
+        times: Vec::new(),
+    };
+    let refusals = [
+        (StartError::Config(ConfigError::Recovery), Ends(2)),
+        (StartError::Started, Ends(2)),
+        (StartError::Stage(Box::new(stage)), Ends(2)),
+        (StartError::Contained { held: Vec::new() }, Stays(START)),
+        (
+            StartError::Contained {
+                held: vec![kestrike::native::Stage::Arena],
+            },
+            Stays(START),
+        ),
+    ];
+    let stops = [
+        (Outcome::Stopped, Some(Ok(whole.clone())), 0, Ends(0)),
+        (Outcome::Stopped, Some(Ok(whole)), 1, Ends(1)),
+        (Outcome::Stopped, Some(Err(behind_the_undo)), 0, Ends(0)),
+        (Outcome::Contained, Some(Err(at_the_undo)), 1, Ends(1)),
+        (Outcome::Contained, None, 0, Stays(STOP)),
+        (Outcome::Contained, None, 1, Stays(STOP)),
+    ];
+    let stops = stops
+        .map(|(outcome, release, status, then)| (StopReport { outcome, release }, status, then));
+    // The decision `decide` gives for each row, the refusals' ahead of the reports'.
+    let decided = |decide: fn(Result<(&StopReport, u8), &StartError>) -> Behind| {
+        let refused = refusals.iter().map(|(refused, _)| decide(Err(refused)));
+        let stopped = stops
+            .iter()
+            .map(|(report, status, _)| decide(Ok((report, *status))));
+        refused.chain(stopped).collect::<Vec<Behind>>()
+    };
+    let rows = (refusals.iter().map(|(_, then)| then)).chain(stops.iter().map(|(.., then)| then));
+    let rows: Vec<&Behind> = rows.collect();
+    assert_eq!(decided(behind).iter().collect::<Vec<_>>(), rows);
+    let unread = |client: Result<(&StopReport, u8), &StartError>| match client {
+        Ok((_, status)) => Ends(status),
+        Err(_) => Ends(2),
+    };
+    let planted = decided(unread);
+    let differs = (0..rows.len()).filter(|&row| planted[row] != *rows[row]);
+    assert_eq!(differs.collect::<Vec<usize>>(), [3, 4, 9, 10]);
+}
+
+/// NO KEY IN A CORE FILE: the program's entry sets the core limit ahead of its read of the
+/// settings file, which holds the credential. The settings file of this case stands only once
+/// the entry's bound has run, which writes it: the entry reads its order behind a bound that
+/// set the limit, with no line, and behind one that found a hard limit of zero, with the
+/// library's warning under the program's name. A bound that is refused ends the entry at
+/// status 2 with the limit's sentence, though no settings file stands for a read to fail on.
+/// An entry that read its settings ahead of the bound or called none finds no file; one that
+/// went on behind a refused bound, stopped at a hard limit of zero or wrote no warning fails
+/// its row.
+#[test]
+fn the_entry_bounds_the_core_file_ahead_of_the_read_of_the_settings_file() {
+    let dir = scratch("core");
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (plan, tape, settings) = (path("plan"), path("tape"), path("settings"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &tape[..]),
+        _ => (name, value),
+    });
+    let words = ["measure", &settings].map(OsString::from);
+    let client = || Ok(pair(DIGESTS[0], DIGESTS[1]));
+    let stays = kestrike::soak::CORE_AT_ZERO;
+    let warning = format!("kestrike-end-to-end: the core limit: {stays}\n");
+    for (set, warned) in [(true, String::new()), (false, warning)] {
+        assert!(!Path::new(&settings).exists(), "premise: no settings file");
+        let bound = || fs::write(&settings, text(&lines)).map(|()| set);
+        let mut err = Vec::new();
+        let refused = entered(bound, &words, client(), &mut err).err();
+        assert_eq!(refused, None, "the limit is set: {set}");
+        assert_eq!(String::from_utf8(err), Ok(warned));
+        fs::remove_file(&settings).expect("the bound wrote the settings file");
+    }
+    let bound = || Err(io::Error::other("refused"));
+    let mut err = Vec::new();
+    let refused = entered(bound, &words, client(), &mut err).err();
+    let said = "the core limit: refused".to_owned();
+    assert_eq!((refused, err), (Some((2, Some(said))), Vec::new()));
+}
+
+/// A fault of a file that the settings file names is told by the setting and the system's
+/// word, and never by the path, which is a value of the file that holds the credential: here
+/// the key's own digits stand on the line of `plan`, of `tape` and, as a directory, of
+/// `samples`, where no file stands. A plan that is read and refused, the settings file under
+/// its own path, is told by the setting and the plan reader's word. A program that named such
+/// a fault by the path it was given, as it names the settings file that its words give,
+/// writes the credential into its sentence.
+#[test]
+fn a_fault_of_a_file_the_settings_name_is_told_by_its_setting_and_never_by_its_path() {
+    let dir = scratch("paths");
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (plan, settings) = (path("plan"), path("settings"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    let key = LINES.iter().find(|(name, _)| *name == "key");
+    let key = key.expect("the key's line").1;
+    // The system's word for a path whose file or directory does not stand, ENOENT.
+    let absent = io::Error::from_raw_os_error(2);
+    let written = |plan: &str, tape: &str| {
+        let lines = LINES.map(|(name, value)| match name {
+            "plan" => (name, plan),
+            "tape" => (name, tape),
+            _ => (name, value),
+        });
+        text(&lines)
+    };
+    let read = |text: &str| {
+        fs::write(&settings, text).expect("the settings file");
+        let words = ["measure", &settings].map(OsString::from);
+        order(&words, pair(DIGESTS[0], DIGESTS[1])).err()
+    };
+    let unread = |setting: &str| format!("the file of the setting {setting} is not read: {absent}");
+    let mut sentences = Vec::new();
+    sentences.push((read(&written(key, "/run/tape")), unread("plan")));
+    sentences.push((read(&written(&plan, key)), unread("tape")));
+    let own = written(&settings, key);
+    let reason = Plan::read(&own).err();
+    let reason = reason.expect("premise: a settings file is no plan");
+    let refused = format!("the file of the setting plan: {reason}");
+    sentences.push((read(&own), refused));
+    let samples = Path::new(key).join("samples");
+    let (status, said) = ran(
+        serving(&[Some(true)]),
+        &ordered(false, &samples),
+        &mut Vec::new(),
+    );
+    assert_eq!(status, 2);
+    let uncreated = format!("the file of the setting samples is not created: {absent}");
+    sentences.push((said, uncreated));
+    for (said, expected) in sentences {
+        assert!(!expected.contains(key) && !expected.contains(&settings));
+        assert_eq!(said, Some(expected));
+    }
+}
+
+/// The program's words: `measure` or `load`, the settings file, and two further words or
+/// none, the owner's pair. The header states no pair for the owner where the words give none.
+/// Words outside that form, a digest out of its form, a file that is not read and a count of
+/// the adapter's slots under the plan's concurrency of 2, zero among them, are each refused
+/// ahead of any start.
+#[test]
+fn the_words_name_the_run_and_the_owner_s_pair_and_a_fault_of_them_is_refused() {
+    let dir = scratch("words");
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (plan, tape, settings) = (path("plan"), path("tape"), path("settings"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let written = |slots: &'static str| {
+        let lines = LINES.map(|(name, value)| match name {
+            "plan" => (name, &plan[..]),
+            "tape" => (name, &tape[..]),
+            "adapter_slots" => (name, slots),
+            _ => (name, value),
+        });
+        fs::write(&settings, text(&lines)).expect("the settings file");
+    };
+    let read = |words: &[&str]| {
+        let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+        order(&words, pair(DIGESTS[0], DIGESTS[1]))
+    };
+    // The plan's concurrency is 2, and two slots hold it.
+    written("2");
+    let run = read(&["measure", &settings]).expect("the words of a run");
+    assert!(!run.load && run.patches.owner.is_none());
+    assert_eq!(run.settings.samples, Path::new("/run/samples"));
+    let run = read(&["load", &settings, DIGESTS[2], DIGESTS[3]]).expect("the words of a run");
+    assert!(run.load && run.patches.owner == Some(pair(DIGESTS[2], DIGESTS[3])));
+    assert!(run.patches.client == pair(DIGESTS[0], DIGESTS[1]));
+    let usage = |words: &[&str]| {
+        let refused = read(words).err().unwrap_or_default();
+        refused.starts_with("usage: kestrike-end-to-end measure SETTINGS")
+    };
+    assert!(usage(&[]) && usage(&["measure"]) && usage(&["dry", &settings]));
+    assert!(usage(&["load", &settings, DIGESTS[2]]));
+    assert!(usage(&[
+        "load", &settings, DIGESTS[2], DIGESTS[3], DIGESTS[0]
+    ]));
+    let refused = |words: &[&str]| read(words).err();
+    let digits = "install is not 64 lowercase hexadecimal digits".to_owned();
+    assert_eq!(
+        refused(&["measure", &settings, "abab", DIGESTS[3]]),
+        Some(digits)
+    );
+    let absent = refused(&["measure", &path("absent")]).unwrap_or_default();
+    assert!(absent.starts_with(&path("absent")), "{absent}");
+    for slots in ["1", "0"] {
+        written(slots);
+        let under = format!("adapter_slots is {slots}, under the plan's concurrency of 2");
+        assert_eq!(refused(&["measure", &settings]), Some(under));
+    }
+}

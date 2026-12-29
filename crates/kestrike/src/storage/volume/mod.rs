@@ -204,6 +204,8 @@ mod read_ahead_tests;
 #[cfg(test)]
 mod read_closed_refusal_tests;
 #[cfg(test)]
+mod read_count_tests;
+#[cfg(test)]
 mod read_drained_tests;
 #[cfg(test)]
 mod read_end_tests;
@@ -232,6 +234,11 @@ mod report;
 mod report_tests;
 #[cfg(test)]
 mod reuse_tests;
+mod rewrite;
+#[cfg(test)]
+mod rewrite_cases_tests;
+#[cfg(test)]
+mod rewrite_tests;
 #[cfg(test)]
 mod root_area_tests;
 #[cfg(test)]
@@ -271,6 +278,7 @@ mod tick;
 mod tick_room_tests;
 #[cfg(test)]
 mod tick_tests;
+mod touches;
 #[cfg(test)]
 mod turn_clock_tests;
 #[cfg(test)]
@@ -360,5 +368,6 @@ pub use report::{
     FillHold, HeldCause, PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase,
     RecoveryReport, Transition,
 };
+pub use touches::ReadCount;
 pub use write::WriteProgress;
 pub(crate) use write::WriteSet;
