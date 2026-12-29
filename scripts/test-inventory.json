@@ -5636,7 +5636,8 @@
             "host::owners::tests::an_end_that_leaves_the_table_no_room_ends_the_process_by_plan",
             "host::owners::tests::control_two_owners_on_one_stop_word_are_read",
             "host::owners::tests::control_an_owner_that_returns_ahead_of_its_clean_up_is_read",
-            "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace"
+            "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace",
+            "host::owners::tests::a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof"
           ]
         },
         "inspect_cli": {
@@ -10140,7 +10141,9 @@
             "storage::device::spdk::limits_tests::a_slice_is_held_to_whole_units_then_to_the_capacity_then_to_the_lengths_of_its_base",
             "storage::device::spdk::disk::drive::tests::the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_stop",
             "storage::device::spdk::disk::drive::tests::an_owner_s_end_returns_its_arena_on_the_proof_of_its_own_tenure_beside_a_serving_sibling",
-            "storage::device::spdk::disk::drive::tests::the_holder_names_an_ended_range_s_proof_for_the_range_s_last_tenure"
+            "storage::device::spdk::disk::drive::tests::the_holder_names_an_ended_range_s_proof_for_the_range_s_last_tenure",
+            "storage::volume::warm::two_ranges_sim_tests::two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they_acknowledged",
+            "storage::volume::warm::two_ranges_sim_tests::control_a_restart_that_serves_an_object_behind_its_recorded_invalidation_is_read"
           ]
         }
       },
