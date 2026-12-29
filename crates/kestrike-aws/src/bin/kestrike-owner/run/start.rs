@@ -413,8 +413,12 @@ pub(crate) fn left(
     };
     line.push_str(&release);
     let reached = "a device is left in reach of memory";
+    let reset = match end {
+        End::Cycle => "no start follows until an operator has made the reset; ",
+        _ => "",
+    };
     match (reach, ends) {
-        (true, true) => Custody::Left(((end, format!("{line}; {reached}; {LEFT}")), held)),
+        (true, true) => Custody::Left(((end, format!("{line}; {reached}; {reset}{LEFT}")), held)),
         (true, false) => Custody::Kept(format!("{line}; {reached}")),
         (false, _) => Custody::Released(((end, line), held)),
     }

@@ -81,8 +81,7 @@ const USAGE: &str = concat!(
     "  0  the incarnation ended stopped, as a stop request ends a tenure or a park; a stop request inside ",
     "a bring-up ends it held, with status 4\n",
     "  1  the start ended short behind an accepted configuration and key file: the run's line says where, ",
-    "and says that the start's files and the mark of the boot stay where a device was left in reach of ",
-    "memory\n",
+    "and says what the next start does where a device was left in reach of memory\n",
     "  2  the command line, the configuration, the key file or a value the start is planned from is ",
     "refused\n",
     "  3  the incarnation ended, or left its park, for a cause the next one resolves from the records\n",
@@ -107,8 +106,8 @@ const USAGE: &str = concat!(
     "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  13  a stop of a device was not proven on a host that may run without an IOMMU, inside the ",
-    "incarnation's stop, at a deadline or behind an unwind: the start's files and the mark of the boot ",
-    "stay, and the next start proves the devices quiet or asks for a reboot of the host\n",
+    "incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot ",
+    "proves the devices quiet or asks for a reboot of the host, and one that finds none goes on\n",
     "  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does ",
     "not end: it keeps its custody, and its line asks for its end",
 );
@@ -3241,8 +3240,9 @@ fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_w
     );
 }
 
-const LEFT_WORDS: &str = "this process ends with its files left in the hugepage pool and the mark of this boot in \
-                          place: this owner's next start proves the devices quiet, or asks for a reboot of the host";
+const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner's next start proves the devices \
+                          quiet or asks for a reboot of the host where it finds the mark of this boot, and goes \
+                          on where it finds none";
 
 /// Each end with no proven stop of a device, on a listed host.
 #[test]
@@ -3311,12 +3311,15 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             End::Cycle,
         ),
     ];
+    let reset = "a device is left in reach of memory; no start follows until an operator has made the reset; ";
     for (what, bring_up, end) in rows {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
         match left(true, || bring_up.unwrap_or_else(unwinds)) {
             Custody::Left(((ended, line), _)) => {
                 assert_eq!(ended, end, "{what}: {line}");
                 assert!(line.ends_with(LEFT_WORDS), "{what}: {line}");
+                let resets = line.ends_with(&format!("{reset}{LEFT_WORDS}"));
+                assert_eq!(resets, end == End::Cycle, "{what}: {line}");
             }
             _ => panic!("{what}: no end that leaves its files"),
         }
@@ -3378,6 +3381,10 @@ fn leaving() {
             "the stop request stands"
         );
         match row.as_str() {
+            "late" => {
+                files.clear_released().expect("the files' removal");
+                return Custody::Released(());
+            }
             "controller" => unproven.hold("the controller's stop stayed unproven"),
             "twice" => {
                 let second = unproven.clone();
@@ -3388,7 +3395,16 @@ fn leaving() {
         }
         unreachable!("the process has ended")
     };
-    let _ = guarded(&mut lock, Some(BOOT), true, up);
+    let ended = guarded(&mut lock, Some(BOOT), true, up);
+    assert!(
+        matches!(ended, Ok((Custody::Released(()), None))),
+        "the owner's thread removed its files and lifted the mark"
+    );
+    let late = Unproven::of(true, &lines.err);
+    std::thread::spawn(move || Parked(late).contain());
+    loop {
+        std::thread::park();
+    }
 }
 
 /// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host.
@@ -3399,12 +3415,17 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
     }
     let card = "a stop of the dataplane stayed unproven or passed its deadline";
     let rows = [
-        ("card", Some(card)),
-        ("twice", Some(card)),
-        ("controller", Some("the controller's stop stayed unproven")),
-        ("unread", None),
+        ("late", Some(card), None),
+        ("card", Some(card), Some(BOOT)),
+        ("twice", Some(card), Some(BOOT)),
+        (
+            "controller",
+            Some("the controller's stop stayed unproven"),
+            Some(BOOT),
+        ),
+        ("unread", None, Some(BOOT)),
     ];
-    for (row, why) in rows {
+    for (row, why, marked) in rows {
         let (files, state, _) = lab_host(&format!("run-left-{row}"), None);
         let env = [
             ("LEFT_ROW", std::ffi::OsStr::new(row)),
@@ -3428,9 +3449,13 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         let _locks = locking();
         let lock = OwnerLock::acquire(&state).expect("the ended owner's lock");
         let mark = std::fs::read_to_string(state.join(MARK)).ok();
-        assert_eq!(mark.as_deref(), Some(BOOT), "{row}: the mark stands");
+        assert_eq!(mark.as_deref(), marked, "{row}: the mark");
         let standing = lock.held_standing(&files).expect("the owner's files");
-        assert_eq!(standing.held.files, 1, "{row}: {standing}");
+        assert_eq!(
+            standing.held.files,
+            u64::from(marked.is_some()),
+            "{row}: {standing}"
+        );
         drop(lock);
         removed([files, state]);
     }

@@ -81,8 +81,8 @@ number, and the exits of `stop` and `status` show nothing of it. Status 0: the d
 start tries a warm open where a checkpoint stands. Statuses 2 and 9 wait for an operator, as the unit's rules below
 state. An end that is missing, that a signal made or that names another start proves nothing: neither start nor reset on
 it, and escalate. An owner that cannot prove its devices stopped ends by itself where its configuration lists its host
-as one that may run with no IOMMU and its start read no IOMMU that contains its devices: with status 13, or with the status of its end where the release alone was held. Its
-files and the mark of the boot stay, and the next start takes the proofs below; [RB-hold-device](RB-hold-device.md#an-owner-that-prints-no-stop-is-shown-of)
+as one that may run with no IOMMU and its start read no IOMMU that contains its devices: with status 13, or with the status of its end where the release alone was held. The
+end removes neither its files nor the mark of the boot, and a next start that finds the mark takes the proofs below; [RB-hold-device](RB-hold-device.md#an-owner-that-prints-no-stop-is-shown-of)
 gives the act for its line. On every other host it keeps its process, `status` prints that start with
 `phase=KeepsCustody`, and the unit ends it by force at its stop timeout of 40 s.
 
@@ -356,7 +356,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     except behind its statuses 2 and 9 (`RestartPreventExitStatus=2 9`). Status 2 is a refused command line or
     configuration, the supervisor's own or its child's: behind a `run` that ends with status 2 the supervisor
     starts no child and ends with status 2 itself. Status 9 is the end of the owner's store cycle, behind which
-    the supervisor starts no child either, and the next start follows a `reset`. Both wait for an operator.
+    the supervisor starts no child either, and the next start follows a `reset`. Where that end left a device in reach of memory, the run's line says the same in the same order: no start follows until an operator has made the `reset`, and the start behind it takes the proofs where it finds the mark of the boot. Statuses 2 and 9 both wait for an operator.
     Every other end of a `run` is followed by the next start, a start that the mark of the boot refused among
     them: under a mark of the running boot each such start is refused again, behind the backoff, until a start's proofs of the controller and of the network function lift the mark or the host boots again. The refused run's line asks for
     the reboot by name ([RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses)). A `run` that keeps its process is no end, and the supervisor waits on it. A stop sends

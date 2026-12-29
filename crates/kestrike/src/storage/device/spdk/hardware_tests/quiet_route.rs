@@ -327,19 +327,8 @@ fn the_port_s_proof_resets_a_network_function_no_owner_holds_and_passes_again_be
         proved(run).unwrap_or_else(|refusal| panic!("{run}: {refusal}"));
     }
     written("a proof cut between its two writes", DEV_RESET);
-    let Err(refusal) = proved("the proof behind the cut one") else {
-        eprintln!("the open behind a cut proof cleared the reset: the proof behind it passes");
-        return;
-    };
-    let refusal = refusal.to_string();
-    eprintln!("the open behind a cut proof left the reset set: {refusal}");
-    written("the reset taken back by the case", 0);
-    proved("the proof behind the case's own write")
-        .unwrap_or_else(|refusal| panic!("the function behind the case: {refusal}"));
-    assert!(
-        refusal.ends_with("reads a reset in progress ahead of the write"),
-        "the refusal behind a cut proof: {refusal}"
-    );
+    proved("the proof behind the cut one")
+        .unwrap_or_else(|refusal| panic!("the proof behind the cut one: {refusal}"));
 }
 
 const POLL: Duration = Duration::from_millis(5);
