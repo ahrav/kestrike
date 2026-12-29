@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -338,11 +338,15 @@ the device acceptance record, so no hold stands on that record's refusal.
   `no answer inside the read's bound` among them, confirms no cause and opens no provider case: escalate to
   `{escalation_owner}` with the entry and what the read printed. A read that a refusal in hand disagrees
   with ends the same way, and its escalation carries both, the read and the refusal. A `function:` line
-  that reads `another one than the bind moved` beside a `driver:` line that ends in `/vfio-pci` is a cause
-  on the host as well: the function that the bind moved left, and an attach refuses the one that stands
-  there (`IdentityPart::Instance`). Open no provider case, and take the
+  that reads `another one than the bind moved`, in a read whose `driver:` line of the address given ends in
+  `/vfio-pci`, is a cause on the host as well, whether it is that address's line or, behind `--eni`, the
+  ENI's, whatever the ENI's own `driver:` line holds, as `/ena` behind an exchange of the interface.
+  The function that the bind moved left its address: an attach refuses another one at the controller's
+  (`IdentityPart::Instance`), and a start's claim refuses another one at the ENI's (`marked_eni`).
+  Open no provider case, and take the
   item on `AlreadyBound` of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind). Where the read shows a
-  record of this instance and boot, a `driver:` line that ends in `/vfio-pci` and no such `function:` line,
+  record of this instance and boot, a `driver:` line of the address given that ends in `/vfio-pci` and no
+  `function:` line that reads so,
   this reader saw none of the three
   causes, and the attach can still have met one: a mount over an ID's file in the owner's mount namespace
   alone leaves the read as it is and the attach refusing the record as stale. Where no refusal is in hand,
@@ -440,6 +444,21 @@ service has no exit from that park, and its operator exit reads `TBD - BLOCKS EX
 ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). A detach
 can so turn a hold that ended by itself in every run that was read into a shard that no start serves.
 
+Beside another host's attachment, as a standby's, a detach of the owner's host ends neither its registration
+nor its reservation. Read on 2026-12-29 on one `io2` volume with two hosts, on the kernel's driver, by an
+ordinary detach, one pass a step: behind the detach of the holder's host its registration stood and held, and
+the second host's write failed and its Acquire ended in a reservation conflict; the holder's host, attached
+anew, could not write, and could not once it had registered a new key either, since the volume counted the
+new attachment as one more registrant beside the old registration, which still held; the second host's
+preempt of the old key gave the volume a holder that writes; and the detach of both hosts left no registrant
+and no reservation. On the cache's own driver the holder's row stood behind such a detach as well
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). So a reservation
+counts as gone only behind the detach of every host the volume is attached to and a listing of the volume
+that shows no attachment left, and a standby's host that is detached for it can take over nothing until it
+is attached again. Where a standby stays attached, the road is its takeover, which preempts the holder, and
+no detach. No step of this runbook detaches: its Global abort holds a detach until a decision step names
+its command and its approver.
+
 ### Step H1: Watch the starts for the longest run that was read
 
 - **Effect:** READ-ONLY
@@ -474,7 +493,10 @@ can so turn a hold that ended by itself in every run that was read into a shard 
   the supervisor starts a rerun behind each refusal, and each such start may still come through, since no
   bound of the wait is known. Order no detach of the volume: on a volume with no other attachment a detach
   ends the owner's registration, and the start behind it parks with check `unheld`
-  ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). Then read
+  ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)), and beside a
+  standby's attachment it ends neither the owner's registration nor its reservation and leaves the owner's
+  host, attached anew, unable to write
+  ([above](#a-host-id-step-past-the-driver-limit)). Then read
   whether another host stands enrolled for the shard, since a takeover meets no wait: the shard record's
   standby and the shard's row in `status.json` (`state`, `blocker`, `target`), as
   [RB-blocker step H1](RB-blocker.md#step-h1-read-the-holds-cause-and-the-standbys-readiness) reads them. A
