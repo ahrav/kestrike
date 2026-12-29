@@ -332,6 +332,10 @@ pub(crate) trait Rig<D> {
         unimplemented!("a rig under Drive::Fails fails the commands its device holds ready")
     }
 
+    fn hold(&self) {
+        unimplemented!("a rig under Step::Cuts holds the completions of its device")
+    }
+
     fn cut(&self) -> bool {
         unimplemented!("a rig under Step::Cuts cuts the power of its device")
     }
@@ -614,6 +618,9 @@ where
             }
         };
         at += usize::from(done);
+        if done && steps.get(at) == Some(&Step::Cuts) {
+            rig.hold();
+        }
         None
     });
     let opened = RefCell::new(None);

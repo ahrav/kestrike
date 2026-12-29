@@ -50,9 +50,13 @@ impl<'l> Rig<SpdkDisk<'l, Scripted>> for Native<'_> {
         true
     }
 
+    fn hold(&self) {
+        SCRIPT.with_borrow_mut(|script| script.finished = std::iter::repeat_n(0, 64).collect());
+    }
+
     fn cut(&self) -> bool {
-        let waits = SCRIPT.with_borrow_mut(|script| {
-            script.finished = std::iter::repeat_n(0, 64).collect();
+        self.hold();
+        let waits = SCRIPT.with_borrow(|script| {
             let mut queued = script.queued.iter();
             queued.any(|&at| script.submits[at].write)
         });
