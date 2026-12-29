@@ -108,8 +108,6 @@ pub(crate) struct ZoneLog {
     pub(crate) down_releases: usize,
     /// The provider's create calls for the down zone in the same rounds.
     pub(crate) down_calls: usize,
-    /// The shards of another zone whose shard record, volume record or receipt took a commit, or whose route or
-    /// serving tenure changed, during the outage, and the zones whose census took a commit.
     pub(crate) other_moved: Vec<u32>,
     pub(crate) other_censuses: Vec<u16>,
     /// Each restart of a returning owner that served: its shard, its host, its tenure, and the shard record's
@@ -224,7 +222,6 @@ pub(crate) fn outage_commits(
 }
 
 impl Fleet<'_> {
-    /// The commits of cell `at`'s shard record, volume record and replacement receipt.
     fn cell_commits(&self, at: usize) -> usize {
         let store = self.store.0.borrow();
         let cell = &self.cells[at];
@@ -234,7 +231,13 @@ impl Fleet<'_> {
             Key::Volume(cell.placement.volume),
             Key::Replacement(shard),
         ];
-        keys.iter().map(|key| store.commit_count(key)).sum()
+        let holder = self.holder_host(at);
+        let own = self.duty_commits.borrow();
+        let own = own
+            .iter()
+            .filter(|(host, key, _)| Some(*host) == holder && keys.contains(key));
+        let commits: usize = keys.iter().map(|key| store.commit_count(key)).sum();
+        commits - own.count()
     }
 
     /// The loop's `ReleaseAttach` steps of `zone`'s shards whose own committed write marked the entry `Gone`, each one
