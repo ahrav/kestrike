@@ -2992,6 +2992,23 @@ fn receive_buffers_cover_every_fill_s_first_segment_and_one_more() {
     }
 }
 
+#[test]
+fn a_write_set_refuses_the_tag_65_535_and_names_the_tag_65_534_at_its_write_s_end() {
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let payload = bytes(1_000, 3);
+    let mut fill = reserve(&storage, &key(1), 0, payload.len()).unwrap();
+    let taken = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+    assert_eq!(taken, Ok(payload.len()));
+    assert!(!fill.tag_writes(&mut dev.volume, 65_535));
+    assert!(fill.tag_writes(&mut dev.volume, 65_534));
+    settle(&mut dev.volume, &dev.control);
+    let mut ended = Vec::new();
+    dev.volume.take_ended(|tag| ended.push(tag));
+    assert_eq!(ended, [65_534]);
+}
+
 fn arena_classed(receive: (u32, u32), small: u32) -> super::device::BufferArena<TestPlatform> {
     use super::volume_fixture::{arena_of, maintenance_len, specs_with};
     let mut pools = specs_with((4, BUFFER), receive, maintenance_len(), 0);
