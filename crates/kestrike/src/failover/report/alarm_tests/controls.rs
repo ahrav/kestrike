@@ -20,8 +20,8 @@ use crate::failover::report::{
     Backlog, Captures, ClockClass, Damage, ENTRY_12, Ended, EndedExit, Enumeration, Envelope, Exit,
     ExitOperation, ExitStatus, Gauge, Holdings, HostState, LoadRefusal, Members, Metadata, Phase,
     Reader, RecordedRole, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome,
-    Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry, Watermark, Withdrawal,
-    Writer, WriterId, command_errors,
+    Refusal, Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry, Watermark,
+    Withdrawal, Writer, WriterId, command_errors,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -1031,7 +1031,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 105] = [
+    let rows: [(&'static str, Build); 106] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1110,6 +1110,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_report_stale", |row, f| {
             let age = number(row, "value") + u64::from(f);
             entries(span(row), |_, e| e.report_age_us = Some(age))
+        }),
+        ("serving_window_closed", |row, f| {
+            entries(span(row), |_, e| {
+                e.refusal = f.then_some(Refusal::ReportTimeout)
+            })
         }),
         ("chain_at_cap", |row, f| {
             entries(span(row), |_, e| {
