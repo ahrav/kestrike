@@ -4,14 +4,17 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Fetched, LAB, LIMITS, PUTS, Role, Round, SLOTS, SOURCES, STORE_STOPPED, Status, Stepping,
-    Upload, UploadOutcome, Volume, get, lab, planned, put, tenure_under, turning_key,
+    Fetched, LAB, LIMITS, PUTS, ROUND_US, Role, Round, SLOTS, SOURCES, STORE_STOPPED, Status,
+    Stepping, Upload, UploadOutcome, Volume, get, lab, planned, put, tenure_under, turning_key,
 };
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::net::PutReport;
 
 const CALM_US: u64 = 20_000;
+/// A GET of one fragment takes three rounds: the owner takes the GET in the first and sends the bytes in the second,
+/// and the client reads them in the third. A batch that PUT answers fill holds the bytes for one more.
+const GET_US: u64 = 4 * ROUND_US;
 
 #[derive(Debug, Default)]
 struct Pause {
@@ -82,9 +85,6 @@ fn paused(pause_us: u64) -> (u32, Pause) {
                 *longest_us = (*longest_us).max(now - asked);
             }
         }
-        if now < began {
-            return;
-        }
         let sides = [(first, &mut share), (second, &mut other)];
         for (side, (client, uploads)) in sides.into_iter().enumerate() {
             for (at, (upload, version, begun)) in uploads.iter_mut().enumerate() {
@@ -131,8 +131,12 @@ fn the_other_goes_on(pause_us: u64, each: u32, seen: &Pause) {
     );
     let [(calm, calm_us), (inside, inside_us)] = seen.gets;
     assert!(
-        inside_us <= calm_us && inside * CALM_US >= calm * pause_us,
-        "the other client's GETs keep their pace and their longest time: {seen:?}"
+        calm_us.max(inside_us) <= GET_US,
+        "the answers to PUTs hold a GET for one turn at most: {seen:?}"
+    );
+    assert!(
+        (inside + 1) * CALM_US >= calm * pause_us,
+        "beside the same PUTs, GETs under the silent store keep the pace they had under one that answers, less the GET its end cuts: {seen:?}"
     );
     assert!(
         seen.published_behind.iter().all(|&count| count > 0),
