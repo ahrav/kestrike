@@ -21,6 +21,8 @@ const LARGE: usize = 200_000;
 const STEP_US: u64 = 250;
 const FIRST_US: u64 = 1_000_000_000;
 
+/// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build code of the
+/// tools crate, and this crate has no dependency edge to it.
 pub(super) struct Scratch(PathBuf);
 
 impl Scratch {

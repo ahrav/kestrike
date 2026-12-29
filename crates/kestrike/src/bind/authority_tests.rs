@@ -1212,6 +1212,7 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
         (spdk, "FreshAdmission{authority,config}"),
         (spdk, "FreshAdmission{authority,config}"),
         (spdk, "Result<FreshAdmission,SpdkAttachError>"),
+        (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "admitted:FreshAdmission,"),
         (spdk, "implFreshAdmission{"),
         (spdk, "structFreshAdmission{"),
