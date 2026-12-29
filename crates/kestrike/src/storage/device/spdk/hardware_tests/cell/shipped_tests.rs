@@ -42,6 +42,7 @@ const SIZES: Sizes = Sizes {
     keys_max: 1024,
     object_bytes: 253_888,
     engine_bytes: crate::host::config::ENGINE_BYTES,
+    rates: None,
 };
 
 pub(super) fn entry(kind: DeviceKind) -> NvmeBinding {
@@ -467,7 +468,9 @@ fn seats_keep_the_owner_s_core_and_each_peer_s_core_to_themselves_on_the_owner_s
     );
 }
 
-fn words<'w>(pairs: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'w {
+pub(super) fn words<'w>(
+    pairs: &'w [(&'w str, String)],
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'w {
     |name| {
         let short = name.strip_prefix("KESTRIKE_CELL_")?;
         let (_, word) = pairs.iter().find(|(named, _)| *named == short)?;
@@ -626,7 +629,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 34] = [
+const REACHES: [(&str, &str, &str); 38] = [
     (
         "shipped.rs",
         "counts(owner",
@@ -716,6 +719,12 @@ const REACHES: [(&str, &str, &str); 34] = [
         "journal(owner",
         "a reader over a shared borrow",
     ),
+    ("shipped.rs", "owner.authority_refusal", "reads a cause"),
+    (
+        "shipped.rs",
+        "owner.authority_report_counts",
+        "reads a count",
+    ),
     ("shipped.rs", "owner.body_check_threads", "reads a count"),
     (
         "shipped.rs",
@@ -726,8 +735,18 @@ const REACHES: [(&str, &str, &str); 34] = [
     ("shipped.rs", "owner.put_report", "reads counters"),
     ("shipped.rs", "owner.report", "reads counters"),
     ("shipped.rs", "owner.serve_report", "reads counters"),
+    (
+        "shipped.rs",
+        "owner.serving_window",
+        "reads the window's start",
+    ),
     ("shipped.rs", "owner.storage", "reads the journal's log"),
     ("shipped.rs", "owner.volume_report", "reads counters"),
+    (
+        "shipped.rs",
+        "owner.window_basis",
+        "reads what renews the window",
+    ),
     (
         "shipped.rs",
         "refusals(owner",

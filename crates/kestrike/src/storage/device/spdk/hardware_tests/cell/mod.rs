@@ -31,6 +31,8 @@ binding::head_form! {
     #[cfg(test)]
     mod shipped_tests;
     #[cfg(test)]
+    mod shipped_ebs_tests;
+    #[cfg(test)]
     mod shipped_hdd_tests;
 }
 #[cfg(test)]

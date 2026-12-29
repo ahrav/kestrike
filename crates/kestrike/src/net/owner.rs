@@ -3348,6 +3348,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.serving_window()
     }
 
+    /// The Reports the volume's authority sent, saw end and gave up at their deadline.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn authority_report_counts(&self) -> crate::storage::ReportCounts {
+        self.volume.authority_report_counts()
+    }
+
     /// The refusal the authority recorded, which its report states in the place of the read gate's denial; read
     /// without a clock sample.
     pub(crate) fn authority_refusal(&self) -> Option<crate::storage::AuthorityRefusal> {
