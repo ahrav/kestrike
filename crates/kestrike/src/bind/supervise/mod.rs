@@ -33,7 +33,9 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
-pub use reader::{EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read};
+pub use reader::{
+    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read,
+};
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use shell::{

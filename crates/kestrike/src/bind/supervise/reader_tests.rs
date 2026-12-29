@@ -41,6 +41,7 @@ fn reading(start: Option<Started>, end: Option<Finished>) -> Reading {
     Reading {
         start,
         phase: None,
+        custody: false,
         lines: Vec::new(),
         end,
         withdrawal: None,
@@ -288,6 +289,32 @@ fn the_reader_returns_the_newest_start_s_kept_lines_alone_and_sixteen_at_the_mos
         .collect();
     assert_eq!(bounded.lines.len(), 16);
     assert_eq!(bounded.lines, newest);
+}
+
+#[test]
+fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_the_next_start() {
+    let first = |record: &str| read(record.as_bytes()).to_string();
+    let phase = |record: &str| {
+        let text = first(record);
+        let start = text.lines().next().unwrap();
+        start.split("phase=").nth(1).unwrap().to_owned()
+    };
+    let started = "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n";
+    let said = "custody kestrike-owner: run: the dataplane did not start: Port; the process keeps its custody \
+                until the host is contained";
+    let kept = format!("{started}line volume=vol-0a incarnation=7 at_us=110 text={said}\n");
+    assert_eq!(phase(started), "none");
+    assert_eq!(phase(&kept), "KeepsCustody");
+    assert!(first(&kept).ends_with(&format!("text={said}\n")));
+    let status = |phase| format!("status volume=vol-0a incarnation=7 at_us=111 phase={phase}\n");
+    assert_eq!(
+        phase(&format!("{kept}{}", status("Closing"))),
+        "KeepsCustody"
+    );
+    let quoted = format!("{started}line volume=vol-0a incarnation=7 at_us=110 text=no {said}\n");
+    assert_eq!(phase(&format!("{quoted}{}", status("Serving"))), "Serving");
+    let next = "start volume=vol-0a incarnation=8 at_us=130 pid=43 started=11 command=run\n";
+    assert_eq!(phase(&format!("{kept}{next}")), "none");
 }
 
 #[test]

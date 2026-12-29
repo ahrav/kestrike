@@ -2949,13 +2949,18 @@ fn panicking() {
     let status = finished(End::Rerun, "ended rerun", lines);
     let ended = err.text();
     let (said, saying) = io::pipe().expect("a pipe");
-    let kept = {
-        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
-        std::thread::spawn(|| -> () { hold("a stop stayed unproven") });
+    let (shown, showing) = io::pipe().expect("a pipe");
+    let first = |stream: &io::PipeReader| {
         let mut line = String::new();
-        let read = io::BufReader::new(&said).read_line(&mut line);
+        let read = io::BufReader::new(stream).read_line(&mut line);
         read.expect("the kept process's line");
         line
+    };
+    let (kept, recorded) = {
+        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+        let _shown = swapped(showing.as_fd(), io::stdout().as_fd());
+        std::thread::spawn(|| -> () { hold("a stop stayed unproven") });
+        (first(&said), first(&shown))
     };
     // The default hook again, so that an assertion that fails below prints.
     drop(std::panic::take_hook());
@@ -2972,6 +2977,7 @@ fn panicking() {
     let head = "kestrike-owner: run: a stop stayed unproven; ";
     let tail = "; the process keeps its custody until the host is contained\n";
     assert!(named(&kept, head, tail), "{kept}");
+    assert_eq!(recorded, format!("custody {kept}"));
 }
 
 #[test]

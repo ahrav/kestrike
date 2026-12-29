@@ -23,6 +23,7 @@
 
 use std::io::Write;
 
+use kestrike::bind::supervise::CUSTODY;
 use kestrike::native::{Ended, ReleaseStage, Stage, StartError, Supervisor};
 
 use super::lines::kept_panic;
@@ -64,10 +65,13 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
 pub(crate) fn hold(why: &str) -> ! {
     let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
     let panicked = panicked.unwrap_or_default();
-    let _ = writeln!(
-        std::io::stderr().lock(),
+    let line = format!(
         "kestrike-owner: run: {why}{panicked}; the process keeps its custody until the host is contained"
     );
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+    let _ = std::io::stdout()
+        .lock()
+        .write_all(format!("{CUSTODY}{line}\n").as_bytes());
     loop {
         std::thread::park();
     }
