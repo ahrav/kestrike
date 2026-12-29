@@ -960,11 +960,11 @@ fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahea
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     assert_eq!(listed, ["budgets.lock"], "the admission wrote no entry");
-    let five = changed(&config, "five.conf", "port=4000\n", "port=4000\nowners=5\n");
+    let nine = changed(&config, "nine.conf", "port=4000\n", "port=4000\nowners=9\n");
     let refused = "kestrike-owner: run: the configuration is refused for owner 0 of the mapped nvme device \
-                   0000:00:1f.0: the values of owners are refused: 5 owners pass the 4 that share one device \
+                   0000:00:1f.0: the values of owners are refused: 9 owners pass the 8 that share one device \
                    of kind `nvme`\n";
-    let ended = several_run(&five, &drive, two_cpus, &table);
+    let ended = several_run(&nine, &drive, two_cpus, &table);
     assert_eq!(ended, (2, refused.to_owned()));
     assert_eq!(
         snapshot(dirs),
