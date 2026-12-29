@@ -355,7 +355,10 @@ left it, ahead of any run on that run's volume: where that run was killed
 or parked, or ended on an error or on a failure whose act keeps the
 volume, start no run and escalate with the entry; where its act was a
 rerun, or the entry is no run's, move it to another name, which keeps
-what it holds, before the next run at the path. Ahead of its first byte
+what it holds, before the next run at the path. The open refuses such a
+receipt, and one that does not stand yet, whose name ends in `.partial`,
+and makes or changes no entry: a file of such a name can hold the lines of
+another run, which a receipt published there would replace. Ahead of its first byte
 the partial receipt takes the owner, the group, the access ACL and the permission bits of the receipt
 that stood, and no other attribute of that file. A run that is neither root
 nor the receipt's owner cannot give a file that owner and is refused at the
