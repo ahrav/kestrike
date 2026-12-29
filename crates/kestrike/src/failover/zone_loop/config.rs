@@ -328,14 +328,16 @@ pub enum ConfigRefusal {
     /// Validation returns `ReportPeriod` when `report_period_us` is at or below its floor,
     /// [`REPORT_PERIOD_FLOOR_US`] for [`ZoneConfig::validate`].
     ReportPeriod,
-    /// A dwell is at or above `standby_target_us`. For [`Field::StoppedDwellUs`] and [`Field::ImpairedDwellUs`] the
-    /// dwell is the field's value; for [`Field::AbsentTicks`] and [`Field::LossTicks`] it spans `ticks - 1`
-    /// intervals of `tick_us`.
+    /// The named time is at or above `standby_target_us`. For [`Field::StoppedDwellUs`], [`Field::ImpairedDwellUs`],
+    /// [`Field::DetachSettleUs`] and [`Field::CreateSettleUs`] it is the field's value; for [`Field::AbsentTicks`] and
+    /// [`Field::LossTicks`] it spans `ticks - 1` intervals of `tick_us`.
     Dwell(Field),
     /// `attach_stuck_us` is not above `attach_settle_us`.
     AttachStuck,
     /// `detach_settle_us` is at most [`DETACH_SETTLE_FLOOR_US`] plus `tick_us`.
     DetachSettle,
+    /// `enroll_stuck_us` is at or below [`STANDBY_WAIT_US`] in [`ZoneConfig::validate`].
+    EnrollStuck,
     /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
     FenceBound,
     /// WINDOW-BELOW-SETTLE: `owner.window` times `1_000_000 + CLOCK_RATE_PPM` is at or above `detach_settle_us`
@@ -393,6 +395,7 @@ impl fmt::Display for ConfigRefusal {
                 f,
                 "`detach_settle_us` must be above {DETACH_SETTLE_FLOOR_US} plus `tick_us`"
             ),
+            Self::EnrollStuck => write!(f, "`enroll_stuck_us` must be above {STANDBY_WAIT_US}"),
             Self::FenceBound => write!(
                 f,
                 "`detach_settle_us` times {FENCE_PERIODS} must fit 64 bits"
@@ -590,13 +593,19 @@ impl ZoneConfig {
     /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::WindowSettle`], [`ConfigRefusal::DebtMax`],
     /// [`ConfigRefusal::Backoff`],
     /// [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
-    /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`] and
-    /// [`ConfigRefusal::Silence`]. The relations with `standby_target_us` are necessary conditions on the timers at
-    /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
-    /// leaves to the operator.
+    /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`],
+    /// [`ConfigRefusal::Silence`], [`ConfigRefusal::Dwell`] when either `detach_settle_us` or `create_settle_us` is
+    /// at or above `standby_target_us`, and [`ConfigRefusal::EnrollStuck`]. The relations with
+    /// `standby_target_us` are necessary conditions on the timers at one listing per tick; the target also has to
+    /// cover attach, enrollment and designation time, which `validate` leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
         let floor_us = DETACH_SETTLE_FLOOR_US.saturating_add(self.tick_us);
-        self.validated(floor_us, TICK_FLOOR_US, REPORT_PERIOD_FLOOR_US)
+        self.validated(
+            floor_us,
+            TICK_FLOOR_US,
+            REPORT_PERIOD_FLOOR_US,
+            STANDBY_WAIT_US,
+        )
     }
 
     /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'
@@ -606,7 +615,7 @@ impl ZoneConfig {
         self,
         floor_us: u64,
     ) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(floor_us, 1, 0)
+        self.validated(floor_us, 1, 0, 0)
     }
 
     /// The checks of [`ZoneConfig::validate`], with `floor_us` the value `detach_settle_us` must exceed.
@@ -616,6 +625,7 @@ impl ZoneConfig {
         floor_us: u64,
         tick_floor_us: u64,
         period_floor_us: u64,
+        enroll_floor_us: u64,
     ) -> Result<ZoneBounds, ConfigRefusal> {
         if !is_az(&self.name) {
             return Err(ConfigRefusal::Name);
@@ -714,6 +724,19 @@ impl ZoneConfig {
         let (fresh_us, silent_us) = (window(self.fresh_periods)?, window(self.silent_periods)?);
         if silent_us >= self.standby_target_us {
             return Err(ConfigRefusal::Silence);
+        }
+        let settles = [
+            (self.detach_settle_us, Field::DetachSettleUs),
+            (self.create_settle_us, Field::CreateSettleUs),
+        ];
+        if let Some((_, field)) = settles
+            .into_iter()
+            .find(|(settle, _)| *settle >= self.standby_target_us)
+        {
+            return Err(ConfigRefusal::Dwell(field));
+        }
+        if self.enroll_stuck_us <= enroll_floor_us {
+            return Err(ConfigRefusal::EnrollStuck);
         }
         Ok(ZoneBounds {
             config: self,
