@@ -2190,6 +2190,57 @@ fn a_get_is_due_up_to_the_least_of_the_owners_last_intended_sends_and_delivered_
     }
 }
 
+#[test]
+fn a_due_get_that_failed_or_was_refused_in_the_offered_time_is_not_delivered() {
+    let hit = "7000284,\"get\",0,1048576,\"hit\"";
+    let premise = "ten due from 6000001 to 7666666, five of each owner; of the first owner's five \
+                   the get sent at 7000000 ended at 7000284 with no answer and the last ended \
+                   refused behind 7666666, and the second owner's five each ended a hit or a miss";
+    for outcome in ["error", "refused"] {
+        let unanswered = format!("7000284,\"get\",0,1048576,\"{outcome}\"");
+        let mut case = Case::new();
+        case.units[0].samples = changed(&case.units[0].samples, hit, &unanswered);
+        case.units[1].samples = shifted(&samples("ebs"), 1);
+        case.write();
+        let (code, _, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{outcome}");
+        let delivered = [
+            at(&record, "delivered.requests"),
+            at(&record, "delivered.ppm"),
+        ];
+        let worked = [&Value::Integer(3 + 5), &Value::Integer(800_000)];
+        assert_eq!(delivered, worked, "{outcome}: {premise}");
+    }
+}
+
+#[test]
+fn an_owner_s_last_intended_send_is_the_greatest_of_its_gets_where_an_earlier_get_is_its_last_row()
+{
+    let in_order = "[7333333,7333337,7333617,\"get\",4,4096,\"hit\"]\n\
+                    [7666666,7666670,7666950,\"get\",9,1048576,\"refused\"]\n\
+                    {\"phase\":\"steady\",\"end_us\":7666950}";
+    let crossed = "[7666666,7666670,7666950,\"get\",9,1048576,\"refused\"]\n\
+                   [7333333,7333337,7666951,\"get\",4,4096,\"hit\"]\n\
+                   {\"phase\":\"steady\",\"end_us\":7666951}";
+    let premise = "the first owner's get sent at 7333333 ends at 7666951, one microsecond behind \
+                   the get it sent last, at 7666666, and is the last row of its steady. Load was \
+                   offered to 7666666, so ten were due from 6000001, five of each owner; the \
+                   first owner's get sent at 7333333 ended behind 7666666 and its last ended \
+                   refused, and the second owner's five each ended a hit or a miss by then";
+    let mut case = Case::new();
+    case.units[0].samples = changed(&case.units[0].samples, in_order, crossed);
+    case.units[1].samples = shifted(&samples("ebs"), 1);
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let delivered = [
+        at(&record, "delivered.requests"),
+        at(&record, "delivered.ppm"),
+    ];
+    let worked = [&Value::Integer(3 + 5), &Value::Integer(800_000)];
+    assert_eq!(delivered, worked, "{premise}");
+}
+
 fn offered(begins: [u64; 2], lag: impl Fn(usize, u64) -> u64) -> Case {
     let mut case = Case::new();
     case.units.iter_mut().for_each(short);
@@ -2496,6 +2547,26 @@ fn a_record_with_a_member_of_a_later_build_is_refused_as_missing_where_it_lacks_
     let (code, _, err, _) = case.run();
     let earlier = "a record whose io holds no queue and whose cpus hold no node lacks pool_bytes";
     assert_eq!((code, err.as_str()), (Some(0), ""), "{earlier}");
+    let granted = |case: &mut Case| {
+        for unit in &mut case.units {
+            unit.record.push(("io", io(2, 2)));
+            unit.record.retain(|(name, _)| *name != "fills_in_flight");
+        }
+    };
+    let mut case = Case::new();
+    granted(&mut case);
+    case.write();
+    let (code, _, err, _) = case.run();
+    let between = "premise: two units of a build that wrote a granted queue, pool_bytes and \
+                   concurrency, and neither node nor fills_in_flight";
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{between}");
+    for key in ["pool_bytes", "concurrency"] {
+        let reason = format!("cell-record lacks the member {key}\n");
+        refused("missing", SECOND, &reason, |case| {
+            granted(case);
+            case.units[1].record.retain(|(name, _)| *name != key);
+        });
+    }
 }
 
 #[test]
