@@ -510,7 +510,8 @@ host.
 On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
 preempt. A cycle of `self` shows the fence's commands in their order, and no end of a command by that preempt. Where
 its `overwrite` and `readback` records hold every extent equal, it also shows that no pending byte stood in the four
-named extents at those reads.
+named extents at those reads, the later of them no sooner behind the overwrite's time than the readback's asked wait,
+`asked_wait_us`.
 
 `cell-fence.<start>` opens as `cell-pending.<start>` does. Its other members:
 
@@ -538,6 +539,8 @@ The standing rules judge the keys. Behind them, in the arm `event`:
   session than its start's accepted open, where it does not state the four named extents, and where it leaves its name
   behind the check's listing. A verdict `check:1` or `check:2` is a finding of wrong bytes: it stands ahead of that and
   is printed.
+- a readback record of any start whose `waited_us` is below its `asked_wait_us` gives no pass: exit 1 with no `RESULT`,
+  where no extent of a record differs.
 - an overwrite record with an unequal extent fails a verdict that holds as `check:overwrite`, and a readback
   record with one as `check:readback`, also beside another record of the two kinds that is no evidence. The records of
   every start up to the judged one count, so a later start

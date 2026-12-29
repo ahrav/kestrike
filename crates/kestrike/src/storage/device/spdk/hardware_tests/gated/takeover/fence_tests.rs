@@ -35,7 +35,7 @@ use super::disk_tests::{
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
 use super::form_tests::{accepted, enters};
-use super::records::{ASK, Act, Of, Pending, Raw};
+use super::records::{ASK, Act, Of, Pending, Raw, Readback};
 use super::verdict::{Taken, Taking};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::evidence::{Pair, Registrant};
@@ -675,12 +675,13 @@ fn apart(cycle: &Cycle) -> String {
 /// no more. A failed record of an earlier start, of either kind, fails the later start's check, and a verdict that a
 /// standing rule failed keeps that rule beside one. A record that is no evidence, of another session, short of an extent
 /// or of a member, unreadable or gone behind its listing, withholds the result by its name, and leaves a failure that
-/// another record proves as it is.
+/// another record proves as it is. A readback of any start that began ahead of its asked wait withholds it too, where no
+/// extent of it differs.
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
     // The rows below that the arm `event` withholds. It judges the last three.
-    const WITHHELD: usize = 16;
+    const WITHHELD: usize = 18;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -812,6 +813,12 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         let displaced = |text: &str| Some(text.replacen(&format!("[{FIRST},"), "[0,", 1));
         let apart = |_: &str| Some(apart.clone());
         let untold = |text: &str| Some(lacking(text, "together"));
+        let early = |text: &str| {
+            let mut record: Readback = serde_json::from_str(text).unwrap();
+            record.asked_wait_us = record.waited_us + 1;
+            Some(line(&record))
+        };
+        let unasked = |text: &str| Some(lacking(text, "asked_wait_us"));
         let rows: [((&str, u64), Change<'_>); WITHHELD + 3] = [
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
@@ -829,6 +836,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             (("readback", 2), &displaced),
             (("pending", 1), &apart),
             (("pending", 1), &untold),
+            (("readback", 2), &early),
+            (("readback", 2), &unasked),
             (("overwrite", 2), &unequal),
             (("readback", 2), &unequal),
             (("readback", 2), &gone),
@@ -875,11 +884,27 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
             given
         });
-        (fenced.1, whole, judged, both, (earlier, beside, vanished))
+        let differs = |text: &str| early(&unequal(text).unwrap());
+        let differs = without(dir, ("readback", 2), &differs, || check(Arm::Event));
+        laid(
+            "readback",
+            1,
+            as_start(early(&text("readback", 2).unwrap()).unwrap(), 2, 1),
+        );
+        let before = check(Arm::Event);
+        std::fs::remove_file(dir.join(record_name("readback", 1))).unwrap();
+        let short = (differs, before);
+        (
+            fenced.1,
+            whole,
+            judged,
+            both,
+            (earlier, beside, vanished, short),
+        )
     };
     let rigs = (&mut rig, &mut doubled);
     let (second, done, _) = tenure_over(&cycle, rigs, (2, &OWN), untouched(), commands);
-    let (fenced, whole, judged, both, (earlier, beside, vanished)) = done;
+    let (fenced, whole, judged, both, (earlier, beside, vanished, (differs, before))) = done;
     assert_eq!(
         (second.open, &second.stopped),
         (Opened::Warm, &Stopped::Clean),
@@ -945,12 +970,16 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     for (given, rule, refused) in [
         (&beside[0], "check:overwrite", "cell-readback.2"),
         (&beside[1], "check:readback", "cell-overwrite.2"),
+        (&differs, "check:readback", "the readback of start 2 waited"),
     ] {
         assert_eq!(read(given), (0, rule.to_owned()));
         let told = given.2["refused"].as_str().unwrap();
         assert!(told.contains(refused), "{told}");
     }
     assert_eq!(read(&vanished), (1, withheld.clone()));
+    assert_eq!(read(&before), (1, withheld.clone()));
+    let why = before.2["no_result"].as_str().unwrap();
+    assert!(why.starts_with("the readback of start 1 waited"), "{why}");
     let reasons =
         std::array::from_fn::<_, WITHHELD, _>(|at| judged[at][0].2["no_result"].as_str().unwrap());
     let gone = vanished.2["no_result"].as_str().unwrap();
@@ -972,6 +1001,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         "cell-readback.2 does not state the four named extents",
         "cell-pending.1 states no pick with a write out on each of the four",
         "cell-pending.1 holds other members",
+        "the readback of start 2 waited",
+        "cell-readback.2 holds other members",
     ];
     for (reason, name) in reasons.into_iter().zip(named) {
         assert!(reason.contains(name), "{name}: {reason}");

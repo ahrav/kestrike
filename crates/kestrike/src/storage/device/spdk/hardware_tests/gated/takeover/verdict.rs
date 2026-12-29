@@ -4,10 +4,11 @@
 //! In the arm `event` no verdict that holds is given unless the judged start's fence record shows an own
 //! Preempt-and-Abort that succeeded between two Reports of the own hold, that start stands behind an interrupted one,
 //! and that interrupted one left a pending record of four writes that were out together. The failures `check:1` and
-//! `check:2` are told without them: each is a
-//! finding of wrong bytes. Behind the three, a record of any start of the cycle with a named extent that is not equal to
-//! its verified block, by a failed command or by another byte, fails a verdict that holds, as `check:overwrite` or
-//! `check:readback`. The arm `control` runs no takeover: the check states the records and adds no rule.
+//! `check:2` are told without them: each is a finding of wrong bytes. Behind the three, a record of any start of the
+//! cycle with a named extent that is not equal to its verified block, by a failed command or by another byte, fails a
+//! verdict that holds, as `check:overwrite` or `check:readback`. Where none does, a readback that began ahead of its
+//! asked wait withholds it: that record is no evidence of the time it was asked to let pass. The arm `control` runs no
+//! takeover: the check states the records and adds no rule.
 //!
 //! A record is evidence for the start at whose name it stands only where it is of the session that this start's accepted
 //! open states and states the four named extents. A record that is none, or that left its name behind the listing, is
@@ -145,10 +146,11 @@ impl Taken {
 
     /// `ruled` applies the takeover's rules behind the crash's, whose report and verdict it takes. Behind the takeover's
     /// own prerequisites ([`Taken::placed`]) an unequal extent fails a verdict that holds, also beside a record that was
-    /// refused. Elsewhere a missing prerequisite or a refused record withholds the verdict, but for a standing failure
-    /// of rule 1 or 2, which stands ahead of a refusal here as it does ahead of the crash's own. The report states the
-    /// refusal beside a verdict under `refused`, where the crash's rules stated none. A report whose verdict is withheld
-    /// here loses the member `missed_carried`, which counts for a verdict alone, and keeps a `refused` of the crash's.
+    /// refused. Elsewhere a missing prerequisite, a refused record or an early readback ([`Taken::early`]) withholds the
+    /// verdict, but for a standing failure of rule 1 or 2, which stands ahead of a refusal here as it does ahead of the
+    /// crash's own. The report states the refusal beside a verdict under `refused`, where the crash's rules stated none. A
+    /// report whose verdict is withheld here loses the member `missed_carried`, which counts for a verdict alone, and keeps
+    /// a `refused` of the crash's.
     pub(crate) fn ruled(&self, mut report: Value, verdict: Verdict) -> (Value, Verdict) {
         self.stated(&mut report);
         let (Arm::Event, Ok((mut result, clock))) = (self.arm, verdict.clone()) else {
@@ -165,6 +167,7 @@ impl Taken {
             refusal(&self.overwrite)
                 .or(refusal(&self.readback))
                 .cloned()
+                .or_else(|| self.early())
         };
         let Some(why) = unplaced.or_else(unread) else {
             return (report, Ok((result, clock)));
@@ -219,6 +222,12 @@ impl Taken {
                 record_name(Pending::KIND, former)
             )),
         }
+    }
+
+    /// The refusal of the first readback, of any start, that began ahead of its asked wait ([`Readback::early`]).
+    fn early(&self) -> Option<String> {
+        let mut readbacks = self.readback.iter().flatten().flatten();
+        readbacks.find_map(Readback::early)
     }
 
     /// The rule of the first kind with a record that is evidence of an unequal extent.
