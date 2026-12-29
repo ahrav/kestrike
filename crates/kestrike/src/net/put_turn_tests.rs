@@ -2,7 +2,8 @@
 
 use super::frame::{Header, Kind, Status};
 use super::owner::{
-    DropReason, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, OwnerConfig, Step, TURN_STEPS,
+    DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, OwnerConfig,
+    Step, TURN_STEPS,
 };
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{OFFERED_PIECES, PutConfig, take_fill_reads};
@@ -1233,19 +1234,58 @@ fn a_burst_s_offers_stand_ahead_of_its_one_hand_over() {
     });
 }
 
+struct CutAt;
+
+impl CutAt {
+    fn kept(fragments: usize) -> Self {
+        HAND_OVER_AT.set(fragments);
+        Self
+    }
+}
+
+impl Drop for CutAt {
+    fn drop(&mut self) {
+        HAND_OVER_AT.set(usize::MAX);
+    }
+}
+
 #[test]
-fn a_fragment_whose_upload_ends_ahead_of_the_hand_over_is_settled_in_its_turn() {
+fn a_loop_that_keeps_more_than_the_array_holds_hands_over_at_the_cut_and_again_at_its_end() {
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
         let object = payload(45_000, 4314);
         let before = free(&scene);
-        let at = request(1, 1);
-        let (upload, _) = ready(&mut scene, PEER, at, 5, &object);
-        let (header, body) = piece(&mut scene, upload, &object, 0);
-        scene.inject_edited(PEER, &header, &body, |_| {});
-        let stop = scene.frame(PEER, Kind::PutCancel, at, 5, cancel(upload.serial));
-        scene.inject(PEER, &stop);
-        scene.turns(4);
-        assert_eq!(scene.live(), 0, "the cancelled upload keeps no place owed");
-        assert_eq!(free(&scene), before, "the fragment's packet is back");
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let dropped = scene.owner.report().dropped;
+        let cut = CutAt::kept(3);
+        for index in 0..4 {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        }
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        let handed = steps.iter().filter(|step| **step == Step::Handed);
+        assert_eq!(
+            handed.count(),
+            2,
+            "three at the cut, one at the end: {steps:?}"
+        );
+        scene.turns(3);
+        assert_eq!(
+            acks(&scene.replies(PEER)).last(),
+            Some(&4),
+            "each of the four verdicts is taken"
+        );
+        assert_eq!(scene.owner.report().dropped, dropped);
+        drop(cut);
+        for index in 4..count {
+            let (header, body) = piece(&mut scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.turns(2);
+        }
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(5), object);
+        assert_eq!(free(&scene), before, "every packet is back");
     });
 }
