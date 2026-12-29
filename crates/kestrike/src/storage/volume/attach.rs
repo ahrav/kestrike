@@ -1664,6 +1664,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ahead: Aheads::new(),
             right,
             holder: Holder::stored(holder),
+            due: false,
             sequence,
             lent: None,
         };

@@ -383,6 +383,7 @@ pub(super) struct ReadRecord<'a> {
     /// `None` marks a raw read, built only under `cfg(test)` by `read_raw`, whose caller keeps the extent; [`Volume::read`](super::Volume::read) stores its record with the right already taken.
     pub(super) right: Option<AllocationId>,
     pub(super) holder: u16,
+    pub(super) due: bool,
     /// The object's extent sequence, for an object of several extents; `start_unit`, `end` and the expected header's position and units describe its current extent.
     pub(super) sequence: Option<Sequence>,
     /// `lent` retains the read's bytes while the checking thread still holds a job over them after `end`.
