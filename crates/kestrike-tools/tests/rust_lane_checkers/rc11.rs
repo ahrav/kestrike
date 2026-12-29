@@ -23,9 +23,9 @@ use kestrike_tools::json::{Object, Value};
 use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::restart::executable;
+use crate::rust_lane::Lane;
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::lock::LOCK_REASON;
-use crate::rust_lane::{Lane, led_by};
 
 /// `BUILT_WITHIN` bounds the launcher's build of the binary under `target/tools`.
 const BUILT_WITHIN: Duration = Duration::from_secs(1800);
@@ -114,16 +114,15 @@ fn each_recorded_rc11_command_is_the_command_herd7_received() {
             "printf '%s\\n' \"$0\" \"$@\" > \"$STUB_RECEIVED/$(basename \"${@: -1}\" .litmus).argv\"\n",
         ),
     );
-    let step = lane_run(
-        &lane,
-        top(),
-        &["rc11"],
-        &[
-            ("HERD_LIBDIR", library.as_os_str()),
-            ("STUB_RECEIVED", received.as_os_str()),
-        ],
-        Duration::from_secs(60),
-    );
+    // The lane starts the launcher once for each litmus test and for each step of its judge, and
+    // each start waits for Cargo's lock on `target/tools` beside the lanes of the other cases of
+    // this executable. The limit bounds the lane's own work on the clock of `run_at_work`, which
+    // stands still through a wait of up to five seconds with no new processor time.
+    let mut command = lane.lane(top(), Path::new(SCRIPT), &["rc11"]);
+    command
+        .env("HERD_LIBDIR", &library)
+        .env("STUB_RECEIVED", &received);
+    let step = lane.run_at_work(command, Duration::from_secs(120));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let mut ran = Vec::new();
     for (set, held, model) in [
@@ -191,7 +190,7 @@ fn checker_lane(lane: &Lane, resolve: &str) -> (Run, PathBuf) {
     written(&lock, "# tracked\n");
     let mut path = OsString::from(&stubs);
     path.push(":");
-    path.push(led_by(&lane.bin()));
+    path.push(lane.led_by(&lane.bin()));
     let mut command = lane.lane(&root, &checkout(SCRIPT), &["rc11"]);
     command
         .env("PATH", &path)
@@ -902,6 +901,7 @@ fn a_checker_lane_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kep
         &["kani-compare", "a_harness"],
         &["tag-compare-x86-64"],
         &["tag-compare-aarch64"],
+        &["barriers"],
     ] {
         let name = words[0];
         let lane = Lane::new();

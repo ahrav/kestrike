@@ -263,12 +263,13 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
     crate::storage::warm_sim::MARKS.with(|cell| cell.set(Some((22, 4, 16))));
     let storage = storage(1);
     crate::storage::warm_sim::MARKS.with(|cell| cell.set(None));
+    storage.stray();
     let wire = Wire::new();
     let receive = wire.pool();
     let client_wire = Wire::new();
     let client_pool = client_wire.pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let nonce = |nonce: &mut [u8; 16]| {
         nonce[0] = 2;
         Ok(())

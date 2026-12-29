@@ -165,7 +165,12 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                             set_clock(storage, &[Some(DEADLINE_NS)]);
                             sweeping = true;
                         }
-                        Removals::Budget => capture.budget = EngineBudget::new(0),
+                        Removals::Budget => {
+                            capture.budget = EngineBudget::new(0);
+                            if let Pass::Walking { cut, .. } = &mut capture.pass {
+                                *cut = Cut::new();
+                            }
+                        }
                         Removals::Unwound => {
                             let unwound =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -443,7 +448,7 @@ fn a_walk_turn_ends_a_pass_with_the_mark_its_visit_read_and_raises_the_flag_for_
         walked(walk_turn(
             storage,
             EngineBudget::unlimited(),
-            counter,
+            (counter, crate::failover::records::UNIT_ENTRIES as usize),
             Cut::new(),
         ))
     };
@@ -499,7 +504,8 @@ fn the_turn_that_takes_the_side_list_counts_none_of_its_entries() {
         let (mut turns, mut cut) = (Vec::new(), Cut::new());
         let done = loop {
             let at = counted();
-            let walked = walk_turn(storage, EngineBudget::unlimited(), counter, cut);
+            let at_most = (counter, UNIT_ENTRIES as usize);
+            let walked = walk_turn(storage, EngineBudget::unlimited(), at_most, cut);
             turns.push(counted() - at);
             match walked {
                 Walked::More(more) => cut = more,

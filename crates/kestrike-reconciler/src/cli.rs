@@ -1,4 +1,5 @@
-//! The command line, `kestrike-reconciler <command> --config <file>`, and the process's exit codes.
+//! The command line, `kestrike-reconciler <command> --config <file>`, `kestrike-reconciler marks <file>` or
+//! `kestrike-reconciler format-set`, and the process's exit codes.
 
 use std::fmt;
 use std::io::Write;
@@ -8,16 +9,21 @@ use kestrike::failover::records::Host;
 
 use crate::check::{Prior, Words};
 
-/// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read
-/// the zone's volumes complete, whatever the verdicts it printed.
+/// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
+/// the zone's volumes complete, whatever the verdicts it printed, or `format-set` printed the set its build
+/// declares.
 /// `init`, `verdict`, `check` and `install` return [`EXIT_OK`] only if the report write succeeds ([`reported`]).
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
 /// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
+/// The program sets the core limit and the file size signal's action at its start: where either fails, every
+/// command, `format-set` among them, first writes that step's line to standard error and ends here once that
+/// write returns, with no set.
 /// On report write failure, [`reported`] maps [`EXIT_OK`] to [`EXIT_OPEN`].
 pub const EXIT_OPEN: u8 = 1;
-/// The command line, the configuration or a file it names failed a check.
+/// The command line, the configuration or a file it names failed a check. For `format-set`, the executable could
+/// not be read, so no set is printed, or the set could not be written.
 pub const EXIT_CONFIG: u8 = 2;
 /// The store client withdrew under its alarm: `Regression`, `Checkpoint`, `Log` or `Namespace`
 /// (`storage::store::Alarm`).
@@ -36,7 +42,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -102,10 +108,29 @@ pub enum Command {
         words: Words,
     },
     Help,
+    /// Prints the format set this program's build declares, under the SHA-256 of the regular file at
+    /// `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started, this program's
+    /// executable where the program is started by that executable's path, as
+    /// `kestrike::failover::rollout::print::word` writes it. It reads no configuration and no file a configuration
+    /// names, opens neither the state directory nor the store table, and sends no request. Once the program's
+    /// startup is done it ends [`EXIT_OK`] or [`EXIT_CONFIG`]; a startup that cannot set the core limit or the
+    /// file size signal's action writes that step's line to standard error ahead of the word and ends
+    /// [`EXIT_OPEN`] once that write returns, as for every command.
+    FormatSet,
 }
 
 fn digest(text: &str) -> Option<String> {
     crate::file::key(text).map(|_| text.to_owned())
+}
+
+fn named(hosts: &mut Vec<Host>, host: &str) -> Option<()> {
+    let digits = !host.is_empty() && host.bytes().all(|digit| digit.is_ascii_digit());
+    let host = digits.then(|| host.parse().ok().and_then(Host::new))??;
+    if hosts.contains(&host) {
+        return None;
+    }
+    hosts.push(host);
+    Some(())
 }
 
 fn words(mut args: &[String]) -> Option<Words> {
@@ -123,12 +148,11 @@ fn words(mut args: &[String]) -> Option<Words> {
                 rest
             }
             [flag, host, rest @ ..] if flag == "--retire" => {
-                let digits = !host.is_empty() && host.bytes().all(|digit| digit.is_ascii_digit());
-                let host = digits.then(|| host.parse().ok().and_then(Host::new))??;
-                if words.retire.contains(&host) {
-                    return None;
-                }
-                words.retire.push(host);
+                named(&mut words.retire, host)?;
+                rest
+            }
+            [flag, host, rest @ ..] if flag == "--lost" => {
+                named(&mut words.lost, host)?;
                 rest
             }
             [flag, rest @ ..] if flag == "--uncompared" && !words.uncompared => {
@@ -147,7 +171,8 @@ fn words(mut args: &[String]) -> Option<Words> {
 }
 
 const WORDS: &str = "optional `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, and `--uncompared`, which excludes `--prior`";
+                     retires, `--lost <host>` beside it for each such host that the compared directory does \
+                     not list `draining`, and `--uncompared`, which excludes `--prior`";
 
 fn check(args: &[String]) -> Result<Command, String> {
     let parsed = match args {
@@ -211,9 +236,9 @@ fn install(args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone. For empty input or
-/// malformed `init`, `run`, or `verdict` arguments, it reports the expected `--config <file>`. It forwards errors
-/// from `check`.
+/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
+/// no argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
+/// `--config <file>`. It forwards errors from `check`.
 /// If any argument contains a control character, `parse` returns the fixed error
 /// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -241,6 +266,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             return match &args[1..] {
                 [] => Ok(Command::Help),
                 _ => Err(format!("expected no argument after `{command}`")),
+            };
+        }
+        "format-set" => {
+            return match &args[1..] {
+                [] => Ok(Command::FormatSet),
+                _ => Err("`format-set` takes no argument".to_owned()),
             };
         }
         other => return Err(format!("unknown command {other:?}")),

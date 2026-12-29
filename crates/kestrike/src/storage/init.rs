@@ -528,7 +528,7 @@ impl StorageCharges {
         let image = PoolImage::layout(config, page_size).map_err(|_| overflow(Region::Control))?;
         let control = image
             .extent
-            .checked_add(std::mem::size_of::<Pool>())
+            .checked_add(std::mem::size_of::<Pool>() - super::place::PlaceLists::HANDLE)
             .ok_or_else(|| overflow(Region::Control))?;
         Ok(Self {
             root,
@@ -690,8 +690,14 @@ pub(crate) fn initialize<P: Platform>(
         image,
         deadline_bound: std::sync::atomic::AtomicU32::new(u32::MAX),
         sweep_owed: AtomicUsize::new(0),
+        holds: std::sync::atomic::AtomicU16::new(0),
         warm_hold: std::sync::atomic::AtomicBool::new(false),
         failed_writes: super::failed_writes::FailedWrites::new(),
+        holds_refused: std::sync::atomic::AtomicU64::new(0),
+        place: super::place::PlaceLists::new(
+            config.volume().slot_count,
+            config.geometry().payload_units(),
+        ),
     };
     let index = index.zip(index_image).map(|(geometry, image)| IndexOwner {
         mapping: Mapping::empty(Region::Index),
@@ -728,6 +734,7 @@ pub(crate) fn initialize<P: Platform>(
         read_ahead: config.volume().read_ahead,
         metadata_commands: config.volume().metadata_commands,
         write_join: config.volume().write_join,
+        hold_full: config.volume().hold_full,
         metadata_retries: config.volume().metadata_retries,
         recovery: config.volume().recovery,
         clock: config.volume().clock,
@@ -739,6 +746,9 @@ pub(crate) fn initialize<P: Platform>(
         phase: super::finalize::Phase::Live,
         close: super::closing::CloseCursor::start(),
         maintain: super::maintain::MaintainCursor::start(),
+        rest: Default::default(),
+        returns: super::recovery::ReturnWords::default(),
+        left: std::sync::Mutex::default(),
         finalize: super::finalize::FinalizeCursor::start(),
     })
 }
@@ -910,6 +920,7 @@ mod tests {
         /// control extent, and the volume handle.
         fn expected_used(&self) -> usize {
             self.page + self.control() + std::mem::size_of::<Pool>()
+                - super::super::place::PlaceLists::HANDLE
         }
 
         /// Pages of the control mapping.

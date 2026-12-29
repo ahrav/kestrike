@@ -93,6 +93,8 @@ pub const FENCE_CALL_US: u64 = 100_000;
 /// The time, in microseconds, within which [`fence_fits`] requires one fence pass to end.
 pub const FENCE_SPAN_US: u64 = 30_000_000;
 
+pub const FENCE_LIMIT_US: u64 = 600_000_000;
+
 /// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a throttled
 /// write.
 pub const FENCE_WAIT_US: u64 = FENCE_CALL_US;
@@ -767,10 +769,8 @@ fn saturated(fence: u64) -> CoveragePage {
 /// a full slot's [`KeyHash`]. A key's probe sequence visits groups triangularly from its hash's group and ends at the
 /// first group holding an [`EMPTY`] byte; an entry lies in a group of its key's probe sequence at or before that
 /// group. A group's byte becomes [`EMPTY`] again only while the group holds another [`EMPTY`] byte, so later
-/// probes continue past every group that an insertion found full. Full and deleted slots occupy at most seven
-/// eighths of the table, plus one slot per [`MOVE_SHARE`] groups of the draining table during a move, so every
-/// probe reaches a group with an [`EMPTY`] byte. A saturation leaves its page's entries in their slots and counts
-/// them as deleted slots.
+/// probes continue past every group that an insertion found full. A saturation leaves its page's entries in their
+/// slots and counts them as deleted slots.
 ///
 /// When a nonempty coverage replaces its table, the old table becomes the draining table. Each entry lies in
 /// exactly one table: a lookup probes the new table, then the draining one; an insertion fills the new table; a
@@ -1676,6 +1676,7 @@ impl Coverage {
             .filter(|value| !value.saturated)
             .map(|value| value.entries.len() / ENTRY_LEN)
             .sum();
+        self.advance(usize::MAX);
         self.reserve(entries);
         self.advance(usize::MAX);
     }
@@ -1838,6 +1839,10 @@ impl PartialEq for Step {
 
 impl Eq for Step {}
 
+type Writes<'r> = Vec<(&'r Read<CoveragePage>, CoveragePage)>;
+
+type Written = Result<Read<CoveragePage>, StoreError>;
+
 /// The store request of one coverage step on one page. [`PageRequest::run`] issues it on the thread that calls it:
 /// the store lane, or the caller of a synchronous composition ([`Fencing::cover_page`], `Owner::cover_pending`).
 /// Only a [`Fencing`] builds one, and its reply carries the request's [`Step`], so the fencing applies the reply
@@ -1893,6 +1898,29 @@ impl PageRequest {
         requests: Vec<Self>,
         client: &mut Client<S, L>,
     ) -> Vec<PageReply> {
+        Self::run_over(requests, client, |client, writes| {
+            (client.replace_all(writes), ())
+        })
+        .0
+    }
+
+    /// `run_beside` returns replies in request order with `lead`'s value. It issues the writes and runs `lead` in
+    /// one [`Client::replace_beside`] call, then each re-read.
+    pub(crate) fn run_beside<S: Store, L: WatermarkLog, T>(
+        requests: Vec<Self>,
+        client: &mut Client<S, L>,
+        lead: impl FnOnce(&mut Client<S, L>) -> T,
+    ) -> (Vec<PageReply>, T) {
+        Self::run_over(requests, client, |client, writes| {
+            client.replace_beside(writes, lead)
+        })
+    }
+
+    fn run_over<S: Store, L: WatermarkLog, T>(
+        requests: Vec<Self>,
+        client: &mut Client<S, L>,
+        write: impl for<'r> FnOnce(&mut Client<S, L>, Writes<'r>) -> (Vec<Written>, T),
+    ) -> (Vec<PageReply>, T) {
         let (mut bases, mut nexts) = (Vec::new(), Vec::new());
         let staged: Vec<_> = requests
             .into_iter()
@@ -1920,13 +1948,14 @@ impl PageRequest {
                 (step, page, page_bytes, index, reread)
             })
             .collect();
-        let writes = bases.iter().map(|basis| &**basis).zip(nexts);
-        let mut written = client.replace_all(writes).into_iter();
+        let writes = bases.iter().map(|basis| &**basis).zip(nexts).collect();
+        let (written, led) = write(client, writes);
+        let mut written = written.into_iter();
         let keys: Vec<Key> = (staged.iter())
             .filter_map(|(.., reread)| reread.as_ref().ok().map(|&(_, key)| key))
             .collect();
         let mut reread_values = client.read_all::<CoveragePage>(&keys).into_iter();
-        staged
+        let replies = staged
             .into_iter()
             .map(|(step, page, page_bytes, mut index, reread)| {
                 let answer = match reread {
@@ -1955,7 +1984,8 @@ impl PageRequest {
                     index,
                 }
             })
-            .collect()
+            .collect();
+        (replies, led)
     }
 
     /// A re-read of `page` that no fencing awaits, under no page bound.
@@ -2182,6 +2212,7 @@ impl Fencing {
         let mut fencing = Self::new(record, session, intervals).map_err(FenceRefused::Fencing)?;
         let mut calls = (rounds as u64).saturating_mul(fence_calls(record.pages));
         let started = client.pause(0);
+        let mut gained = started;
         let mut most = fencing.known.len();
         loop {
             let unfenced = (0..record.pages.get()).filter(|&page| fencing.known(page).is_none());
@@ -2190,9 +2221,16 @@ impl Fencing {
             if pass > calls {
                 break;
             }
+            let before = fencing.fenced;
             let passed = (fencing.fence_pages(client, &carried)).map_err(FenceRefused::Fence)?;
             if fencing.complete() {
                 return Ok(fencing);
+            }
+            if fencing.fenced > before
+                && let (Some(begun), Some(now)) = (started, client.pause(0))
+            {
+                gained = Some(now);
+                client.gained(begun, now);
             }
             let held = match started {
                 Some(_) => passed.throttled + passed.unread,
@@ -2208,8 +2246,11 @@ impl Fencing {
             if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
-            let within = match (started, client.pause(FENCE_WAIT_US)) {
-                (Some(started), Some(now)) => now.saturating_sub(started) < FENCE_SPAN_US,
+            let within = match (started, gained, client.pause(FENCE_WAIT_US)) {
+                (Some(started), Some(gained), Some(now)) => {
+                    now.saturating_sub(gained) < FENCE_SPAN_US
+                        && now.saturating_sub(started) < FENCE_LIMIT_US
+                }
                 _ => false,
             };
             if !within {
@@ -2840,6 +2881,13 @@ impl Fencing {
     pub fn admits(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         self.coverage()
             .is_some_and(|coverage| !coverage.excludes(key, version))
+    }
+
+    /// Whether every page is fenced, the tenure is not withdrawn, and the coverage, pending entries included,
+    /// [excludes](Coverage::excludes) `version` of `key`.
+    pub fn excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
+        self.coverage()
+            .is_some_and(|coverage| coverage.excludes(key, version))
     }
 
     /// Returns `true` when every page is fenced, the tenure is not withdrawn, and the known value of `key`'s page is

@@ -995,11 +995,12 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
 
 /// A header that plans more requests than one run of the cell plans is refused by that count
 /// ahead of its lines, also where the workload file's rate and `steady_s` give the same count.
-/// At 838,861 a second for 5 seconds the header's 4,194,305 requests agree with the workload
+/// At 10,565 a second for 397 seconds the header's 4,194,305 requests agree with the workload
 /// file and stand one above the cell's limit of 4,194,304, the smallest count above it; at
-/// 1,000,000 a second for 8 seconds its 8,000,000 do. A plan of exactly the limit, 524,288 a
-/// second for 8 seconds, passes the header, so a file that holds that header and no line is
-/// refused by its count of lines. With `--record` each refusal is the same and leaves no entry
+/// 10,000 a second for 800 seconds its 8,000,000 do. A plan of exactly the limit, 8,192 a
+/// second for 512 seconds, passes the header, so a file that holds that header and no line is
+/// refused by its count of lines. Each rate stands under the ceiling the command holds a
+/// workload file to. With `--record` each refusal is the same and leaves no entry
 /// at the record's path.
 #[test]
 fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
@@ -1011,11 +1012,11 @@ fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
     };
     let above = "the header's requests are above 4194304, the most one run of the cell plans";
     for (rate, steady_s, reason) in [
-        (838_861, 5, above),
-        (1_000_000, 8, above),
+        (10_565, 397, above),
+        (10_000, 800, above),
         (
-            524_288,
-            8,
+            8_192,
+            512,
             "the file holds 0 samples where its header plans 4194304",
         ),
     ] {
@@ -1125,4 +1126,68 @@ fn the_workloads_a_header_may_name_are_the_rows_of_the_cell_s_table() {
         .collect();
     assert_eq!(table.matches("Workload {").count(), names.len(), "{table}");
     assert_eq!(names, [NOMINAL, LARGE]);
+}
+
+/// The samples file that the cell's simulated run writes, kept beside the cell's module: the
+/// cell's case `a_simulated_run_writes_the_kept_samples_file_byte_for_byte` holds a run of 24
+/// GETs at 24 a second to this text byte for byte.
+const KEPT: &str =
+    include_str!("../../../../kestrike/src/net/host_pair_tests/fixtures/hit-gate-samples.jsonl");
+
+/// The command takes a samples file as the cell's own writer makes it. The kept file of the
+/// cell's simulated run is read beside a workload file of the run's values, the fixture's
+/// sizes and weights at 24 requests a second for one second with the run's seed 3 among its
+/// seeds: exit 0 and a record of 24 hits, one for each GET of the run. Of the four hit-latency
+/// rows the run's 24 samples give the median its line and each of the three others a note in
+/// its line's place: a 95 percent interval of a 90th or a 99th percentile has no upper order
+/// rank among 24 values, nor among the hits of the large record, which the case counts from
+/// the file's own lines. The cases above make their files with the judge's draw and this
+/// module's own text of
+/// a line; here the cell's loop and its `write_samples` made the file, so a change of the
+/// cell's header, of its line or of its stamps that the reader does not take fails here once
+/// the kept file follows the cell.
+///
+/// The kept run is a clean one: 24 hits over the client's two request slots. It strains no
+/// rule of a pass that retires an error.
+#[test]
+fn a_samples_file_the_cell_s_simulated_run_wrote_is_read_at_exit_0() {
+    let planned = [
+        (
+            "\"requests_per_second\": 400,",
+            "\"requests_per_second\": 24,",
+        ),
+        ("\"steady_s\": 8,", "\"steady_s\": 1,"),
+        ("\"restart_span_s\": 8,", "\"restart_span_s\": 1,"),
+        ("\"seeds\": [1, 2]", "\"seeds\": [3, 4]"),
+    ];
+    let workload = planned
+        .iter()
+        .fold(WORKLOAD.to_owned(), |text, (from, to)| {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text.replace(from, to)
+        });
+    let desk = Desk::new();
+    desk.put("workload.json", &workload);
+    let lines: Vec<String> = KEPT.lines().map(str::to_owned).collect();
+    assert_eq!(text(&lines), KEPT, "the kept file's bytes");
+    assert_eq!(lines.len(), 25, "the header and a line for each GET");
+    let (ended, record) = recorded(&desk, &lines, "record.json");
+    let named = ended.out.lines();
+    let named = named.map(|line| line.split('"').nth(3).expect("a line names its target"));
+    let printed = ["io2-served.hit-latency-p50"];
+    assert_eq!(named.collect::<Vec<_>>(), printed, "{}", ended.out);
+    // The GETs of the large record, the third of the cell's four, as the file's lines name it.
+    let large = lines[1..].iter().filter(|line| member(line, 4) == "2");
+    let large = large.count();
+    let short = |row: &str, samples: usize| {
+        format!("measure-pair: {row}: {samples} samples give no upper order rank at 95 percent")
+    };
+    let notes = [
+        short("hit-latency-p90", 24),
+        short("hit-latency-p99", 24),
+        short("hit-latency-large-p99", large),
+    ];
+    assert_eq!(ended.err[1..], notes, "{:?}", ended.err);
+    let outcomes = r#"{"hit": 24, "miss": 0, "acked": 0, "refused": 0, "error": 0}"#;
+    assert_eq!(held(&record, &["outcomes"]), outcomes);
 }

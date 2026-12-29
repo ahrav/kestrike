@@ -864,18 +864,33 @@ fn an_install_that_retires_a_host_needs_the_word_that_names_it() {
         directory["hosts"][1]["state"] = json!("retired");
     });
     let former = fs::read(&site.configured).unwrap();
-    let stopped = site
-        .install(&candidate, &digest, &Words::default(), &mut Recorded::new())
-        .unwrap_err();
-    assert!(
-        matches!(&stopped, Stopped::Refused(Some(_), Refused::Retire { .. })),
-        "{stopped}"
-    );
-    assert_eq!(stopped.code(), 2);
-    assert_eq!(fs::read(&site.configured).unwrap(), former);
-    let words = Words {
-        retire: vec![Host::new(12).unwrap()],
+    let host = Host::new(12).unwrap();
+    let named = Words {
+        retire: vec![host],
         ..Words::default()
+    };
+    for (words, lacking) in [
+        (Words::default(), "--retire 12"),
+        (named.clone(), "--lost 12"),
+    ] {
+        let stopped = site
+            .install(&candidate, &digest, &words, &mut Recorded::new())
+            .unwrap_err();
+        assert!(
+            matches!(&stopped, Stopped::Refused(Some(_), Refused::Retire { .. })),
+            "{stopped}"
+        );
+        let text = stopped.to_string();
+        assert!(
+            text.contains(&format!("and no `{lacking}` names that host")),
+            "{text}"
+        );
+        assert_eq!(stopped.code(), 2);
+        assert_eq!(fs::read(&site.configured).unwrap(), former);
+    }
+    let words = Words {
+        lost: vec![host],
+        ..named
     };
     let installed = site.install(&candidate, &digest, &words, &mut Recorded::new());
     assert!(installed.is_ok(), "{:?}", installed.err());
