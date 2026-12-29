@@ -797,6 +797,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         };
         let share = |units, journal| owner.unit_share_span(units, journal);
         #[cfg(test)]
+        let asked = Asked {
+            members: super::capture_tests::projected_members().unwrap_or(asked.members),
+            ..asked
+        };
+        #[cfg(test)]
         let kept = capture.asked.is_some_and(|last| !asked.moved_from(&last));
         if capture.asked.is_none_or(|last| asked.moved_from(&last)) {
             (capture.lets, capture.due_ahead, capture.takes_ns) = asked.projected(share);

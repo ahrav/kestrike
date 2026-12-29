@@ -222,6 +222,18 @@ pub(crate) fn owe_each_slot(duties: &mut CaptureDuties<'_>) {
     }
 }
 
+thread_local! {
+    static PROJECTED_MEMBERS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn project_members(members: Option<u64>) {
+    PROJECTED_MEMBERS.set(members);
+}
+
+pub(in crate::host) fn projected_members() -> Option<u64> {
+    PROJECTED_MEMBERS.get()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotPass {
     Idle,
@@ -242,6 +254,7 @@ pub(crate) fn slot_pass<'a, S, L, D, T>(
     duties: &mut Duties<'_, S, L, TestPlatform>,
     owner: &crate::net::Owner<'_, 'a, '_, TestPlatform, D, T>,
     give: Option<u32>,
+    kept: bool,
 ) -> SlotPass
 where
     S: crate::storage::store::Store,
@@ -280,7 +293,9 @@ where
     };
     let mut set = PossiblyNamed::new(tenure, *duties.here().layout(), None);
     let given = StagedCheckpoint::reserved_at(&mut set, checkpoint, named.slot, whole.collect());
-    duties.returned(set);
+    if !kept {
+        duties.returned(set);
+    }
     if let Some(Pass::Writing { staged, .. }) = duties.capture.as_mut().map(|c| &mut c.pass) {
         *staged = given;
     }

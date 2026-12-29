@@ -2251,6 +2251,10 @@ struct SlotRun {
     started_us: Option<u64>,
     given: Option<(u64, u32, u32)>,
     proved: Option<(u64, bool)>,
+    /// When `each` is set, an idle pass clears `given` so the next `slot_pass` call can offer `units` again. A
+    /// proof leaves the exit decision to `duties.turn`.
+    each: bool,
+    passes: u32,
 }
 
 thread_local! {
@@ -2349,7 +2353,10 @@ fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>
     use crate::host::duties::capture_tests::{SlotPass, slot_pass};
     let (units, mut run) = WHOLE_SLOT.get()?;
     let give = run.given.is_none().then_some(units);
-    match slot_pass(duties, owner, give) {
+    match slot_pass(duties, owner, give, run.each) {
+        SlotPass::Idle if run.each && run.given.is_some() => {
+            (run.given, run.passes) = (None, run.passes + 1);
+        }
         SlotPass::Idle => {}
         SlotPass::Running => _ = run.started_us.get_or_insert(now),
         SlotPass::Given { slot, units } => {
@@ -2359,7 +2366,7 @@ fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>
         SlotPass::Proved(verified) => run.proved = Some((now, verified)),
     }
     WHOLE_SLOT.set(Some((units, run)));
-    run.proved.map(|_| Exit::Stopped)
+    run.proved.filter(|_| !run.each).map(|_| Exit::Stopped)
 }
 
 /// The key pairs of the index's hasher in a tenure of the cases: the first for a fresh tenure, the second for
@@ -3129,7 +3136,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     while submits.len() < waiting {
                         submits.push_back(now);
                     }
-                    exit
+                    slot_run(duties, owner, now).or(exit)
                 },
                 &mut std::io::sink(),
                 PATIENCE.get().unwrap_or(u64::MAX),
@@ -9960,6 +9967,9 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
 
 #[path = "outside_used_media_tests.rs"]
 mod outside_used_media;
+
+#[path = "plan_pace_tests.rs"]
+mod pace;
 
 #[test]
 fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass() {
