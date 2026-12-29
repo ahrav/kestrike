@@ -193,6 +193,13 @@
 //!   does not close that case.
 //!   The state directory and every entry on the way to it must reside on a
 //!   local file system type.
+//! - A bind and a release act on a mappings record that root or the owner of
+//!   the record's state directory owns. The record's permission bits must
+//!   reserve write access to the file owner. `Trusted::ruled` in `binder.rs`
+//!   checks record ownership and write permissions on the descriptor opened
+//!   for reading. The consult reads a record only if the directory's
+//!   permission bits reserve write access to its owner and the owner's user
+//!   ID differs from the overflow user ID (`Trusted::of_directory`).
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -503,6 +510,8 @@ mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
+mod ruled_record_tests;
+#[cfg(test)]
 mod shown_ids_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
@@ -566,8 +575,8 @@ pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
     OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
-    VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path, prepare_state_dir,
-    private_state_dir, shell_word,
+    Unruled, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
+    prepare_state_dir, private_state_dir, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
