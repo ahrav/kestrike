@@ -128,7 +128,9 @@ use super::stage::Stage;
 const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 /// The drain bound of each teardown, in microseconds of the turn clock.
 const PATIENCE_US: u64 = 30_000_000;
-/// How often a serving turn reads the store client's gain, in microseconds of the turn clock.
+/// How often a serving turn reads the store client's gain, in microseconds of the turn clock. The hook judges
+/// the period on the turn's sample, the one reading of the turn clock its turn hands it, so a read can come
+/// one turn late.
 const CHECK_US: u64 = 10_000;
 /// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
 const SLICE_US: u64 = 50_000;
