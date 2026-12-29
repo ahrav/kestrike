@@ -2540,6 +2540,11 @@
      "path": "crates/kestrike/src/host/serve.rs",
      "symbol": "pub fn ended",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/reserve.rs",
+     "symbol": "fn try_hold",
+     "sha256": null
     }
    ],
    "alarms": [
