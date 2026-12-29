@@ -4335,45 +4335,56 @@ fn an_upload_publishes_after_equal_resends_of_a_consumed_fragment() {
     }
 }
 
-/// A 6-fragment upload under a receive ring of 4 consumes fragments 0 to 3, then 4 and 5, whose ring entries are 0 and 1 again; each consumed fragment keeps its own evidence by index. An equal resend of fragment 0 repeats the ACK, and a resend of fragment 4 whose body keeps its crc32c ends the attempt `ConflictingData`.
+/// Fragments 0, 4 and 8 share ring entry 0. After the ring wraps, the owner checks each resend against the original fragment's evidence: it repeats the ACK for an identical body and reports `ConflictingData` for a changed body with the same CRC32C.
 #[test]
 fn consumed_fragments_past_the_ring_wrap_compare_their_own_evidence() {
-    scene(&PRINCIPALS, |mut scene| {
-        let object = payload(6 * FRAGMENT_LEN as usize, 16);
-        let (at, serial) = ready_upload(&mut scene, &object);
-        let before = scene.owner.volume_report().writes_submitted;
-        for window in [0..4, 4..6] {
-            for index in window {
-                let (header, body) = scene.fragment(at, serial, &object, index);
-                scene.inject_edited(1, &header, &body, |_| {});
+    for changed in [4, 5] {
+        let storage = crate::storage::owner_fixture::sequence_storage_with_body(
+            9 * FRAGMENT_LEN as usize,
+            crate::storage::owner_fixture::Shape {
+                units: 512,
+                slots: 8,
+            },
+        );
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let object = payload(9 * FRAGMENT_LEN as usize, 16);
+            let (at, serial) = ready_upload(&mut scene, &object);
+            let before = scene.owner.volume_report().writes_submitted;
+            for window in [0..4, 4..8, 8..9] {
+                for index in window {
+                    let (header, body) = scene.fragment(at, serial, &object, index);
+                    scene.inject_edited(1, &header, &body, |_| {});
+                }
+                scene.polls(4);
+                scene.replies(1);
             }
+            assert_eq!(scene.live(), 1, "unfinished writes hold publication");
+            let writes = scene.owner.volume_report().writes_submitted;
+            assert!(
+                writes > before,
+                "the owner submitted writes, so its consume pass ran"
+            );
+            for equal in [0, 4] {
+                let (again, body) = scene.fragment(at, serial, &object, equal);
+                scene.inject_edited(1, &again, &body, |_| {});
+                scene.polls(4);
+                assert_eq!(
+                    acks(&scene.replies(1)),
+                    [(9, 0, 9)],
+                    "an equal resend of fragment {equal} repeats the ACK"
+                );
+            }
+            let (resent, mut body) = scene.fragment(at, serial, &object, changed);
+            super::auth_tests::crc_preserving_flip(&mut body, 40);
+            scene.inject_edited(1, &resent, &body, |_| {});
             scene.polls(4);
-            scene.replies(1);
-        }
-        assert_eq!(scene.live(), 1, "unfinished writes hold publication");
-        let writes = scene.owner.volume_report().writes_submitted;
-        assert!(
-            writes > before,
-            "the owner submitted writes, so its consume pass ran"
-        );
-        let (again, body) = scene.fragment(at, serial, &object, 0);
-        scene.inject_edited(1, &again, &body, |_| {});
-        scene.polls(4);
-        assert_eq!(
-            acks(&scene.replies(1)),
-            [(6, 0, 6)],
-            "an equal resend of fragment 0 repeats the ACK"
-        );
-        let (changed, mut body) = scene.fragment(at, serial, &object, 4);
-        super::auth_tests::crc_preserving_flip(&mut body, 40);
-        scene.inject_edited(1, &changed, &body, |_| {});
-        scene.polls(4);
-        let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
-        assert_eq!(errors, [Status::ConflictingData]);
-        assert_eq!(scene.owner.volume_report().writes_submitted, writes);
-        scene.turns(20);
-        assert_eq!(scene.live(), 0, "the drain ended");
-    });
+            let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
+            assert_eq!(errors, [Status::ConflictingData], "fragment {changed}");
+            assert_eq!(scene.owner.volume_report().writes_submitted, writes);
+            scene.turns(20);
+            assert_eq!(scene.live(), 0, "the drain ended");
+        });
+    }
 }
 
 #[test]
