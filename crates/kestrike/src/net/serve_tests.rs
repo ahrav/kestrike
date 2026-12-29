@@ -1518,6 +1518,33 @@ fn a_step_without_a_count_keeps_the_baseline() {
     assert_eq!(shaper.control_due_us(), 6 * Shaper::CONTROL_US);
 }
 
+/// Each report of the count holds the owner's thread until the device answers, so an unshaped shaper steps 20 ms apart in its first second and once a second behind it: 50 and 9 steps in ten seconds. A rise at the end of a long interval shapes nothing, since 20 MB in its last 20 ms are 20 MB/s of that second, which would cut a sender of 1 GB/s to the floor. It brings the steps back to 20 ms, and the next rise shapes at seven eighths of its own interval's 1 GB/s. A second with no further rise spaces the steps out again.
+#[test]
+fn an_unshaped_shaper_whose_count_holds_steps_once_a_second() {
+    let stepped = |shaper: &mut Shaper, until: u64, count: u64| {
+        let mut steps = 0;
+        while shaper.control_due_us() <= until {
+            shaper.control(shaper.control_due_us(), Some(count));
+            steps += 1;
+        }
+        steps
+    };
+    let sent = |shaper: &mut Shaper, at: u64| (0..2_500).all(|_| shaper.take(at, 8_000));
+    let mut shaper = Shaper::new(0);
+    assert_eq!(stepped(&mut shaper, 10_000_000, 4), 50 + 9);
+    assert!(sent(&mut shaper, 10_990_000));
+    shaper.control(11_000_000, Some(5));
+    assert_eq!(shaper.rate(), Shaper::UNSHAPED);
+    assert_eq!(shaper.control_due_us(), 11_020_000);
+    let mut again = shaper;
+    assert!(sent(&mut shaper, 11_010_000));
+    shaper.control(11_020_000, Some(6));
+    assert_eq!(shaper.rate(), 875_000_000);
+    assert_eq!(shaper.control_due_us(), 11_040_000);
+    assert_eq!(stepped(&mut again, 15_000_000, 5), 50 + 3);
+    assert_eq!(again.rate(), Shaper::UNSHAPED);
+}
+
 /// A shaper whose count held instead of rising stays unshaped whatever it sent: the rise of the count, and not the charges, is what shapes it.
 #[test]
 fn a_held_count_leaves_an_unshaped_shaper_unshaped() {

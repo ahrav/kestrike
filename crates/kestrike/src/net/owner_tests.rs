@@ -2347,6 +2347,34 @@ fn an_unreported_allowance_count_is_read_once_per_control_interval() {
     assert!(shutdown.transport.egress_reads >= 4);
 }
 
+/// An owner whose device reports a count that holds reads it 20 ms apart in its first second and once at the end of each of the next two: 52 reads in three seconds, where a read each 20 ms makes 150.
+#[test]
+fn a_held_allowance_count_is_read_once_a_second() {
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8400, 1, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    owner.transport_mut().exceeded = Some(7);
+    for turn in 0..=3_000 {
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut || control.tick(64)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 1_000)),
+        ]);
+    }
+    assert_eq!(owner.transport_mut().egress_reads, 50 + 2);
+    let _ = owner.close(3_001_000);
+    let mut turn = 3_001;
+    while owner.blockers().is_some() && turn < 3_100 {
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut || control.tick(64)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * 1_000)),
+        ]);
+        turn += 1;
+    }
+    assert!(owner.shutdown().is_ok(), "an idle owner shuts down");
+}
+
 /// Runs the drain scenario, ending the ERROR send (0), the read (1) or the device returns (2) last.
 fn drain_with_last(last: usize) {
     use super::link::TxRelease;
