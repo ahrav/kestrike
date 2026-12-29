@@ -1473,6 +1473,7 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
             unpublished: None,
             entry: None,
             last: false,
+            held: false,
         }
     };
     let terms = Terms {
@@ -1499,7 +1500,8 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
         now_us: &mut now_us,
         park: &mut park,
     };
-    let (over, mut drive) = run(owners, &body).unwrap();
+    let ran = run(owners, &body).unwrap();
+    let (over, mut drive) = (ran.over, ran.holder);
     assert_eq!(over, Over::Requested);
     assert_eq!(began.load(Ordering::Acquire), 2, "each range is lent once");
     assert_eq!(count(Call::Free), 4, "the stop frees every pair");
@@ -2022,6 +2024,7 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
         unpublished: None,
         entry: None,
         last: false,
+        held: false,
     };
     let body = |start: Start<'_, Seat<Scripted>, ()>| {
         start.pulse.seated();
@@ -2091,7 +2094,8 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
         now_us: &mut now_us,
         park: &mut park,
     };
-    let (over, Counted(mut drive, _)) = run(owners, &body).unwrap();
+    let ran = run(owners, &body).unwrap();
+    let (over, Counted(mut drive, _)) = (ran.over, ran.holder);
     assert_eq!(over, Over::Requested);
     let began = began.into_inner().unwrap();
     let later: Vec<_> = began.iter().filter(|(owner, _)| *owner == 1).collect();
