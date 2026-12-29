@@ -1397,18 +1397,31 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         spent
     }
 
-    /// Cancels every undecided request, discards any pending HELLO or CONFIRM, and sends the CANCELs in turns of at most `batch` until every one went out or the transport refuses a send, then closes and returns the report of those sends, where `blocked` means CANCELs stayed unsent, with the transport, whose device the caller stops. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
+    /// Cancels every undecided request, discards any pending HELLO or CONFIRM, and sends the CANCELs, and a PUT CANCEL for each upload that a send call was offered a frame of, in turns of at most `batch` until every one went out or the transport refuses a send, then closes and returns the report of those sends, where `blocked` means that some stayed unsent, with the transport, whose device the caller stops. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
     #[must_use = "the report's `blocked` says whether every CANCEL went out"]
     pub fn close(mut self, now_us: u64) -> (PollReport, D) {
         self.fetch.cancel_all(&mut self.requests);
-        self.upload.close_all(&mut self.requests);
+        for slot in 0..self.requests.table().slots() {
+            let live = self.requests.live_upload_mut(slot).map(|(id, _)| id);
+            if let Some(id) = live {
+                self.upload.cancel(&mut self.requests, id);
+            }
+        }
         self.bootstrap = None;
         // Only a refusal during this close stops the drain; an earlier poll's refusal has no bearing on it.
         self.refused_retry_us = None;
         let mut report = PollReport::default();
-        while self.fetch.due(&self.requests) && self.refused_retry_us.is_none() {
+        while (self.fetch.due(&self.requests) || self.upload.may_send())
+            && self.refused_retry_us.is_none()
+        {
+            let before = (report.sent, report.dropped);
             self.send_batch(now_us, &mut report);
+            // A pass that staged nothing leaves nothing due.
+            if before == (report.sent, report.dropped) {
+                break;
+            }
         }
+        self.upload.close_all(&mut self.requests);
         (report, self.transport)
     }
 }
