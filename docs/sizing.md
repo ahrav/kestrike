@@ -980,7 +980,7 @@ three threads, 17 us with two and 40 to 48 us with one. An owner with fewer CPUs
 starts as before. Its plan names what it lacks, as
 `body checks: 2 of 3 threads: the CPUs the owner is permitted beside its own and one for its recovery helpers number 2, so a fill's last verdict comes later`
 (`Plan::body_check_shortfall`), and each thread that runs carries the name
-`body-check`. Each fragment of an upload goes to
+`body-check`, or `body-check-<k>` for owner k of a process of several. Each fragment of an upload goes to
 the thread that owes fewer bytes of bodies, and the first thread checks the
 hits as well, one part of a hit ahead of each fragment. The host's table of
 owner budgets names an owner's own CPU alone. Owners that start under one set
