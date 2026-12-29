@@ -1679,14 +1679,14 @@ fn a_process_divides_over_two_nodes_with_each_owner_s_arena_whole_on_one_and_is_
 fn a_process_is_judged_on_the_pages_of_its_arenas_and_of_the_environment_s_heap_together() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
-    topology(host, &[(0, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])]);
-    let twelve: Vec<u32> = (0..12).collect();
-    let twelve = process(&twelve);
+    let twenty: Vec<u32> = (0..20).collect();
+    topology(host, &[(0, &twenty)]);
+    let every = process(&twenty);
     for (owners, arenas, heap, asked) in [(2, 6, 3_218_240, 8), (4, 12, 4_462_272, 15)] {
         pages(host, 0, &asked.to_string());
-        OwnerBudgets::admits(host, &locks, owners, 1, &twelve).expect("every page asked is free");
+        OwnerBudgets::admits(host, &locks, owners, 1, &every).expect("every page asked is free");
         pages(host, 0, &(asked - 1).to_string());
-        let short = OwnerBudgets::admits(host, &locks, owners, 1, &twelve)
+        let short = OwnerBudgets::admits(host, &locks, owners, 1, &every)
             .expect_err("the arenas alone fit, and the heap has one page too few");
         assert_eq!(
             short.to_string(),

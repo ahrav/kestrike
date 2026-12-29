@@ -87,7 +87,7 @@ fn each_owner_s_bind_judges_the_pages_of_every_arena_and_of_the_environment_s_he
         let arenas = u64::from(owners) * plan.backing().unwrap().div_ceil(HUGEPAGE);
         let heap = PROBE_HEAP + u64::from(owners) * PORT_HEAP;
         let asked = arenas + heap.div_ceil(HUGEPAGE);
-        let processors = 3 * usize::from(owners);
+        let processors = 5 * usize::from(owners);
         for index in 0..owners {
             scene.free(asked);
             assert_eq!(scene.judged(&config, index, processors), Ok(()));
@@ -101,7 +101,9 @@ fn each_owner_s_bind_judges_the_pages_of_every_arena_and_of_the_environment_s_he
         }
         scene.free(asked);
         let few = scene.judged(&config, 0, processors - 1).unwrap_err();
-        let sum = format!("this start's {owners} owners take {processors} processors");
+        let last = owners - 1;
+        let sum =
+            format!("owner {last} of this start's {owners} owners takes 5 processors of its share");
         assert!(few.starts_with(&sum), "{few}");
     }
 }
