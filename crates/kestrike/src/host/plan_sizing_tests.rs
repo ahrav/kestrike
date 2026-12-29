@@ -23,8 +23,8 @@ use crate::storage::store::dynamo::text;
 use crate::storage::store::{ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, ReservationLimits,
-    StorageCharges, delta_room,
+    AttachShape, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, RATE_NEED_US,
+    REPORT_SERVICE_US, ReservationLimits, StorageCharges, delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -662,11 +662,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
          entries at {STANDBYS_PER_HOST_MAX} by default"
     ));
 
-    // The same owner of two clients over a volume that states its two rates: an io2 volume of 16,000
-    // operations a second, whose bytes a second are those operations of 262,144 bytes.
     let rated = Config {
         clients: (2..4).map(client).collect(),
-        volume_iops: Some(16_000),
+        volume_iops: Some(64_000),
         volume_bytes_per_sec: Some(16_000 * 262_144),
         ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
     };
@@ -812,19 +810,127 @@ fn the_sizing_page_states_the_plan_s_figures() {
         kept.puts
     ));
     let slower = Config {
-        volume_iops: Some(3_000),
+        volume_iops: Some(4_000),
         volume_bytes_per_sec: Some(125 << 20),
         ..rated.clone()
     };
     let bound = Plan::of(&slower, CpuSet::empty(), None).expect("a gp3 volume plans");
+    let command = u64::from(bound.shaped().shape.buffer_bytes);
     page.states(&format!(
-        "A volume of {} operations and {} bytes a second ends {} commands of {} bytes in half that deadline, \
-         and its table is {}.",
+        "A volume of {} operations and {} bytes a second ends {} commands of {} bytes in those {} ms, and its \
+         table is {}.",
         grouped(slower.volume_iops.unwrap()),
         grouped(slower.volume_bytes_per_sec.unwrap()),
         bound.depth(),
-        grouped(u64::from(bound.shaped().shape.buffer_bytes)),
+        grouped(command),
+        (rated.limits.report_timeout() / 2 - REPORT_SERVICE_US) / 1_000,
         bound.depth()
+    ));
+    // The two readings of a device behind the constant, as the campaign's records state them: the one the
+    // rule was derived from, and the one the constant stands over.
+    assert_eq!(REPORT_SERVICE_US, 5_000);
+    page.states(
+        "The 5 ms follow a reading on a volume of 1,000 operations a second: a Report on the idle volume took \
+         3.8 ms, and each command ahead of it about 1.0 ms more. They stand over the greatest of 1,711 \
+         readings of a Report on an idle `io2` volume in one night, 4.8 ms. Both are measurements, and the \
+         provider guarantees no such time.",
+    );
+    let stating = |operations: u64, bytes: u64| {
+        let config = Config {
+            volume_iops: Some(operations),
+            volume_bytes_per_sec: Some(bytes),
+            ..rated.clone()
+        };
+        Plan::of(&config, CpuSet::empty(), None).map(|plan| plan.depth())
+    };
+    let short = Config {
+        limits: ReservationLimits::new(16, RESERVATION_COMMANDS, 2 * REPORT_SERVICE_US, 200_000)
+            .unwrap(),
+        ..rated.clone()
+    };
+    let refused = Plan::of(&short, CpuSet::empty(), None)
+        .map(drop)
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("ends 0 commands in half"),
+        "{refused}"
+    );
+    page.states(&format!(
+        "Under the deadline of {} ms the table has {} ms, and under a deadline of {} ms or less it has none, \
+         so the plan refuses every stated rate there.",
+        rated.limits.report_timeout() / 1_000,
+        (rated.limits.report_timeout() / 2 - REPORT_SERVICE_US) / 1_000,
+        2 * REPORT_SERVICE_US / 1_000
+    ));
+    let most = rated.volume_bytes_per_sec.unwrap();
+    assert_eq!(RATE_NEED_US, 6_000);
+    let needed = Config {
+        volume_iops: Some(16_000),
+        ..rated.clone()
+    };
+    let needed = Plan::of(&needed, CpuSet::empty(), None).expect("a volume of 16,000 operations");
+    let held = needed.shaped();
+    page.states(&format!(
+        "A volume of {} operations and {} bytes a second takes a table of {} commands: {} for reads and {} \
+         for writes, {} gets and {} puts.",
+        grouped(16_000),
+        grouped(most),
+        held.shape.table_depth,
+        held.shape.read_commands,
+        held.write_commands,
+        held.gets,
+        held.puts
+    ));
+    let (queue, floor) = (raised.depth(), AttachShape::EBS.table_depth);
+    assert_eq!(
+        (stating(32_000, most), stating(31_999, most)),
+        (Ok(queue), Ok(queue - 1)),
+        "the least operations that take the driver's queue"
+    );
+    assert_eq!(
+        (stating(2_834, most), stating(2_833, most)),
+        (Ok(floor + 1), Ok(floor)),
+        "the most operations that keep the table of no stated rate"
+    );
+    page.states(&format!(
+        "A volume of {} operations a second or more takes the {} commands of the driver's queue, and one \
+         of {} or fewer the {} of an owner with no stated rate.",
+        grouped(32_000),
+        queue,
+        grouped(2_833),
+        floor
+    ));
+    page.states(
+        "The 6 ms stand on the runs of one night: two `io2` volumes of 16,000 operations a second reached \
+         that rate with some 47 commands of 241,664 bytes open, and with 16 to 32 where writes alone stood \
+         open. That is a measurement of one volume kind at one rate and one command size, and the \
+         provider guarantees no such depth.",
+    );
+    page.states(
+        "A second reading stands beside it: on six new `io2` volumes, with a Report each 100 ms for 60 s \
+         beside a full table of the plan's shape, sent through the kernel's driver, the greatest Report \
+         took 9.2 ms at 16,000 operations a second and a table of 96, 14.0 ms at 32,000 and a table of \
+         192, and at a table of 16 19.3 ms at 1,000 and 48.2 ms at 356, each cell at 0.977 or more of its \
+         stated rate. At 356 operations a second that reading stands 1.8 ms under the 50 ms that half the \
+         deadline leaves. Both readings are measurements, and the provider guarantees no such time.",
+    );
+    page.states(
+        "on one volume that gave half of its 16,000 operations a second, a Report behind 160 to 189 open \
+         commands waited 87 to 93 ms at the median.",
+    );
+    // The least rates that plan: one operation or one byte a second fewer is refused.
+    let today = AttachShape::EBS.table_depth;
+    let least = (1_u64..).find(|&rate| stating(rate, most).is_ok()).unwrap();
+    assert_eq!(stating(least, most), Ok(today));
+    assert!(stating(least, least * command - 1).is_err() && stating(least - 1, most).is_err());
+    assert_eq!(stating(u64::from(u32::MAX), least * command), Ok(today));
+    page.states(&format!(
+        "A rate whose bound is under the table of an owner with no stated rate is refused at the plan, with \
+         both numbers: under that deadline the least rates that plan are {} operations and {} bytes a second, \
+         which end the {} commands of that table.",
+        grouped(least),
+        grouped(least * command),
+        today
     ));
     let unstated = configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap();
     let today = Plan::of(&unstated, CpuSet::empty(), None).expect("no rate plans");
@@ -834,6 +940,40 @@ fn the_sizing_page_states_the_plan_s_figures() {
         today.depth(),
         today.shaped().gets,
         today.shaped().puts
+    ));
+    // The rated plan keeps free the units its 32 puts place, and refuses a volume that holds no object of the
+    // largest size beside them. The least volume it admits is searched in steps of one unit.
+    let low = |plan: &Plan| {
+        let marks = plan.storage.volume().maintenance;
+        marks.expect("the plan's watermarks").low_units
+    };
+    let over = |config: &Config, bytes: u64| {
+        let sized = Config {
+            volume_bytes: bytes,
+            ..config.clone()
+        };
+        Plan::of(&sized, CpuSet::empty(), None)
+    };
+    let (mut refused, mut least) = (0, GIB);
+    while least - refused > IO_UNIT as u64 {
+        let middle = (refused + least) / 2 / IO_UNIT as u64 * IO_UNIT as u64;
+        match over(&rated, middle) {
+            Ok(_) => least = middle,
+            Err(_) => refused = middle,
+        }
+    }
+    let small = over(&rated, refused).expect_err("a volume under the rated plan's least");
+    assert_eq!(small.keys, ["volume_bytes", "keys_max", "object_bytes"]);
+    assert!(over(&unstated, refused).is_ok(), "no rate plans the volume");
+    assert!(low(&today) < low(&raised), "the rated plan keeps more free");
+    page.states(&format!(
+        "its low-unit mark is {} units, {} bytes.",
+        grouped(low(&raised)),
+        grouped(low(&raised) * IO_UNIT as u64)
+    ));
+    page.states(&format!(
+        "With 1,024 keys and objects of 253,888 bytes that is a volume under {} bytes.",
+        grouped(least)
     ));
 
     let crowd = |clients: u8| Config {
@@ -855,7 +995,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let pair = Plan::of(&crowd(2), CpuSet::empty(), None).expect("two clients plan");
     let gets = |plan: &Plan| plan.owner.peer_requests - plan.owner.peer_put_reserve;
     page.states(&format!(
-        "the plan gives an owner a table of {} request slots and each of two clients a share of {}, and no key",
+                "the plan gives an owner with no stated rate a table of {} request slots and each of two clients a \
+         share of {}. No key of an owner's configuration states either",
         pair.owner.request_slots, pair.owner.peer_requests
     ));
     page.states(&format!(
@@ -895,7 +1036,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "A put whose object finds no free run of units waits for one, at most {} ms, and keeps its place \
-         through the wait. The plan gives each put a waiting place, {} on `ebs`",
+         through the wait. The plan gives each put a waiting place, {} on `ebs` with no stated rate",
         put.run_wait_us / 1_000,
         put.run_waiters
     ));
@@ -997,7 +1138,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050 + 10_546));
     let unmapped = shared.expect("the table's plan has watermarks");
     page.states(&format!(
-        "The counts are those of an owner on the device kind `ebs`, which holds {} puts in all.",
+                "The counts are those of an owner on the device kind `ebs` with no stated rate, which holds {} puts \
+         in all.",
         ebs.0.0
     ));
     let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
@@ -1302,7 +1444,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     let (few, rated) = (
         shared(1024, None).shaped(),
-        shared(1024, Some(16_000)).shaped(),
+        shared(1024, Some(64_000)).shaped(),
     );
     let most = crate::storage::PUTS_ALL - few.puts;
     let fewer = largest(
@@ -1317,9 +1459,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .validate()
         .expect("the arena validates");
     page.states(&format!(
-        "An owner on `ebs` holds small puts by the same rule beside its {}, or beside the {} of a plan with \
-         stated rates: {} of them from {} keys on, where its arena holds {} receive buffers and takes {} \
-         bytes, {} pages of 2 MiB.",
+        "An owner on `ebs` holds small puts by the same rule beside its {}, or beside the {} of a plan whose \
+         stated rates give it the driver's whole queue: {} of them from {} keys on, where its arena holds \
+         {} receive buffers and takes {} bytes, {} pages of 2 MiB.",
         few.puts,
         rated.puts,
         full.shaped().small_puts,

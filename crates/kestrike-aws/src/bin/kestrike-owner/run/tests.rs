@@ -509,8 +509,11 @@ const UNSTARTED: &str = "kestrike-owner: run: the assignment: ";
 /// owner lock held and no lock file in the state directory and leaves every entry of the two directories as
 /// it stood, so a run that takes the lock ahead of a refusal, the plan's among them, leaves the lock's file
 /// and fails the case; a run that takes it over the configuration at the staging name also has the lock's
-/// sweep remove that file. The last run, of the host's own configuration, stands under the lock the case
-/// then holds: behind accepted values it ends at that lock with status 1 and changes no entry.
+/// sweep remove that file. A configuration that states a rate of 100 operations a second for its `ebs` volume
+/// is refused by the plan with both numbers. The last runs, of the host's own configuration and of that
+/// configuration with an io2 volume's two rates, stand under the lock the case then holds: behind accepted
+/// values each ends at that lock with status 1 and changes no entry. A start that refused every stated rate
+/// ends the second at status 2.
 #[test]
 fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock() {
     let _locks = locking();
@@ -558,19 +561,26 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
         status == 2 && lines.starts_with(refused),
         "{status}: {lines}"
     );
+    // A volume of 100 operations a second ends 4 commands in the 45 ms that half the Report deadline of 100 ms
+    // leaves beside a Report's own 5 ms.
+    let rates = "port=4000\nvolume_iops=100\nvolume_bytes_per_sec=4194304000\n";
+    let slow = changed(&config, "slow.conf", "port=4000\n", rates);
+    let stated = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the \
+                  values of volume_iops, volume_bytes_per_sec, report_deadline_us are refused: the rate stated of \
+                  the volume ends 4 commands in half the Report deadline of 100000 microseconds less the 5000 of a \
+                  Report's own service, under the 16 commands of the kind's table: a Report behind a full table \
+                  would pass half its deadline, the rule's target, so the plan raises the table to no such \
+                  rate; state the rate the volume is provisioned for, or state none and plan the kind's table\n";
+    let refused = kept(dirs, &line(&slow, "1", "none"));
+    assert_eq!(refused, (2, stated.to_owned()));
     let rates = "port=4000\nvolume_iops=16000\nvolume_bytes_per_sec=4194304000\n";
     let rated = changed(&config, "rated.conf", "port=4000\n", rates);
-    let stated = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the \
-                  values of volume_iops, volume_bytes_per_sec are refused: no owner starts from a stated rate of \
-                  its volume: the table a rate derives waits for the stop that ends an owner's open writes ahead \
-                  of the disable, and for its runs on a device; take both keys out of the configuration, and the \
-                  owner starts with the shape of its kind\n";
-    let refused = kept(dirs, &line(&rated, "1", "none"));
-    assert_eq!(refused, (2, stated.to_owned()));
     let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
     let locked = "kestrike-owner: run: refused: the state directory's lock is held\n";
-    let accepted = kept(dirs, &line(&config, "7", "rerun"));
-    assert_eq!(accepted, (1, locked.to_owned()));
+    for accepted in [&config, &rated] {
+        let accepted = kept(dirs, &line(accepted, "7", "rerun"));
+        assert_eq!(accepted, (1, locked.to_owned()));
+    }
     drop(held);
     removed([files, state]);
 }
@@ -1705,6 +1715,7 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         left: None,
         cycle: Cycle::Whole,
         install: None,
+        late: None,
     };
     assert_eq!(
         read(None),
@@ -1885,6 +1896,7 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
         left,
         cycle,
         install,
+        late: None,
     };
     let told = |outcome| {
         let (end, line) = closed(outcome);
@@ -1900,6 +1912,17 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
     let uninstalled = ended(Exit::Deposed, None, Cycle::Whole, Some("Fenced".to_owned()));
     let line = "ended deposed: Deposed; the connect's install is refused: Fenced";
     assert_eq!(told(uninstalled), (5, line.to_owned()));
+    let late = "restart::Check::Preempt failed=Failed(None) deadline=passed";
+    let held = Exit::Held { recovery: target() };
+    let line = format!("ended held: {held:?}; a device command passed its deadline: {late}");
+    let timed_out = Outcome::Ended {
+        exit: held,
+        left: None,
+        cycle: Cycle::Whole,
+        install: None,
+        late: Some(late.to_owned()),
+    };
+    assert_eq!(told(timed_out), (4, line));
 
     let cycles = [
         (CycleEnd::Unknown, "cycle: a store request ended unknown"),

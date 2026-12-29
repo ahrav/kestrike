@@ -63,8 +63,8 @@ use crate::storage::device::identify_fixture::{
     Fields, HDD_8061, HDD_CD02, NVME_CD01, facts_sized,
 };
 use crate::storage::device::sim::{
-    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm, media,
-    sim_attached,
+    Captured, Fault, Media, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, Stage,
+    StatusForm, media, sim_attached,
 };
 use crate::storage::device::{
     DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
@@ -86,8 +86,9 @@ use crate::storage::warm_sim::{carrying, object_key};
 use crate::storage::{
     AttachError, AttachFacts, AttachShape, BufferArena, BufferConfig, CacheVersion, CaptureEntry,
     CapturePolicy, CpuSet, Crc32c, Disk, EngineBudget, ExtentLocator, IO_UNIT, LoadLimits,
-    LoadRefusal, MetadataOutcome, PoolKind, Readiness, ReservationLimits, Rest, ServingAuthority,
-    ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
+    LoadRefusal, MetadataOutcome, PoolKind, REPORT_SERVICE_US, Readiness, ReservationLimits, Rest,
+    ServingAuthority, ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks,
+    WarmSource,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
@@ -313,7 +314,7 @@ fn the_plan_s_inputs_state_its_storage_s_limits_on_ebs_and_none_where_the_unit_s
     }
 }
 
-/// The lab configuration over an io2 volume of 16,000 operations a second takes every count from the one shape:
+/// The lab configuration over an io2 volume of 64,000 operations a second takes every count from the one shape:
 /// a queue of 192 commands leaves 128 reads and 61 writes, 128 GETs and 32 PUTs, whose 32 writes are the most
 /// that stand open. Each figure
 /// is worked by hand from those two. The table holds 128 + 32 = 160 request slots; each of two clients holds
@@ -327,7 +328,7 @@ fn the_plan_s_inputs_state_its_storage_s_limits_on_ebs_and_none_where_the_unit_s
 fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pools_from_the_one_shape()
  {
     let config = Config {
-        volume_iops: Some(16_000),
+        volume_iops: Some(64_000),
         ..configured()
     };
     let plan = planned(&config).expect("the rated lab configuration plans");
@@ -341,9 +342,8 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     assert_eq!((shaped.write_commands, shaped.open_writes), (61, 32));
     assert_eq!((shaped.gets, shaped.puts), (128, 32));
     assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
-    assert_eq!(plan.grant().operations, Some(16_000));
-    // A poll submits and takes as many commands as the table of 192 holds, where the plan of no stated rate
-    // takes 8.
+    assert_eq!(plan.grant().operations, Some(64_000));
+    // A poll's two bursts are the table's 192, where the plan of no stated rate keeps 8.
     let tick = plan.tick();
     assert_eq!((tick.submit_burst, tick.terminal_burst), (192, 192));
     assert_eq!(planned(&configured()).map(|plan| plan.tick()), Ok(TICK));
@@ -399,7 +399,7 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
 }
 
 /// A volume's layout is one at every grant: the plan of a configuration with no rate, of the same keys under
-/// four stated rates whose tables are 192, 185, 25 and 16, each hold the layout of the first, and each admits
+/// four stated rates whose tables are 192, 166, 22 and 16, each hold the layout of the first, and each admits
 /// the volume record that the first one's volume was created with. No plan reads the driver's queue, so the
 /// layout is the same over every driver too. So a volume that an owner of the `ebs` shape formatted starts
 /// under every one of them, and none is formatted again. A plan whose entries followed its PUTs or its
@@ -414,10 +414,10 @@ fn the_layout_of_a_volume_is_one_at_every_grant_and_its_record_is_admitted_under
         ..configured()
     };
     let plans = [
-        (rated(16_000, None), 192),
-        (rated(3_700, None), 185),
-        (rated(3_000, Some(125 << 20)), 25),
-        (rated(320, None), 16),
+        (rated(64_000, None), 192),
+        (rated(27_700, None), 166),
+        (rated(4_000, Some(125 << 20)), 22),
+        (rated(356, None), 16),
     ];
     let record = VolumeRecord {
         layout: first.layout(),
@@ -439,8 +439,10 @@ fn the_layout_of_a_volume_is_one_at_every_grant_and_its_record_is_admitted_under
 }
 
 /// A rate the volume states under the kind's table is refused with the keys of the rate and of the Report
-/// deadline, in the plan's words with both numbers: 100 operations a second end 5 commands in half of 100 ms,
-/// under the 16 of the `ebs` table. The plan plans no table below the kind's and raises no bound to it.
+/// deadline, in the plan's words with both numbers: 100 operations a second end 4 commands in the 45 ms that
+/// half of 100 ms leaves beside a Report's own service, under the 16 of the `ebs` table. The plan plans no
+/// table below the kind's and raises no bound to it: 356 operations a second are the least that plan, and 355
+/// end 15 commands.
 #[test]
 fn a_rate_whose_bound_is_under_the_kind_s_table_is_refused_with_the_rate_s_keys_and_both_numbers() {
     let slow = Config {
@@ -454,16 +456,21 @@ fn a_rate_whose_bound_is_under_the_kind_s_table_is_refused_with_the_rate_s_keys_
     );
     assert_eq!(
         words,
-        "the rate stated of the volume ends 5 commands in half the Report deadline of 100000 microseconds, \
-         under the 16 commands of the kind's table: a Report behind a full table would pass its deadline, so \
-         the plan raises the table to no such rate; state the rate the volume is provisioned for, or state \
-         none and plan the kind's table"
+        "the rate stated of the volume ends 4 commands in half the Report deadline of 100000 microseconds \
+         less the 5000 of a Report's own service, under the 16 commands of the kind's table: a Report behind \
+         a full table would pass half its deadline, the rule's target, so the plan raises the table to no \
+         such rate; state the rate the volume is provisioned for, or state none and plan the kind's table"
     );
-    let least = Config {
-        volume_iops: Some(320),
+    let stating = |operations| Config {
+        volume_iops: Some(operations),
         ..configured()
     };
-    assert_eq!(planned(&least).map(|plan| plan.depth()), Ok(16));
+    assert_eq!(planned(&stating(356)).map(|plan| plan.depth()), Ok(16));
+    let (_, under) = refusal(&stating(355));
+    assert!(
+        under.starts_with("the rate stated of the volume ends 15 commands in half"),
+        "{under}"
+    );
 }
 
 #[test]
@@ -955,7 +962,7 @@ fn the_plan_of_each_kind_holds_the_rule_s_result_under_the_kind_s_one_grant_memb
 }
 
 #[test]
-fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a_rate_is_refused_by_both_keys()
+fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rates_the_table_of_192()
  {
     use crate::storage::Shaped;
     let shape = AttachShape {
@@ -997,47 +1004,134 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a
             "{entry:?}"
         );
     }
-    let words = "no owner starts from a stated rate of its volume: the table a rate derives waits for the stop \
-                 that ends an owner's open writes ahead of the disable, and for its runs on a device; take both \
-                 keys out of the configuration, and the owner starts with the shape of its kind";
-    let refusal = Refused {
-        keys: &["volume_iops", "volume_bytes_per_sec"],
-        refusal: words.to_owned(),
+    // 64,000 operations and 4,194,304,000 bytes a second end 720 commands of 262,144 bytes in the 45 ms that
+    // half the Report deadline of 100 ms leaves the table, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
+    // the two reservation commands; the 256 read buffers back 128 gets, the writes keep 61, and a put takes
+    // one of the 96 write buffers up to 32.
+    let rated = Config {
+        volume_iops: Some(64_000),
+        volume_bytes_per_sec: Some(4_194_304_000),
+        ..configured()
     };
-    let entries = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(mapped);
-    for (operations, bytes) in [
-        (Some(16_000), Some(4_194_304_000)),
-        (Some(16_000), None),
-        (None, Some(4_194_304_000)),
-    ] {
-        let config = Config {
-            volume_iops: operations,
-            volume_bytes_per_sec: bytes,
-            ..configured()
+    for entry in [None, Some(&ebs)] {
+        let plan = Plan::starting(&rated, cpus(), entry);
+        let plan = plan.unwrap_or_else(|refused| panic!("{entry:?}: {refused}"));
+        let shaped = plan.shaped();
+        assert_eq!(
+            (
+                shaped.shape.table_depth,
+                shaped.shape.read_commands,
+                shaped.write_commands
+            ),
+            (192, 128, 61),
+            "{entry:?}"
+        );
+        assert_eq!(
+            (shaped.gets, shaped.puts, shaped.open_writes),
+            (128, 32, 32),
+            "{entry:?}"
+        );
+        let tick = plan.tick();
+        assert_eq!(
+            (tick.submit_burst, tick.terminal_burst),
+            (192, 192),
+            "{entry:?}"
+        );
+    }
+    // The rows of nvme and hdd take no stated rate, so a start over either refuses a file that states a key,
+    // by both keys, and starts from the same file without them.
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let entry = mapped(kind);
+        let words = format!(
+            "a volume of kind {kind} takes no stated rate: the two keys move no count of its plan; take both \
+             keys out of the configuration, and the owner starts with the shape of its kind"
+        );
+        let refusal = Refused {
+            keys: &["volume_iops", "volume_bytes_per_sec"],
+            refusal: words,
         };
-        let unmapped = Plan::starting(&config, cpus(), None).err();
-        assert_eq!(unmapped, Some(refusal.clone()), "{operations:?} {bytes:?}");
-        for entry in &entries {
-            let refused = Plan::starting(&config, cpus(), Some(entry)).err();
+        for (operations, bytes) in [
+            (Some(16_000), Some(4_194_304_000)),
+            (Some(16_000), None),
+            (None, Some(4_194_304_000)),
+        ] {
+            let config = Config {
+                volume_iops: operations,
+                volume_bytes_per_sec: bytes,
+                ..configured()
+            };
+            let refused = Plan::starting(&config, cpus(), Some(&entry)).err();
             assert_eq!(
                 refused,
                 Some(refusal.clone()),
-                "{:?} {operations:?} {bytes:?}",
-                entry.kind
+                "{kind:?} {operations:?} {bytes:?}"
             );
         }
+        let unstated = Plan::starting(&configured(), cpus(), Some(&entry));
+        let layout = unstated.unwrap_or_else(|refused| panic!("{kind:?}: {refused}"));
+        let layout = layout.layout();
+        let rated = Config {
+            volume_iops: Some(16_000),
+            volume_bytes_per_sec: Some(4_194_304_000),
+            ..configured()
+        };
+        assert_eq!(
+            Plan::recorded(&rated, cpus(), Some(&entry), &layout).err(),
+            Some(refusal),
+            "{kind:?}: a start that plans by its volume's record refuses the same file"
+        );
     }
+}
+
+#[test]
+fn a_start_over_a_volume_of_16_000_operations_a_second_holds_a_table_of_96_with_70_gets_and_23_puts()
+ {
     let rated = Config {
         volume_iops: Some(16_000),
         volume_bytes_per_sec: Some(4_194_304_000),
         ..configured()
     };
-    let ruled = Plan::of(&rated, cpus(), None).map(|plan| plan.depth());
-    assert_eq!(
-        ruled,
-        Ok(192),
-        "the rule plans the rate that the start refuses"
-    );
+    let ebs = mapped(DeviceKind::Ebs);
+    for entry in [None, Some(&ebs)] {
+        let plan = Plan::starting(&rated, cpus(), entry);
+        let plan = plan.unwrap_or_else(|refused| panic!("{entry:?}: {refused}"));
+        let shaped = plan.shaped();
+        assert_eq!(
+            (
+                shaped.shape.table_depth,
+                shaped.shape.read_commands,
+                shaped.write_commands
+            ),
+            (96, 70, 23),
+            "{entry:?}: 16,000 operations a second end 96 commands in the 6 ms of the need, under the 720 \
+             that 4,194,304,000 bytes a second end in the 45 ms and under the queue of 192: 93 slots \
+             beside the metadata command and the two reservation commands, 93 / 4 = 23 kept for the \
+             writes and 70 for the reads; a depth by the Report's bound alone gives 192, 128 and 61"
+        );
+        assert_eq!(
+            (shaped.gets, shaped.puts, shaped.open_writes),
+            (70, 23, 23),
+            "{entry:?}: a GET for each read command, a PUT for each write slot and one open write a PUT"
+        );
+        let tick = plan.tick();
+        assert_eq!(
+            (tick.submit_burst, tick.terminal_burst),
+            (96, 96),
+            "{entry:?}: a poll takes the table"
+        );
+        assert_eq!(
+            (plan.depth(), plan.spdk().queue_depth),
+            (96, 96),
+            "{entry:?}: the plan asks its driver for the one derived table"
+        );
+        let by_record = Plan::recorded(&rated, cpus(), entry, &plan.layout());
+        assert_eq!(
+            by_record.map(|plan| (plan.shaped(), plan.depth())),
+            Ok((shaped, 96)),
+            "{entry:?}: a start over a volume whose record holds this layout plans the same table; a plan \
+             by the record that refused every stated rate would end each restart of a rated owner"
+        );
+    }
 }
 
 #[test]
@@ -2805,6 +2899,9 @@ thread_local! {
     static OWNERS: Cell<Option<u16>> = const { Cell::new(None) };
     /// The reservation limits the cases' driver states, where a case sets them in place of the fixture's.
     static LIMITS: Cell<Option<ReservationLimits>> = const { Cell::new(None) };
+    /// The PUTs the tenure's owner counted published: at its latest turn, and in its shutdown's report once it
+    /// shut down.
+    static PUBLISHED: Cell<(u64, Option<u64>)> = const { Cell::new((0, None)) };
     /// While `STORE_STOPPED` is true, the inline lane keeps deferred jobs pending.
     static STORE_STOPPED: Cell<bool> = const { Cell::new(false) };
     /// `STORE_CALLS` counts the store calls that [`Slow`] received on this thread.
@@ -3090,6 +3187,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     PUTS.set(Some(owner.put_report()));
                     let volume = owner.volume_report();
                     LENDS.set((volume.lends, volume.lends_checked));
+                    PUBLISHED.set((owner.put_report().published, None));
                     let duties = duties.as_mut()?;
                     if let Some(writes) = PASS_WRITES.get() {
                         let (writes, exit) = counted_turn(writes, duties, owner, now);
@@ -3154,7 +3252,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             )
         });
         match served {
-            Served::Ended { exit, .. } => exit,
+            Served::Ended { exit, shutdown } => {
+                PUBLISHED.set((PUBLISHED.get().0, Some(shutdown.puts.published)));
+                exit
+            }
             Served::Kept { ending, .. } if PATIENCE.get().is_some() => {
                 OWNER_KEPT.set(true);
                 ending
@@ -5568,7 +5669,7 @@ fn puts_keyed(kind: DeviceKind, keys_max: u64, body: usize, replacing: u64) -> S
         }
         _ => {
             let rated = Config {
-                volume_iops: Some(16_000),
+                volume_iops: Some(64_000),
                 ..lab.clone()
             };
             let plan = planned(&rated).expect("the configuration plans");
@@ -5709,7 +5810,7 @@ fn classed(of: Classed, keys_max: u64) -> (Classed, Config, Plan, Volume) {
     let config = Config {
         keys_max,
         endpoint: OWNER.endpoint,
-        volume_iops: (of == Classed::EbsRated).then_some(16_000),
+        volume_iops: (of == Classed::EbsRated).then_some(64_000),
         ..configured()
     };
     let planned = match of {
@@ -7859,25 +7960,26 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     }
 }
 
-/// The configuration of the PUT cases over a volume that states `operations` a second, under the reservation
-/// limits the cases' driver states: a Report deadline of 100 microseconds, the length of one round.
+/// The configuration of the PUT cases over a volume that states `operations` a second, under a Report deadline
+/// of 10,100 microseconds: half of it less the 5,000 of a Report's own service is 50 microseconds, half a
+/// round. The cases' driver states the same limits ([`LIMITS`]).
 fn rated(operations: u64) -> Config {
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 10_100, 100).unwrap();
+    LIMITS.set(Some(limits));
     Config {
         volume_iops: Some(operations),
-        limits: crate::storage::gate_fixture::limits(),
+        limits,
         ..six_keys()
     }
 }
 
 /// Under a stated rate the plan takes its GETs from the shape and gives each of two clients half of them. In
-/// half the Report deadline of 100 microseconds a volume of 640,000 operations a second ends 32 commands: a
-/// table of 32 with 22 reads, a GET for each, 11 a client. Each client sends 11 GETs while the device answers
+/// the 50 microseconds that half the Report deadline leaves a volume of 640,000 operations a second ends 32
+/// commands: a table of 32 with 22 reads, a GET for each, 11 a client. Each client sends 11 GETs while the device answers
 /// nothing. 300 rounds on, no GET has ended, so none was refused, and the device holds 22 read commands at
 /// once. Behind the hold each GET reads its object: one poll takes the terminals of all 22 reads. A plan that
 /// kept 8 GETs beside the raised table would refuse 14 of them, and a shape that kept 8 read commands beside
-/// the raised plan would be refused by the gate. A poll that took 8 terminals would apply a Report behind the
-/// 22 reads two polls late, past the Report deadline of one round: the serving window closes, and the GETs
-/// behind the sixteenth end `Closed`.
+/// the raised plan would be refused by the gate.
 #[test]
 fn two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_device_holds_as_many_reads()
  {
@@ -8027,16 +8129,17 @@ fn reports_behind_a_load(config: &Config, each: usize, pace: u64) -> Behind {
 /// A Report behind every read the table holds returns inside half its deadline on a volume that ends commands
 /// at its stated rates, counted from the poll that submits it to the poll that applies it.
 ///
-/// The driver states a Report deadline of 1,600 microseconds, 16 rounds. A volume of 80,000 operations a second
-/// ends 64 commands in half of it, so the table is 64: 61 beside the metadata command and the two reservation
+/// The driver states a Report deadline of 11,600 microseconds. Half of it less the 5,000 of a Report's own
+/// service is 800 microseconds, 8 rounds, in which a volume of 80,000 operations a second ends 64 commands, so
+/// the table is 64: 61 beside the metadata command and the two reservation
 /// commands, of which the writes keep 61 / 4 = 15 and the reads take 46, a GET for each, 23 a client. The second
 /// plan states ten times the operations and 80,000 commands of 262,144 bytes a second, 20,971,520,000 bytes, so
 /// the bytes bind it to the same table. The device ends 64 commands every 8 rounds, which is 80,000 a second,
 /// and a Report waits behind the commands the device held when the driver took it.
 #[test]
 fn each_report_behind_a_full_read_share_returns_inside_half_its_deadline_at_the_stated_rates() {
-    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 1_600, 100).unwrap();
-    let half = limits.report_timeout() / 2 / ROUND_US;
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 11_600, 100).unwrap();
+    let half = (limits.report_timeout() / 2 - REPORT_SERVICE_US) / ROUND_US;
     assert_eq!(half, 8);
     let stating = |operations: u64, bytes: Option<u64>| Config {
         limits,
@@ -8169,8 +8272,183 @@ fn the_bring_up_holds_the_volume_s_write_room_to_the_open_writes_of_the_gate_s_s
     assert_eq!((room(None), room(Some(5))), (Some(7), Some(5)));
 }
 
+/// What a stop left that met a PUT whose write stood at the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stopped {
+    /// The writes the device held at the stop, those it delivered behind it and those it accepted behind it.
+    writes: (usize, usize, usize),
+    /// The rounds from the stop's request to the teardown's end.
+    rounds: u64,
+    /// Whether the PUT's client read it published.
+    published: bool,
+    /// What the next tenure read of the object published ahead of the stop, and of the PUT's; `None` for a
+    /// tenure whose duties did not run, which names no checkpoint for a next one to load.
+    next: Option<[Fetched; 2]>,
+    /// The PUTs the owner counted published at its last turn ahead of the stop's request, and in the report of
+    /// its shutdown.
+    counted: (u64, Option<u64>),
+}
+
+/// A tenure that publishes one object, takes a PUT of a second while its device answers nothing, and is
+/// stopped once that PUT's write stands at the device. With `ends` the device ends the write 10 rounds behind
+/// the stop's request; else it never does, and the stop of its driver drops the command. With `duties` the
+/// tenure runs its duties and publishes the first object into the suffix behind its first checkpoint, and a
+/// restart over the same volume then loads warm and reads both keys. The script sends the second PUT once
+/// the first object's record is durable, so the one write open at the stop is the second PUT's.
+fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: bool) -> Stopped {
+    let volume = Volume::fresh(plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut first, mut seeded): (Upload, Option<UploadOutcome>) = (None, None);
+    let (mut upload, mut outcome): (Upload, Option<UploadOutcome>) = (None, None);
+    // The round of the stop's request, the writes the device held then and its writes' counts.
+    let mut asked = None::<(u64, usize, [usize; 2])>;
+    let (mut rounds, mut warm, mut device) = (0_u64, !duties, None);
+    let mut counted = 0_u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        // The store's record is read each hundredth round: a round holds no more than a part of a pass.
+        if !warm && rounds % 100 == 0 {
+            let record = volume.shard();
+            warm = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+        }
+        assert!(warm || rounds < 100_000, "no checkpoint was named");
+        if !warm {
+            return;
+        }
+        let client = &mut round.clients[0];
+        if seeded.is_none() {
+            seeded = put(client, &mut first, (object_key(1), 0), &object, round.now).0;
+            return;
+        }
+        if outcome.is_none() {
+            let durable = round.storage.with_suffix(|log| log.idle()) == Ok(true);
+            if upload.is_none() && !durable {
+                return;
+            }
+            outcome = put(client, &mut upload, (object_key(2), 0), &object, round.now).0;
+        }
+        let control = round.control;
+        let Some((at, _, _)) = asked else {
+            counted = PUBLISHED.get().0;
+            round.pace.set(u64::MAX);
+            let write = Operation::Write;
+            let counts = [control.accepted(write), control.delivered(write)];
+            let open = counts[0] - counts[1];
+            if open > 0 {
+                control.set_quiesce(QuiesceMode::Reset);
+                round.stop.store(true, Ordering::Relaxed);
+                asked = Some((rounds, open, counts));
+                device = Some(control.clone());
+            }
+            return;
+        };
+        if ends && rounds == at + 10 {
+            round.pace.set(1);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(plan, config.volume_bytes, fresh, (1, duties), script);
+    assert_eq!(exit, Exit::Stopped);
+    let counted = (counted, PUBLISHED.get().1);
+    assert_eq!(seeded, Some(UploadOutcome::Published), "premise");
+    let (at, open, [accepted, delivered]) = asked.expect("the PUT's write reached the device");
+    let device = device.expect("the stop's round kept the device's control");
+    let writes = (
+        open,
+        device.delivered(Operation::Write) - delivered,
+        device.accepted(Operation::Write) - accepted,
+    );
+    let stopped = rounds - at;
+
+    let next = duties.then(|| {
+        let mut fetches: [Option<(RequestId, Vec<u8>)>; 2] = [None, None];
+        let mut next: [Option<Fetched>; 2] = [None, None];
+        let script = &mut |round: &mut Round<'_, '_>| {
+            for (key, (fetch, read)) in (1..).zip(fetches.iter_mut().zip(&mut next)) {
+                if read.is_none() {
+                    let got = get(&mut round.clients[0], fetch, object_key(key), round.now);
+                    *read = got.map(|(end, _)| end);
+                }
+            }
+            if next.iter().all(Option::is_some) {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let restart = (Role::Restart, &volume);
+        let (exit, loaded) = tenure(plan, config.volume_bytes, restart, (1, true), script);
+        assert_eq!(
+            (exit, loaded),
+            (Exit::Stopped, true),
+            "the restart loads warm"
+        );
+        next.map(|read| read.expect("the restart read both keys"))
+    });
+    Stopped {
+        writes,
+        rounds: stopped,
+        published: outcome == Some(UploadOutcome::Published),
+        next,
+        counted,
+    }
+}
+
+/// STOP-TAKES-TERMINALS keeps a stop's refusals whole (I3): a write that ends in the stop's wait answers no PUT
+/// and publishes nothing.
+///
+/// A PUT's one write stands at the device when the owner is stopped. In the first history the device ends the
+/// write 1 ms behind the stop's request, inside the wait of 500 ms: the stop takes that terminal and ends
+/// within the next few rounds, with no stop asked of a driver that holds a command. In the second the write
+/// never ends: the stop asks its driver's stop 5,000 rounds of 100 microseconds behind its request, with the
+/// write open, and the device delivers nothing. In both the device accepts no write behind the stop's
+/// request, so no metadata command follows the taken terminal, and the PUT's client never reads it published.
+/// In both the owner counts one PUT published at the stop's request, the object's ahead of the stop, and the
+/// report of its shutdown counts that one (`Shutdown::puts`). Each history runs twice: over an owner that
+/// publishes in its own turns, and over one whose duties run, where the next tenure loads warm, reads the
+/// object published ahead of the stop and misses the PUT's.
+///
+/// The owner ends every request ahead of the volume's close, so the PUT is no longer there when its write's
+/// terminal comes: a taken terminal can acknowledge nothing. An owner that kept serving through the wait in
+/// place of closing would end its stop 5,000 rounds behind its request in the first history, where this one
+/// ends inside 20.
+#[test]
+fn a_write_that_ends_in_a_stop_s_wait_answers_no_put_and_publishes_nothing() {
+    let config = six_keys();
+    let plan = planned(&config).expect("the configuration plans");
+    let wait = crate::host::serve::STOP_WAIT_US / ROUND_US;
+    assert_eq!(wait, 5_000);
+    for duties in [false, true] {
+        let read = duties.then_some([Fetched::Complete, Fetched::Missing]);
+        let taken = stopped_over_an_open_write(&plan, &config, true, duties);
+        assert_eq!(
+            (taken.writes, taken.published, taken.next),
+            ((1, 1, 0), false, read),
+            "duties {duties}"
+        );
+        assert!(taken.rounds <= 20, "duties {duties}: {taken:?}");
+        let dropped = stopped_over_an_open_write(&plan, &config, false, duties);
+        assert_eq!(
+            (dropped.writes, dropped.published, dropped.next),
+            ((1, 0, 0), false, read),
+            "duties {duties}"
+        );
+        // The owner counted one PUT published at the stop's request, the object's ahead of the stop, and its
+        // shutdown's report counts that one.
+        for stopped in [taken, dropped] {
+            assert_eq!(
+                stopped.counted,
+                (1, Some(1)),
+                "duties {duties}: {stopped:?}"
+            );
+        }
+        assert!(
+            (wait..wait + 20).contains(&dropped.rounds),
+            "duties {duties}: {dropped:?}"
+        );
+    }
+}
+
 /// An owner planned under a stated rate starts with 32 PUTs at once and answers each. The plan over a volume
-/// of 16,000 operations a second holds 32 PUTs and gives each of its two clients half of them. Each client
+/// of 64,000 operations a second holds 32 PUTs and gives each of its two clients half of them. Each client
 /// sends 16 PUTs of 1,024 bytes, each of a key of its own, in one round, and each of the 32 is published. A
 /// reply ring of the 12 entries a plan with no stated rate holds would leave a client's thirteenth reply no
 /// entry.
@@ -8179,7 +8457,7 @@ fn an_owner_of_a_rated_plan_publishes_the_sixteen_puts_each_of_two_clients_sends
     const EACH: usize = 16;
     let (lab, _) = lab();
     let config = Config {
-        volume_iops: Some(16_000),
+        volume_iops: Some(64_000),
         ..lab
     };
     let plan = planned(&config).expect("the configuration plans");

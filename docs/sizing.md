@@ -32,8 +32,10 @@ alone, and the reconciler service observes and plans with no store write and
 no mutating provider call ([the reconciler guide](agents/reconciler.md)).
 [What production use still needs](agents/hosted-client.md#what-production-use-still-needs)
 lists the gates. So this page sizes a zone that no program starts. No run on a
-device stands behind a figure here, but for the figures in
-[How a tenure ends](#how-a-tenure-ends) that say so. The page states no
+device stands behind a figure here, but for those that say so: the figures in
+[How a tenure ends](#how-a-tenure-ends) and the readings behind a Report's
+5 ms and behind the 6 ms of a volume's need in
+[Under a stated rate](#under-a-stated-rate) among them. The page states no
 throughput and no latency of a request. The time it gives for a lost host is a
 sum of the zone loop's constants
 ([When a host or a volume is lost](#when-a-host-or-a-volume-is-lost)).
@@ -118,7 +120,8 @@ with the engine budget.
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
-are those of an owner on the device kind `ebs`, which holds 4 puts in all.
+are those of an owner on the device kind `ebs` with no stated rate, which
+holds 4 puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -454,7 +457,9 @@ each takes:
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
   hugepages for an arena of 44,040,192 bytes, 21 pages of 2 MiB at a
-  `registrant_max` of 8. Where the configuration omits `engine_bytes` and
+  `registrant_max` of 8 and with no stated rate; a rated owner's arena is
+  larger ([Under a stated rate](#under-a-stated-rate)). Where the
+  configuration omits `engine_bytes` and
   the start budget stands at that size, the engine budget and the two
   budgets
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
@@ -560,8 +565,10 @@ listed its standby, of one shard
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
 and an owner's plan admits 2 clients, so at most 2 client processes read one
 owner. Two is a value of this plan and no limit of the product: the plan
-gives an owner a table of 12 request slots and each of two clients a share of 6, and
-no key of an owner's configuration sets either. The owner file's loader takes
+gives an owner with no stated rate a table of 12 request slots and each of two
+clients a share of 6. No key of an owner's configuration states either, and
+the two rate keys of an `ebs` volume raise both through the plan's rule
+([Under a stated rate](#under-a-stated-rate)). The owner file's loader takes
 862 `client.<n>` lines, and the plan refuses the third client ahead of the
 owner's start:
 
@@ -569,8 +576,9 @@ owner's start:
 the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
 ```
 
-The counts of this section are those of an owner on `ebs`; the sections on
-`nvme` and on `hdd` below give those kinds' own.
+The counts of this section are those of an owner on `ebs` with no stated
+rate; [Under a stated rate](#under-a-stated-rate) gives a rated owner's, and
+the sections on `nvme` and on `hdd` below give those kinds' own.
 A client's session gets 6 request slots. The owner holds a client's gets
 and its puts on places of their own: 4 places for the gets of each of two
 clients, 8 for the gets of an owner's one client, and 2 for a client's
@@ -608,8 +616,8 @@ plan's cases two clients that keep 4 fills in flight meet none.
 
 A put whose object finds no free run of units waits for one, at most 60 ms,
 and keeps its place through the wait. The plan gives each put a waiting
-place, 4 on `ebs`, so no put ends for the count of the puts that
-wait.
+place, 4 on `ebs` with no stated rate, so no put ends for the count of the
+puts that wait.
 
 A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
 session and for a put, where both ends advertise it: a session takes the
@@ -632,14 +640,12 @@ more than 2 hosts read a whole zone that way.
 
 An owner's file may hold the two rates its volume is provisioned for,
 `volume_iops` and `volume_bytes_per_sec`, both or neither, and the loader
-reads them. An owner that starts from a file with either key is refused at
-its start, by both keys, on every kind of device, and `kestrike-inspect plan`
-plans through the same function (`Plan::starting`). The table a rate derives
-waits for the stop that ends an owner's open writes ahead of the disable, and
-for its runs on a device, so an owner's file states neither key today. On
-`hdd` the two keys move no count of the plan, and on a local `nvme` drive,
-which sends no reservation Report, they move none either. The rest of this
-section states what the plan's rule (`Plan::of`) derives from the two rates.
+reads them. An owner on an `ebs` volume starts from them, and
+`kestrike-inspect plan`, which takes no rate, plans through the same function
+(`Plan::starting`). An owner on `hdd` or on `nvme` whose file states either key
+is refused at its start, by both keys: the two keys move no count of a plan
+on those kinds, so the start refuses the statement. The rest of this section
+states what the plan's rule derives from the two rates.
 
 With both,
 the plan takes its command table, its request slots and its buffers from one
@@ -651,7 +657,7 @@ zone's adapter creates each volume as io2 with the IOPS of its spec, and the
 spec gives the two figures for that volume's owner (`VolumeSpec::rates`):
 the IOPS, and 0.256 MiB a second for each of them up to 4,000 MiB a second.
 
-For an io2 volume of 16,000 operations and 4,194,304,000 bytes a second,
+For an io2 volume of 64,000 operations and 4,194,304,000 bytes a second,
 under a `report_deadline_us` of 100,000, the plan asks its driver for a table
 of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 2 for the reservation commands. It holds 128 gets and 32 puts, 160 request
@@ -680,23 +686,74 @@ stated rate keeps the marks of its puts.
 Where the driver keeps 48 of them, the same owner attaches once and serves
 over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
 11 puts. A host whose volume gives a shorter queue therefore starts with
-fewer requests in flight and the same memory.
+fewer requests in flight and the same memory, where that queue still holds
+the 16 commands of the table of an owner with no stated rate; under a queue
+below them the attach refuses.
 
-The table is at most what the volume ends in half the Report deadline at the
-lesser of its two rates, so that a reservation Report behind a full table
-returns in time. A volume of 3,000 operations and 131,072,000 bytes a second
-ends 25 commands of 262,144 bytes in half that deadline, and its table is 25.
-A rate whose bound is under the table of an owner with no stated rate is
-refused at the plan, with both numbers. The bound holds for a volume that
-completes at its stated rates. A Report that returns behind its deadline
-renews nothing: the owner serves on to the end of the window that its last
-Report in time set (`window_us` of the owner file), and past that end it
-serves nothing until a Report certifies, and keeps its state.
+The table is at most what the volume ends, at the lesser of its two rates, in
+half the Report deadline less the 5 ms that a Report takes for its own
+service, so that a reservation Report behind a full table returns inside that
+half where the volume completes at its stated rates. That half is the rule's
+target, and the rule promises no time of a Report. The 5 ms follow a reading
+on a volume of 1,000 operations a second: a Report on the idle volume took
+3.8 ms, and each command ahead of it about 1.0 ms more. They stand over the
+greatest of 1,711 readings of a Report on an idle `io2` volume in one night,
+4.8 ms. Both are measurements, and the provider guarantees no such time.
+Under the deadline of 100 ms
+the table has 45 ms, and under a deadline of 10 ms or less it has none, so
+the plan refuses every stated rate there. A volume of 4,000
+operations and 131,072,000 bytes a second ends 22 commands of 262,144 bytes
+in those 45 ms, and its table is 22. That table stands where the volume's
+other rate, its need, the driver's queue and the plan's buffers hold as many
+commands. A rate whose bound is under the table of an
+owner with no stated rate is refused at the plan, with both numbers: under
+that deadline the least rates that plan are 356 operations and 93,323,264
+bytes a second, which end the 16 commands of that table. The bound holds for a volume that
+completes at its stated rates: a Report that returns late renews no serving
+window, so an owner whose Reports stay late serves to its window's end and
+nothing behind it until a Report certifies, and keeps its state.
+
+The table is also at most what the volume needs to reach its rate: the
+commands of 6 ms of its stated operations, rounded down, and no fewer than
+the 16 commands of an owner with no stated rate. A volume of 16,000
+operations and 4,194,304,000 bytes a second takes a table of 96 commands: 70
+for reads and 23 for writes, 70 gets and 23 puts. A volume of 32,000
+operations a second or more takes the 192 commands of the driver's queue, and
+one of 2,833 or fewer the 16 of an owner with no stated rate. The need counts
+the stated operations where the bound counts the lesser of the two rates,
+since a volume ends small commands at its operation rate. The 6 ms stand on
+the runs of one night: two `io2` volumes of 16,000 operations a second reached
+that rate with some 47 commands of 241,664 bytes open, and with 16 to 32
+where writes alone stood open. That is a measurement of one volume kind at
+one rate and one command size, and the provider guarantees no such depth. A
+second reading stands beside it: on six new `io2` volumes, with a Report each
+100 ms for 60 s beside a full table of the plan's shape, sent through the
+kernel's driver, the greatest Report took 9.2 ms at 16,000 operations a
+second and a table of 96, 14.0 ms at 32,000 and a table of 192, and at a
+table of 16 19.3 ms at 1,000 and 48.2 ms at 356, each cell at 0.977 or more
+of its stated rate. At 356 operations a second that reading stands 1.8 ms
+under the 50 ms that half the deadline leaves. Both readings are
+measurements, and the provider guarantees no such time. A
+deeper table adds no throughput on such a volume, and it lengthens a Report's
+wait on a volume that gives less than its rate: on one volume that gave half
+of its 16,000 operations a second, a Report behind 160 to 189 open commands
+waited 87 to 93 ms at the median.
+
+The rated plan of the example above keeps more of the volume free for its 32
+puts than the plan of no stated rate keeps for its 4: its low-unit mark is
+6,050 units, 24,780,800 bytes. The mark counts the plan's requests and puts,
+so a rated plan of other counts holds another mark. A volume too small to hold an object of the largest size beside that
+mark is therefore refused under those rates, by the sizing keys, and plans
+with no rate where it holds that plan's layout and its lower mark. With 1,024
+keys and objects of 253,888 bytes that is a volume under 42,323,968 bytes.
 
 With neither key the plan is the one this page states above: a table of 16
 commands, 8 gets and 4 puts. A volume's layout is the same under every rate
-and every queue, so a volume laid out before a rate was stated opens under
-one, and the other way.
+and every queue. So a volume laid out before a rate was stated opens under
+one, and the other way, wherever the plan with the rate admits the volume's
+sizing: the two keys change no layout, and a volume under the least size
+above is refused under the example's rates and plans with no rate where it
+holds that plan's layout and mark.
 
 ## On a local NVMe device
 
@@ -842,7 +899,7 @@ for each of two clients. Its arena then holds a small buffer of 16,384
 bytes for each small put and 1,560 receive buffers in all, and its low-unit
 mark is 19,284 units.
 An owner on `ebs` holds small puts by the same rule beside its 4, or beside
-the 32 of a plan with stated rates: 252 of them from 581,568 keys on, where
+the 32 of a plan whose stated rates give it the driver's whole queue: 252 of them from 581,568 keys on, where
 its arena holds 1,168 receive buffers and takes 50,331,648 bytes, 24 pages
 of 2 MiB.
 A plan with small puts rests a slot for each unit its kind rests, up to

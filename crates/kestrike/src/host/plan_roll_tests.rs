@@ -412,7 +412,7 @@ fn the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_ch
 
 #[test]
 fn the_plan_s_owner_on_a_driver_that_keeps_48_of_192_commands_rolls_and_restarts_on_48() {
-    use super::QUEUE;
+    use super::{LIMITS, QUEUE};
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_iops: Some(4_000_000),
@@ -437,10 +437,12 @@ fn the_plan_s_owner_on_a_driver_that_keeps_48_of_192_commands_rolls_and_restarts
         let left = stream_of(KEYS, &volume, paced, (cut, 1), OFFER, run);
         (left, room.take(), REFUSED.get())
     };
+    LIMITS.set(Some(config.limits));
     QUEUE.set(Some(48));
     let (first, first_room, refused) = tenure(Role::Fresh, (0, 1), Cut::Never);
     let (second, second_room, _) = tenure(Role::Restart, (1_000, 1), Cut::Published(900));
     QUEUE.set(None);
+    LIMITS.set(None);
     assert_eq!(
         (first_room, second_room),
         (Some(11), Some(11)),
