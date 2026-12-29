@@ -2325,8 +2325,8 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
             args.next()
                 .ok_or_else(|| usage(&format!("{name} needs a value")))
         };
-        let needs = |what: &str| usage(&format!("{name} needs {what}"));
-        // A textual value must be UTF-8 and match `grammar`; `what` names it.
+        // A textual value must be UTF-8 and match `grammar`; `what` names it, and the refusal quotes the value as
+        // it was read, so a blank or a control character at its end shows.
         let mut text = |grammar: fn(&str) -> bool, what: &str| {
             let text = value()?
                 .into_string()
@@ -2334,7 +2334,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
             if grammar(&text) {
                 Ok(text)
             } else {
-                Err(needs(what))
+                Err(usage(&format!("{name} needs {what}, not {text:?}")))
             }
         };
         // A single-valued option given twice is a conflict.
@@ -2355,7 +2355,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
                 .and_then(|v| {
                     DeviceKind::parse(&v)
                         .map(|parsed| kind = Some(parsed))
-                        .ok_or_else(|| usage("--kind needs ebs, nvme or hdd"))
+                        .ok_or_else(|| usage(&format!("--kind needs ebs, nvme or hdd, not {v:?}")))
                 }),
             "--serial" => once(serial.is_some())
                 .and_then(|()| text(is_serial, "1 to 20 characters from ! to ~ other than ="))
@@ -2363,12 +2363,12 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
             "--eni" => once(eni.is_some())
                 .and_then(|()| text(is_eni_id, "an ENI ID"))
                 .map(|v| eni = Some(v)),
+            // The refusal quotes the value, which tells one refused peer from the others of the command line.
             "--peer" => value().and_then(|v| {
-                v.into_string()
-                    .ok()
-                    .and_then(|v| v.parse::<Ipv4Addr>().ok())
+                (v.to_str())
+                    .and_then(|peer| peer.parse::<Ipv4Addr>().ok())
                     .map(|ip| peers.push(ip))
-                    .ok_or_else(|| usage("--peer needs an IPv4 address"))
+                    .ok_or_else(|| usage(&format!("--peer needs an IPv4 address, not {v:?}")))
             }),
             "--wc-manifest" => once(manifest.is_some())
                 .and_then(|()| value())
@@ -7207,7 +7207,7 @@ mod tests {
         ),
         (
             "`<option> needs` with the grammar of its value",
-            "usage(&format!(\"{name} needs {what}\"))",
+            "usage(&format!(\"{name} needs {what}, not {text:?}\"))",
         ),
         (
             "`<option> needs a path`",

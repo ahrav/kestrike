@@ -2038,8 +2038,8 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     let slips = [
         "--wc-manifest needs a path",
         "--state-dir needs a path",
-        "--volume needs a volume ID",
-        "--kind needs ebs, nvme or hdd",
+        "--volume needs a volume ID, not \"\"",
+        "--kind needs ebs, nvme or hdd, not \"\"",
     ];
     for (at, slip) in slips.into_iter().enumerate() {
         let unset = bind(&words(Some(at)));
@@ -2060,6 +2060,68 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
     assert!(kept.contains(&1), "{kept:?}");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A refusal that named the option alone would pass a search for the option's name: each row holds the quoted
+/// value, which among several peers is the one refused and for an ID shows the blank or the control character
+/// behind it.
+#[test]
+fn a_refused_value_is_quoted_as_it_was_read() {
+    let peers = |refused: &'static [u8]| -> Vec<&'static OsStr> {
+        let mut words: Vec<&OsStr> = vec![
+            "--wc-manifest".as_ref(),
+            "m".as_ref(),
+            "--eni".as_ref(),
+            "eni-0123456789abcdef0".as_ref(),
+        ];
+        for peer in [b"10.0.0.5".as_slice(), refused, b"10.0.0.7"] {
+            words.extend([OsStr::new("--peer"), OsStr::from_bytes(peer)]);
+        }
+        words
+    };
+    let volume = |id: &'static str| -> Vec<&'static OsStr> {
+        vec![
+            "--wc-manifest".as_ref(),
+            "m".as_ref(),
+            "--volume".as_ref(),
+            id.as_ref(),
+        ]
+    };
+    let mut kind = volume("vol-0123456789abcdef0");
+    kind.extend([OsStr::new("--kind"), OsStr::new("EBS")]);
+    let rows = [
+        (
+            peers(b"10.0.0.6."),
+            r#"--peer needs an IPv4 address, not "10.0.0.6.""#,
+        ),
+        (
+            peers(b"10.0.0.6:7000"),
+            r#"--peer needs an IPv4 address, not "10.0.0.6:7000""#,
+        ),
+        (
+            peers(b"10.0.0.\xff"),
+            r#"--peer needs an IPv4 address, not "10.0.0.\xFF""#,
+        ),
+        (
+            volume("vol-0123456789abcdef0 "),
+            r#"--volume needs a volume ID, not "vol-0123456789abcdef0 ""#,
+        ),
+        (
+            volume("vol-0123456789abcdef0\r"),
+            r#"--volume needs a volume ID, not "vol-0123456789abcdef0\r""#,
+        ),
+        (kind, r#"--kind needs ebs, nvme or hdd, not "EBS""#),
+    ];
+    for (words, refusal) in rows {
+        let output = bind(&words);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{refusal}: {stderr}");
+        assert!(
+            stderr.starts_with(&format!("kestrike-bind: {refusal}; give --wc-manifest")),
+            "{refusal}: {stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{refusal}: {stderr}");
+    }
 }
 
 #[test]

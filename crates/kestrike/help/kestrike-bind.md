@@ -1210,7 +1210,10 @@ lines:
 - `<slip>; give --wc-manifest <file> ...`, the usage line, with exit 2,
   which ends `; --help prints the usage and requirements`.
   `<slip>` is `unknown argument <text>`, `<option> needs a value`,
-  `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
+  `<option> needs UTF-8`, `<option> needs` with the grammar of its value
+  and, behind `, not `, the refused value in quotes as the tool read it,
+  a control character and a byte outside UTF-8 escaped, which tells one
+  refused `--peer` from the others of the command line,
   `<option> needs a path` for an empty value of `--wc-manifest` or of
   `--state-dir`,
   `<option> given twice`, `choose one action`,
