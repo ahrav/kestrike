@@ -62,7 +62,8 @@
 //!   unwind of the caller's code inside a standby's wait, which [`stand_by`] calls outside its unwind boundary
 //!   and only while its fencer holds no disk: the view period, which is the driver's `park`, the witness
 //!   clock, the step that persists the local record, a store request of the wait's enrollment, and the lookup
-//!   of a peer's instance that a takeover asks. A vetting step
+//!   of a peer's instance that a takeover asks. A standby retains the vetting step until the driver drops it.
+//!   A vetting step
 //!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
 //!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported. Behind an unwind
 //!   that leaves through [`begin`] the driver drops the uncalled step inside that boundary too and resumes
@@ -1875,8 +1876,7 @@ where
                 resume_unwind(payload)
             }
         };
-        // A vetting step `begin` did not call is dropped here, inside an unwind boundary, whatever `begin`
-        // returned: a restart's and a fresh role's sequence called theirs, and a standby's is never called.
+        // A standby retains the vetting step until the driver drops it.
         let burst = unvetted(&mut vet);
         let (mut tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
