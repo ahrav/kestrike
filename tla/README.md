@@ -841,7 +841,7 @@ the constants in `Recovery.cfg` goes unseen.
 | `oldDropRefill` | `Fill(1,1)`, `Fill(2,2)`, `Land` and `Publish` of the first, `Crash`, `OldDrop` of the second, `Replay`, `Recover`, `Fill(2,2)`, `Land` |
 
 They take nine of the envelope's twenty actions. Eleven are left out: `Exhaust`,
-which ends a run once every generation is issued; `PersistFence`, whose constant is off;
+which ends the owner's filling once every generation is issued; `PersistFence`, whose constant is off;
 `RequestExclude`, `Exclude`, `Ack`, `Observe`, `Lose` and `Unprotect`, since the
 storage keeps no observation, and an exclusion reaches the warm load through
 the store's coverage page; `LiveInvalidate`, whose redelivery during a replay no
