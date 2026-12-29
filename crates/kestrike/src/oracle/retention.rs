@@ -887,9 +887,10 @@ impl<'r> Capture<'r> {
 ///   the history does not name ([`Capture::removed`]), and the entry is
 ///   never live-only.
 ///
-/// The search reads the history as the member does ([`reading`]). Where a
-/// candidate lands in no order that way, a timed-out publication of a later
-/// tenure may still explain the uses that rule it out. Beside an
+/// The search reads the history as the member does ([`reading`]). Where no
+/// candidate lands in an order read that way, with the witness or without
+/// it, a timed-out publication of a later
+/// tenure explains the uses that rule them out. Beside an
 /// acknowledged publication that the cut cannot hold, no witness counts: the
 /// key model lands that one alone.
 ///
@@ -909,21 +910,26 @@ fn owed(
     let own = capture.readings(false);
     let later = capture.readings(true);
     let later = (later.1.copies.len() > own.1.copies.len()).then_some(later);
-    let readings = || std::iter::once(&own).chain(&later);
     let witnessed = |published: &&Row| published.provider.is_some() && !own.0.republished;
     let (witnessed, plain): (Vec<&Row>, Vec<&Row>) = (own.0.candidates.iter())
         .map(|&(published, _)| published)
         .partition(witnessed);
 
-    let mut explained = false;
     // The reasons that leave open whether a candidate that lands keeps the
     // entry, and whether one lands that an effect may have removed.
     let (mut keeping_stopped, mut other_stopped) = (None, None);
-    'candidates: for published in plain {
-        for (seen, ordered) in readings() {
+    let mut settled = None;
+    for (seen, ordered) in std::iter::once(&own).chain(&later) {
+        // The later reading says something only where no candidate lands in
+        // the member's own.
+        if let Some(reason) = keeping_stopped.or(other_stopped) {
+            return undecided(reason);
+        }
+        let mut explained = false;
+        for &published in &plain {
             let effects = capture.effects(seen, published);
             if explained && effects.is_none() {
-                continue 'candidates;
+                continue;
             }
             let removed = |search: KeySearch<'_>| match &effects {
                 None => Ok(true),
@@ -934,7 +940,7 @@ fn owed(
                 ),
             };
             match capture.lands(ordered, published, &mut *search) {
-                Ok(false) => continue,
+                Ok(false) => {}
                 Ok(true) => match removed(&mut *search) {
                     Ok(false) => return Owed::Restore,
                     Ok(true) => explained = true,
@@ -949,24 +955,31 @@ fn owed(
                     keeping_stopped = keeping_stopped.or(effects.is_some().then_some(reason));
                 }
             }
+        }
+        if explained {
+            settled = Some(Owed::Nothing);
             break;
+        }
+        let lands =
+            (witnessed.iter()).map(|published| capture.lands(ordered, published, &mut *search));
+        match any_held(lands) {
+            Ok(true) => {
+                settled = Some(Owed::Omission);
+                break;
+            }
+            Ok(false) => {}
+            Err(reason) => return undecided(reason),
         }
     }
     // The class where no candidate that a stopped search left open lands,
     // and every removal that one left open holds.
-    let mut lands = |published: &Row| {
-        any_held(readings().map(|(_, ordered)| capture.lands(ordered, published, &mut *search)))
-    };
-    let settled = if explained {
-        Owed::Nothing
-    } else {
-        match any_held(witnessed.into_iter().map(&mut lands)) {
-            Ok(true) => Owed::Omission,
-            Ok(false) if capture.removed() => Owed::Nothing,
-            Ok(false) => Owed::Restore,
-            Err(reason) => return undecided(reason),
+    let settled = settled.unwrap_or_else(|| {
+        if capture.removed() {
+            Owed::Nothing
+        } else {
+            Owed::Restore
         }
-    };
+    });
     let open = (keeping_stopped.filter(|_| settled != Owed::Restore))
         .or(other_stopped.filter(|_| settled != Owed::Nothing));
     open.map_or(settled, undecided)

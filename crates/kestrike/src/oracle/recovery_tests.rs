@@ -1591,6 +1591,10 @@ fn restore_c(s: &mut Script) {
 /// invalidation covered it ahead of the hit, or where a use of A in T0 proves
 /// that the witnessed publication landed, since a label publishes once. Each
 /// has its control, in which the publication may supply the hit.
+///
+/// The same holds where the cut could hold a plain publication as well,
+/// which T0 covered: the hit does not read it, and T1's attempt that cannot
+/// supply the hit does not let it stand for the captured one.
 #[test]
 fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
     use super::outcome::VisibilityCause;
@@ -1665,6 +1669,19 @@ fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
     ];
     for (case, t0, t1, due) in hits {
         judges(case, &live_only_beside_c(t0, t1), due);
+    }
+    for (sample, due) in [(2, read), (1, Due::Passes)] {
+        let covers = |s: &mut Script| invalidate_version(s, 2, ACK);
+        let history = witnessed_beside(&[2], covers, |s| {
+            let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+            let mut publication = s.begin_publish(K, A, BODY, None);
+            publication.set_version(3);
+            publication.set_clock(ClockSample::Seconds(sample));
+            s.end_lookup(lookup, HIT, Some(A));
+            s.close_custody(publication, TIMED_OUT);
+        });
+        let case = format!("beside a covered publication, sampled at {sample}");
+        judges(&case, &history, due);
     }
 }
 
