@@ -278,7 +278,19 @@ fn a_fill_a_hit_and_an_invalidate_cross_the_rings() {
             End::Miss
         );
         let report = scene.owner.report();
-        assert_eq!(report.dropped, 0);
+        // A peer offers a fill's frames again when the owner stands still past its retry, and the owner declines a frame it already holds. So each datagram the owner drops is a declined one, and there are at most as many as frames that came again.
+        let seen = scene.seen.borrow();
+        let named = |(frame, _): &(Header, u32)| (frame.kind, frame.request, frame.index);
+        let again = (seen.iter().enumerate())
+            .filter(|(at, frame)| seen[..*at].iter().any(|first| named(first) == named(frame)))
+            .count() as u64;
+        let declined = report.dropped_by[DropReason::Declined as usize];
+        assert!(
+            report.dropped == declined && declined <= again,
+            "{:?} with {again} frames again",
+            report.dropped_by
+        );
+        drop(seen);
         assert_eq!(scene.rings.moved(), report.received + report.sent);
     });
 }
