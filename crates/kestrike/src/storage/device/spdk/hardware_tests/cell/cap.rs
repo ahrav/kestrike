@@ -11,6 +11,8 @@ pub(crate) struct Capped<D> {
     disk: D,
     bytes: u64,
     stopped: bool,
+    #[cfg(test)]
+    pub(crate) unlisted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +34,8 @@ impl<D: Disk> Capped<D> {
             disk,
             bytes,
             stopped: false,
+            #[cfg(test)]
+            unlisted: false,
         })
     }
 
@@ -91,6 +95,11 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         pieces: &[DmaRange],
     ) -> Result<(), SubmitRefusal> {
         self.admit(device)?;
+        #[cfg(test)]
+        if self.unlisted {
+            let reason = RefusalReason::Unsupported;
+            return Err(SubmitRefusal { reason, code: None });
+        }
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
         unsafe { self.disk.submit_write_list(token, device, pieces) }
     }

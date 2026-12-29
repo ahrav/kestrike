@@ -1,6 +1,7 @@
 use super::super as cell;
 
 mod file;
+mod fragments_tests;
 mod full_tests;
 mod input;
 mod input_tests;
@@ -15,6 +16,8 @@ mod rig_tests;
 mod run;
 mod run_tests;
 mod tape;
+mod turn;
+mod turn_tests;
 
 pub(super) fn takes(bytes: &[u8]) -> bool {
     input::Composed::parse(bytes).is_ok()

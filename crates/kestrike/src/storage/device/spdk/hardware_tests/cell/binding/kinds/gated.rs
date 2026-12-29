@@ -11,15 +11,15 @@ use super::super::super::super::gated::authority::{based, prepare_single_command
 use super::super::super::super::gated::commands::{
     Cased, Cast, crash_alone, once, owner_of, start_with, usage, worded,
 };
-use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
-use super::super::super::super::gated::instants::{Given, line, recorded};
+use super::super::super::super::gated::crash::{self, Signals, StateDir, kill_by, released_into};
+use super::super::super::super::gated::instants::{Given, INSTANT, line, recorded};
 use super::super::super::super::gated::owner::RESTART_PLAYED;
 use super::super::super::super::gated::root::{Node, Nodes, Step, stepped_by};
 use super::super::super::super::gated::zone::{Disks, Seams, looped_by};
-use super::super::super::commands::{self, Owner, Var, own_euid};
+use super::super::super::commands::{self, Kind, Owner, Var, own_euid};
 use super::super::super::device::no_iommu_allowed;
 use super::super::super::exercise::{
-    end_status, held, identity_serial, last_start, opening, record_name,
+    Exercise, end_status, held, identity_serial, last_start, opening, record_name,
 };
 use super::super::super::inputs::{Base, Reader};
 use super::super::super::measure::{Reads, Steps, clock_us, tagged};
@@ -430,8 +430,13 @@ pub(super) fn recording(var: Var<'_>, owner: &dyn Owner, boot: Option<&str>) -> 
 }
 
 pub(super) fn owner_command(var: Var<'_>) -> i32 {
+    owner_with(var, owner_of)
+}
+
+pub(super) fn owner_with(var: Var<'_>, run: impl FnOnce(Var<'_>, Kind<'_>) -> i32) -> i32 {
+    let var: Var<'_> = &once(var, Reader::name(INSTANT));
     let boot = Host::system().instance_and_boot().map(|(_, boot)| boot);
-    owner_of(var, &|binder, word| {
+    run(var, &|binder, word| {
         crash_alone(var)?;
         let owner = owned(var, binder, word)?;
         recording(var, &*owner, boot.as_deref())?;
@@ -551,31 +556,48 @@ fn handed_back(dir: &Path, base: &Base) -> Result<(), String> {
     Err("the state directory holds no mappings record, which this cycle's start writes".to_owned())
 }
 
-fn held_first(var: Var<'_>, command: fn(Var<'_>) -> i32) -> i32 {
+fn held_first(var: Var<'_>, command: impl FnOnce(Exercise, StateDir) -> i32) -> i32 {
     let host = Host::system();
-    let held = commands::stated_as(var, (0, (own_euid(), &host))).and_then(|exercise| {
-        let binder = Binder::new(Host::system(), exercise.base.state.clone());
-        held_to_cycle(var, &exercise.base, binder)
+    held_by(var, (0, (own_euid(), &host)), Host::system(), command)
+}
+
+pub(super) fn held_by(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    host: Host,
+    command: impl FnOnce(Exercise, StateDir) -> i32,
+) -> i32 {
+    let held = commands::stated_as(var, (owner, caller)).and_then(|exercise| {
+        let held = commands::state_held(&exercise.base.state, owner)?;
+        let state = commands::pinned(&held);
+        let binder = Binder::new(host, state.clone());
+        let base = Base {
+            state,
+            ..exercise.base.clone()
+        };
+        held_to_cycle(var, &base, binder)?;
+        Ok((exercise, held))
     });
     match held {
-        Ok(()) => command(var),
+        Ok((exercise, held)) => command(exercise, StateDir::Held(held)),
         Err(why) => usage(&why),
     }
 }
 
 pub(super) fn fill_command(var: Var<'_>) -> i32 {
-    held_first(var, crash::fill_command)
+    held_first(var, |exercise, state| crash::fill_in(var, exercise, state))
 }
 
 pub(super) fn reuse_command(var: Var<'_>) -> i32 {
-    held_first(var, crash::reuse_command)
+    held_first(var, crash::reuse_in)
 }
 
 pub(super) fn check_command(var: Var<'_>) -> i32 {
-    held_first(var, crash::check_command)
+    held_first(var, crash::check_in)
 }
 
-fn on_disk(var: Var<'_>, act: impl FnOnce(Var<'_>, &Disks<'_>) -> i32) -> i32 {
+pub(super) fn on_disk(var: Var<'_>, act: impl FnOnce(Var<'_>, &Disks<'_>) -> i32) -> i32 {
+    let var: Var<'_> = &once(var, Reader::name(KIND));
     let host = Host::system();
     let stated = match kind_stated(var).and_then(|()| Stated::read(var, &host)) {
         Ok(stated) => stated,
