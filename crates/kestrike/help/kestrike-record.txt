@@ -23,7 +23,10 @@ value of the operator file once: replace <profile> in the request, and
 The request and the check of the reply's first field both read the table's
 name from that line. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
-they wait. The commands read the key in their own subshell, into a name they
+they wait. The commands name themselves store_read in the shell they are
+entered in and read one key: for each further key enter store_read there,
+then the key. It reads under the values that the commands were entered with.
+For another value enter the commands whole again. The commands read the key in their own subshell, into a name they
 unset there first, as a name reference and then as a variable, so no value,
 no attribute and no reference to another name that the shell holds under
 one of their names reaches the read: the key enters as data, and the
@@ -38,7 +41,7 @@ store client writes holds no newline, so a listed key that spans lines, like
 any key the command refuses, is no record the reconciler reads: record it as
 listed and escalate it.
 
-  (
+  store_read() (
     shopt -u nocasematch
     unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table &&
     unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table &&
@@ -80,6 +83,7 @@ listed and escalate it.
       { s=$?; echo "val: $val"; exit "$s"; }
     printf '%s\n' "$fields"
   )
+  store_read
 
 `key refused` leaves the record unread, and no read is made: the commands
 read no whole key, or the command's key check ended with status 0 or 2. They

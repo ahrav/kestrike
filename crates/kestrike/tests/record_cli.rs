@@ -1413,6 +1413,29 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
     }
 }
 
+#[test]
+fn the_help_s_example_reads_a_further_key_by_its_name() {
+    let dir = example_dir("further");
+    let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
+    let decoded = format!("pk: shard#7\n{STORE}ver: 5\n{fields}");
+    let body = format!("{}\nstore_read", example());
+    for (first, printed, asks) in [
+        ("shard#7", decoded.as_str(), 2),
+        ("shard#07", "key refused\n", 1),
+    ] {
+        let entered = format!("{first}\nshard#7\nshard#9\n");
+        let output = run_script(&dir, "", &body, entered.as_bytes(), VALID);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{first}: {stderr}");
+        assert_eq!(
+            text(&output.stdout),
+            format!("{printed}{decoded}"),
+            "{first}"
+        );
+        assert_eq!(asked(&stderr), request("shard#7").repeat(asks), "{first}");
+    }
+}
+
 /// An operator who replaces each of the operator file's three names where it first stands has replaced it
 /// everywhere: the example then asks the store under those values and decodes the reply. An example that names
 /// the table in its request and once more in its check of the reply prints `item unreadable` for this reply,
