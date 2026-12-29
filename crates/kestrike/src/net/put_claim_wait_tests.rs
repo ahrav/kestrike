@@ -606,16 +606,18 @@ fn open_log(scene: &Scene<'_, '_>, end: u64) {
 fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_object_pressure_at_its_span()
  {
     const SPAN_US: u64 = 63_000;
-    let config = OwnerConfig {
+    let config = |small: u32| OwnerConfig {
         put: PutConfig {
             run_wait_us: SPAN_US,
+            small_puts: small,
+            peer_small_puts: small / 2,
             ..OWNER.put
         },
         ..OWNER
     };
-    for extended in [true, false] {
-        run_wait_scene(fragmentable_storage(), config, |mut scene| {
-            let case = format!("extended {extended}");
+    for (extended, small) in [(true, 0), (false, 0), (true, 2), (false, 2)] {
+        run_wait_scene(fragmentable_storage(), config(small), |mut scene| {
+            let case = format!("extended {extended}, {small} small places");
             // The widest record's last block lies five blocks past the head at the most, so a reserved end five
             // blocks ahead holds no record for certain, and one sixteen blocks ahead holds three.
             open_log(&scene, 5);
