@@ -218,8 +218,21 @@ fn relaunched<R>(
 
 fn relaunched_under<R>(
     storage: Storage<TestPlatform>,
-    (store, maintenance, gated): (&Media, u32, bool),
+    medium: (&Media, u32, bool),
     label: super::super::super::recovery::Labeled,
+    source: impl FnOnce(&crate::storage::Session) -> Option<WarmSource>,
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
+) -> R {
+    relaunched_headed(storage, medium, (label, None), source, body)
+}
+
+fn relaunched_headed<R>(
+    storage: Storage<TestPlatform>,
+    (store, maintenance, gated): (&Media, u32, bool),
+    (label, head): (
+        super::super::super::recovery::Labeled,
+        Option<super::super::super::recovery::Head>,
+    ),
     source: impl FnOnce(&crate::storage::Session) -> Option<WarmSource>,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
 ) -> R {
@@ -228,7 +241,9 @@ fn relaunched_under<R>(
     } else {
         arena_maintaining(maintenance, 4096)
     };
-    let mut authority = crate::storage::ServingAuthority::fixture().labeled(label);
+    let mut authority = crate::storage::ServingAuthority::fixture()
+        .labeled(label)
+        .headed(head);
     authority.warm = source(&authority.session).map(Box::new);
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
@@ -7014,15 +7029,24 @@ fn warmed(
     plant: impl FnOnce(&mut [u8]),
     fault: Option<(u64, super::super::super::device::sim::Fault)>,
 ) -> Warmed {
+    warmed_headed(unit, None, plant, fault)
+}
+
+fn warmed_headed(
+    unit: u32,
+    head: Option<super::super::super::recovery::Head>,
+    plant: impl FnOnce(&mut [u8]),
+    fault: Option<(u64, super::super::super::device::sim::Fault)>,
+) -> Warmed {
     use super::super::super::recovery::Labeled;
     let (store, named, layout, own) = imaged(unit);
     let _unit = super::super::super::volume_fixture::Unit::hold(unit);
     plant(&mut store.borrow_mut()[..]);
     let before = store.borrow().clone();
-    let seen = relaunched_under(
+    let seen = relaunched_headed(
         sourced(),
         (&store, 1, false),
-        Labeled::Committed(own),
+        (Labeled::Committed(own), head),
         naming(named, layout, Vec::new()),
         |storage, volume, control| {
             let mut pending = fault;
@@ -7433,6 +7457,101 @@ fn a_labeled_atomic_warm_attach_over_its_own_roots_reads_the_root_area_s_blocks_
         (MetadataOutcome::Open, vec![(0, 16_384), (16_384, 16_384)]),
         "a 16,384-byte unit, the read of slot B failed"
     );
+}
+
+#[test]
+fn a_labeled_atomic_warm_attach_beside_an_unread_slot_b_over_nonzero_bytes_ends_unreadable_below_16384_bytes_and_opens_at_16384()
+ {
+    use super::super::super::recovery::{Labeled, Slot};
+    use super::super::super::volume_fixture::Unit;
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        let (store, named, layout, own) = imaged(unit);
+        let _unit = Unit::hold(unit);
+        let block = u64::from(unit);
+        let mut words = crate::storage::seeded::SplitMix64::new(0x0B1A_4C0D_E5EE_D00B);
+        for word in store.borrow_mut()[unit as usize..32_768]
+            .as_chunks_mut::<8>()
+            .0
+        {
+            *word = words.next_u64().to_le_bytes();
+        }
+        let before = store.borrow().clone();
+        let ended = match unit {
+            16_384 => MetadataOutcome::Open,
+            _ => MetadataOutcome::SlotUnreadable { slot: Slot::B },
+        };
+        assert_eq!(
+            labeled_attach(
+                &store,
+                Labeled::Committed(own),
+                (named, layout),
+                Some((block, 0))
+            ),
+            (ended, vec![(0, unit), (block, unit)]),
+            "unit {unit}: the read of slot B failed, and the device holds no zero byte run from slot B to the root area's end"
+        );
+        assert!(
+            *store.borrow() == before,
+            "unit {unit}: the medium is unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_whole_slot_a_of_20480_to_32768_bytes_beside_a_slot_b_with_no_root_ends_a_labeled_warm_attach_unsupported_under_each_head()
+ {
+    use super::super::super::recovery::sealed_tests::reseal;
+    use super::super::super::recovery::{FormatId, Head, HeadSlots, Labeled, Slot};
+    let first = Labeled::Committed(FormatId([0x44; 16]));
+    let heads = [
+        None,
+        Some(Head {
+            slots: HeadSlots::Zeros,
+            first,
+        }),
+        Some(Head {
+            slots: HeadSlots::Roots(FormatId([0x5a; 16]), None),
+            first,
+        }),
+        Some(Head {
+            slots: HeadSlots::Other,
+            first,
+        }),
+    ];
+    for unit in [4096u32, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            for zeroed in [false, true] {
+                for head in heads {
+                    let plant = |bytes: &mut [u8]| {
+                        longer_slot_a(bytes, len, unit);
+                        let b = unit as usize;
+                        bytes[b..2 * b].fill(0);
+                        if !zeroed {
+                            let mut words =
+                                crate::storage::seeded::SplitMix64::new(0x510F_B0DE_C0DE_0B0B);
+                            for word in bytes[b..2 * b].as_chunks_mut::<8>().0 {
+                                *word = words.next_u64().to_le_bytes();
+                            }
+                        }
+                        reseal(&mut bytes[..len as usize]);
+                    };
+                    assert_eq!(
+                        warmed_headed(unit, head, plant, None),
+                        Warmed {
+                            outcome: MetadataOutcome::Unsupported {
+                                slot: Slot::A,
+                                version: 0x8003,
+                            },
+                            restored: 0,
+                            writes: 0,
+                            past: false,
+                        },
+                        "unit {unit}, slot A of {len} bytes, slot B zeroed {zeroed}, {head:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

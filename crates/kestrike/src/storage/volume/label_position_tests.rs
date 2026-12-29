@@ -5,7 +5,7 @@ use super::super::super::device::sim::{Fault, Media, media};
 use super::super::super::device::{DeviceStatus, Operation};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::{
-    FormatId, Labeled, Layout, MetadataOutcome, Root, Slot, decode, encode,
+    FormatId, Head, HeadSlots, Labeled, Layout, MetadataOutcome, Root, Slot, decode, encode,
 };
 use super::super::super::volume_fixture::{MEDIA, Unit, maintenance_len, root_block, root_of_unit};
 use super::super::bootstrap_tests::{
@@ -62,13 +62,13 @@ fn refused(outcome: MetadataOutcome, reads: &[u64]) -> Opened {
 
 /// `fault` names a read by its device start and the fault it takes.
 fn open(store: &Media, unit: u32, label: Labeled, fault: Option<(u64, Fault)>) -> Opened {
-    open_refusing(store, unit, label, fault, None)
+    open_refusing(store, unit, (label, None), fault, None)
 }
 
 fn open_refusing(
     store: &Media,
     unit: u32,
-    label: Labeled,
+    (label, head): (Labeled, Option<Head>),
     fault: Option<(u64, Fault)>,
     refused: Option<u64>,
 ) -> Opened {
@@ -78,7 +78,9 @@ fn open_refusing(
     let storage = storage_at(unit);
     let (disk, control) = over(store);
     let session = crate::storage::session_at(1, 7);
-    let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
+    let authority = crate::storage::ServingAuthority::fixture_under(session)
+        .labeled(label)
+        .headed(head);
     let mut volume = attach_with(&storage, &arena, disk, authority);
     let mut pending = fault;
     let mut refusing = refused;
@@ -344,7 +346,7 @@ fn a_failed_or_short_read_of_another_position_ends_slot_unreadable_and_is_no_pas
                 unchanged(&store, || open_refusing(
                     &store,
                     4096,
-                    label,
+                    (label, None),
                     None,
                     Some(4096)
                 )),
@@ -933,6 +935,76 @@ fn a_cold_open_behind_each_root_write_of_a_format_over_a_20480_byte_layout_reset
                 },
                 "unit {unit}, {label:?}: behind the second root write"
             );
+        }
+    }
+}
+
+fn longer_slot_a_beside_no_root(len: u32, unit: u32, zeroed: bool) -> Media {
+    use super::super::super::recovery::sealed_tests::reseal;
+    let store = media(MEDIA);
+    let mut root = atomic_root(len, OTHER, Slot::A);
+    another_version(&mut root);
+    let (len, at) = (len as usize, unit as usize);
+    let mut bytes = store.borrow_mut();
+    bytes[..at].copy_from_slice(&root[..at]);
+    if !zeroed {
+        let mut words = crate::storage::seeded::SplitMix64::new(0x510F_B0DE_C0DE_0B0B);
+        for word in bytes[at..2 * at].as_chunks_mut::<8>().0 {
+            *word = words.next_u64().to_le_bytes();
+        }
+    }
+    reseal(&mut bytes[..len]);
+    drop(bytes);
+    store
+}
+
+#[test]
+fn a_cold_open_beside_a_whole_slot_a_of_20480_to_32768_bytes_and_a_slot_b_with_no_root_is_refused_with_no_write_under_each_head()
+ {
+    let first = Labeled::Committed(super::FIRST);
+    let heads = [
+        None,
+        Some(Head {
+            slots: HeadSlots::Zeros,
+            first,
+        }),
+        Some(Head {
+            slots: HeadSlots::Roots(OTHER, None),
+            first,
+        }),
+        Some(Head {
+            slots: HeadSlots::Other,
+            first,
+        }),
+    ];
+    let ended = MetadataOutcome::Unsupported {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    for unit in [4096, 8192, 12_288, 16_384] {
+        for len in LONGER {
+            for zeroed in [false, true] {
+                for label in [
+                    Labeled::Unlabeled,
+                    Labeled::Pending(FORMAT),
+                    Labeled::Committed(FORMAT),
+                ] {
+                    for head in heads {
+                        let store = longer_slot_a_beside_no_root(len, unit, zeroed);
+                        assert_eq!(
+                            unchanged(&store, || open_refusing(
+                                &store,
+                                unit,
+                                (label, head),
+                                None,
+                                None
+                            )),
+                            refused(ended, &[0, u64::from(unit)]),
+                            "unit {unit}, slot A of {len} bytes, slot B zeroed {zeroed}, {label:?}, {head:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
