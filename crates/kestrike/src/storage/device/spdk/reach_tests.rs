@@ -1202,7 +1202,7 @@ pub(super) fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKin
 /// [`relocked`] for a take that stands right behind a release of the lock: the kernel ends a lock with the last
 /// reference to its open file, which a listing of this process's descriptors can hold past the release, so the
 /// take goes through the bind fixture's helper, which asks again while the lock reads held.
-fn released(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
+pub(super) fn released(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
     crate::bind::fixture::device_acquired_once_free(&locks, bdf)
         .map(drop)
