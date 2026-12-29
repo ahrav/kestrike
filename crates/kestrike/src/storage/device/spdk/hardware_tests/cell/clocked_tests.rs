@@ -236,14 +236,15 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     assert!(nvme.is_some() && ebs.is_some(), "{nvme:?} {ebs:?}");
     let joined = ebs.map(|ebs| Values {
         table_depth: 48,
-        write_join: 262_144,
+        best_fit: false,
+        hold_full: false,
         write_buffers: Some(96),
         ..ebs
     });
     assert_eq!(
         hdd, joined,
-        "hdd holds the reads and the read buffers of ebs at a table of 48, with 96 write buffers and \
-         joined writes"
+        "hdd holds the reads, the read buffers and the join of ebs at a table of 48, with 96 write buffers, \
+         the order by place and the hold at two standing commands"
     );
     assert_ne!(nvme, ebs);
     assert_eq!(of("made"), None);
@@ -285,7 +286,33 @@ fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
     }
     let (_, nvme) = crate::host::plan::planned_shape("nvme");
     let counts = (nvme.table_depth, nvme.read_ops, nvme.read_commands);
-    assert_eq!(counts, (96, 72, 72));
+    assert_eq!(counts, (192, 168, 168));
+}
+
+#[test]
+fn a_measure_with_no_shape_record_keeps_the_tails_the_plan_keeps_for_its_kind() {
+    use super::shape::Record;
+    for (word, keeps) in [("nvme", true), ("ebs", false), ("hdd", false)] {
+        let mut shape = plan().shape;
+        shape.record = Record::selected(word, None).unwrap();
+        let (_, storage, _) = shape.plan(false).unwrap();
+        let volume = storage.volume();
+        let places = if keeps { volume.slot_count } else { 0 };
+        assert_eq!(
+            (volume.kept_tails, volume.slot_count > 0),
+            (places, true),
+            "{word}: a place for each slot of a kind whose plan keeps tails"
+        );
+        let stated = shape.record.as_ref().map(|record| record.values().kept_tails);
+        assert_eq!(stated, Some(keeps), "{word}");
+    }
+    let mut shape = plan().shape;
+    let members = binding::selected("nvme", None).unwrap().expect("nvme");
+    shape.record = Some(Record::parse(members.to_string().as_bytes()).unwrap());
+    let kept = |shape: &super::owner::Shape| shape.plan(false).unwrap().1.volume().kept_tails;
+    assert_eq!(kept(&shape), 0, "a shape record's file names no kept tails");
+    shape.record = None;
+    assert_eq!(kept(&shape), 0, "the rig's own bounds");
 }
 
 #[test]
@@ -336,10 +363,10 @@ fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_o
     let (ran, product) = compared("nvme", &|rig| rig.tick = TICK);
     assert_ne!(ran, product, "the poll of the harness");
     let stated = serde_json::json!({
-        "queue_pairs": 2, "table_depth": 96, "read_ops": 72, "read_commands": 72, "read_ahead": 1,
+        "queue_pairs": 2, "table_depth": 192, "read_ops": 168, "read_commands": 168, "read_ahead": 1,
         "metadata_commands": 1, "write_commands": 23, "open_writes": 24, "write_join": 0,
-        "buffer_bytes": 131_072, "read_buffers": 256, "write_buffers": 64, "maintenance_buffers": 16,
-        "submit_burst": 96, "terminal_burst": 96, "validate_bytes": 1_048_576, "events": 146,
+        "buffer_bytes": 131_072, "read_buffers": 288, "write_buffers": 64, "maintenance_buffers": 16,
+        "submit_burst": 192, "terminal_burst": 192, "validate_bytes": 1_048_576, "events": 338,
     });
     assert_eq!(product, stated);
 }
@@ -384,7 +411,7 @@ fn rated_run(
     (clocks.selected(), clocks.compared())
 }
 
-/// A volume of 256,000 operations and 4,194,304,000 bytes a second ends 16,000 commands of 262,144 bytes a second, 8,000 in half a Report deadline of 1,000,000 us, so the table is the driver's 192. Of the 189 slots beside one metadata and two reservation commands the reads take 128, a GET for each two of the 256 read buffers. With no shape record the run takes that shape, and its record reads `shape_selected` true and the two objects equal at a table of 192. A cell that derives without the rates selects the table of 16; a product's shape planned without the rates reads 16 beside a run of 192.
+/// At 16,000 commands/s, the 495,000 µs Report budget allows 7,920 commands, but the driver caps `table_depth` at 192. The 64 MiB read pool supports 128 concurrent GETs at 524,288 bytes per GET.
 #[test]
 fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_128_reads_that_the_product_selects()
  {
@@ -394,7 +421,9 @@ fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_1
     let values = record.as_ref().expect("the product's shape").values();
     let table = (values.table_depth, values.read_commands, values.read_ops);
     assert_eq!(table, (192, 128, 128));
-    assert_eq!((values.read_buffers, values.write_buffers), (Some(256), Some(96)));
+    let read = (values.read_ahead, values.read_buffers, values.read_buffer_bytes);
+    assert_eq!(read, (3, Some(1_024), Some(65_536)));
+    assert_eq!(values.write_buffers, Some(96));
     let unrated = Record::selected("ebs", None).unwrap().unwrap().values();
     assert_eq!(unrated.table_depth, 16, "premise: the table of no rate");
 
@@ -441,7 +470,7 @@ fn a_named_shape_record_at_stated_rates_keeps_its_own_bounds_and_reads_shape_sel
     }
 }
 
-/// Under a Report deadline of 10 us the same rates end 0 commands in half the deadline, under the 16 of the kind's table, and the selection the input check makes is refused in the plan's words with both numbers. A check that leaves the Report's share out derives the table of 192.
+/// Under a Report deadline of 10 us the same rates end 0 commands in half the deadline less a Report's own service, under the 16 of the kind's table, and the selection the input check makes is refused in the plan's words with both numbers. A check that leaves the Report's share out derives the table of 192.
 #[test]
 fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_and_the_table_of_16()
  {
@@ -450,7 +479,8 @@ fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_
     use super::shape::{Arena, Record};
     let late = rated_ebs(10);
     let words = "the rate stated of the volume ends 0 commands in half the Report deadline of 10 \
-                 microseconds, under the 16 commands of the kind's table";
+                 microseconds less the 5000 of a Report's own service, under the 16 commands of the \
+                 kind's table";
     for refused in [
         Record::selected("ebs", Some(&late)).map(drop),
         binding::selected("ebs", Some(&late)).map(drop),
@@ -472,10 +502,10 @@ fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_
     let refused = checked.err().expect("the input check refuses the table");
     assert!(refused.contains(words), "{refused}");
     assert!(!scratch.path().join("state").exists());
-    let in_time = rated_ebs(24_000);
+    let in_time = rated_ebs(34_000);
     let table = |rated| Record::selected("ebs", Some(rated)).unwrap().unwrap().values().table_depth;
-    assert_eq!(table(&in_time), 192, "192 commands in half of 24,000 us");
-    assert_eq!(table(&rated_ebs(23_999)), 191, "one command fewer in half of 23,999 us");
+    assert_eq!(table(&in_time), 192, "192 commands in the 12,000 us half of 34,000 us leaves");
+    assert_eq!(table(&rated_ebs(33_999)), 191, "one command fewer under 33,999 us");
 }
 
 #[test]
@@ -511,7 +541,7 @@ fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its
     };
     for (word, queue_depth, pairs, held) in [
         ("nvme", 192, Some(2), true),
-        ("nvme", 96, Some(2), true),
+        ("nvme", 96, Some(2), false),
         ("nvme", 96, Some(1), false),
         ("nvme", 96, None, false),
         ("nvme", 48, Some(2), false),
@@ -772,7 +802,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let capacity = rig.media.borrow().len() as u64;
     let config = SimConfig {
         capacity,
-        max_transfer: arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        max_transfer: arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
         queue_depth: 192,
         ..config_for(7)
     };
@@ -809,7 +839,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let body = body.expect("a body of one unit");
     let mut reserved = Vec::new();
     let mut open = Vec::new();
-    for _ in 0..33 {
+    for write in 0..33 {
         let mut work = crate::storage::WorkBudget::new(1 << 20);
         let reservation = storage.reserve(Some(0), Some(body), &mut work).expect("an extent");
         let locator = reservation.locator();
@@ -818,10 +848,15 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
         let written = volume.write_at(set.expect("a set"), buffer, 0).map_err(|(_, refusal)| refusal);
         open.push((written, volume.write_room()));
         reserved.push(reservation);
+        if write < 32 {
+            let apart = storage.reserve(Some(0), Some(body), &mut work).expect("an extent");
+            reserved.push(apart);
+        }
     }
     let admitted: Vec<_> = (0..32).rev().map(|room| (Ok(()), room)).collect();
     assert_eq!(open[..32], admitted[..], "32 open writes");
     assert_eq!(open[32], (Err(Refusal::TableFull { abandoned: 0 }), 0), "write 33");
+    volume.flush_writes();
     assert_eq!(volume.table_report().free_slots, 160, "the bound refuses, with the table's slots free");
 }
 

@@ -36,7 +36,7 @@
   "quint/gate_check.py": "c2908b0dcd85ae5126c7c2bb7b6becf99cd8a827",
   "quint/grace.qnt": "b18527190ebd60e1b79694a2b7ca51aeabf3eb04",
   "quint/grace_check.py": "5c78f27fe29e5a99162246d34716f14dd97e1e3c",
-  "quint/identity.qnt": "185255f61ea5f2409c7ec5e6e4c5ff9ee50d7277",
+  "quint/identity.qnt": "5ae28ba05026c294230d906077ee7d7b817a9136",
   "quint/identity_check.py": "b60b5a6f652f91fdf0ce13b56424cae30e00560f",
   "quint/join_check.py": "88f1df6c29bf1ad017d9c3200af495b98b33b59f",
   "quint/joins.qnt": "33a49f389b9b47c02d69d0727ec39ffdd4bf167a",
@@ -93,7 +93,7 @@
   "quint/watchdog_check.py": "b759a56f35bc1a810793f0a06845b41ab3742197",
   "quint/watermark.qnt": "518ea2b7be48e9b150cc43834cce63ad3f2d98be",
   "quint/watermark_check.py": "28f7b2e46f1ae3bb8be1e7d6bc89430a4876f075",
-  "quint/window.qnt": "3c0ed3e76c7c788db5d8e61f54493f69d9b61e3e",
+  "quint/window.qnt": "f2ccebb86ca3bc02dd2ebd07b53a3190c154d4b7",
   "quint/window_check.py": "33773d5af23c384a0954c8fc4727bd5607cfe60a"
  },
  "over": {

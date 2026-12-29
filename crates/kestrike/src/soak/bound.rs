@@ -233,7 +233,7 @@ fn operator_serving(
     })
 }
 
-pub(super) const SHAPE: AttachShape = AttachShape::EBS;
+pub(super) const SHAPE: AttachShape = AttachShape::expected(AttachShape::UNMAPPED, CHUNK);
 
 pub(super) const CHUNK: u32 = 8192;
 
@@ -243,7 +243,7 @@ pub(super) const fn spdk_for(shape: &AttachShape) -> SpdkConfig {
     SpdkConfig {
         queue_depth: shape.table_depth as u32,
         queue_pairs: 1,
-        timeout_io_us: 30_000_000,
+        timeout_io_us: Some(30_000_000),
         timeout_admin_us: 30_000_000,
         slice: None,
     }
@@ -349,6 +349,43 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
         ));
     }
     Ok(())
+}
+
+/// The check that holds a start's DMA policy and FRAME-HELD to the host's posture, which each native start of the
+/// soak makes ahead of what it builds. `observed` reads the host's posture: whether the kernel's IOMMU class
+/// lists a guest IOMMU unit, whether VFIO runs in no-IOMMU mode, and, where the two show a host with no IOMMU,
+/// the roads on which its kernel may move a huge page. The check calls it once and holds both rules to that one
+/// reading.
+///
+/// FRAME-HELD is asked first ([`frames_held`]). The rule of the address modes behind it
+/// ([`DmaObserved::admitted`]) refuses a host that FRAME-HELD refuses as well, so the first call is what gives
+/// that refusal its own line, the registration's. Where the rule admits neither address mode for the reading
+/// under `policy`, the stages behind the check would refuse it, behind what the start builds: the environment's
+/// initialization where a reading that would decide the pin is missing, and the registration, whichever mode the
+/// environment chose, for every other. So the start ends at the check. A posture that passes can still be
+/// refused at the registration: the rule admits one address mode for it, and the environment chooses the
+/// effective one.
+///
+/// # Errors
+///
+/// - The registration's own line for a host whose kernel may move a huge page, `registration: Frames: ` and what
+///   stood, where `policy` allows a host with no IOMMU.
+/// - The line of a posture for which the rule admits no address mode under `policy`. It names the policy and the
+///   reading, and behind it stand the cause and the remedy that the registration's mode refusal gives under the
+///   same policy ([`cause_and_remedy`]): the registration's mode step refuses by the same rule.
+pub(super) fn posture_admitted(
+    observed: impl FnOnce() -> DmaObserved,
+    policy: DmaPolicy,
+) -> Result<(), String> {
+    let observed = observed();
+    frames_held(observed, policy.allow_no_iommu)?;
+    if observed.admitted(policy) {
+        return Ok(());
+    }
+    Err(format!(
+        "DMA policy: {policy:?} admits no address mode for {observed:?}{}",
+        cause_and_remedy(policy.allow_no_iommu)
+    ))
 }
 
 /// How a run ended: the failure it recorded, if any, or the error that
@@ -591,10 +628,13 @@ pub(super) fn storage_config(
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
         payload_parts: 1,
+        best_fit: false,
+        hold_full: false,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
         block_roots: 0,
+        kept_tails: 0,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
         nodes,
@@ -679,7 +719,7 @@ pub(super) fn storage_indexed<P: Platform>(
     })
 }
 
-/// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit the driver's largest command, [`MAX_COMMAND`] bytes.
+/// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit the driver's largest command, 256 KiB (`MAX_COMMAND`).
 /// KESTRIKE_T_REPORT and KESTRIKE_T_PA are positive, in the owner's clock unit.
 /// KESTRIKE_N_RETRY must be positive. The run validates every reservation and serving input, including KESTRIKE_SERVING_WINDOW_US, KESTRIKE_REPORT_PERIOD_US and KESTRIKE_CLOCK_ERROR_US, before it takes the owner lock.
 ///
@@ -693,23 +733,35 @@ pub(super) fn storage_indexed<P: Platform>(
 /// and before the attach, so an unreachable metadata service refuses the run
 /// ahead of the attach's own local checks.
 ///
+/// The run holds its DMA policy, `bound.allow_no_iommu`, to the host's posture behind its configuration's
+/// admission and ahead of its storage. Where the registration's rule
+/// ([`DmaMode::select`](crate::native::DmaMode::select)) admits neither address mode for what the host shows
+/// under the policy, the run returns an error that names the policy and the reading and gives the cause and the
+/// remedy in the words of the registration's mode refusal. The same check holds
+/// FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
+/// huge page gets the registration's own line for it, which starts `registration: Frames: `. A run that ends at
+/// the check has built no storage and no arena, and the environment is not initialized with the volume's address.
+///
 /// A storage initialization failure reports any mapping its rollback
 /// retained. Once the storage initialized, an arena-creation or
 /// environment-initialization failure finalizes it through `early_exit`,
 /// releasing an acquired arena first; the retained mapping of an arena
 /// rollback is part of the initiating error, ahead of the storage's cleanup
 /// report. Once the controller attached, `drive` drains the storage once its
-/// stop succeeded. A registration, instance-metadata or attach refusal, and a
-/// stop that failed at the device-stopped record, the watchdog, unregistration
-/// or detach, return their error directly and drop the storage unfinalized, so
-/// the storage's mappings stay mapped until the process exits.
+/// stop succeeded. A registration that refuses behind the check of the DMA
+/// policy (as at its mode step, for the address mode the environment chose,
+/// or at its capacity step), an instance-metadata or attach refusal, and a
+/// stop that failed at the device-stopped record, the watchdog,
+/// unregistration or detach, return their error directly and drop the
+/// storage unfinalized, so the storage's mappings stay mapped until the
+/// process exits.
 ///
 /// The run first blocks `SIGXFSZ` on the calling thread and leaves it blocked, so a write past the file size limit
 /// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
 /// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
 /// its inputs or takes its owner lock.
 ///
-/// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and each attach connects under a share of that claim.
+/// The run takes its device claim behind its store and ahead of its storage, its arena and its environment (`claimed`), and each attach connects under a share of that claim.
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
@@ -748,7 +800,7 @@ pub fn soak_bound(
         bound_run(
             &lock,
             config,
-            &bound,
+            (&bound, || DmaObserved::read(&NativeDma)),
             (prepared, &host),
             inputs,
             receipt,
@@ -771,10 +823,10 @@ pub(super) fn guarded<W: Concluding>(
     outcome
 }
 
-fn bound_run<W: Write>(
+pub(super) fn bound_run<W: Write>(
     lock: &OwnerLock,
     config: SoakConfig,
-    bound: &BoundConfig,
+    (bound, observed): (&BoundConfig, impl FnOnce() -> DmaObserved),
     ((nvme, reach, prepared, claim), host): (StorePrepared, &RecordedHost),
     (reservations, serving): (Option<ReservationLimits>, Bounds),
     receipt: W,
@@ -799,7 +851,13 @@ fn bound_run<W: Write>(
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     admit(&config, bound)?;
-    frames_held(DmaObserved::read(&NativeDma), bound.allow_no_iommu)?;
+    // The policy and FRAME-HELD are held to the posture ahead of the storage, the arena and the environment: a run
+    // that ends here has built no storage and no arena, and the environment is not initialized with the volume's
+    // address.
+    let policy = DmaPolicy {
+        allow_no_iommu: bound.allow_no_iommu,
+    };
+    posture_admitted(observed, policy)?;
     // `Environment::initialize` pins this thread to `core`. `recovery` reads the affinity mask before
     // initialization so every storage build uses the original CPU set.
     let recovery = recovery(core)?;
@@ -816,9 +874,7 @@ fn bound_run<W: Write>(
         nvme: &nvme,
         limits,
         claim,
-        policy: DmaPolicy {
-            allow_no_iommu: bound.allow_no_iommu,
-        },
+        policy,
         built: (&config, bound, recovery),
         native: std::marker::PhantomData,
     };
@@ -859,12 +915,14 @@ fn bound_run<W: Write>(
     conclude(outcome, finished)
 }
 
-/// FRAME-HELD ahead of the environment's start, whose probe is given the volume's address. A host that
-/// `allow_no_iommu` does not admit is left to the registration, which refuses its mode.
+/// FRAME-HELD ahead of what a start builds and of the environment's start, which is given the volume's address.
+/// Each native start of the soak asks it through [`posture_admitted`], of that check's one reading of the
+/// posture. A host that `allow_no_iommu` does not admit passes here and is refused by the rule of the address
+/// modes behind this call in that function.
 ///
 /// # Errors
 ///
-/// The line of the registration's own refusal of such a host.
+/// The line of the registration's own refusal of a host whose kernel may move a huge page.
 pub(super) fn frames_held(observed: DmaObserved, allow_no_iommu: bool) -> Result<(), String> {
     match observed.movable {
         Some(roads) if allow_no_iommu => Err(format!("registration: Frames: {roads}")),
@@ -899,6 +957,7 @@ pub(super) fn concluded<W: Concluding>(
     let line = concluded_line(&outcome);
     match (receipt.receipt.conclude(&line, patience), outcome) {
         (Err(error), Ok(None)) => {
+            complain(CLEAN_AHEAD);
             let error = ReceiptError::of(&error);
             Ok(Some(SoakFailure::Receipt {
                 error,
@@ -914,6 +973,8 @@ pub(super) fn concluded<W: Concluding>(
         (Ok(()), outcome) => outcome,
     }
 }
+
+const CLEAN_AHEAD: &str = "kestrike-soak: the receipt's last line failed behind a run that recorded no failure: a run on a shared reach had removed its registration by then";
 
 /// [`soak_status`] prints its own line for a [`SoakFailure::Receipt`].
 fn unconfirmed_line(error: &std::io::Error) -> String {
@@ -1134,6 +1195,8 @@ fn named<N: Native>(disk: &SpdkDisk<'_, N>) -> Option<(String, u32)> {
 
 const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
 
+const OTHER_FUNCTION: &str = "the function at the recorded address shows another mark than the record states, or none; keep the record as it is, release nothing by address, and compare the attachment with the record by kestrike-inspect bind-record";
+
 fn unconnected(error: &std::io::Error) -> String {
     format!("instance metadata: {error}; {METADATA_OPTIONS}")
 }
@@ -1177,6 +1240,10 @@ impl crate::bind::Metadata for Asked<'_> {
         }
         got
     }
+
+    fn cover(&self, until: Instant) -> std::io::Result<()> {
+        self.metadata.cover(until)
+    }
 }
 
 /// `asked` runs `attach` over an [`Asked`] of `metadata`. When `attach` refuses, [`attach_refusal`] formats the
@@ -1194,9 +1261,14 @@ pub(super) fn attach_refusal(
     failed: Option<Unanswered>,
 ) -> String {
     use crate::failover::admission::AdmissionError;
+    use crate::storage::{IdentityPart, SpdkAttachError};
     let line = format!("attach: {error}");
-    let crate::storage::SpdkAttachError::Authority(admission) = *error else {
-        return line;
+    let admission = match *error {
+        SpdkAttachError::Authority(admission) => admission,
+        SpdkAttachError::Identity(IdentityPart::Instance) => {
+            return format!("{line}\nkestrike-soak: attach: {OTHER_FUNCTION}");
+        }
+        _ => return line,
     };
     let cause = match (admission, failed) {
         (AdmissionError::Instance | AdmissionError::Az, Some(failed)) => match failed.status {
@@ -1326,7 +1398,7 @@ pub(super) fn claimed(
     match claim {
         Some(claim) => Ok(claim),
         None => DeviceClaim::acquire_marked(host, nvme, mark)
-            .map_err(|error| format!("attach: {error}")),
+            .map_err(|error| attach_refusal(&error, None)),
     }
 }
 
@@ -1396,7 +1468,7 @@ fn held_store(
     let claim = (reach != Reach::Shared)
         .then(|| DeviceClaim::acquire_marked(host, &nvme, mark))
         .transpose()
-        .map_err(|error| format!("attach: {error}"))?;
+        .map_err(|error| attach_refusal(&error, None))?;
     let prepared = super::store::open_held(lock, held, &nvme)?;
     Ok((nvme, reach, prepared, claim))
 }
@@ -1637,16 +1709,24 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
     })
 }
 
+/// The cause and the remedy of a start that the host's VFIO posture ends under `allow_no_iommu`, as the two lines
+/// the program prints behind the refusal's first line. The check of the posture ahead of what a start builds
+/// ([`posture_admitted`]) and the registration's mode step refuse by one rule
+/// ([`DmaMode::select`](crate::native::DmaMode::select)), so both take their words here.
+fn cause_and_remedy(allow_no_iommu: bool) -> String {
+    let posture = VfioPosture { allow_no_iommu };
+    let (cause, remedy) = posture.refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
+    format!("\nkestrike-soak: cause: {cause}\nkestrike-soak: remedy: {remedy}")
+}
+
 pub(super) fn registration_refusal(error: &RegistrationError, allow_no_iommu: bool) -> String {
     if error.step != RegistrationStep::Mode {
         return format!("registration: {}", error.refusal());
     }
-    let posture = VfioPosture { allow_no_iommu };
-    let (cause, remedy) = posture.refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
     format!(
-        "registration: Mode\nkestrike-soak: cause: {cause}\nkestrike-soak: remedy: {remedy}; where \
-         none of those causes holds, DPDK chose an address mode that the host's posture does not \
-         take: {ESCALATE}"
+        "registration: Mode{}; where none of those causes holds, DPDK chose an address mode that the \
+         host's posture does not take: {ESCALATE}",
+        cause_and_remedy(allow_no_iommu)
     )
 }
 
@@ -1783,11 +1863,15 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         Err(error) => (Err(error), disk),
     };
     parks_behind(&outcome);
+    let shared = disk.reservation_limits().is_some();
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
         }
         Err(earlier) => format!("{error}; ahead of this stop the run ended with: {earlier}"),
+        Ok(None) if shared => {
+            format!("{error}; ahead of this stop a Report showed the run's registration removed")
+        }
         Ok(None) => error,
     })?;
     let drained = drain(storage);
@@ -1963,14 +2047,15 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     let Closed::Drained(volume) = ended.closed else {
         parked(ended.failure, "the volume's stop stayed unproven")
     };
-    let disk = match volume.release_driver() {
-        Ok((_proof, disk)) => disk,
+    let (proof, disk) = match volume.release_driver() {
+        Ok(released) => released,
         Err(kept) => {
             let _kept = kept;
             parked(ended.failure, "the quiesced volume kept its driver")
         }
     };
-    (Ok(ended.failure), disk)
+    let depth = shape.table_depth;
+    super::release::released(ended.failure, proof, disk, arena, depth, config.patience)
 }
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
@@ -1992,7 +2077,7 @@ pub(super) fn parks_behind(outcome: &Outcome) {
     connect::ahead_of_a_park(Some(lines));
 }
 
-fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+pub(super) fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
     crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
     complain(park_lines(failure));
@@ -2294,6 +2379,10 @@ mod attach_refusal_tests {
                 _ => Ok("answered".to_owned()),
             }
         }
+
+        fn cover(&self, _: std::time::Instant) -> io::Result<()> {
+            Err(io::ErrorKind::InvalidInput.into())
+        }
     }
 
     #[test]
@@ -2491,6 +2580,12 @@ mod attach_refusal_tests {
                 Ok("answered".to_owned())
             ],
             "two reads fail, then one answers, each reply as the service gave it"
+        );
+        let covered = first.cover(std::time::Instant::now());
+        assert_eq!(
+            covered.map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidInput),
+            "the service's own answer on its session"
         );
         assert_eq!(
             attach_refusal(&az, first.failed()),

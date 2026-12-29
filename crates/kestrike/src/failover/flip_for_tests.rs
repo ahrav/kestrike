@@ -183,6 +183,18 @@ fn serve_on(
     request: &Retirement,
     rival: Option<Rival>,
 ) -> Seen {
+    serve_by(store, prepare, request, rival, |reconciler| {
+        reconciler.flip_for(&OperatorRelease::diagnosed(), shard(), request)
+    })
+}
+
+fn serve_by(
+    store: Shared,
+    prepare: impl FnOnce(&Shared),
+    request: &Retirement,
+    rival: Option<Rival>,
+    call: impl FnOnce(&mut Reconciler<Probe, MemLog>) -> Result<Flip, ReconcileError>,
+) -> Seen {
     prepare(&store);
     let before = records(&store);
     let counts = Rc::new(Counts::default());
@@ -192,7 +204,7 @@ fn serve_on(
         rival,
     };
     let mut reconciler = Reconciler::new(Client::open(probe, MemLog::default()).unwrap());
-    let ending = ending(reconciler.flip_for(&OperatorRelease::diagnosed(), shard(), request));
+    let ending = ending(call(&mut reconciler));
     Seen {
         admission: request.admit(&before.shard.1).map(drop),
         ending,
@@ -863,4 +875,86 @@ fn a_spare_whose_record_names_no_shard_refuses_the_request_before_any_write() {
         seen.is_none(),
         "flip_for did not refuse a spare whose record names no shard before any write: {seen:#?}"
     );
+}
+
+fn serve_approved(approved: (VolumeId, Host), spare: Named, rival: Option<Rival>) -> Seen {
+    let request = ordinary(Target::of(&shard_record(1)));
+    let seed = ShardRecord {
+        spare,
+        ..shard_record(1)
+    };
+    let table = store(seed, volume_record());
+    serve_by(
+        table,
+        |_| {},
+        &request,
+        rival,
+        |reconciler| {
+            let release = OperatorRelease::diagnosed();
+            reconciler.flip_approved(&release, shard(), &request, approved)
+        },
+    )
+}
+
+type Named = Option<(VolumeId, Host)>;
+
+fn approved_pair() -> (VolumeId, Host) {
+    (spare_volume(), spare_host())
+}
+
+fn other_pairs() -> [(VolumeId, Host); 2] {
+    [
+        (VolumeId::new("vol-ee").unwrap(), spare_host()),
+        (spare_volume(), standby()),
+    ]
+}
+
+#[test]
+fn a_spare_other_than_the_approved_pair_refuses_on_the_first_round() {
+    let named = serve_approved(approved_pair(), Some(approved_pair()), None);
+    let generation = shard_record(1).generation.get();
+    assert_eq!(named.ending, Ending::Flipped(generation + 1), "{named:#?}");
+    let approved = other_pairs().map(|pair| (pair, Some(approved_pair())));
+    let unnamed = [(approved_pair(), None)];
+    for (pair, spare) in approved.into_iter().chain(unnamed) {
+        let seen = serve_approved(pair, spare, None);
+        assert_eq!(seen.ending, Ending::Conflict, "{pair:?}: {seen:#?}");
+        assert_eq!(seen.after, seen.before, "{pair:?}");
+        assert_eq!((seen.shard_reads, seen.writes), (1, 0), "{pair:?}");
+    }
+}
+
+#[test]
+fn a_spare_other_than_the_approved_pair_refuses_on_a_retry() {
+    let recorded = Some(approved_pair());
+    for pair in other_pairs() {
+        for lost in 1..ROUNDS {
+            let renames = rival(lost, move |store, round| match round + 1 == lost {
+                true => name_spare(store, Some(pair)),
+                false => designate(store, Host::new(21 + round as u64).unwrap()),
+            });
+            let seen = serve_approved(approved_pair(), recorded, renames);
+            let row = format!("{pair:?} behind {lost} rounds: {seen:#?}");
+            assert_eq!(seen.ending, Ending::Conflict, "{row}");
+            assert_eq!(
+                (seen.shard_reads, seen.shard_writes),
+                (lost + 1, lost),
+                "{row}"
+            );
+            assert_eq!(
+                seen.after.shard.0,
+                seen.before.shard.0 + lost as u64,
+                "{row}"
+            );
+            assert_eq!(
+                seen.after.spare,
+                activated(&seen.before, lost as u64),
+                "{row}"
+            );
+        }
+    }
+    let designates = rival(1, |store, _| designate(store, standby()));
+    let kept = serve_approved(approved_pair(), recorded, designates);
+    let generation = shard_record(1).generation.get();
+    assert_eq!(kept.ending, Ending::Flipped(generation + 1), "{kept:#?}");
 }

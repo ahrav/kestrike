@@ -78,7 +78,7 @@ use std::sync::Arc;
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
     BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, NvmeBinding,
-    OwnerBudgets, OwnerLock, Seat, Seating, mappings_path,
+    OwnerBudgets, OwnerLock, Seat, Seating,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -96,6 +96,7 @@ use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
 use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
+use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -189,7 +190,7 @@ impl Words {
 }
 
 pub(crate) type Entered<'a> =
-    dyn Fn(&Config, &Path, (u64, u64), (CpuSet, u32)) -> Result<Seated, String> + 'a;
+    dyn Fn(&Config, &Path, (u64, u64, usize), (CpuSet, u32)) -> Result<Seated, String> + 'a;
 
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
 /// boot, its metadata, the one sample of its thread's CPUs, the stream that takes the lines of a run that
@@ -285,10 +286,10 @@ pub(crate) fn on(
         cpus: &plan::recovery_cpus,
         mapped: &|config| mapped(&config.state),
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
-        entered: &|config, owner, (budgets, arena), (mut permitted, standing)| {
+        entered: &|config, owner, (budgets, arena, checks), (mut permitted, standing)| {
             permitted.insert(standing as usize);
             let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
-            let mapped = Mappings::read(&mappings_path(&config.state)).ok();
+            let mapped = Mappings::ruled_at(&config.state).ok();
             let controller = mapped.and_then(|mappings| mappings.nvme);
             let controller = controller.map(|nvme| nvme.bdf);
             let seating = Seating {
@@ -296,6 +297,7 @@ pub(crate) fn on(
                 standing,
                 controller: controller.as_deref(),
                 arena,
+                checks,
                 bind: &bound,
             };
             let made = OwnerBudgets::enter(host, locks, owner, budgets, &seating);
@@ -312,7 +314,7 @@ pub(crate) fn on(
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
-    let mappings = Mappings::read(&mappings_path(state));
+    let mappings = Mappings::ruled_at(state);
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
     (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }
@@ -322,6 +324,8 @@ pub(crate) struct Seated {
     pub(crate) processor: u32,
     pub(crate) node: Option<u32>,
     pub(crate) recovery: CpuSet,
+    pub(crate) checks: Vec<usize>,
+    pub(crate) shares: Option<String>,
     pub(crate) said: Vec<String>,
 }
 
@@ -333,6 +337,8 @@ impl Seated {
             processor: seat.processor(),
             node: seat.node(),
             recovery: recovery.ok_or("a recovery CPU is beyond the affinity mask")?,
+            checks: seat.checks().iter().map(|cpu| *cpu as usize).collect(),
+            shares: seat.shares().map(str::to_owned),
             said: seat.said().to_vec(),
         })
     }
@@ -514,7 +520,12 @@ impl Start<'_> {
             Ok(entry) => entry,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
-        match Plan::starting(config, recovery, Some(&mapped)) {
+        let planned = match recorded_layout(&config.state, &mapped) {
+            Ok(Some(layout)) => Plan::recorded(config, recovery, Some(&mapped), &layout),
+            Ok(None) => Plan::starting(config, recovery, Some(&mapped)),
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        match planned {
             Ok(plan) => Ok((mapped, plan)),
             Err(refused) => {
                 let line = format!(
@@ -575,7 +586,7 @@ impl Start<'_> {
             Ok(arena) => arena,
             Err(refused) => return self.ended(End::Failed, refused),
         };
-        let sums = (plan.budgets(), arena);
+        let sums = (plan.budgets(), arena, plan.body_checkers());
         let entered = (self.entered)(&config, words.config.as_path(), sums, cpus);
         let seated = match entered {
             Ok(seated) => seated,
@@ -584,7 +595,15 @@ impl Start<'_> {
         for line in &seated.said {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
-        let plan = match plan.seated(seated.recovery, seated.node) {
+        if let Some((places, slots)) = plan.kept_tails() {
+            let _ = writeln!(
+                self.err,
+                "kestrike-owner: run: the engine budget holds the last bytes of a record for {places} of the \
+                 storage's {slots} slots"
+            );
+        }
+        let checks = (seated.checks.as_slice(), seated.shares.as_deref());
+        let plan = match plan.seated(seated.recovery, checks, seated.node) {
             Ok(plan) => plan,
             Err(refused) => return self.ended(End::Failed, refused),
         };
@@ -599,6 +618,14 @@ impl Start<'_> {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
         };
+        let shares: Vec<_> = (storage.huge_shares().iter())
+            .map(ToString::to_string)
+            .collect();
+        let _ = writeln!(
+            self.err,
+            "kestrike-owner: run: bytes in 2 MiB pages: {}",
+            shares.join(", ")
+        );
         let caps = match plan.owner(&storage) {
             Ok(caps) => caps,
             Err(refused) => {
@@ -896,6 +923,7 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
             left,
             cycle,
             install,
+            late,
         } => {
             let mut line = format!("ended {}: {exit:?}", word(Some(Label::from(&exit))));
             if let Some(left) = &left {
@@ -903,6 +931,9 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
             }
             if let Some(install) = install {
                 line.push_str(&format!("; the connect's install is refused: {install}"));
+            }
+            if let Some(late) = late {
+                line.push_str(&format!("; a device command passed its deadline: {late}"));
             }
             let ended = match cycle {
                 Cycle::Whole => return (End::of(&exit, left.as_ref()), line),

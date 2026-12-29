@@ -1666,8 +1666,9 @@ fn bind_runbook_walked(planted: &dyn Fn(String) -> String) -> Vec<String> {
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook opens step 1's
 /// Action with the block, without the first form of the read of the volume's type and its Multi-Attach
-/// setting, fails the row that holds the Action's opening: by its key, with the read's words as its
-/// mark and the region the copy holds. Each failure is of a row of the bind runbook.
+/// setting, fails the Action's row twice: by `starts`, with the read's words as its mark and the region the
+/// copy holds, and by `equals`, which asks the Action whole. The control and its obligation record read the
+/// failure by `starts`, so the row keeps that key. Each failure is of a row of the bind runbook.
 #[test]
 fn a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action()
 {
@@ -1706,6 +1707,38 @@ fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_wor
         !failures.is_empty() && failures.iter().all(failed),
         "{failures:#?}"
     );
+}
+
+/// Control of the walk over the volume requirement's rows. A copy whose bind runbook holds its entry
+/// conditions without the sentence that the volume it binds under kind `ebs` is a Multi-Attach io2 volume
+/// fails the two rows of that item once each and no other row. The section's row fails by the key `in`:
+/// its mark runs through the joint of the item's two sentences and is absent from the region. The row of
+/// the item itself fails by the key `equals`, which asks the item whole from that sentence on.
+#[test]
+fn a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions() {
+    let sentence =
+        "  For an owner's attach behind the bind, the volume, which this runbook binds under";
+    let failures = bind_runbook_walked(&|text| {
+        replaced(&text, sentence, "is a Multi-Attach io2 volume.\n", "")
+    });
+    let document = ": document docs/runbooks/failover/RB-bind-volume.md: ";
+    let held = [
+        (
+            "tables/volume-requirement.json row 1 case ",
+            r#"key in "is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there.": absent from the region"#,
+        ),
+        (
+            "tables/volume-requirement.json row 2 case ",
+            r#"key equals " For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, "#,
+        ),
+    ];
+    let named = |line: &String, (row, text): &(&str, &str)| {
+        line.starts_with(row) && line.contains(document) && line.contains(text)
+    };
+    let each_once = held
+        .iter()
+        .all(|row| failures.iter().filter(|line| named(line, row)).count() == 1);
+    assert!(each_once && failures.len() == held.len(), "{failures:#?}");
 }
 
 const WALKED_RECORD: &str = r#"{"entries": [
