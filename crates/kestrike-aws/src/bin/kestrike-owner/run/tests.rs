@@ -1362,9 +1362,14 @@ fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_agai
     let marked = Some(BOOT.to_owned());
     let unread = StartError::Environment(EnvError::Pin(at(PinStep::Posture, 0)));
     let ringless = StartError::Pin(at(PinStep::Ring, libc::EPERM));
+    let short = StartError::Environment(EnvError::Unprobed {
+        code: -libc::EACCES,
+        words: "EAL: No free 2048 kB hugepages reported on node 0".to_owned(),
+    });
     for (refused, cause) in [
         (unread, "enable_unsafe_noiommu_mode is absent or reads"),
         (ringless, "kernel.io_uring_disabled"),
+        (short, "No free 2048 kB hugepages reported"),
     ] {
         let (ended, at_bring_up, behind) = ruled(refused, &[ArenaRelease]);
         assert!(
