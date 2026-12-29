@@ -16306,7 +16306,12 @@
         "native::registration_tests::one_container_mapping_covers_an_arena_of_one_backing_page",
         "native::registration_tests::one_container_mapping_covers_an_arena_of_three_backing_pages"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "native::registration_tests::negative_control_a_container_mapping_of_only_the_first_page",
+          "violation": "the mapping's length is the arena's whole extent"
+        }
+      ],
       "reference": "the arena's base and extent read from its registration hold before registering, against the ranges the registration tests' DmaPort fake recorded"
     },
     {

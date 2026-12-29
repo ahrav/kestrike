@@ -144,6 +144,8 @@ struct State {
     extmem: Option<(usize, Vec<u64>)>,
     /// The address and length of the registered external memory.
     registered: Option<(usize, usize)>,
+    /// Caps the mapped range at the first backing page without changing the map result.
+    map_first_page_only: bool,
     /// The container map calls and the container unmap calls, each in call order.
     maps: Vec<Range>,
     unmaps: Vec<Range>,
@@ -207,6 +209,7 @@ impl Fake {
             calls: Vec::new(),
             extmem: None,
             registered: None,
+            map_first_page_only: false,
             maps: Vec::new(),
             unmaps: Vec::new(),
             ranges: Vec::new(),
@@ -450,6 +453,11 @@ impl DmaPort for Fake {
     }
     unsafe fn container_map(&mut self, va: usize, iova: u64, len: usize) -> Result<(), i32> {
         assert_eq!(va as u64, iova, "IOMMU mode maps IOVA = VA");
+        let len = if self.0.borrow().map_first_page_only {
+            len.min(PAGE)
+        } else {
+            len
+        };
         self.0.borrow_mut().maps.push((va, iova, len));
         self.run(Call::Map)
     }
@@ -2408,8 +2416,8 @@ fn only_a_complete_undo_releases_and_every_cut_retains_the_hold_and_count() {
     }
 }
 
-/// Registers an arena of `pages` backing pages in IOMMU mode, maps it, and checks the one container mapping the fake recorded against the arena's own base and extent, then that a second map leaves the record unchanged and the undo removes the same range, with each SPDK call and the external memory's unregister naming the arena's base and extent.
-fn mapping_covers(pages: usize) {
+/// Checks that one container mapping covers the arena and that the second map adds nothing before the undo names the same range.
+fn mapping_covers(pages: usize, fake: &Fake) {
     let (env, arena) = (Environment::detached(), wide_arena(pages));
     let hold = arena.hold_registration();
     let (base, extent) = {
@@ -2418,7 +2426,6 @@ fn mapping_covers(pages: usize) {
     };
     assert_eq!(extent, pages * PAGE, "the arena has {pages} backing pages");
 
-    let fake = Fake::iommu();
     let mut registration =
         ArenaRegistration::register_with(env.registrations(), hold, IOMMU, Box::new(fake.clone()))
             .unwrap();
@@ -2431,7 +2438,16 @@ fn mapping_covers(pages: usize) {
     assert!(fake.0.borrow().maps.is_empty(), "no mapping before map");
 
     registration.map().unwrap();
+    // Keep the first map's range so the extent assertion can run after release, even when it panics.
     let maps = fake.0.borrow().maps.clone();
+    assert_eq!(registration.report().mappings, 1);
+    assert!(
+        registration.map().is_err(),
+        "a second map is refused and maps nothing"
+    );
+    registration.unregister(&watchdog()).unwrap();
+    assert_eq!(release(arena), Ok(Released::Complete));
+
     assert_eq!(maps.len(), 1, "one container mapping: {maps:x?}");
     let (va, iova, len) = maps[0];
     assert_eq!(va, base, "the mapping starts at the arena's base");
@@ -2441,15 +2457,7 @@ fn mapping_covers(pages: usize) {
     );
     assert_eq!(va + len, base + pages * PAGE, "the last page is mapped");
     assert_eq!(iova, base as u64, "the IOVA is the virtual address");
-    assert_eq!(registration.report().mappings, 1);
-
-    assert!(
-        registration.map().is_err(),
-        "a second map is refused and maps nothing"
-    );
     assert_eq!(fake.0.borrow().maps, [(base, base as u64, extent)]);
-
-    registration.unregister(&watchdog()).unwrap();
     assert_eq!(
         fake.0.borrow().unmaps,
         [(base, base as u64, extent)],
@@ -2469,11 +2477,20 @@ fn mapping_covers(pages: usize) {
 /// The mapping of an arena of one backing page is that page: a mapping one page short would be empty.
 #[test]
 fn one_container_mapping_covers_an_arena_of_one_backing_page() {
-    mapping_covers(1);
+    mapping_covers(1, &Fake::iommu());
 }
 
 /// The mapping of an arena of three backing pages starts at the arena's base and reaches the end of its third page, so no buffer of the arena lies outside the one IOMMU mapping.
 #[test]
 fn one_container_mapping_covers_an_arena_of_three_backing_pages() {
-    mapping_covers(3);
+    mapping_covers(3, &Fake::iommu());
+}
+
+/// A mapping of the first page leaves two of the three backing pages outside the container mapping.
+#[test]
+#[should_panic(expected = "the mapping's length is the arena's whole extent")]
+fn negative_control_a_container_mapping_of_only_the_first_page() {
+    let fake = Fake::iommu();
+    fake.0.borrow_mut().map_first_page_only = true;
+    mapping_covers(3, &fake);
 }

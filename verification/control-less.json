@@ -85,7 +85,6 @@
   "host-part-gauges-have-sources-and-a-self-suspecting-detector-publishes-nothing",
   "host-report-authenticated-bounded-and-authority-free",
   "host-report-schema-3-bounds-labels-and-readers",
-  "iommu-mapping-covers-the-whole-arena",
   "isa-required-entry-aarch64",
   "isa-required-entry-aarch64-entropy-svc",
   "isa-required-entry-x86-64",
