@@ -317,6 +317,19 @@ fn an_ebs_volume_is_bound_by_its_id_and_no_serial() {
 }
 
 #[test]
+fn a_model_that_ends_in_a_tab_is_another_model_than_the_ebs_volume_s() {
+    let cell = seated("measure-raw-tab-model");
+    cell.fact(0, "device/model", "Amazon Elastic Block Store\t   \n");
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let record = cell.record();
+    let model = text("Amazon Elastic Block Store\t");
+    assert_eq!(*of(&record, "drives.0.spdk.model"), model);
+    let own = text(&volume("SERIAL0"));
+    assert_eq!(*of(&record, "drives.0.spdk.volume"), own);
+}
+
+#[test]
 fn a_rung_through_spdk_names_its_queues_and_the_record_states_what_each_drive_gives() {
     let cell = seated("measure-raw-stated");
     cell.fact(1, "device/sqsize", "1023\n");
@@ -1504,6 +1517,28 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         assert_eq!(*of(&record, "drives.0.spdk.stands"), text("bound"));
         assert_eq!(*of(&record, "spdk.fio_killed_by"), Value::Integer(9));
         assert_eq!(*of(&record, "spdk.overstayed_fio"), Value::Null);
+        assert_eq!(state_dirs(&cell), 1);
+    }
+}
+
+#[test]
+fn a_known_line_beside_a_kill_or_an_overstay_leaves_the_drive_bound_under_that_first_cause() {
+    let line = "echo 'did not shutdown within 10000 milliseconds' >&2\n";
+    for (behavior, cause) in [
+        ("kill -KILL $$\n", "spdk.fio_killed_by"),
+        (DEAF, "spdk.overstayed_fio"),
+    ] {
+        let cell = seated("measure-raw-two-causes");
+        cell.write("spdk-behavior", &format!("{line}{behavior}"));
+        let asked = format!("{} --cpus 0 --limit-s 15 {POINT}", cell.drive(0));
+        ran(&cell, Word::Point, "spdk", &asked).expect_err(cause);
+        let _deaf = (behavior == DEAF)
+            .then(|| Deaf(lines(&cell, "fio.pid")[0].parse().expect("fio's process")));
+        assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
+        let record = cell.record();
+        assert_ne!(*of(&record, cause), Value::Null);
+        assert_eq!(*of(&record, "spdk.fio_unstopped"), Value::Null);
+        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("bound"));
         assert_eq!(state_dirs(&cell), 1);
     }
 }

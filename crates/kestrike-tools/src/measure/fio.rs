@@ -16,9 +16,9 @@ pub const DEVICES_MAX: usize = 64;
 const NAME_MAX: usize = 4095;
 
 const BLOCK: u128 = 4096;
-const PERCENT: u128 = 100;
+pub(crate) const PERCENT: u128 = 100;
 const SPLIT_MAX: usize = 63;
-const SPAN_PARTS: u128 = 1024;
+pub(crate) const SPAN_PARTS: u128 = 1024;
 const SPAN_MAX: u128 = i64::MAX as u128;
 const BLOCK_MAX: u128 = 0x7fff_0000;
 const _: () = assert!(RATE_MAX as u128 * BLOCK_MAX <= SPAN_MAX);

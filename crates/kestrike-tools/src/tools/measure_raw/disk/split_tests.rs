@@ -30,6 +30,18 @@ fn a_workload_s_split_is_the_standing_job_file_s_and_its_payload_the_objects_own
 }
 
 #[test]
+fn a_region_of_drawn_sizes_holds_1_024_of_the_largest_where_100_forced_draws_take_fewer() {
+    let split = Split {
+        sha256: String::new(),
+        shares: vec![(4_096, 50), (8_192, 50)],
+        blocks: Vec::new(),
+        payloads: vec![4_096.0, 8_192.0],
+    };
+    assert_eq!(split.region(true), 1_024 * 8_192);
+    assert_eq!(split.region(false), 8_192);
+}
+
+#[test]
 fn a_composed_workload_is_refused_by_the_member_the_reader_does_not_know() {
     let refusal = Split::of(&kept("workload-ebs-full.json")).expect_err("a composed workload");
     assert_eq!(refusal, "composition: the key is unknown");
