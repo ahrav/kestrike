@@ -695,7 +695,7 @@ impl AttachShape {
     /// An owner of a drive of `kind` asks for this many body-check threads; the recovery CPUs of its node bound what the plan assigns.
     pub(crate) const fn body_checkers(kind: DeviceKind) -> usize {
         match kind {
-            DeviceKind::Nvme => 1,
+            DeviceKind::Nvme => 2,
             DeviceKind::Ebs | DeviceKind::Hdd => 0,
         }
     }
