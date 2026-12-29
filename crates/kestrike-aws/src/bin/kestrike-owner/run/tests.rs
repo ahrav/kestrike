@@ -52,7 +52,7 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
     Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
-use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
+use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, ServingClock};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
@@ -1321,11 +1321,19 @@ fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_agai
 /// refused. A held release leaves a device in reach where it is held at the caller's stop, at the port's
 /// stop or at the registration's undo, and where its undo ran with no port's stop ahead of it; it leaves
 /// none where it is held behind the undo with the port's stop in it, at the port's close as at the caller's
-/// detach. A rule that moves the boundary off the environment's stage, that keeps the process behind an
+/// detach. A start refused at its registration, or at an environment that a refused page hold left live,
+/// registered nothing, so its release has no undo: held behind its stop of the allowed functions, at the
+/// environment's finish by a teardown watchdog that did not arm or at the arena's release by a refused
+/// unmap, it leaves none in reach, and held at that stop, or behind no such stop, it leaves one. A refused
+/// attach of the caller's stage stands behind a registration, so its release held at the undo for a lease
+/// that attach kept leaves one in reach behind the same stop. A rule that moves the boundary off the
+/// environment's stage, that keeps the process behind an
 /// environment that started nothing, that reads a release that ran to its end as proof, that reads the undo
 /// alone as proof, that asks a held release for the port's close in the undo's place, that reads a held
-/// release as none, that keeps a start refused behind the probe whatever its release stopped, or that
-/// reads a hold at the port's stop as none where no port attached fails it.
+/// release as none, that keeps a start refused behind the probe whatever its release stopped, that
+/// reads a hold at the port's stop as none where no port attached, that asks the undo of a held release
+/// whose start registered nothing, that reads every held release of such a start as proof, or that reads
+/// the port's stop alone as proof behind a registration fails it.
 #[test]
 fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven()
  {
@@ -1408,7 +1416,20 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         retained: false,
     };
     let unpooled = StartError::Config(BufferConfigError::NoPools);
-    let rows: [(&str, Start, bool); 20] = [
+    let unready = || {
+        StartError::Environment(EnvError::Pin(PinError {
+            step: PinStep::Page,
+            code: libc::ENOMEM,
+        }))
+    };
+    let unarmed = || Cause::Watchdog(io::ErrorKind::Other);
+    let mapped = Cause::Mapping(RetainedMapping {
+        region: Region::Buffers,
+        base: 1 << 30,
+        len: 1 << 21,
+        code: OsCode(libc::EINVAL),
+    });
+    let rows: [(&str, Start, bool); 25] = [
         (
             "the claim",
             refused(StartError::CallerClaim(words()), whole(&[])),
@@ -1494,6 +1515,43 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
             refused(
                 StartError::PortAttach(DataplaneError::NoEni),
                 held(PortStop, Cause::Unproven, &cleared[..1]),
+            ),
+            true,
+        ),
+        (
+            "the registration, held at the environment's finish behind the allowed functions' stop",
+            refused(
+                StartError::Registration(mode),
+                held(EnvironmentFinish, unarmed(), &[PortStop]),
+            ),
+            false,
+        ),
+        (
+            "an unready environment, held at the arena's release behind the allowed functions' stop",
+            refused(
+                unready(),
+                held(ArenaRelease, mapped, &[PortStop, EnvironmentFinish]),
+            ),
+            false,
+        ),
+        (
+            "an unready environment, held at the stop of the allowed functions",
+            refused(unready(), held(PortStop, Cause::Unproven, &[])),
+            true,
+        ),
+        (
+            "the registration, held at the environment's finish with no stop ahead of it",
+            refused(
+                StartError::Registration(mode),
+                held(EnvironmentFinish, unarmed(), &[]),
+            ),
+            true,
+        ),
+        (
+            "the caller's attach with its lease kept, behind the allowed functions' stop",
+            refused(
+                StartError::CallerAttach(words()),
+                held(Undo, Cause::CallerUnstopped(1), &[PortStop]),
             ),
             true,
         ),
