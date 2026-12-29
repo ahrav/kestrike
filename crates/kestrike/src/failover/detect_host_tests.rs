@@ -3928,5 +3928,7 @@ fn a_gray_suspicion_that_reads_silent_behind_a_cut_stands_again_from_the_close_b
     assert!(valid(&w, &n, 100) && stands(&w, &n, 100));
 }
 
+#[path = "detect_answers_tests.rs"]
+mod answers;
 #[path = "detect_attempt_tests.rs"]
 mod attempt;
