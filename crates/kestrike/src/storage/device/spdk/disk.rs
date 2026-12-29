@@ -506,9 +506,6 @@ fn sent(kind: DeviceKind, pci: (u16, u16), own: Option<Pair>) -> Option<Exhid> {
     own.filter(|_| reserves(kind, pci)).map(|own| own.exhid)
 }
 
-/// `Custody` holds the device lock between the native connect and the driver's [`hold`](SpdkDisk::hold). Its drop,
-/// on a returned refusal or an unwind, keeps the lock held until the process exits while the attached set names
-/// `address`, and drops `device` once a rollback detach has removed the address.
 struct Custody<'a> {
     device: Option<DeviceLock>,
     address: &'a str,
@@ -1020,6 +1017,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::Connect);
         }
         mark::<N>(&binding.bdf)?;
+        let mut custody = Custody {
+            device: Some(device),
+            address: &binding.bdf,
+        };
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
         let own = checked.own();
         let sent = sent(binding.kind, binding.pci, own);
@@ -1052,10 +1053,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             NonNull::new(N::connect(&trid, &opts))
         };
         super::connect::admit_within(deadline, "the attach outlived its deadline at its connect");
-        let mut custody = Custody {
-            device: Some(device),
-            address: &binding.bdf,
-        };
         let Some(ctrlr) = ctrlr else {
             if N::kept_controllers() == kept {
                 release(&binding.bdf);
