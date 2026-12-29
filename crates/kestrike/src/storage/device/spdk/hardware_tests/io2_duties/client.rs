@@ -50,10 +50,10 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// The configuration of a client that fills the session which `owner` admits: its slots and its window are the owner's.
 /// Its receive boxes back a whole window for each of those slots, so a get of an admitted slot never waits for one.
 ///
-/// The two ladders end a request whose owner answers nothing: a get behind 30 resends and a fill behind 20, each at a
-/// first wait of 3 ms that doubles to its cap. A resend falls due once a poll at most, and each poll of this client
-/// follows one of the owner on the same thread, so no stall of that thread spends a ladder. The session's opening gives
-/// up behind 50 resends 20 ms apart.
+/// The two ladders end a request whose owner answers nothing. A get is resent 30 times, behind a first wait of 3 ms that
+/// doubles to 24 ms, which comes to 693 ms, and a fill's control frame 20 times, each 3 ms behind the last. A resend falls
+/// due once a poll at most, and each poll of this client follows one of the owner on the same thread, so no stall of that
+/// thread spends a ladder. The session's opening gives up behind 50 resends 20 ms apart.
 fn config(owner: &OwnerConfig) -> ClientConfig {
     ClientConfig {
         endpoint: owner.endpoint,

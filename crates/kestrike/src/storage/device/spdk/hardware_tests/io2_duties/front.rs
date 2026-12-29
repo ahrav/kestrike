@@ -141,7 +141,7 @@ impl<'r> Front<'r> {
         self.counts.row(request.op, outcome);
         let next = answered(load, request, outcome)?;
         self.owed.extend(next.map(|next| (intended_us, next)));
-        Ok((!load).then(|| Sample {
+        Ok((!load).then_some(Sample {
             intended_us,
             start_us: flight.start_us,
             end_us,

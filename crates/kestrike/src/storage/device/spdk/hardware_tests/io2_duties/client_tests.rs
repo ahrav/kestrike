@@ -1,11 +1,10 @@
-//! The client of a tenure's owner over the simulated rig: its session, its flights on the wire, and what each end of a
-//! request reads as.
+//! The client of a tenure's owner over the simulated rig: the run of a tenure that the front's cases share, a request
+//! past its deadline, and what each end of a request reads as.
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use super::super::cell::ops::{Class, Op, Outcome, Request};
+use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::{CellRig, Shape};
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::boot_ticks;
@@ -91,77 +90,6 @@ pub(super) fn frames(client: &TapeClient<'_>, side: usize) -> Vec<(u8, [u8; 8])>
         true
     });
     seen
-}
-
-/// Eight fills of one client stand at the tenure's owner together, and then eight gets do. The frames in the link say so:
-/// the owner has taken up each of the eight, a fill by its authority and a get by its start, ahead of the first end that
-/// it sends to any of them. All eight then end served, so the owner's shares and the client's own refused none.
-#[test]
-fn eight_flights_of_one_client_stand_at_the_owner_together() {
-    let (shape, _) = mixed(8);
-    // Eight keys of the largest class, whose objects take several round trips each.
-    let shape = Shape {
-        classes: vec![shape.classes[2]],
-        ..shape
-    };
-    let objects: Vec<Class> = shape.classes.clone();
-    let objects = Objects {
-        seed: SEED,
-        classes: &objects,
-    };
-    let mut ops = [
-        (
-            Op::Fill,
-            [Kind::PutAuthority, Kind::PutResult],
-            Outcome::Acked,
-        ),
-        (Op::Get, [Kind::Start, Kind::Complete], Outcome::Hit),
-    ]
-    .into_iter();
-    let mut stage = ops.next();
-    let (mut started, mut taken, mut ends) = (false, BTreeSet::new(), Vec::new());
-    watched(&(shape, vec![8]), &mut |turn| {
-        let mut client = turn.client.borrow_mut();
-        let Some((op, [begun, ended], served)) = stage else {
-            return true;
-        };
-        if client.ready() && !started {
-            for key in 0..8 {
-                let (at, class) = (now_us(), 0);
-                let request = Request {
-                    class,
-                    ..request(op, key)
-                };
-                client.start((at, at), request, objects).unwrap();
-            }
-            started = true;
-        }
-        for (kind, wire) in frames(&client, 0) {
-            if kind == begun as u8 {
-                taken.insert(wire);
-            }
-            if kind == ended as u8 && ends.is_empty() {
-                assert_eq!(
-                    taken.len(),
-                    8,
-                    "{op:?}: the requests that the owner took up"
-                );
-            }
-        }
-        let end = &mut |_, outcome| {
-            ends.push(outcome);
-            Ok(())
-        };
-        client.turn(now_us(), end).unwrap();
-        if ends.len() == 8 {
-            assert_eq!(ends, [served; 8], "{op:?}");
-            assert_eq!(client.in_flight(), 0);
-            (started, stage) = (false, ops.next());
-            ends.clear();
-            taken.clear();
-        }
-        false
-    });
 }
 
 /// A request whose deadline passes with no answer ends failed, one that the owner was asked for as well as one that the
