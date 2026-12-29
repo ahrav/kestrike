@@ -178,6 +178,8 @@ struct Entry {
     phase: Phase,
     /// Whether the entry stands in the cancel list.
     cancelled: bool,
+    /// Whether the queued request stands ahead of a rekey that waits: set for each queued request at a rekey's ask and for a start that comes back, and cleared at each queueing. It is read for the inbox's first entry while a rekey waits, and means nothing else.
+    ahead: bool,
     /// The entries before and after this one in the list it stands in.
     before: u32,
     after: u32,
@@ -325,6 +327,7 @@ impl Entry {
             owed: Owed::Nothing,
             phase: Phase::Idle,
             cancelled: false,
+            ahead: false,
             before: NONE,
             after: NONE,
             dispatch: 0,
@@ -466,7 +469,7 @@ impl Table {
         (entry.intended_us, entry.attempted_us) = (intended_us, attempted_us);
         (entry.deadline_us, entry.admitted_us) = (deadline_us, None);
         entry.timed(now_us);
-        entry.phase = Phase::Queued;
+        (entry.phase, entry.ahead) = (Phase::Queued, false);
         entry.ticketed = true;
         let generation = entry.generation;
         self.inbox.push(&mut self.entries, at);
@@ -561,7 +564,7 @@ impl Table {
         };
         let at = ticket.entry;
         match replace(&mut entry.phase, Phase::Idle) {
-            Phase::Queued => self.dequeue(at),
+            Phase::Queued => self.inbox.unlink(&mut self.entries, at),
             Phase::Driven => {
                 entry.cancelled = true;
                 self.cancels.push(&mut self.entries, at);
@@ -606,8 +609,11 @@ impl Table {
         if self.closed.is_some() {
             return None;
         }
-        // ORDERED WITH THE SUBMITS: the slot gives its rekey once every request queued ahead of it left the inbox.
-        if let Some(rekey) = self.rekey.claim(now_us) {
+        // ORDERED WITH THE SUBMITS: the rekey that waits is handed out once the inbox's first request is none of those that stand ahead of it.
+        if self.rekey.waits()
+            && !(at != NONE && self.entries[at as usize].ahead)
+            && let Some(rekey) = self.rekey.claim(now_us)
+        {
             return Some(Work::Rekey(rekey));
         }
         if at == NONE {
@@ -643,7 +649,7 @@ impl Table {
             generation: entry.generation,
             dispatch,
         };
-        self.dequeue(at);
+        self.inbox.unlink(&mut self.entries, at);
         Some(Work::Start { started, submit })
     }
 
@@ -751,9 +757,9 @@ impl Table {
         (entry.owed, entry.buffer) = (Owed::Nothing, Some(submit.buffer));
         entry.dispatch = 0;
         if entry.phase == Phase::Driven {
-            entry.phase = Phase::Queued;
+            // ORDERED WITH THE SUBMITS: the request was started, so it was queued ahead of a rekey that waits.
+            (entry.phase, entry.ahead) = (Phase::Queued, true);
             self.inbox.push_first(&mut self.entries, at);
-            self.rekey.returned(at);
             return Ok(());
         }
         // The request ended while its start was out; a cancel the polling side never took goes with it.
@@ -837,11 +843,16 @@ impl Table {
         if let Some(cause) = self.closed_by() {
             return Err(Rekeyed::unclaimed(cause));
         }
-        let last = self.inbox.tail;
-        match (self.rekey).ask(rekey, deadline_us, (last != NONE).then_some(last)) {
-            true => Ok(()),
-            false => Err(Rekeyed::unclaimed(Refusal::Busy)),
+        if !self.rekey.ask(rekey, deadline_us) {
+            return Err(Rekeyed::unclaimed(Refusal::Busy));
         }
+        // ORDERED WITH THE SUBMITS: each request the inbox holds now stands ahead of the rekey.
+        let mut at = self.inbox.head;
+        while at != NONE {
+            let entry = &mut self.entries[at as usize];
+            (entry.ahead, at) = (true, entry.after);
+        }
+        Ok(())
     }
 
     /// The answer to the rekey its caller asked by `deadline_us`, read at `now_us`; `None` while the caller waits on. An answer is read once and ends the caller's interest: a rekey no turn claimed is withdrawn with it and never starts.
@@ -948,15 +959,8 @@ impl Table {
         ));
         (entry.end_us, entry.carried) = (now_us, false);
         if replace(&mut entry.phase, Phase::Ended) == Phase::Queued {
-            self.dequeue(at);
+            self.inbox.unlink(&mut self.entries, at);
         }
-    }
-
-    /// Takes queued entry `at` out of the inbox: the one removal, so a rekey that waits behind it reads the entry's leaving.
-    fn dequeue(&mut self, at: u32) {
-        let before = self.entries[at as usize].before;
-        self.rekey.left(at, (before != NONE).then_some(before));
-        self.inbox.unlink(&mut self.entries, at);
     }
 
     /// Takes entry `at` out of use once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. An entry whose buffer a [`discharge`](Self::discharge) left with the polling side leaves the count there instead and is not free. An entry whose buffer is home is then free again, last among the free ones, at its next generation where a ticket named this one; one whose last generation a ticket named joins no list and takes no further request. Each caller passes an entry that is in use.

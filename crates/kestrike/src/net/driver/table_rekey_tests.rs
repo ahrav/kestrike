@@ -18,10 +18,6 @@ const KEY: [u8; 32] = [0xA5; 32];
 const FAR_US: u64 = 1_000;
 const DUE_US: u64 = 10;
 
-fn submit(table: &mut Table) -> Ticket {
-    (table.submit([0; 32], Request::Get, 0, FAR_US, 0)).expect("a free entry takes the get")
-}
-
 fn ask(table: &mut Table, key_epoch: u32, deadline_us: u64) -> Result<(), Rekeyed> {
     table.ask_rekey(Rekey::new(key_epoch, KEY), deadline_us)
 }
@@ -85,9 +81,9 @@ enum Waits {
     Rekey,
 }
 
-/// Runs one walk and returns how often a rekey was claimed behind a request that left the queue some other way than by a start, and how often in all.
-fn walk(calls: &[Call]) -> (u32, u32) {
-    let mut table = Table::new(6, LIMITS);
+/// Runs one walk over a table of `entries` and returns how often a rekey was claimed behind a request that left the queue some other way than by a start, and how often in all.
+fn walk(calls: &[Call], entries: u32) -> (u32, u32) {
+    let mut table = Table::new(entries, LIMITS);
     let mut queue: VecDeque<(Waits, Option<Ticket>)> = VecDeque::new();
     let mut last: Option<(Started, Submit, Ticket)> = None;
     let (mut claims, mut behind_a_leaving, mut left) = (0, 0, false);
@@ -103,7 +99,10 @@ fn walk(calls: &[Call]) -> (u32, u32) {
         let rekey = queue.iter().position(|(waits, _)| *waits == Waits::Rekey);
         match call {
             Call::Submit => {
-                let ticket = submit(&mut table);
+                // A full table refuses the submit, which queues nothing.
+                let Ok(ticket) = table.submit([0; 32], Request::Get, 0, FAR_US, 0) else {
+                    continue;
+                };
                 queue.push_back((Waits::Request(ticket.entry), Some(ticket)));
             }
             Call::CancelOldest | Call::CancelNewest | Call::ExpireOldest => {
@@ -173,25 +172,27 @@ fn walk(calls: &[Call]) -> (u32, u32) {
     (claims, behind_a_leaving)
 }
 
-/// ORDERED WITH THE SUBMITS: over every sequence of six calls, a turn is handed the rekey exactly where a plain queue of the requests and the rekey holds it: behind each request asked ahead of it that still waits, a start handed back among them, and ahead of every later one, however the earlier ones left.
+/// ORDERED WITH THE SUBMITS: over every sequence of six calls, a turn is handed the rekey exactly where a plain queue of the requests and the rekey holds it: behind each request asked ahead of it that still waits, a start handed back among them, and ahead of every later one, however the earlier ones left. The walks run on a table of six entries, where no request takes an entry another one left, and on a table of one, where each request behind the first takes the entry that a request ahead of the rekey left.
 #[test]
 fn a_rekey_keeps_its_place_among_the_queued_requests_over_every_sequence_of_six_calls() {
     const LENGTH: u32 = 6;
-    let (mut claims, mut behind) = (0, 0);
-    for number in 0..CALLS.len().pow(LENGTH) {
-        let mut rest = number;
-        let calls: [Call; LENGTH as usize] = std::array::from_fn(|_| {
-            let call = CALLS[rest % CALLS.len()];
-            rest /= CALLS.len();
-            call
-        });
-        let (claimed, left) = walk(&calls);
-        (claims, behind) = (claims + claimed, behind + left);
+    for entries in [6, 1] {
+        let (mut claims, mut behind) = (0, 0);
+        for number in 0..CALLS.len().pow(LENGTH) {
+            let mut rest = number;
+            let calls: [Call; LENGTH as usize] = std::array::from_fn(|_| {
+                let call = CALLS[rest % CALLS.len()];
+                rest /= CALLS.len();
+                call
+            });
+            let (claimed, left) = walk(&calls, entries);
+            (claims, behind) = (claims + claimed, behind + left);
+        }
+        assert!(
+            claims > 0 && behind > 0,
+            "the walks over {entries} claim: {claims}, {behind}"
+        );
     }
-    assert!(
-        claims > 0 && behind > 0,
-        "the walks claim: {claims}, {behind}"
-    );
 }
 
 /// Each decision's answer carries the count the counters then show, and only a commit moves the key epoch. The refusal of a second rekey, ahead of the first one's claim, behind it and behind its unread answer, is counted nowhere.

@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - SINGLE FLIGHT: the slot holds one rekey, from its ask until its caller has read the answer or has left a claimed one. An ask that finds the slot taken is refused `Busy`, claims nothing and is counted nowhere.
-//! - ORDERED WITH THE SUBMITS: a rekey stands behind every request that was queued ahead of its ask and ahead of every later one. A turn claims it only once each of the earlier ones left the inbox, so the turn's driver holds every earlier request that has not ended, and takes the later ones behind the decision.
+//! - ORDERED WITH THE SUBMITS: a rekey stands behind every request that was queued ahead of its ask and ahead of every later one. The table marks those requests in their entries, each request its inbox holds at the ask and each start that comes back, and offers the slot's rekey to a turn only once the inbox's first request is none of them. So the turn's driver holds every earlier request that has not ended, and takes the later ones behind the decision.
 //! - ONE TURN CLAIMS IT, AHEAD OF ITS DEADLINE: a claim gives the rekey the next decision number and hands its key over. At or after the deadline no claim is given: the rekey reads `Expired` and never starts. A claimed rekey whose caller reaches the deadline, or whose runtime is contained, reads `Unknown` with its decision.
 //! - THE COUNT AND THE EPOCH CHANGE TOGETHER: a decision writes the count of decided rekeys and, where it committed, the key epoch in force, in one call. So a reader that finds the count at a decision's number reads the key epoch in force behind that decision.
 
@@ -77,11 +77,10 @@ pub enum Decided {
 /// Where the slot's rekey stands.
 enum State {
     Vacant,
-    /// Asked and claimed by no turn. `ahead` is the last queued entry among those queued ahead of it, `None` once each has left the inbox.
+    /// Asked and claimed by no turn.
     Asked {
         rekey: Rekey,
         deadline_us: u64,
-        ahead: Option<u32>,
     },
     /// A turn reached it at or after its deadline.
     Lapsed,
@@ -117,15 +116,11 @@ impl RekeySlot {
         (self.key_epoch, self.decided)
     }
 
-    /// Asks for `rekey` by `deadline_us`, behind queued entry `ahead`, the inbox's last. Returns whether the slot was vacant and took it.
-    pub(super) fn ask(&mut self, rekey: Rekey, deadline_us: u64, ahead: Option<u32>) -> bool {
+    /// Asks for `rekey` by `deadline_us`. Returns whether the slot was vacant and took it.
+    pub(super) fn ask(&mut self, rekey: Rekey, deadline_us: u64) -> bool {
         let vacant = matches!(self.state, State::Vacant);
         if vacant {
-            self.state = State::Asked {
-                rekey,
-                deadline_us,
-                ahead,
-            };
+            self.state = State::Asked { rekey, deadline_us };
         }
         vacant
     }
@@ -143,30 +138,9 @@ impl RekeySlot {
         )
     }
 
-    /// ORDERED WITH THE SUBMITS: queued entry `at`, behind `before`, leaves the inbox.
-    pub(super) fn left(&mut self, at: u32, before: Option<u32>) {
-        if let State::Asked { ahead, .. } = &mut self.state
-            && *ahead == Some(at)
-        {
-            *ahead = before;
-        }
-    }
-
-    /// ORDERED WITH THE SUBMITS: entry `at` is queued first again. Its request was started, so it was queued ahead of a rekey that still waits.
-    pub(super) fn returned(&mut self, at: u32) {
-        if let State::Asked { ahead, .. } = &mut self.state {
-            ahead.get_or_insert(at);
-        }
-    }
-
-    /// The claim of a turn at `now_us`: the rekey, where one waits, no request queued ahead of it is left and its deadline stands ahead.
+    /// The claim of a turn at `now_us` that finds no request ahead of the rekey that waits: the rekey, where its deadline stands ahead.
     pub(super) fn claim(&mut self, now_us: u64) -> Option<Rekey> {
-        let State::Asked {
-            deadline_us,
-            ahead: None,
-            ..
-        } = self.state
-        else {
+        let State::Asked { deadline_us, .. } = self.state else {
             return None;
         };
         if now_us >= deadline_us {
