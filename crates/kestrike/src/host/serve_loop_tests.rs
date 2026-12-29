@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,7 +9,7 @@ use super::tests::{
 };
 use super::{Attachment, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown};
 use crate::failover::fresh::tests::registrant;
-use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ShardRecord, VolumeRecord, delta_blocks};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
@@ -18,12 +19,13 @@ use crate::failover::takeover::tests::{
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, Landed, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
 use crate::net::ownership::{ActivatedEpoch, session_of};
 use crate::net::{Client, Outcome as Fetched, Owner, Releases, RequestId, SessionState};
-use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Unwind};
+use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Stage as Ready, Unwind};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, OwnerClock, Reserving, Strategy, arena_with};
 use crate::storage::portable::scripted::{ClockScript, ScriptedClock, TEST_EARLIEST};
@@ -40,6 +42,9 @@ use crate::storage::{
 
 /// The microseconds one round lasts.
 pub(crate) const ROUND_US: u64 = 100;
+thread_local! {
+    pub(crate) static ROUND_CAP: Cell<u64> = const { Cell::new(20_000) };
+}
 /// The network end of the stage's client, and the end of its owner.
 pub(crate) const CLIENT_END: usize = 0;
 pub(crate) const OWNER_END: usize = 1;
@@ -53,6 +58,7 @@ pub(crate) struct Stage<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     pub(crate) store: Shared,
     pub(crate) storage: &'w Storage<TestPlatform>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
     pub(crate) media: Media,
     pub(crate) registry: Control,
     /// The volume clock repeats `TRUSTED` (or the caller's reading under `staged_reading_on`) until a test queues
@@ -82,6 +88,28 @@ pub(crate) struct Rounds<'w> {
     pub(crate) clock_reads: Rc<Cell<u32>>,
     /// Microseconds added to every round's time, so a test can move the clock past the round bound.
     pub(crate) skip: Cell<u64>,
+    /// `Some(units)` arms the rounds: each round calls [`end_second_use`] over `units` until it returns `true`.
+    once: RefCell<Option<Range<u64>>>,
+}
+
+pub(crate) fn journal_units(layout: &Layout) -> Range<u64> {
+    layout.units - delta_blocks(layout)..layout.units
+}
+
+/// Injects `DeviceStatus::Kernel(-5)` into at most one pending write whose first unit lies in `units`. The function
+/// returns `true` exactly when a write receives the fault.
+pub(crate) fn end_second_use(control: &SimControl, units: &Range<u64>) -> bool {
+    let ready = control.ready(Ready::Execute);
+    let candidates = control.candidates(Ready::Execute);
+    for (token, candidate) in ready.into_iter().zip(candidates) {
+        let [.., write, _, _, high, mid, low] = candidate.0;
+        let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+        let failure = Fault::Status(DeviceStatus::Kernel(-5));
+        if write == 1 && units.contains(&unit) && control.try_fault(token, failure).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The `u64` argument is the round number.
@@ -89,6 +117,7 @@ pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
 
 thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+    pub(crate) static CAPTURES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What a test plants to see a bring-up that ended short of `Live`, with the checkpoint the tenure's warm source named.
@@ -152,7 +181,7 @@ impl Rounds<'_> {
     /// Runs one round and returns its time, the owner's next poll time.
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
-        assert!(turn < 20_000, "the tenure never ended");
+        assert!(turn < ROUND_CAP.with(Cell::get), "the tenure never ended");
         ROUND_START.with(|observer| {
             if let Some(observer) = observer.borrow_mut().as_mut() {
                 observer(turn, &self.control);
@@ -162,11 +191,26 @@ impl Rounds<'_> {
         self.now.set(now);
         self.net.borrow_mut().advance(turn);
         self.client.borrow_mut().poll(now);
+        let planted =
+            (self.once.borrow().as_ref()).is_some_and(|units| end_second_use(&self.control, units));
+        if planted {
+            self.once.replace(None);
+        }
         if !self.frozen.get() {
             self.control.tick(64);
         }
         self.turn.set(turn + 1);
         now
+    }
+
+    /// `write_once` targets writes to `layout`'s checkpoint slots and delta blocks for fault injection.
+    pub(crate) fn write_once(&self, layout: &Layout) {
+        self.once.replace(Some(FIRST_SLOT_UNIT..layout.units));
+    }
+
+    /// `write_journal_once` targets writes to `layout`'s delta blocks for fault injection.
+    pub(crate) fn write_journal_once(&self, layout: &Layout) {
+        self.once.replace(Some(journal_units(layout)));
     }
 
     /// Replaces the faults of the link's direction toward the client.
@@ -177,6 +221,10 @@ impl Rounds<'_> {
     /// Replacing the faults toward the owner ends any drawn burst in that direction and keeps its resend window.
     pub(crate) fn fault_toward_owner(&self, faults: Faults) {
         self.net.borrow_mut().set_faults(OWNER_END, faults);
+    }
+
+    pub(crate) fn inject_toward_owner(&self, bytes: &[u8]) {
+        self.net.borrow_mut().inject(OWNER_END, bytes);
     }
 
     /// The carried ordinal the network gives its next datagram: a datagram sent after this call carries it or a
@@ -224,7 +272,7 @@ impl Rounds<'_> {
     }
 
     /// The lines `serve` wrote to its record sink so far.
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let record = String::from_utf8(self.record.borrow().clone()).unwrap();
         record.lines().map(str::to_owned).collect()
     }
@@ -289,13 +337,16 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(
-        Role::Restart,
-        registry,
-        volume,
-        (make, 0, TRUSTED),
-        |staged| live(staged, body),
-    )
+    staged_short_on(volume, registry, make, |staged| live(staged, body))
+}
+
+pub(crate) fn staged_short_on<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
 }
 
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
@@ -533,6 +584,7 @@ pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     /// `given` identifies the checkpoint supplied to the bring-up's load, or is `None` if the load received none.
     pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
 }
 
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
@@ -628,7 +680,8 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     };
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
-    let (tenure, control) = recover(&arena, &lent, Box::new(serving));
+    let (mut tenure, control) = recover(&arena, &lent, Box::new(serving));
+    tenure.capturing(CAPTURES.get().then_some(u64::MAX));
     let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
@@ -664,12 +717,13 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         dropped: Dropped::default(),
         clock_reads,
         skip: Cell::new(0),
+        once: RefCell::new(None),
     };
     let endpoint = endpoint_on(&wire, &receive, owner_end);
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock,
@@ -689,6 +743,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
                 unbrought,
                 rounds,
                 given,
+                arena: &arena,
             }));
         }
     };
@@ -701,6 +756,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         rounds,
         store,
         storage: &storage,
+        arena: &arena,
         media,
         registry,
         clock: script,
@@ -923,9 +979,10 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 10] = [
+        let counts: [(&str, u64); 11] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
+            ("expired", warm.expired),
             ("failed-units", warm.failed_units.into()),
             ("unread-units", warm.unread_units.into()),
             ("suffix-damage", warm.suffix_damage.into()),
@@ -935,9 +992,11 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             ("slot-superseded", warm.slot_superseded),
             ("slot-withheld", warm.slot_withheld),
         ];
+        let failed = ["failed-reads", "0", "failed-read-units", "-"].map(str::to_owned);
         let expected: Vec<String> = counts
             .iter()
             .flat_map(|(label, count)| [(*label).to_owned(), count.to_string()])
+            .chain(failed)
             .collect();
         assert_eq!(fields[HEAD + PHASE * phases.len()..], expected[..]);
         assert_eq!((warm.installed, warm.omitted), (4, 0));

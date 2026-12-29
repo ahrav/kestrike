@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-soak-store-read-returns-a-slot-the-device-holds",
+  "kind": "contract-change",
+  "changed": "The transition and invariant of the obligation record soak-store-read-returns-a-slot-the-device-holds gain what a store value does with a record at its first use of it. The transition adds a create whose own directory sync fails and whose name stands behind a failed unlink, followed by a later run; a key whose name another key's failed directory sync refuses, followed by a later store value's first read or exact-version write of it; a record at its second and at its third version, first used by a later store value; and a renewal stopped ahead of its unlink, a renewal whose unlink fails, and a staging entry that holds another value, each followed by a later store value's read and exact-version write. The invariant adds that a store value exchanges a record's file, at whatever version, with a synced file of the same bytes and syncs the store directory ahead of the first read that returns the record, of the first exact-version write of it and of the shard's mark, and that it removes a staging entry that holds the record's own item. The clause on the write-back of a current slot now names the first read behind a failed read or write alone, since the first use of a record replaces its file whole and writes no slot in place. Four cases of soak::store::tests are added, which read the inode under the record's name ahead of each record step, and four cases and one control take the renewal's steps in place of a first read's write-back. No other clause, no rule text and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "soak-store-read-returns-a-slot-the-device-holds",
+    "reason": "A file system can report a failed directory writeback once and answer the next sync with success while the entry is off the device. A run behind such a failure marked the record on the success of the watermark reload's directory sync, and a power cut could then lose a record under its mark. The two added cases fail where a later store value settles the record over the entry it found."
+  }
+}

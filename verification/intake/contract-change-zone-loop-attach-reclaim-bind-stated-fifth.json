@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-bind-stated-fifth",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of the obligation record zone-loop-attach-reclaim gains a part, and no clause leaves it. The clause ended \"at the detach witness of an ended entry and, for an owner's entry that binds its instance, at the takeover fence's guard, whatever the rows name (BIND-STATED, which the record standby-attach-binds-instance states with its cases);\". Ahead of the same parenthesis it now goes on \", the zone loop giving those witnesses each host's last statement, whatever its age, so that the hold stands behind the fresh window until a later accepted report of that host states another instance or none or the directory lists the host retired, and each tick naming a held Detach whose instance the listing shows with Alarm(Binding)\". Before this change the loop gave the detach witnesses the fresh statements alone: a live or paired host that stated its instance and then published no newer report held nothing once the fresh window had passed, and the loop sent the detach of the instance that host had stated, with no line naming the hold while it stood. Now the hold reads the last statement that the loop's one memory of reports holds for the host, the refusal of a binding and the release of a row's hold still read the fresh one, and the plan names the held Detach of an ended or gone entry in Plan::refused.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "Its invariant states the part, and the record standby-attach-binds-instance lists the case that witnesses it: failover::zone_loop::tests::reclaim::stated::a_host_s_last_statement_holds_a_detach_behind_its_fresh_window_until_another_or_its_retirement, over sixty ticks behind the owner's last report, with the line of each tick, and through the two ends of the hold. The standing case failover::zone_loop::tests::reclaim::stated::a_live_host_s_statement_of_a_relisted_instance_holds_its_detach_over_sixty_ticks passes unchanged."
+  }
+}

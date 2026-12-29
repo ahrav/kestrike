@@ -427,6 +427,14 @@ pub struct TransferLimits {
     pub command: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueGrant {
+    pub entries: u32,
+    /// Commands one queue pair holds accepted at once.
+    pub commands: u32,
+    pub pairs: u32,
+}
+
 /// The device a driver attached, as the binding recorded it and attach
 /// verified it against the live controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,6 +456,7 @@ pub struct AttachedIdentity {
 pub struct AttachFacts {
     pub identity: AttachedIdentity,
     pub identify: IdentifySnapshot,
+    pub kind: crate::bind::DeviceKind,
     /// `block_write` determines how the metadata prefix is divided into blocks and how each block qualifies for a write.
     pub block_write: BlockWrite,
     /// `read_share` states whether the volume's fill writes may hold the read share's idle slots.
@@ -488,6 +497,7 @@ pub struct IdentifySnapshot {
     raw: IdentifyRaw,
     decoded: Result<IdentifyFacts, IdentifyMalformed>,
     transfer: TransferLimits,
+    queue: Option<QueueGrant>,
 }
 
 impl IdentifySnapshot {
@@ -498,7 +508,16 @@ impl IdentifySnapshot {
             raw,
             decoded,
             transfer,
+            queue: None,
         }
+    }
+
+    pub fn grant(&mut self, queue: QueueGrant) {
+        self.queue = Some(queue);
+    }
+
+    pub fn queue(&self) -> Option<QueueGrant> {
+        self.queue
     }
 
     pub fn raw(&self) -> &IdentifyRaw {

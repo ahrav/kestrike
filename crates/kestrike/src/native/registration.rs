@@ -13,8 +13,8 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, NativeDma};
-use super::env::Environment;
+use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, NativeDma, OpenRoads, frames_held};
+use super::env::{Environment, Registrations};
 use super::watchdog::Watchdog;
 use crate::storage::{BufferArena, Platform, RegistrationHold};
 
@@ -23,6 +23,9 @@ use crate::storage::{BufferArena, Platform, RegistrationHold};
 pub enum RegistrationStep {
     /// The observed IOVA, IOMMU and VFIO modes admit no posture under the policy.
     Mode,
+    /// The mode's step refused the host by [`frames_held`]: the posture is the
+    /// no-IOMMU one, and the kernel may move a huge page by itself.
+    Frames(OpenRoads),
     /// No external memseg list is free, or the lock limit cannot cover an IOMMU mapping.
     Capacity(Capacity),
     /// A backing page's physical address lookup fails, or its IOVA violates hugepage alignment.
@@ -72,8 +75,10 @@ pub struct Memlock {
 
 impl RegistrationError {
     pub fn refusal(&self) -> String {
-        let RegistrationStep::Capacity(capacity) = self.step else {
-            return format!("{self:?}");
+        let capacity = match self.step {
+            RegistrationStep::Capacity(capacity) => capacity,
+            RegistrationStep::Frames(roads) => return format!("Frames: {roads}"),
+            _ => return format!("{self:?}"),
         };
         let list =
             "DPDK holds no free external memseg list for the arena; no input of this run frees one";
@@ -235,7 +240,7 @@ impl DeviceStopped {
 /// }
 /// ```
 #[derive(Debug)]
-pub struct Unregistered<'a>(RegistrationId, PhantomData<&'a Environment>);
+pub struct Unregistered<'a>(RegistrationId, PhantomData<&'a Registrations>);
 
 impl Unregistered<'_> {
     /// Whether this proof undid `registration`.
@@ -295,7 +300,7 @@ impl Retained<'_> {
 /// [`RegistrationHold`], so release refuses at run time as well.
 pub struct ArenaRegistration<'a> {
     id: RegistrationId,
-    env: &'a Environment,
+    env: &'a Registrations,
     hold: RegistrationHold<'a>,
     port: Box<dyn DmaPort>,
     report: DmaReport,
@@ -357,11 +362,32 @@ impl<'a> ArenaRegistration<'a> {
         arena: &'a BufferArena<P>,
         policy: DmaPolicy,
     ) -> Result<Self, RegistrationError> {
-        Self::register_with(env, arena.hold_registration(), policy, Box::new(NativeDma))
+        let hold = arena.hold_registration();
+        Self::register_with(env.registrations(), hold, policy, Box::new(NativeDma))
+    }
+
+    /// [`register`](Self::register) on a thread that holds the environment's [`Registrations`].
+    ///
+    /// # Safety
+    ///
+    /// Every other thread keeps DPDK's heap size fixed from this call until the registration's undo returns.
+    /// Growing the DPDK heap to allocate queue pairs or port pools reads the external memory table without
+    /// synchronizing with writes by registration and undo.
+    ///
+    /// # Errors
+    ///
+    /// As for [`register`](Self::register).
+    pub unsafe fn register_in<P: Platform>(
+        registrations: &'a Registrations,
+        arena: &'a BufferArena<P>,
+        policy: DmaPolicy,
+    ) -> Result<Self, RegistrationError> {
+        let hold = arena.hold_registration();
+        Self::register_with(registrations, hold, policy, Box::new(NativeDma))
     }
 
     pub(crate) fn register_with(
-        env: &'a Environment,
+        env: &'a Registrations,
         hold: RegistrationHold<'a>,
         policy: DmaPolicy,
         mut port: Box<dyn DmaPort>,
@@ -385,10 +411,19 @@ impl<'a> ArenaRegistration<'a> {
         let Some(mode) = DmaMode::select(iova_mode, guest_iommu, vfio_no_iommu, policy) else {
             return refuse(hold, RegistrationStep::Mode, None, None);
         };
+        if let Err(roads) = frames_held(&*port, Some(guest_iommu), vfio_no_iommu) {
+            return refuse(hold, RegistrationStep::Frames(roads), None, None);
+        }
         let limit = port.memlock_limit();
         let lockable = u64::try_from(extent).is_ok_and(|extent| limit >= extent);
         let short = (mode == DmaMode::Iommu && !lockable).then_some(Memlock { limit, extent });
-        let capacity = match (port.free_memseg_lists() == 0, short) {
+        // Another thread can claim the last free memseg list after the table guard drops; `extmem_register`
+        // returns an error if the table remains full.
+        let free = {
+            let _table = env.table();
+            port.free_memseg_lists()
+        };
+        let capacity = match (free == 0, short) {
             (false, None) => None,
             (true, None) => Some(Capacity::NoFreeList),
             (false, Some(memlock)) => Some(Capacity::Memlock(memlock)),
@@ -419,6 +454,7 @@ impl<'a> ArenaRegistration<'a> {
         {
             return refuse(hold, RegistrationStep::Address, None, Some(index));
         }
+        let mut table = env.table();
         // SAFETY: the populated hugepage backing stays mapped while `hold` is
         // outstanding, and a hold that never ends keeps it mapped for the
         // process's life; `iovas` has one IOVA per backing page.
@@ -426,12 +462,12 @@ impl<'a> ArenaRegistration<'a> {
             return refuse(hold, RegistrationStep::ExtmemRegister, Some(code), None);
         }
         // From here native state may outlive a failure, so the environment counts it.
-        env.registered();
+        table.registered();
         // SAFETY: as above, and DPDK now holds the range as external memory.
         if let Err(code) = unsafe { port.spdk_register(base, extent) } {
             let spdk_undone = code == libc::EBUSY || port.spdk_unregister(base, extent).is_ok();
             if spdk_undone && port.extmem_unregister(base, extent).is_ok() {
-                env.unregistered();
+                table.unregistered();
                 return refuse(hold, RegistrationStep::SpdkRegister, Some(code), None);
             }
             return Err(error(
@@ -441,6 +477,7 @@ impl<'a> ArenaRegistration<'a> {
                 true,
             ));
         }
+        drop(table);
         let report = DmaReport {
             iova_mode,
             guest_iommu,
@@ -547,6 +584,7 @@ impl<'a> ArenaRegistration<'a> {
         let (base, page, shift) = (self.range().0, self.report.page_size, self.page_shift);
         let iovas = &self.iovas[..];
         let fail = |index| Err(error(RegistrationStep::Verify, None, Some(index), false));
+        let _table = self.env.table();
         let (mut translated, mut start, mut refused) = (0, 0, None);
         while start < iovas.len() {
             let (expected, mut end) = (iovas[start], start + 1);
@@ -707,6 +745,12 @@ impl<'a> ArenaRegistration<'a> {
         self.unregister_within(watchdog, || {})
     }
 
+    /// Before each native undo step, `undo` runs `gate` and then checks `watchdog.due()`. If `gate` parks
+    /// the caller, the parked frame retains the registration with its remaining undo steps.
+    ///
+    /// # Errors
+    ///
+    /// See [`unregister`](Self::unregister) for the conditions that return [`Retained`].
     pub(crate) fn unregister_within(
         mut self,
         watchdog: &Watchdog,
@@ -718,7 +762,6 @@ impl<'a> ArenaRegistration<'a> {
                 registration: Box::new(self),
             });
         }
-        self.env.unregistered();
         self.hold.end();
         Ok(Unregistered(self.id, PhantomData))
     }
@@ -736,28 +779,33 @@ impl<'a> ArenaRegistration<'a> {
                 Ok(())
             }
         };
-        let admitted = || {
-            gate();
-            alive()
-        };
         if self.devices > 0 {
             return Err((RegistrationStep::DeviceStop, None));
         }
-        admitted()?;
-        self.port
-            .spdk_unregister(base, extent)
-            .map_err(|code| (RegistrationStep::SpdkUnregister, Some(code)))?;
+        gate();
+        {
+            let _table = self.env.table();
+            alive()?;
+            self.port
+                .spdk_unregister(base, extent)
+                .map_err(|code| (RegistrationStep::SpdkUnregister, Some(code)))?;
+        }
         if self.mapped && self.report.mode == DmaMode::Iommu {
-            admitted()?;
+            gate();
+            alive()?;
             self.port
                 .container_unmap(base, base as u64, extent)
                 .map_err(|code| (RegistrationStep::Unmap, Some(code)))?;
             self.report.mappings = 0;
         }
-        admitted()?;
+        gate();
+        let mut table = self.env.table();
+        alive()?;
         self.port
             .extmem_unregister(base, extent)
             .map_err(|code| (RegistrationStep::ExtmemUnregister, Some(code)))?;
-        alive()
+        alive()?;
+        table.unregistered();
+        Ok(())
     }
 }

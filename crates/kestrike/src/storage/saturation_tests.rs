@@ -9,6 +9,7 @@
 use super::*;
 use crate::failover::records::MAX_CHAIN;
 use crate::failover::report::{Gauge, Pressure};
+use crate::storage::checkpoint::tests::certify_predecessor;
 use crate::storage::recovery::checkpoint_tests::canonical;
 use crate::storage::recovery::delta::{Packer, UNIT_LEN as BLOCK_LEN};
 use crate::storage::recovery::io_share::{HostShare, IoShare, RESERVE};
@@ -456,7 +457,7 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         let current = read(&mut host);
         let recorded = suffix(SESSION, 0, 0, reserved_end);
         let current =
-            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded).unwrap();
+            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded, None).unwrap();
         let floor = settled_floor(&possible, current.value()).expect("the publish settled the set");
         let limits = SuffixLimits {
             flush_ns: 1,
@@ -875,7 +876,8 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
         if let Some(last) = chain.last_mut() {
             last.certified = landed;
             let end = (last.session, landed);
-            current = certify(&mut host, &mut possible, (&current, own), end).unwrap();
+            let held = (current, own);
+            current = certify_predecessor(&mut host, &mut possible, held, end).unwrap();
         }
         let start = suffix_start(current.value());
         let own_suffix = suffix(session(attempts), start, start, start + 3);
@@ -1115,7 +1117,7 @@ fn suffix_blocks_drain_one_per_interval_under_the_recovery_io_share() {
     let mut written = Vec::new();
     for now in 0..60 {
         let mut bytes = [0; BLOCK_LEN];
-        match log.take_within(&mut share, now, &mut bytes) {
+        match (log.take_within(&mut share, now, &mut bytes)).map(|(lsn, _)| lsn) {
             Some(lsn) => {
                 assert_eq!(now % 10, 0, "one block per interval");
                 let (expected, block) = take(&mut twin).map(|(lsn, block)| (lsn, *block)).unwrap();

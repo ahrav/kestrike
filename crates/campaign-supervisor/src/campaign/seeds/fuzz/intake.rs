@@ -31,8 +31,9 @@
 //! A filing removes the files of its own input and leaves the file
 //! libFuzzer wrote for another, which a merge's processes can leave in
 //! their shared directory. [`Session::drained`] files such a directory
-//! once per failing input. The worker records the first failing input's
-//! claim in `first-failure.claim`.
+//! once per failing input, or once per kind where files of several
+//! [`KINDS`] hold its bytes and no kept input does. The worker records
+//! the first failing input's claim in `first-failure.claim`.
 //!
 //! A rerun's process takes paths as its arguments. The rerun keeps
 //! its output in the staged directory even when a symlink replaces
@@ -487,14 +488,7 @@ impl Evidence {
     /// `standing` returns [`Error::Held`] when a captured name refers to a
     /// different file.
     fn standing(&self, artifacts: &HeldDir) -> Result<(), Error> {
-        for (name, captured) in &self.read {
-            let standing = artifacts.opened(name);
-            let standing = standing.map_err(|error| unread(name, &error))?;
-            if standing.map(|opened| opened.identity()) != *captured {
-                return Err(changed(name));
-            }
-        }
-        Ok(())
+        stood(artifacts, &self.read)
     }
 
     /// # Errors
@@ -512,6 +506,17 @@ impl Evidence {
         }
         Ok(bytes)
     }
+}
+
+fn stood(artifacts: &HeldDir, read: &[(OsString, Option<Identity>)]) -> Result<(), Error> {
+    for (name, captured) in read {
+        let standing = artifacts.opened(name);
+        let standing = standing.map_err(|error| unread(name, &error))?;
+        if standing.map(|opened| opened.identity()) != *captured {
+            return Err(changed(name));
+        }
+    }
+    Ok(())
 }
 
 fn unread(file: &OsStr, error: &Unreadable) -> Error {
@@ -775,8 +780,12 @@ type Rows = BTreeMap<String, Vec<Value>>;
 
 fn listed(base: &HeldDir) -> Result<Rows, Error> {
     let list = base.listed(&entry("findings.jsonl"));
-    let list = list.map_err(Unreadable::from)?;
-    list.as_ref().map_or(Ok(Rows::new()), rows)
+    let Some(list) = list.map_err(Unreadable::from)? else {
+        return Ok(Rows::new());
+    };
+    let rows = rows(&list)?;
+    list.sync().map_err(held)?;
+    Ok(rows)
 }
 
 fn rows(list: &ListFile<'_>) -> Result<Rows, Error> {
@@ -2048,7 +2057,9 @@ impl Session<'_> {
             .collect();
         if stale {
             failure.artifacts.sync_filesystem().map_err(held)?;
-            let kept = owned.drain(..).filter(|(_, read)| read.is_some());
+            owned.retain(|(_, read)| read.is_some());
+            stood(&failure.artifacts, &owned)?;
+            let kept = owned.drain(..);
             failure
                 .skipped
                 .borrow_mut()
@@ -2284,8 +2295,9 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// Files `failure` under the root once for each failing input while
-    /// its directory holds a failure's file, and returns the first
+    /// Files `failure` under the root while its directory holds a
+    /// failure's file, once for each failing input and once more for each
+    /// further kind of file that [`owned`] leaves, and returns the first
     /// filing. The loop ends at a filing under [`OTHER`] that left its
     /// files in place. At a directory that holds no failure's file, the
     /// loop ends once [`Failure::standing`] finds the directory at its

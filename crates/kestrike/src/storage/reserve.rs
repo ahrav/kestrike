@@ -442,7 +442,13 @@ fn claim(
                 .expect("the take's preflight covered the give-back");
             restore_slot(tables, window, slot);
             return Err(match refusal {
-                ExtentRefusal::NoFit { .. } => ReserveError::PayloadFull,
+                ExtentRefusal::NoFit { .. } => {
+                    // On `NoFit`, the pool has enough claimable units for the request, but the extent search found
+                    // no suitable run.
+                    live.telemetry().keep_run(tables, u64::from(units));
+                    tables.bound_runs();
+                    ReserveError::PayloadFull
+                }
                 ExtentRefusal::BudgetExhausted => {
                     // An unfunded search spends the remainder, as an unfunded
                     // take does.
@@ -470,20 +476,6 @@ fn claim(
         incarnation,
         locator,
     })
-}
-
-/// Takes `units` of a returned retired extent off the retired charge.
-///
-/// # Panics
-///
-/// If the charge holds fewer units, which only a drift of its accounting
-/// produces; the caller holds the gate, so the panic poisons it.
-fn retire_units(tables: &mut Tables<'_>, units: u32) {
-    tables.domain.retired_units = tables
-        .domain
-        .retired_units
-        .checked_sub(u64::from(units))
-        .expect("the retired charge holds every retired extent's units");
 }
 
 /// Whether the retired charge has reached the allowance `T` of a storage
@@ -560,6 +552,11 @@ pub(super) fn install_filling(
         panic!("a free slot's word changed under the pool gate");
     }
     record.set_locator(locator);
+    if let Some(Held::Direct(extent)) = Held::decode(locator) {
+        live.place.link(slot, extent.start_unit());
+        // The slot's record is out until the slot leaves Filling.
+        tables.extents().record_out(extent.start_unit());
+    }
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
     tables.tails[slot] = (record_len % IO_UNIT as u64) as u16;
@@ -587,6 +584,8 @@ pub(crate) struct Restored {
     pub(crate) locator: ExtentLocator,
     /// `tail` is the record length modulo `IO_UNIT` in bytes, as `Tables::tails` keeps it; zero means the last unit is full.
     pub(crate) tail: u16,
+    /// `visited` is the read mark the loaded entry carries.
+    pub(crate) visited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -732,6 +731,12 @@ pub(crate) fn return_extent(
     if previous & (word::ABANDONED | word::RETIRED) == word::ABANDONED {
         unmark_parked_slot(pool.parked_slots(), slot);
     }
+    if let Held::Direct(locator) = tables.held(slot) {
+        pool.place.unlink(slot, locator.start_unit());
+        if phase == HeldPhase::Reserved {
+            tables.extents().record_in(locator.start_unit());
+        }
+    }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
     // panic poisons the gate the caller holds.
@@ -753,7 +758,7 @@ pub(crate) fn return_extent(
         HeldPhase::Retired => {
             tables.unmark_retired(slot);
             tables.state.ledger.retired -= 1;
-            retire_units(tables, units);
+            tables.uncharge(slot, units, true);
         }
     }
     returned
@@ -873,6 +878,12 @@ fn return_sequence(
     }
 }
 
+#[cfg(test)]
+pub(super) fn return_planted(tables: &mut Tables<'_>, pool: &Pool, slot: usize) {
+    let failed = tables.word(slot) & WRITE_MARKS;
+    return_held(tables, pool, slot, HeldPhase::Retired, failed);
+}
+
 /// `units` counts all returned units; `freed` counts the subset that joined the free set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Returned {
@@ -958,7 +969,7 @@ pub(crate) fn return_last(
     tables.bound_runs();
     tables.queue().returned_part(extent.units, current);
     if phase == HeldPhase::Retired {
-        retire_units(tables, extent.units);
+        tables.uncharge(slot, extent.units, false);
     }
     #[cfg(test)]
     RETURN_VISITS.with(|total| total.set(total.get() + extent.visits));
@@ -1000,11 +1011,15 @@ fn try_hold(
     (phase, payload): (HeldPhase, usize),
     offered: bool,
 ) -> Option<usize> {
-    if offered {
-        hold_extent(extents, locator, phase, payload, pool.hold_floor())
-    } else {
-        None
+    if !offered {
+        return None;
     }
+    let held = hold_extent(extents, locator, phase, payload, pool.hold_floor());
+    if held.is_none() {
+        let refused = pool.holds_refused.load(Ordering::Relaxed);
+        (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+    }
+    held
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase

@@ -29,7 +29,7 @@ pub(crate) mod recorded_support;
 pub use archive::{Archive, member};
 pub use case::{
     COMPLETED, Case, EXIT_STATUS, PROFILES, Settings, cases, completes, exit_status, killing,
-    needs_lasso, violation,
+    needs_lasso, tlc_words, violation,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use configuration::configuration_from_text;

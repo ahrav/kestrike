@@ -13,7 +13,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::kani::judge::judge_sources;
 
 use super::super::{
-    borrowed, checkout, cleared, items, made, member, object, parsed, record_cargo,
+    borrowed, checkout, cleared, copied, items, made, member, object, parsed, record_cargo,
     record_launcher, string, text, written,
 };
 use super::{KANI, kani_command, kani_toolchain};
@@ -211,7 +211,7 @@ impl BatchLane {
         for path in judge_sources() {
             let to = top.join(&path);
             made(to.parent().expect("a judge source has a directory"));
-            fs::copy(checkout(&path), &to).unwrap_or_else(|error| panic!("{path}: {error}"));
+            copied(&checkout(&path), &to);
         }
         let declaration = parsed(&checkout("verification/kani/expected.json"));
         let harnesses = harnesses(&declaration);
@@ -416,8 +416,11 @@ fresh() {
         exit 101
     }
     [ -z "${STUB_LOCKS:-}" ] || {
-        if flock -n "$1.lock" true 2> /dev/null; then echo free; else echo held; fi >> "$STUB_LOCKS"
+        local answer=0
+        flock -s -n "$1.lock" true || answer=$?
+        case $answer in 0) echo free ;; 1) echo held ;; *) echo "flock $answer" ;; esac >> "$STUB_LOCKS"
     }
+    [ -z "${STUB_BUILDS:-}" ] || printf '%s\n' "${CARGO_BUILD_BUILD_DIR-}" >> "$STUB_BUILDS"
 }
 if [ "$1 ${2:-} ${3:-}" = 'kani --lib list' ]; then
     fresh "$CARGO_TARGET_DIR"

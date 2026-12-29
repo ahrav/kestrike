@@ -32,8 +32,8 @@ pub(crate) fn document(path: &str) -> Result<String, String> {
 ///
 /// # Errors
 ///
-/// `written` returns `Err` for a `path` with another suffix than `.rs`, an absolute path, a `..`
-/// component, a non-regular file and invalid UTF-8.
+/// `written` returns `Err` for a `path` with another suffix than `.rs`, an absolute path, an empty, `.`
+/// or `..` component, a non-regular file and invalid UTF-8.
 pub(crate) fn written(path: &str) -> Result<String, String> {
     if !path.ends_with(".rs") {
         return Err("the path names no `.rs` file".to_owned());

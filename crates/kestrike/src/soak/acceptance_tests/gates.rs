@@ -1,3 +1,6 @@
+//! The owner starts a gated native call only if the phase clock reads before the deadline. A due reading
+//! parks the owner before the next gated call.
+
 use super::*;
 use crate::storage::device::IdentityPart;
 

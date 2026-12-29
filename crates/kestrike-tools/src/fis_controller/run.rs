@@ -4,8 +4,8 @@
 //! returns an error; each step that records a failure records it in the section and returns `Ok`.
 //!
 //! 1. The target check.
-//! 2. The case's five variables: the profile's I/O timeout, the three marks' paths and the phase
-//!    bound rounded up as the case's deadline in whole seconds.
+//! 2. Five of the case's six variables: the profile's I/O timeout, the three marks' paths and the
+//!    phase bound rounded up as the case's deadline in whole seconds. Step 5 adds the sixth.
 //! 3. Each mark, in the order started, ended, abandoned: a link at its name is the controller's
 //!    rejection, and a file at its name is removed.
 //! 4. The case's words: `--lane` split by the shell's rules, then `run --profile <lane profile>
@@ -18,7 +18,10 @@
 //!    identity where the read and the record pass and the facts' `volume` equals every volume of
 //!    the contract. It records a refused read or record with the check's own sentence, and a
 //!    volume of another ID with the check's `unexpected targets` refusal, each as `INVALID`, and
-//!    ends ahead of step 6 with the identity unset.
+//!    ends ahead of step 6 with the identity unset. Behind that comparison the run adds the case's
+//!    sixth variable, `KESTRIKE_FIS_EXPECTED_VOLUME`: the contract's first volume, which the
+//!    comparison held equal to each other one. The run reads that value from the contract alone,
+//!    whatever its own environment and the file's facts hold.
 //! 6. The frontier: the observer log's highest ordinal, or 0, read before the case starts, so every
 //!    event the new case appends lies past it and a `ready` event an earlier run left lies behind it.
 //! 7. The case's start through [`start`]: both streams to `fis-<episode>.case.log` under the resolved
@@ -226,6 +229,14 @@ impl<C: Case> Episode<'_, C> {
     /// same object as the identity's `mappings`. Each refusal stands ahead of the identity's store,
     /// the frontier's read and the case's start. It goes through [`Episode::fail`], so a signal
     /// that stands returns the interruption in its place.
+    ///
+    /// The lane and the case read the file again behind this read, so the launch hands the case
+    /// the contract's volume as `KESTRIKE_FIS_EXPECTED_VOLUME`, its sixth variable. A fault case
+    /// takes no device step unless the mappings it holds under the binder's owner lock record that
+    /// volume on a row whose serial is the volume ID (`under_fault` and `locked_as_read` in
+    /// `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`), and the binder refuses a bind
+    /// and a release while that lock is held. The lane forwards the variable because the three
+    /// fault cases of the hardware manifest declare it as an input.
     fn launch<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -236,7 +247,7 @@ impl<C: Case> Episode<'_, C> {
         let profile = self.profile;
         let (lane_profile, lane_role) = (self.lane_profile.clone(), self.lane_role.clone());
         let patience = bound(phase_bound(profile, self.operator, invocation.aws_seconds))?;
-        let environment = vec![
+        let mut environment = vec![
             variable(
                 "KESTRIKE_FIS_TIMEOUT_US",
                 os(&str_of(field(profile, "timeout_io_us")?))?,
@@ -282,6 +293,14 @@ impl<C: Case> Episode<'_, C> {
             self.fail(record, Verdict::Invalid, reason, None)?;
             return Ok(None);
         }
+        // The first target check refused a contract with no volume, and the comparison above held
+        // each volume of the contract equal to the mapped one, so the first stands for them all.
+        let handed = self
+            .operator
+            .volumes()
+            .first()
+            .expect("the first target check refuses a contract with no volume");
+        environment.push(variable("KESTRIKE_FIS_EXPECTED_VOLUME", os(handed)?));
         identity.insert("mappings", Value::Object(facts));
         self.launch_identity = Some(Value::Object(identity));
         let frontier = self.frontier(seam, record)?;

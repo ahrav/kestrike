@@ -52,6 +52,9 @@ pub unsafe trait Native {
         opts: &sys::spdk_nvme_ctrlr_opts,
     ) -> *mut sys::spdk_nvme_ctrlr;
 
+    /// `spdk_nvme_kept_ctrlr_count`.
+    fn kept_controllers() -> u64;
+
     /// A `true` result limits the process to one controller address of this layer at a time.
     fn one_controller() -> bool;
 
@@ -365,6 +368,10 @@ unsafe impl Native for Spdk {
     ) -> *mut sys::spdk_nvme_ctrlr {
         // SAFETY: the caller supplies valid, fully sized structures.
         unsafe { sys::spdk_nvme_connect(trid, opts, size_of_val(opts)) }
+    }
+
+    fn kept_controllers() -> u64 {
+        sys::spdk_nvme_kept_ctrlr_count()
     }
 
     fn one_controller() -> bool {

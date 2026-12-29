@@ -110,6 +110,9 @@ fn a_configured_storage_runs_its_stages_on_the_same_objects() {
         low_units: 3,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }));
     published_and_invalidated(&storage);
     let calls: Vec<Call> = (0..4 * CALLS).map(|_| call(&storage)).collect();

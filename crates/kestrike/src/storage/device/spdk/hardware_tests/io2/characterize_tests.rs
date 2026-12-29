@@ -21,7 +21,7 @@ use super::characterize::{
     node_opened, printed, procfs_devices, through_procfs, unbound, under_targets, volume_admitted,
 };
 use super::measure::{CAPTURE_SAMPLES, HELD_BY_A_RUN, reserved_input};
-use super::measure_tests::{inputs, once_free, quoted};
+use super::measure_tests::{inputs, once_free, quoted, shell_in, shell_pinned as tools};
 use super::relay::{CAPTURED, NONE};
 use super::tenure::identity;
 use super::tenure_tests::{Dir, Restored, entries};
@@ -213,10 +213,6 @@ fn handed(state: &Path) -> Vec<String> {
 /// The host's load that a case hands a run for its end, apart from the load the cases state for its start.
 fn loaded() -> Option<String> {
     Some("0.70 0.80 0.90".to_owned())
-}
-
-fn tools() -> Result<Tools, String> {
-    Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned())
 }
 
 fn stated() -> Stated<'static> {
@@ -1513,28 +1509,54 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     };
     let given = |path: &Path| read(Some(path.as_os_str().to_owned()));
     assert_eq!(given(&fio), Ok((fio.clone(), sha256_of(b"#!/bin/sh\n"))));
-    let refused = Err("KESTRIKE_CELL_FIO".to_owned());
-    assert_eq!(read(None), refused, "unset");
-    assert_eq!(read(Some("fio".into())), refused, "relative");
+    let refused =
+        |path: &Path, rule: &str| Err(format!("KESTRIKE_CELL_FIO: {}: {rule}", path.display()));
+    let kept = "a path at or below no name the cell's run writes in the state directory";
+    let captured = "a path at or below neither name of the measure case's capture samples in the state directory";
+    let whole =
+        "a regular file with an execute bit of at most 268435456 bytes that the command reads";
+    let unset = Err("KESTRIKE_CELL_FIO is not set".to_owned());
+    assert_eq!(read(None), unset, "unset");
+    let relative = Err("KESTRIKE_CELL_FIO: fio: an absolute path".to_owned());
+    assert_eq!(read(Some("fio".into())), relative, "relative");
     let assigned = held.path().join("fio=3.32");
     executable(&assigned, 0o755);
-    assert_eq!(given(&assigned), refused, "a path that holds '='");
-    assert_eq!(given(&record), refused, "a name of the cell's run");
+    let plainly = "a path with no =, which /usr/bin/env reads as an assignment";
+    assert_eq!(
+        given(&assigned),
+        refused(&assigned, plainly),
+        "a path that holds '='"
+    );
+    assert_eq!(
+        given(&record),
+        refused(&record, kept),
+        "a name of the cell's run"
+    );
     for name in [CAPTURE_SAMPLES.to_owned(), format!("{CAPTURE_SAMPLES}.tmp")] {
         let samples = state.path().join(&name);
         executable(&samples, 0o755);
-        assert_eq!(given(&samples), refused, "{name}: the capture samples");
+        assert_eq!(
+            given(&samples),
+            refused(&samples, captured),
+            "{name}: the capture samples"
+        );
     }
-    assert_eq!(given(held.path()), refused, "a directory");
-    assert_eq!(given(&plain), refused, "no execute bit");
-    assert_eq!(given(&held.path().join("absent")), refused, "absent");
-    let named = |_: &str| Some(OsString::from(fio.clone()));
-    let gone = fio_of(
-        &named,
-        &state.path().join("absent"),
-        (&mut clock_us, limit_us),
+    assert_eq!(
+        given(held.path()),
+        refused(held.path(), whole),
+        "a directory"
     );
-    assert_eq!(gone, Err("KESTRIKE_CELL_STATE".to_owned()));
+    assert_eq!(given(&plain), refused(&plain, whole), "no execute bit");
+    let absent = held.path().join("absent");
+    assert_eq!(given(&absent), refused(&absent, whole), "absent");
+    let named = |_: &str| Some(OsString::from(fio.clone()));
+    let nowhere = state.path().join("absent");
+    let gone = fio_of(&named, &nowhere, (&mut clock_us, limit_us));
+    let unresolved = format!(
+        "KESTRIKE_CELL_STATE: {}: a path that resolves: the read gave NotFound",
+        nowhere.display()
+    );
+    assert_eq!(gone, Err(unresolved));
     let late = fio_of(&named, state.path(), (&mut || Some(limit_us), limit_us));
     assert_eq!(
         late,
@@ -1586,10 +1608,16 @@ fn fio_s_program_through_procfs_is_refused_by_its_variable_ahead_of_the_state_di
     assert_eq!(read(&fio, state.path()), taken, "the plain path");
     // The absent state path yields `KESTRIKE_CELL_STATE` at its first read, so `KESTRIKE_CELL_FIO` shows a refusal made before that read.
     let absent = held.path().join("absent");
-    let unread = Err("KESTRIKE_CELL_STATE".to_owned());
+    let unread = Err(format!(
+        "KESTRIKE_CELL_STATE: {}: a path that resolves: the read gave NotFound",
+        absent.display()
+    ));
     assert_eq!(read(&fio, &absent), unread, "the plain path");
     for path in [&through, &link] {
-        let refused = Err("KESTRIKE_CELL_FIO".to_owned());
+        let refused = Err(format!(
+            "KESTRIKE_CELL_FIO: {}: a path that leads through no procfs mount",
+            path.display()
+        ));
         assert_eq!(read(path, &absent), refused, "{}", path.display());
         assert!(through_procfs(path, &listed), "{}", path.display());
     }
@@ -1603,7 +1631,7 @@ fn fio_s_program_through_procfs_is_refused_by_its_variable_ahead_of_the_state_di
     assert_eq!(procfs_devices(rows), mounted);
 }
 
-/// `admission` calls `fio_named` before creating the state directory. `fio_named` passes the process mount-list read result to `fio_listed`. `fio_listed` returns `Err("KESTRIKE_CELL_FIO")` on a read error. A list whose one `proc` row names a device off the path passes the mount check, and so does an empty list.
+/// `admission` calls `fio_named` before creating the state directory. `fio_named` passes the process mount-list read result to `fio_listed`. `fio_listed` refuses `KESTRIKE_CELL_FIO` on a read error. A list whose one `proc` row names a device off the path passes the mount check, and so does an empty list.
 #[test]
 fn a_mount_list_that_cannot_be_read_refuses_fio_s_variable_ahead_of_the_state_directory() {
     use std::io::ErrorKind::{NotFound, PermissionDenied};
@@ -1619,7 +1647,10 @@ fn a_mount_list_that_cannot_be_read_refuses_fio_s_variable_ahead_of_the_state_di
     assert_eq!(fio_listed(&named, Ok(Vec::new())), taken, "an empty list");
     assert_eq!(fio_named(&named), taken, "the process's own list");
     for kind in [PermissionDenied, NotFound] {
-        let refused = Err("KESTRIKE_CELL_FIO".to_owned());
+        let refused = Err(format!(
+            "KESTRIKE_CELL_FIO: {}: a path held against the process's mount list /proc/self/mountinfo: the read gave {kind:?}",
+            fio.display()
+        ));
         assert_eq!(fio_listed(&named, Err(kind.into())), refused, "{kind:?}");
     }
     let source = include_str!("characterize.rs");
@@ -1642,7 +1673,11 @@ fn a_mount_list_at_the_runner_s_bound_is_taken_and_one_byte_above_it_refuses_fio
     let fio = held.path().join("fio");
     std::fs::write(&fio, b"#!/bin/sh\n").unwrap();
     let named = |_: &str| Some(fio.as_os_str().to_owned());
-    let (taken, refused) = (Ok(fio.clone()), Err("KESTRIKE_CELL_FIO".to_owned()));
+    let taken = Ok(fio.clone());
+    let refused = Err(format!(
+        "KESTRIKE_CELL_FIO: {}: a path held against the process's mount list /proc/self/mountinfo: the read gave InvalidData",
+        fio.display()
+    ));
     let list = held.path().join("mountinfo");
     let row = b"28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw\n";
     let mut rows = row.repeat(BOUND / row.len() + 1);
@@ -1666,7 +1701,13 @@ fn a_mount_list_that_is_no_regular_file_refuses_fio_s_variable_with_no_wait() {
     let fio = held.path().join("fio");
     std::fs::write(&fio, b"#!/bin/sh\n").unwrap();
     let named = |_: &str| Some(fio.as_os_str().to_owned());
-    let (taken, refused) = (Ok(fio.clone()), Err("KESTRIKE_CELL_FIO".to_owned()));
+    let taken = Ok(fio.clone());
+    let refused = |kind: &str| {
+        Err(format!(
+            "KESTRIKE_CELL_FIO: {}: a path held against the process's mount list /proc/self/mountinfo: the read gave {kind}",
+            fio.display()
+        ))
+    };
     let list = held.path().join("mountinfo");
     let row = b"28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw\n";
     std::fs::write(&list, row).unwrap();
@@ -1674,22 +1715,38 @@ fn a_mount_list_that_is_no_regular_file_refuses_fio_s_variable_with_no_wait() {
 
     let null = Path::new("/dev/null");
     assert_eq!(std::fs::read(null).ok(), Some(Vec::new()), "the premise");
-    assert_eq!(fio_named_by(&named, null), refused, "a character device");
+    assert_eq!(
+        fio_named_by(&named, null),
+        refused("InvalidData"),
+        "a character device"
+    );
     let link = held.path().join("link");
     std::os::unix::fs::symlink(&list, &link).unwrap();
-    assert_eq!(fio_named_by(&named, &link), refused, "a link to a list");
+    assert_eq!(
+        fio_named_by(&named, &link),
+        refused("FilesystemLoop"),
+        "a link to a list"
+    );
     let fifo = held.path().join("fifo");
     let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `mkfifo` reads the NUL-terminated path `name` and keeps no pointer.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "the FIFO");
     assert_eq!(
         fio_named_by(&named, &fifo),
-        refused,
+        refused("InvalidData"),
         "a FIFO with no writer"
     );
-    assert_eq!(fio_named_by(&named, held.path()), refused, "a directory");
+    assert_eq!(
+        fio_named_by(&named, held.path()),
+        refused("InvalidData"),
+        "a directory"
+    );
     let absent = held.path().join("absent");
-    assert_eq!(fio_named_by(&named, &absent), refused, "no entry");
+    assert_eq!(
+        fio_named_by(&named, &absent),
+        refused("NotFound"),
+        "no entry"
+    );
 }
 
 /// `Workload::parse` admits `0`, `0.0`, and `0.000000000` for `rates.miss_share`; `misses_admitted` rejects all three but accepts `0.000000001`.
@@ -1726,7 +1783,11 @@ fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
 #[test]
 fn a_volume_with_no_block_behind_the_span_is_refused_by_the_bytes_variable() {
     let bytes = 1_u64 << 30;
-    let refused = Err("KESTRIKE_CELL_BYTES".to_owned());
+    let refused = |size: u64| {
+        Err(format!(
+            "KESTRIKE_CELL_BYTES: {bytes}: at least 4096 bytes below the device's size, {size} bytes"
+        ))
+    };
     assert_eq!(
         volume_admitted((Binding::Bind, bytes + 4096), bytes),
         Ok(())
@@ -1734,12 +1795,16 @@ fn a_volume_with_no_block_behind_the_span_is_refused_by_the_bytes_variable() {
     assert_eq!(volume_admitted((Binding::Bind, u64::MAX), bytes), Ok(()));
     assert_eq!(
         volume_admitted((Binding::Bind, bytes + 4095), bytes),
-        refused
+        refused(1073745919)
     );
-    assert_eq!(volume_admitted((Binding::Bind, bytes), bytes), refused);
+    assert_eq!(
+        volume_admitted((Binding::Bind, bytes), bytes),
+        refused(1073741824)
+    );
+    let most = "KESTRIKE_CELL_BYTES: 18446744073709551615: at least 4096 bytes below the device's size, 18446744073709551615 bytes";
     assert_eq!(
         volume_admitted((Binding::Bind, u64::MAX), u64::MAX),
-        refused
+        Err(most.to_owned())
     );
     let bound = volume_admitted((Binding::Reuse, bytes), bytes).unwrap_err();
     assert!(bound.starts_with("KESTRIKE_CELL_DEVICE: "), "{bound}");
@@ -2060,8 +2125,7 @@ fn a_tools_file_changed_under_fio_run_ends_the_run_ahead_of_the_judge() {
     let (state, aside) = (Dir::new(), Dir::new());
     let inputs = characterizing(state.path());
     let fio = StandIn::whole().written(&inputs);
-    let copy = aside.path().join("sh");
-    std::fs::copy("/bin/sh", &copy).unwrap();
+    let copy = shell_in(aside.path());
     let pinned = Tools::pinned(&copy).map_err(|_| "unpinned".to_owned());
     let script = std::fs::read_to_string(&inputs.top).unwrap();
     let append = format!("  fio-run)\n    printf x >> {}", quoted(&copy));
@@ -2226,7 +2290,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
     };
     assert_eq!(aliased(&unset, &given, held, &fio), Ok(()), "no entry");
     let mappings = crate::bind::MAPPINGS_NAME;
-    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF, "cell-discard"];
     let first = [CAPTURE_SAMPLES, mappings];
     let names: Vec<String> = (first.into_iter().chain(added))
         .flat_map(|name| [name.to_owned(), format!("{name}.tmp")])
@@ -2244,6 +2308,11 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
         ("KESTRIKE_CELL_TOP", &given.top),
         ("KESTRIKE_CELL_FIO", &fio),
     ];
+    let reserved = "a path that the check reads to an entry apart from each entry the run reserves in the state directory and in the device directory";
+    let refused = |variable: &str, input: &Path| match variable {
+        "KESTRIKE_CELL_FIO" => Err(format!("{variable}: {}: {reserved}", input.display())),
+        _ => Err(variable.to_owned()),
+    };
     let mut refusals = 0;
     for name in &names {
         let entry = held.join(name);
@@ -2255,7 +2324,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
             assert_eq!(by_path(), Ok(()), "premise: the checks by path: {name}");
             assert_eq!(
                 aliased(&unset, &given, held, &fio),
-                Err(variable.to_owned()),
+                refused(variable, input),
                 "{name}"
             );
             assert_eq!(entries(held), before, "the entries stay: {name}");
@@ -2266,7 +2335,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
         std::fs::remove_file(&entry).unwrap();
         std::fs::write(&entry, "an earlier run's\n").unwrap();
     }
-    assert_eq!(refusals, 36, "each name, and each variable by its own");
+    assert_eq!(refusals, 42, "each name, and each variable by its own");
 
     let missing = Inputs {
         workload: outside.path().join("no-file"),
@@ -2282,7 +2351,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
     std::os::unix::fs::symlink("looped", &looped).unwrap();
     assert_eq!(
         aliased(&unset, &given, held, &looped),
-        Err("KESTRIKE_CELL_FIO".to_owned()),
+        refused("KESTRIKE_CELL_FIO", &looped),
         "a program that cannot be read"
     );
     let unread = given.workload.join("below-a-file");
@@ -2512,13 +2581,18 @@ fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
     assert_eq!(named(state.path()), [PathBuf::from("bind.lock")]);
 }
 
-/// A symlink retarget can invalidate `Overlap::Apart`. `guarded_lock_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before asking for the owner lock, whose acquisition creates the lock file.
+/// A symlink retarget can invalidate `Overlap::Apart`. `guarded_lock_beside` therefore rechecks the directory opened by the guard and refuses `KESTRIKE_CELL_STATE` on overlap before asking for the owner lock, whose acquisition creates the lock file.
 #[test]
 fn a_guarded_directory_that_overlaps_the_device_directory_gets_no_lock_file() {
     use super::super::cell::owner::{Overlap, overlap};
     use super::characterize::guarded_lock_beside;
     use std::os::unix::fs::MetadataExt;
-    let refusal = Err("KESTRIKE_CELL_STATE".to_owned());
+    let refusal = |device: &Path| {
+        let device = device.display();
+        Err(format!(
+            "KESTRIKE_CELL_STATE: the directory the run holds: a directory apart from the device directory {device}: none at, inside or holding it"
+        ))
+    };
     let asked = std::cell::Cell::new(0);
     let acquire = |held: &Path| {
         asked.set(asked.get() + 1);
@@ -2530,7 +2604,11 @@ fn a_guarded_directory_that_overlaps_the_device_directory_gets_no_lock_file() {
     let before = entries(state.path());
     let refused =
         guarded_lock_beside(state.path(), owner, state.path(), |_| Ok(()), acquire).map(drop);
-    assert_eq!(refused, refusal, "the device directory itself");
+    assert_eq!(
+        refused,
+        refusal(state.path()),
+        "the device directory itself"
+    );
     assert_eq!(entries(state.path()), before, "no lock file");
 
     let (first, second, links) = (Dir::new(), Dir::new(), Dir::new());
@@ -2546,7 +2624,11 @@ fn a_guarded_directory_that_overlaps_the_device_directory_gets_no_lock_file() {
     led(&second);
     let before = entries(device);
     let refused = guarded_lock_beside(&given, owner, device, |_| Ok(()), acquire).map(drop);
-    assert_eq!(refused, refusal, "a path led to the device directory");
+    assert_eq!(
+        refused,
+        refusal(device),
+        "a path led to the device directory"
+    );
     assert_eq!(entries(device), before, "no lock file");
     assert_eq!(asked.get(), 0, "no owner lock is asked for");
 }
@@ -2588,11 +2670,11 @@ fn an_input_or_fio_that_is_a_second_name_of_the_owner_lock_s_file_is_refused_ahe
     let refused = unlocked(&unset, &linked, held, &fio);
     assert_eq!(refused, Err("KESTRIKE_CELL_TOOLS".to_owned()), "an input");
     let refused = unlocked(&unset, &given, held, &second);
-    assert_eq!(
-        refused,
-        Err("KESTRIKE_CELL_FIO".to_owned()),
-        "fio's program"
+    let locked = format!(
+        "KESTRIKE_CELL_FIO: {}: a path that the check reads to an entry other than the owner lock's file in the state directory",
+        second.display()
     );
+    assert_eq!(refused, Err(locked.clone()), "fio's program");
 
     let asked = std::cell::Cell::new(0);
     let acquire = |held: &Path| {
@@ -2603,7 +2685,7 @@ fn an_input_or_fio_that_is_a_second_name_of_the_owner_lock_s_file_is_refused_ahe
     let before = entries(held);
     let free = |held: &Path| unlocked(&unset, &given, held, &second);
     let refused = guarded_lock_beside(held, owner, &device, free, acquire).map(drop);
-    assert_eq!(refused, Err("KESTRIKE_CELL_FIO".to_owned()));
+    assert_eq!(refused, Err(locked));
     assert_eq!(asked.get(), 0, "no owner lock is asked for");
     assert_eq!(
         entries(held),
@@ -2734,12 +2816,28 @@ fn fio_s_program_below_a_capture_samples_name_or_behind_a_link_to_one_is_refused
     executable(&clear);
     std::os::unix::fs::symlink(&fio, &link).unwrap();
     let held = state.path().join(".");
-    let refused = Err("KESTRIKE_CELL_FIO".to_owned());
+    let refused = |path: &Path| {
+        Err(format!(
+            "KESTRIKE_CELL_FIO: {}: a path at or below neither name of the measure case's capture samples in the state directory",
+            path.display()
+        ))
+    };
     for dir in [state.path(), &held] {
-        assert_eq!(fio_placed(dir, &fio), refused, "below the name");
-        assert_eq!(fio_placed(dir, &link), refused, "a link to it");
+        assert_eq!(fio_placed(dir, &fio), refused(&fio), "below the name");
+        assert_eq!(fio_placed(dir, &link), refused(&link), "a link to it");
         assert_eq!(fio_placed(dir, &clear), Ok(()), "outside");
     }
+    let unmade = aside.path().join("unmade");
+    std::os::unix::fs::symlink(aside.path().join("absent"), &unmade).unwrap();
+    let unwalked = format!(
+        "KESTRIKE_CELL_FIO: {}: a path the check walks against the names the cell's run writes in the state directory: the walk gave NotFound",
+        unmade.display()
+    );
+    assert_eq!(
+        fio_placed(state.path(), &unmade),
+        Err(unwalked),
+        "a link to no entry"
+    );
 }
 
 /// The shared inputs of a characterization are held off the capture samples' names by their own variables, against the state path and against the form the driver gives the directory its lock holds: the workload at the name and the tools' top word at the staging name are each refused by the variable that names them, and inputs outside the state directory by none.

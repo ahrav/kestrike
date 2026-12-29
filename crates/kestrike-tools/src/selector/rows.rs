@@ -553,15 +553,21 @@ pub fn custom_harnesses(top: &Path, krate: &Text) -> Result<BTreeSet<Text>, Erro
         )))
     })?;
     let path = top.join("crates").join(name).join("Cargo.toml");
-    let manifest = read_verbatim(&path)?;
+    harnesses_at(&path)
+}
+
+/// For `path` equal to `top/crates/<name>/Cargo.toml`, `harnesses_at(path)` and [`custom_harnesses`]
+/// return the same result.
+pub fn harnesses_at(path: &Path) -> Result<BTreeSet<Text>, Error> {
+    let manifest = read_verbatim(path)?;
     if let Some(line) = lone_return(&manifest) {
-        return Err(refused(&path, format!("line {line}: {LONE_RETURN}")));
+        return Err(refused(path, format!("line {line}: {LONE_RETURN}")));
     }
     let found = on_stack(|| harnessed(&manifest)).map_err(|error| {
         let words = format!(": the manifest's reader thread does not start: {error}");
         Error::Fault(text!("unreadable input ", path, words))
     })?;
-    found.map_err(|words| refused(&path, words))
+    found.map_err(|words| refused(path, words))
 }
 
 /// `harnessed` returns the `name` of each `[[test]]` table of the TOML text `manifest` whose

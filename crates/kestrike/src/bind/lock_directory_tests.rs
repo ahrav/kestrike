@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
+use super::behind_open_tests::StandIn;
 use super::fixture::{BDF, Live};
 use super::lock::{DeviceLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid_at};
 
@@ -853,12 +854,12 @@ fn the_overflow_user_id_read_refuses_a_text_one_byte_over_its_bound_and_a_text_t
 
 #[test]
 fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_directory() {
-    use std::cell::Cell;
+    use std::cell::RefCell;
     use std::os::unix::fs::FileTypeExt;
     use std::rc::Rc;
 
-    use super::fixture::{OpenWatch, data_opened};
-    use super::held_directory::{PINNED, path_descriptor};
+    use super::fixture::{OpenWatch, data_opened, flags_at};
+    use super::held_directory::{PINNED, opened_path};
     let base = scratch("lock-directory-overflow-opens");
     let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
     fs::write(&file, "65534\n").unwrap();
@@ -869,15 +870,21 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
     });
     let seen = [&file, &fifo, &directory].map(|path| {
         let pin_alone = data_opened(path, || {
-            drop(path_descriptor(path, libc::O_NOFOLLOW));
+            let reference = libc::O_PATH | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+            drop(opened_path(path, reference, 0));
         });
         let watch = Rc::new(OpenWatch::on(path));
-        let (at_pin, raised) = (Rc::clone(&watch), Rc::new(Cell::new(None)));
-        let noted = Rc::clone(&raised);
-        PINNED.set(Some(Box::new(move || noted.set(Some(at_pin.opened())))));
+        let (at_pin, raised) = (Rc::clone(&watch), Rc::new(RefCell::new(None)));
+        let (noted, pinned) = (Rc::clone(&raised), path.clone());
+        PINNED.set(Some(Box::new(move || {
+            let held = flags_at(&pinned);
+            let held: Vec<bool> = held.iter().map(|flags| flags & libc::O_PATH != 0).collect();
+            *noted.borrow_mut() = Some((at_pin.opened(), held));
+        })));
         let read = overflow_uid_at(path).map_err(|error| error.kind());
         PINNED.set(None);
-        (read, raised.get() == Some(pin_alone), watch.opened())
+        let (at_pin, held) = raised.take().unzip();
+        (read, at_pin == Some(pin_alone), held, watch.opened())
     });
     let null = Path::new("/dev/null");
     let device = fs::symlink_metadata(null).map(|found| found.file_type().is_char_device());
@@ -889,15 +896,19 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
         "the premise: an open of the FIFO for reading raises an event"
     );
     let refused = Err(io::ErrorKind::InvalidData);
+    let by_path = || Some(vec![true]);
     assert_eq!(
         seen,
         [
-            (Ok(65534), true, true),
-            (refused, true, false),
-            (refused, true, false)
+            (Ok(65534), true, by_path(), true),
+            (refused, true, by_path(), false),
+            (refused, true, by_path(), false)
         ],
         "(the read, its pin ran the action and the watch held there what an `O_PATH` open of the path raises \
-         alone, an open of the path behind the pin raised an event) for [a regular file, a FIFO, a directory]"
+         alone, whether each descriptor that names the path at the pin holds `O_PATH` in the flags its \
+         `fdinfo` entry states, an open of the path behind the pin raised an event) for [a regular file, a \
+         FIFO, a directory]: a pin that opens for data holds no `O_PATH`, also on a kernel that raises an \
+         open event at an `O_PATH` open"
     );
     assert!(
         matches!(device, Ok(true)),
@@ -1199,4 +1210,67 @@ fn acquire_refuses_a_directory_another_user_owns_where_the_host_shows_one() {
         (Err((io::ErrorKind::PermissionDenied, message)), false)
     });
     assert_eq!(observed, expected);
+}
+
+/// `overflow_uid_held` requires the opened file to reside on procfs (`0x9fa0`). For a scratch file outside procfs,
+/// `overflow_uid_held` returns `InvalidData` even when the file contains a well-formed ID. For
+/// `/proc/sys/kernel/overflowuid`, `overflow_uid_held` returns the overflow UID.
+#[test]
+fn the_overflow_user_id_is_read_from_a_file_of_a_proc_file_system_alone() {
+    let dir = scratch("lock-directory-overflow-kind");
+    let path = dir.join("overflowuid");
+    fs::write(&path, "65534\n").unwrap();
+    let held_to_proc = |path: &Path| {
+        super::lock::overflow_uid_held(path).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let held = held_to_proc(&path);
+    let unheld = overflow_uid_at(&path).map_err(|error| error.kind());
+    let kernel = Path::new("/proc/sys/kernel/overflowuid");
+    let own = held_to_proc(kernel);
+    let plain = overflow_uid_at(kernel).map_err(|error| error.kind());
+    let named = format!("{}: its file system's type reads 0x", path.display());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        unheld,
+        Ok(65534),
+        "the control: the scratch file under no hold"
+    );
+    let (kind, message) = held.expect_err("a file of the scratch directory's file system");
+    assert_eq!(kind, io::ErrorKind::InvalidData, "{message}");
+    let proc = ", and the kernel's file stands on type 0x9fa0";
+    assert!(
+        message.starts_with(&named) && message.ends_with(proc),
+        "{message}"
+    );
+    let own = own.expect("the kernel's own file passes the hold");
+    assert_eq!(Ok(own), plain, "the kernel's file under no hold");
+}
+
+/// Callers can distinguish a missing overflow UID file from a failure to inspect the open file.
+#[test]
+fn the_overflow_user_id_read_reports_a_not_found_of_the_type_s_read_as_an_error_of_that_read() {
+    let dir = scratch("lock-directory-overflow-type");
+    let kernel = Path::new("/proc/sys/kernel/overflowuid");
+    let shown = kernel.display().to_string();
+    let held = |path: &Path| {
+        super::lock::overflow_uid_held(path).map_err(|error| (error.kind(), error.to_string()))
+    };
+    let control = held(kernel);
+    let absent = held(&dir.join("absent")).map_err(|(kind, _)| kind);
+    let stand_in = StandIn::not_found("fstatfs", &shown, 0);
+    let behind = held(kernel);
+    let asked = stand_in.asked_of(&shown);
+    drop(stand_in);
+    fs::remove_dir_all(&dir).unwrap();
+    control.expect("the control: the kernel's own file with no stand-in");
+    assert_eq!(absent, Err(io::ErrorKind::NotFound), "an absent path");
+    let (kind, message) = behind.expect_err("the type's read answers `ENOENT`");
+    assert_eq!(kind, io::ErrorKind::Other, "{message}");
+    let named = format!("{shown}: fstatfs of {shown} behind its open: ");
+    assert!(message.starts_with(&named), "{message}");
+    assert_eq!(
+        asked,
+        [("fstat", false), ("fstatfs", true)],
+        "the reads the stand-in was asked for the kernel's file"
+    );
 }

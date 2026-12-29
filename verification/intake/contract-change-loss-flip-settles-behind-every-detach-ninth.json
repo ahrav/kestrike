@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-ninth",
+  "kind": "contract-change",
+  "changed": "The invariant's limits say what loss-fence-late reaches to tick 4: no flip whose fence read its witness later than its survey behind another loop's detach. The invariant had credited the case with that settle. The limits also say that the model leaves out the displaced record's version, which the code's check ahead of each detach reads.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The pending origin puts the earliest such flip at tick 5. A run of the case to tick 5 violates LfNoFlipBehindLateWitness of tla/LossFenceMC.tla in 27 states, whose last step is Land, and keeps Safety over 9085804 distinct states. No lane holds that run, since the loss fence's cases already pass the lane's allowance on its runner class; tla/README.md says how to repeat it. The control fresh-fence-not-pending keeps its kill at tick 4."
+  }
+}

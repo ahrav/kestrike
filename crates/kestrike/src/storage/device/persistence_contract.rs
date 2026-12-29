@@ -30,8 +30,10 @@
 //! landing, and a landing between the stop and the first read is invisible
 //! to it. Outstanding results are the contract's bookkeeping of completions
 //! it did not observe, not a claim the device made. A failed status on a
-//! qualified write leaves all old or all new bytes; no simulated fault
-//! pairs a failure status with the all-new image. On the simulated device, admission refuses
+//! qualified write leaves all old or all new bytes. The simulated device
+//! pairs a failure status with the all-old image by `Fault::Status` and with
+//! the all-new image by `Fault::LandedStatus`, and no leg of the contract
+//! scripts either. On the simulated device, admission refuses
 //! every fault that would tear a qualified write, so its leg checks the
 //! contract's bookkeeping and the labeled controls check that the contract
 //! tells the outcomes apart.

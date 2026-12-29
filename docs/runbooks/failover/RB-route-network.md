@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator knows which hosts suspect themselves and has opened the procedure its row names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `network`. |
@@ -24,7 +24,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
-| `self-suspect-host` | page | The host's detector holds self-suspicion: at least `self_suspect` peers held a suspicion at one tick with no veto and no fresh declared reading, so the host nominates no takeover, refuses revalidation and reports its repair demand for the arbiter's dwell (SELF-SUSPICION in `failover/detect/host.rs`). | `detector.self_suspect_us`, `detector.peers` | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
+| `self-suspect-host` | page | The host's detector holds self-suspicion: at least `self_suspect` peers held a suspicion at one tick with no veto, no fresh declared reading and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their suspicion began), so the host nominates no takeover, refuses revalidation and reports its repair demand for the arbiter's dwell (SELF-SUSPICION in `failover/detect/host.rs`). | `detector.self_suspect_us`, `detector.peers` | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
 | `self-suspect-zone` | ticket | The reconciler counts hosts with a fresh report whose detector holds self-suspicion. | `zones.hosts.self_suspect`, a count that names no host and that `status.json` prints as `part.hosts.self_suspect` ([reading the reconciler status](README.md#reading-the-reconciler-status)): record the count with the document's `tick`. The alarm record names the row, the series, the time and the severity and carries no count (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`). Then the fresh host reports' `detector.self_suspect_us` (step G1) | Observation; read each host's `self-suspect-host`. |
 
 ### Step G1: Read the detector
@@ -71,3 +71,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 On the reconciler service of this tree no host report is fresh (its report source answers `Unreachable`), so
 `zones.hosts.self_suspect` reads 0 there and `self-suspect-zone` stays quiet.
+
+Behind a release that steps the frame's version, `OwnerUnavailable` at a client's host can be the version's
+step and no fault of a path: the owner's host tells it by its row `frames-other-version`
+([RB-route-deploy](RB-route-deploy.md)), and
+[RB-wave step 9](RB-wave.md#step-9-cross-a-host-over-a-mappings-format-step) states what each side loses until
+both stand on one version.

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-an-owner-writes-up-to-sixteen-coverage-pages-in-one-store-call",
+  "kind": "contract-change",
+  "changed": "An owner has one coverage page write in flight for each page, where it had one in flight, and its page job hands the store the writes of up to sixteen pages in one call; a tenure's fence reads and writes its pages sixteen a store call within a budget of requests that grows with the pages. Eight items that three rows of verification/models/links.json cite for tla/Recovery.tla changed with it, the actions Exclude, Ack and FreshAck: PageRequest::run, Fencing::issue and Fencing::cover_end of crates/kestrike/src/storage/cache/coverage.rs, and Owner::cover_begin, Owner::cover_open, Owner::cover_end, Owner::withdraw_coverage and Owner::hold_invalidation of crates/kestrike/src/net/owner.rs. Owner::hold_invalidation counts in the owner's report the INVALIDATEs it refuses at the full held list and those it refuses History, and returns what it returned. The rows record the items' digests, and the notes of Exclude and Ack state the request a page awaits and the write in flight a page. Three records of verification/obligations.json change a sentence of their invariant. In owner-admission-stages-stop-fills-then-mutations-and-resume-before-withdrawal the reply of a write that a drain ended is refused Unpaired once a later write of its own page started, where the sentence said once a later write started, and it ends Done with nothing acknowledged while a later write of another page is in flight. In coverage-write-covers-before-its-request-and-commits-each-merge REPLY-PAIRING gains the clause that each page awaits its own request. In store-client-tally-and-alarm-observe-only the alarm clause gains that a batch reaches the store as one call of at most sixteen and that a commit behind a regression of the same call counts once as unknown and raises no mark. No rule text and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call"
+  }
+}

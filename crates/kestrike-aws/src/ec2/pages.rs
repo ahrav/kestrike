@@ -26,7 +26,7 @@ use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::ZoneBounds;
 
-use crate::client::{Client, Fault};
+use crate::client::{Client, Fault, once_more};
 use crate::clock::Clock;
 use crate::ec2::query::{self, next_token};
 use crate::ec2::xml::Element;
@@ -60,9 +60,10 @@ pub enum Refusal {
     Pages { action: &'static str, pages: u16 },
     /// The caller refused an item of the action's replies. `item` is its
     /// place in reply order, counted from 1. A caller refuses a row outside
-    /// the values it reads, a volume row or a volume status row whose zone
-    /// field is present and is not the listing's name (`check_row`), and a
-    /// row that differs from an earlier row of the same volume or instance.
+    /// the values it reads, a volume row, a volume status row or an
+    /// instance status row whose zone field is present and is not the
+    /// listing's name (`check_row`), and a row that differs from an earlier
+    /// row of the same volume or instance.
     Row { action: &'static str, item: usize },
 }
 
@@ -195,9 +196,9 @@ impl ZoneListing {
     /// the zone where the directory's hosts and volumes run, in the account
     /// the clients sign as. An adapter compares the zone number with the
     /// zone a read names and filters by this name, and the volume listing
-    /// holds the zone field of each row to this name (`check_row`). A
-    /// listing under another zone's name reads as a complete listing of
-    /// that zone, empty for a name the account lacks.
+    /// and the instance listing hold the zone field of each row to this
+    /// name (`check_row`). A listing under another zone's name reads as a
+    /// complete listing of that zone, empty for a name the account lacks.
     pub fn new(bounds: &ZoneBounds, pages: NonZeroU16) -> Self {
         Self {
             zone: bounds.config().zone,
@@ -260,7 +261,8 @@ impl ZoneListing {
             if let Some(token) = followed.last() {
                 params.push(("NextToken", token));
             }
-            let reply = query::send(client, action, &params, deadline).map_err(Refusal::Call)?;
+            let send = || query::send(client, action, &params, deadline);
+            let reply = once_more(send, |fault| Some(*fault)).map_err(Refusal::Call)?;
             let page =
                 query::document(&reply, action).ok_or_else(|| Refusal::of_reply(action, &reply))?;
             let set = page.items(describe.set).ok_or(Refusal::Reply { action })?;
@@ -275,12 +277,12 @@ impl ZoneListing {
             let Some(token) = token else {
                 return Ok(());
             };
+            if followed.iter().any(|seen| seen == token) {
+                return Err(Refusal::Reply { action });
+            }
             let pages = self.pages.get();
             if followed.len() + 1 >= usize::from(pages) {
                 return Err(Refusal::Pages { action, pages });
-            }
-            if followed.iter().any(|seen| seen == token) {
-                return Err(Refusal::Reply { action });
             }
             followed.push(token.to_owned());
         }

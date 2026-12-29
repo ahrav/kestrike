@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::host_stop::{read_bytes, read_json};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::quint_check::forms::opening_end;
 use kestrike_tools::quint_check::{DISPATCH, RUN_TABLE};
 use kestrike_tools::red_green::tree::blob_id;
 use regex::Regex;
@@ -46,7 +47,13 @@ const PROVENANCE: &str = r#"{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
         "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"54790127e25dac81b54c3fdfbb7812527b3c68bd"
+        "quint/suffix.qnt":"37eebc2dad59350e7ace6820c8b84f76444f0186"
+    },
+    "again":{
+        "commit":"4e21e3c9de5dd5b7d8afe4da5ef2eaab73a47899",
+        "paths":["quint/suffix.qnt"],
+        "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the bound, the depth or the trace length and the digests of case.qnt and of quint.log of suffix-run-damagedTombReused, suffix-run-removedAgain, the reach twin of each, suffix-mutant-forgets-damaged-tombstone and suffix-mutant-frontier-before-hole; and the digest of case.qnt of suffix-run-frontierBehindHole and of its reach twin",
+        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, where the model also holds the steps of a tenure whose ring turns and a journal command of up to two blocks whose blocks name it, and blobs names the blob of the model's first module there; the probes of the six cases whose probe is named print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded"
     }
 }"#;
 const ROSTER_LEN: usize = 120;
@@ -172,11 +179,20 @@ fn check_source_blobs(blobs: &Object, root: &Path) -> Result<(), String> {
             Err(error) => return Err(format!("{path}: {error}")),
         }
         let bytes = regular(&entry)?;
-        if blob_id::<sha1::Sha1>(&bytes) != text(digest) {
+        if blob_id::<sha1::Sha1>(&bytes[..opening_end(&bytes)]) != text(digest) {
             return Err(format!("{path}: suffix source blob differs"));
         }
     }
     Ok(())
+}
+
+/// `added` returns the names of the rows of `../src/quint_check/added_cases.json` in the document's order.
+fn added() -> Vec<String> {
+    let document = json::parse_unique(include_str!("../src/quint_check/added_cases.json")).unwrap();
+    array(field(object(&document), "cases"))
+        .iter()
+        .map(|row| text(field(object(row), "name")).to_owned())
+        .collect()
 }
 
 fn checked_rows(document: &Object) -> Result<&[Value], String> {
@@ -195,12 +211,14 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
     let loaded = DISPATCH
         .load_cases(&top().join("quint"))
         .map_err(|e| e.to_string())?;
+    let added = added();
     let names: Vec<_> = loaded
         .cases()
         .iter()
         .map(|c| c.fields())
         .filter(|f| f.family == "suffix")
         .map(|f| f.name.as_str())
+        .filter(|name| !added.iter().any(|case| case == name))
         .collect();
     if names.len() != ROSTER_LEN || !probe_names(object(&rows[0])).eq(names.iter().copied()) {
         return Err("suffix lane case roster differs".into());

@@ -1027,7 +1027,7 @@ fn history_predicates_read_the_records_before_the_first_violation() {
     assert!(!HISTORICAL[1].holds(&guarded, script("s3-d-19")));
     assert!(!HISTORICAL[1].holds(&checked, script("i3-put-hole")));
     let i3 = FailureIdentity::of_failure(
-        &Failure::Violation(Obligation::Custody, LOST_SOURCE_RELEASED),
+        &Failure::Violation(Obligation::Custody, rule!(LOST_SOURCE_RELEASED)),
         Site::Run,
     );
     assert_eq!(
@@ -1037,11 +1037,11 @@ fn history_predicates_read_the_records_before_the_first_violation() {
     assert!(Enabling::of("i3-put-duplicate", &i3).is_none());
     for other in [
         FailureIdentity::of_failure(
-            &Failure::Violation(Obligation::Contain, LOST_SOURCE_RELEASED),
+            &Failure::Violation(Obligation::Contain, rule!(LOST_SOURCE_RELEASED)),
             Site::Run,
         ),
         FailureIdentity::of_failure(
-            &Failure::Violation(Obligation::Custody, LOST_SOURCE_RELEASED),
+            &Failure::Violation(Obligation::Custody, rule!(LOST_SOURCE_RELEASED)),
             Site::Settled,
         ),
     ] {

@@ -7,6 +7,7 @@
 //! Each placement of an object of several extents reads the volume's readiness word under the pool gate before it writes, as the claim and the promise do, so a placement after the volume's close or a withdrawal, which move that word, places nothing; a waiting placement's proven no-run `PayloadFull` precedes that read and claims nothing, so after either event the placement meets the word's refusal at its first retry that takes the gate: `Closed` while the readiness reads `Withheld` or `Closed`, and otherwise `Withdrawn` after a withdrawal of the serving authority.
 //! The shard gate is then taken within the caller's tries; under it the cutoff is read once more, in the hold's one read of it, and the readiness word too for a placement completed in an earlier call, and the record is revalidated: it must still carry this attempt's serial, undeparted and unrevoked, and this attempt's key.
 //! Before the shard gate the key's fingerprint is routed again; a route to a shard other than the record's returns `Superseded`.
+//! An installation-state mismatch (`index.hasher.installed() != record.installed`) at that route returns `Superseded`.
 //! After the record check, under the same hold, the `place_claim` module claims the key's index place, one pending pair and one additional key against `V + P_index <= N`, and two `Shared` lease credits, the publisher's and the terminal read right's, and the record's place word names the place; a refused claim takes none of them.
 //! The same hold marks the record's row upload-granted with the allocation and both lengths, so a follower may join the fill from then on.
 //! No gate is held while another is taken.
@@ -149,6 +150,7 @@ pub enum FillReserveError {
     /// claimed no slot or extent, and an incumbent stays current.
     RetiredPressure,
     /// The decision was made for other lengths or under another record format, the key's fingerprint routes to a shard other than the record's or to no enabled shard, or the record no longer carries this attempt's unrevoked serial and key.
+    /// An installation-state mismatch (`index.hasher.installed() != record.installed`) supersedes the attempt.
     Superseded,
     /// The shard's fill table, chain, free stack or sequence is malformed; the gate is poisoned.
     Corrupt,
@@ -390,8 +392,29 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<WritableFill<'s, 'a, P>, FillReserveError> {
+        // A kept attempt dropped here departs its record.
+        self.reserve_or_keep(admitted, metadata_len, body_len, tries, budget)
+            .map_err(|(error, _)| error)
+    }
+
+    /// An owner that waits for a free run uses `reserve_or_keep` to retain the attempt across retries.
+    ///
+    /// # Errors
+    ///
+    /// If a single-extent `claim` returns `PayloadFull`, `CleanReserve`, `RetiredPressure`, or `Contended`, `reserve_or_keep` returns `(refusal, Some(attempt))`. The attempt retains only its occupied record, so the owner can retry the claim or drop the attempt to release the record. Every other failure consumes the attempt and returns `(error, None)`.
+    #[inline(always)]
+    pub fn reserve_or_keep<'a>(
+        self,
+        admitted: Admitted,
+        metadata_len: Option<usize>,
+        body_len: Option<usize>,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<WritableFill<'s, 'a, P>, (FillReserveError, Option<Self>)> {
         if admitted.extents() > 1 {
-            return self.reserve_sequence(admitted, metadata_len, body_len, tries, budget);
+            return self
+                .reserve_sequence(admitted, metadata_len, body_len, tries, budget)
+                .map_err(|error| (error, None));
         }
         let storage = self.storage();
         let fingerprint = self.fingerprint();
@@ -408,9 +431,18 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         // Held without a destructor, like the record, so no unwinding path drops it by address; a refusal disposes of it explicitly, and a panic in the revalidation leaves the extent charged and the record occupied.
         let reservation = match claimed {
             Ok(reservation) => ManuallyDrop::new(reservation),
+            Err(
+                refusal @ (FillReserveError::PayloadFull
+                | FillReserveError::CleanReserve
+                | FillReserveError::RetiredPressure
+                | FillReserveError::Contended),
+            ) => {
+                let kept = Self::from_record(storage, record);
+                return Err((refusal, Some(kept)));
+            }
             Err(error) => {
                 record.depart();
-                return Err(error);
+                return Err((error, None));
             }
         };
         revalidated(
@@ -421,6 +453,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
             tries,
             budget,
         )
+        .map_err(|error| (error, None))
     }
 
     /// [`reserve_storage`](Self::reserve_storage) for an object of several
@@ -1167,7 +1200,12 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     if end >= layout.record_len() {
         buffer.bytes_mut()[(layout.record_len() - start) as usize..(end - start) as usize].fill(0);
     }
-    if let Err((buffer, refusal)) = volume.write_at(set, buffer, (start / unit) as u32) {
+    let submitted = if layout.payload_len() == 0 {
+        volume.write_empty_record(set, buffer)
+    } else {
+        volume.write_at(set, buffer, (start / unit) as u32)
+    };
+    if let Err((buffer, refusal)) = submitted {
         return Err((buffer, ReceiveError::of_submit(refusal, volume.is_lost())));
     }
     reservation.mark_written();
@@ -1484,7 +1522,7 @@ fn revalidate<P: Platform>(
 ) -> Result<(), FillReserveError> {
     let shard = record.shard;
     let index = storage.index().ok_or(FillReserveError::Superseded)?;
-    let (_, root) = storage.live().ok_or(FillReserveError::TornDown)?;
+    let (live, root) = storage.live().ok_or(FillReserveError::TornDown)?;
     let route = index
         .hasher
         .reroute_prefetching(record.fingerprint, &index.geometry, budget, Prefetch::NONE)
@@ -1494,7 +1532,7 @@ fn revalidate<P: Platform>(
         })?;
     // The grant routed this fingerprint to `shard`; a different route
     // supersedes the attempt.
-    if route.shard() != shard {
+    if route.shard() != shard || index.hasher.installed() != record.installed {
         return Err(FillReserveError::Superseded);
     }
     let table = storage
@@ -1528,6 +1566,9 @@ fn revalidate<P: Platform>(
     match outcome {
         Err(FillReserveError::Corrupt) => guard.poison(),
         _ => guard.release(),
+    }
+    if matches!(outcome, Err(FillReserveError::IndexFull)) {
+        live.ask_sweep();
     }
     outcome
 }

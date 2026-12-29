@@ -32,10 +32,15 @@
 //!   directory sync that fails behind the configuration's rename leaves the publication unconfirmed, and both
 //!   key files stay until recovery. A change of the configuration alone is that one replacement. The loader
 //!   never removes a key file, and when an earlier key file may be removed is the writer's rule to state.
+//!   The writer creates each file exclusively. The loaders return [`FileError::Mode`] if any group or other
+//!   permission bit is set. The writer places both files on storage that outlasts a boot: the loaders take a
+//!   file on tmpfs, which a boot empties.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
-use super::config::{Config, FileError, lines_of, read};
+use super::config::{Config, FileError, lines_of, read, read_in};
+use crate::bind::HeldDirectory;
 use crate::net::{KEY_LEN, KeyEntry, KeyError, KeyRing, Keys, PutPermits};
 use crate::storage::EngineBudget;
 
@@ -117,6 +122,17 @@ impl PrincipalKeys {
     /// of `PutPermits::load`.
     pub fn load(path: &Path, principals: &[u32], put: &[u32]) -> Result<Self, KeysError> {
         Self::parsed(&read(path).map_err(KeysError::File)?, principals, put)
+    }
+
+    /// [`read_in`] resolves `name` relative to the directory the caller checked.
+    pub(crate) fn load_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        principals: &[u32],
+        put: &[u32],
+    ) -> Result<Self, KeysError> {
+        let bytes = read_in(directory, name).map_err(KeysError::File)?;
+        Self::parsed(&bytes, principals, put)
     }
 
     /// The keys of a key file's `bytes` under the loader's rules over its lines, the ring's and the grant's:

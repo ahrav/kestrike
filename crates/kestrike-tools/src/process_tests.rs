@@ -2351,7 +2351,7 @@ fn watched(
     interrupt: &Interrupt,
     turned: &std::sync::atomic::AtomicBool,
 ) -> Result<std::io::Result<Option<std::process::Output>>, Interrupted> {
-    let readers = super::Readers::of(child).expect("the readers start");
+    let readers = super::Readers::of(child, usize::MAX).expect("the readers start");
     let reads = std::cell::Cell::new(0);
     let now = || {
         reads.set(reads.get() + 1);
@@ -2361,7 +2361,7 @@ fn watched(
         Instant::now()
     };
     let mut poll = |child: &mut std::process::Child| child.try_wait();
-    super::turns(
+    let turned = super::turns(
         child,
         readers,
         Instant::now().checked_add(WAIT),
@@ -2369,7 +2369,8 @@ fn watched(
         &mut poll,
         &now,
         &std::thread::sleep,
-    )
+    )?;
+    Ok(turned.map(|ended| ended.map(|(output, _)| output)))
 }
 
 fn signalled(
@@ -2447,6 +2448,149 @@ fn a_bounded_capture_returns_the_output_of_an_exit_within_its_limit() {
             output.stderr.as_slice()
         ),
         (Some(3), &b"out"[..], &b"err"[..])
+    );
+}
+
+/// The stand-in writes `refused` and a line feed on its standard error and 20,000 lines of eight
+/// bytes on its standard output, `0000000` to `0019999` with a line feed each: 160,000 bytes, more
+/// than a pipe holds. Then it exits 3. A capture that names no bound returns every byte of both
+/// streams. A capture that keeps 1,003 bytes of a stream returns the first 1,003 bytes the stand-in
+/// wrote on its standard output, the lines `0000000` to `0000124` and `000` of the next, in a buffer
+/// that holds no more, and its standard error whole. A reader that stops reading at its bound leaves
+/// the stand-in at a full pipe, and the capture then returns no output at its limit. A capture that
+/// keeps every byte and cuts the stream at its return gives the same bytes in a buffer of the
+/// stream's size.
+#[test]
+fn a_capture_that_keeps_a_bound_returns_each_stream_s_first_bytes_and_reads_the_rest_to_its_end() {
+    const KEEP: usize = 1003;
+    let scratch = crate::paths::tests::Scratch::new("kept-prefix");
+    let script = "printf 'refused\\n' >&2; i=0; \
+                  while [ $i -lt 20000 ]; do printf '%07d\\n' $i; i=$((i+1)); done; exit 3";
+    let marker = scratch.0.join("marker");
+    let limit = Duration::from_secs(60);
+    let whole = super::captured_within(shell(script, &marker).released(), limit, &Interrupt::new())
+        .expect("no signal")
+        .expect("the capture reads")
+        .expect("the child exits within the limit");
+    let lines = |count: usize| -> String { (0..count).map(|at| format!("{at:07}\n")).collect() };
+    assert_eq!(
+        (whole.status.code(), whole.stderr.as_slice()),
+        (Some(3), &b"refused\n"[..])
+    );
+    assert!(
+        whole.stdout == lines(20_000).into_bytes(),
+        "a capture with no bound returned {} bytes of the 160,000",
+        whole.stdout.len()
+    );
+    let kept = shell(script, &marker).released();
+    let (output, _) = super::kept_within(kept, limit, KEEP, &Interrupt::new())
+        .expect("no signal")
+        .expect("the capture reads")
+        .expect("the child exits within the limit");
+    let first = lines(125) + "000";
+    assert_eq!(first.len(), KEEP, "premise: 125 lines and three bytes");
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            output.stderr.as_slice()
+        ),
+        (Some(3), first.as_str(), &b"refused\n"[..])
+    );
+    assert!(
+        output.stdout.capacity() <= KEEP,
+        "the reader held a buffer of {} bytes for a bound of {KEEP}",
+        output.stdout.capacity()
+    );
+}
+
+/// The time beside a kept output is the capture's latest sight of the child's end. The first
+/// stand-in closes both streams at once and exits 300 ms later. The second exits at once and leaves
+/// a process that holds both streams open for 300 ms. For each, the time lies 300 ms or more behind
+/// a reading ahead of the stand-in's start and no later than a reading behind the capture's return.
+/// A capture whose time is the later of its readers' samples alone fails the first stand-in, and
+/// one whose time is the reading behind its reap alone fails the second.
+#[test]
+fn the_time_of_a_kept_capture_follows_the_exit_and_the_end_of_both_streams() {
+    let held = Duration::from_millis(300);
+    for script in [
+        "exec >&- 2>&-; /bin/sleep 0.3; exit 3",
+        "/bin/sleep 0.3 & exit 3",
+    ] {
+        let scratch = crate::paths::tests::Scratch::new("kept-end");
+        let begun = Instant::now();
+        let child = shell(script, &scratch.0.join("marker")).released();
+        let (output, ended) =
+            super::kept_within(child, Duration::from_secs(60), 16, &Interrupt::new())
+                .expect("no signal")
+                .expect("the capture reads")
+                .expect("the child exits within the limit");
+        let returned = Instant::now();
+        assert_eq!(output.status.code(), Some(3), "{script}");
+        assert!(
+            ended.duration_since(begun) >= held && ended <= returned,
+            "{script}: the end was seen {:?} behind the start, and the capture returned {:?} behind it",
+            ended.duration_since(begun),
+            returned.duration_since(begun)
+        );
+    }
+}
+
+/// A stream that gives `left` more bytes, the values 0 to 250 in turn.
+struct Patterned {
+    left: usize,
+    next: u8,
+}
+
+impl std::io::Read for Patterned {
+    fn read(&mut self, chunk: &mut [u8]) -> std::io::Result<usize> {
+        let count = chunk.len().min(self.left);
+        for byte in &mut chunk[..count] {
+            *byte = self.next;
+            self.next = (self.next + 1) % 251;
+        }
+        self.left -= count;
+        Ok(count)
+    }
+}
+
+/// A reader that keeps 10,000 bytes reads a stream of 16 MiB to its end, returns the stream's first
+/// 10,000 bytes and asks the allocator for fewer than 20,000 bytes in all, on the thread that runs
+/// it: its buffer doubles up to the bound and no further. A reader that keeps every byte until the
+/// stream ends asks for the stream's 16 MiB and more, whatever it cuts behind the end. With no
+/// bound the reader returns every byte.
+#[test]
+fn a_reader_asks_the_allocator_for_less_than_twice_its_bound_whatever_the_stream_holds() {
+    const KEEP: usize = 10_000;
+    const WRITTEN: usize = 16 << 20;
+    let abandoned = std::sync::atomic::AtomicBool::new(false);
+    let pattern = |count: usize| -> Vec<u8> { (0..=250).cycle().take(count).collect() };
+    let mut stream = Patterned {
+        left: WRITTEN,
+        next: 0,
+    };
+    let (drained, asked) = crate::heap::asked(|| super::drained(&mut stream, &abandoned, KEEP));
+    let (bytes, ended) = drained.expect("the stream reads");
+    assert_eq!(stream.left, 0, "the reader reads the stream to its end");
+    assert!(ended.is_some(), "the reader samples the clock at the end");
+    assert!(
+        bytes == pattern(KEEP),
+        "the reader kept {} bytes that are not the stream's first {KEEP}",
+        bytes.len()
+    );
+    assert!(
+        asked < 2 * KEEP,
+        "the reader asked the allocator for {asked} bytes"
+    );
+    let mut stream = Patterned {
+        left: WRITTEN,
+        next: 0,
+    };
+    let (bytes, _) = super::drained(&mut stream, &abandoned, usize::MAX).expect("the stream reads");
+    assert!(
+        bytes == pattern(WRITTEN),
+        "a reader with no bound returned {} bytes of the stream's {WRITTEN}",
+        bytes.len()
     );
 }
 
@@ -2882,11 +3026,12 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
         [inside, behind, behind],
     );
     let (in_in_out, in_in_edge, in_out_out) = (Reads(&lists.0), Reads(&lists.1), Reads(&lists.2));
-    let rows: [TurnRow<'_>; 48] = [
+    let rows: [TurnRow<'_>; 49] = [
         (Finished, timely, timely, early, Clear, Output, 1),
         (Finished, timely, timely, edge, Clear, Output, 1),
         (Finished, timely, timely, past, Clear, Output, 1),
         (Finished, on_time, on_time, past, Clear, Output, 1),
+        (Finished, on_time, timely, past, Clear, Output, 1),
         (Finished, absent, absent, past, Clear, Output, 1),
         (Finished, absent, timely, past, Clear, Output, 1),
         (Finished, late, timely, past, Clear, Limit, 1),
@@ -3061,7 +3206,7 @@ fn turned(row: TurnRow<'_>, cutoff: Instant) -> Vec<String> {
         Stream::Ended(Some(_)) | Stream::EndsInPoll(_) | Stream::EndsAtReading(..) => bytes,
     };
     let got = match &captured {
-        Ok(Ok(Some(output)))
+        Ok(Ok(Some((output, _))))
             if (
                 output.status.code(),
                 output.stdout.as_slice(),
@@ -3089,6 +3234,23 @@ fn turned(row: TurnRow<'_>, cutoff: Instant) -> Vec<String> {
         got == Some(expected),
         format!("{captured:?} where {expected:?} is due"),
     );
+    if let Ok(Ok(Some((_, ended)))) = &captured {
+        // The time of the end is the later of the samples the row gave its two streams, and none
+        // where it gave neither stream one. A turn that returns a reading of its own clock fails
+        // the rows whose clock reads another instant than their streams ended at, and one that
+        // returns one stream's sample alone fails the row whose streams end at two instants or
+        // the row of which one stream has none.
+        let sample = |stream: Stream| match stream {
+            Stream::Ended(sample) => sample,
+            Stream::EndsInPoll(sample) | Stream::EndsAtReading(_, sample) => Some(sample),
+            Stream::FailsInPoll | Stream::LeavesInPoll | Stream::Open | Stream::Unstored => None,
+        };
+        let later = sample(out).max(sample(err));
+        check(
+            *ended == later,
+            format!("the end's time {ended:?} where {later:?} is due"),
+        );
+    }
     check(
         polls.get() == polled,
         format!("{} polls of the child where {polled} are due", polls.get()),
@@ -3286,8 +3448,8 @@ fn a_reader_thread_that_ends_without_a_result_ends_the_capture_with_its_error() 
         let pinned = Pinned::child(child.child());
         let abandoned = std::sync::Arc::default();
         let readers = super::Readers {
-            out: super::abandonable(Some(out), &abandoned).expect("the reader starts"),
-            err: super::abandonable(Some(err), &abandoned).expect("the reader starts"),
+            out: super::abandonable(Some(out), &abandoned, usize::MAX).expect("the reader starts"),
+            err: super::abandonable(Some(err), &abandoned, usize::MAX).expect("the reader starts"),
             abandoned,
         };
         let mut poll = |child: &mut std::process::Child| child.wait().map(Some);
@@ -3302,7 +3464,7 @@ fn a_reader_thread_that_ends_without_a_result_ends_the_capture_with_its_error() 
         )
         .expect("no signal");
         let shown = captured
-            .map(|output| output.and_then(|output| output.status.code()))
+            .map(|ended| ended.and_then(|(output, _)| output.status.code()))
             .map_err(|error| error.to_string());
         assert_eq!(shown, expected.map_err(str::to_owned), "{out:?} {err:?}");
         assert!(
@@ -3339,7 +3501,7 @@ fn a_reader_stores_its_result_ahead_of_its_stream_s_close() {
     let (release, gate) = std::sync::mpsc::channel();
     let abandoned = std::sync::Arc::default();
     let read = Gated(gate, false);
-    let slot = super::abandonable(Some(read), &abandoned).expect("the reader starts");
+    let slot = super::abandonable(Some(read), &abandoned, usize::MAX).expect("the reader starts");
     let begun = Instant::now();
     let stored = loop {
         if let Some(stored) = slot.try_lock().ok().and_then(|mut stored| stored.take()) {
@@ -5147,6 +5309,80 @@ fn the_identity_of_a_held_child_answers_for_that_child_and_signals_it() {
     assert!(spared(second), "the second child of the leader's group");
 }
 
+#[test]
+fn a_forked_child_sends_its_own_process_descriptor_to_its_parent() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+
+    let pair = || {
+        let mut ends = [-1; 2];
+        let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+        // SAFETY: `socketpair` writes two descriptors into `ends`, which outlives the call.
+        let made = unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, ends.as_mut_ptr()) };
+        assert_eq!(made, 0, "a socket pair opens");
+        // SAFETY: `socketpair` returned two open descriptors, and each `OwnedFd` takes sole
+        // ownership of one.
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+    };
+    let reporting = |sender: &OwnedFd| {
+        let sender = sender.as_raw_fd();
+        let mut command = Command::new("sleep");
+        command.arg("600");
+        // SAFETY: `sent_own` must use only async-signal-safe operations between `fork` and
+        // `execve`.
+        unsafe { command.pre_exec(move || super::sent_own(sender)) };
+        command.spawn()
+    };
+    let (report, reported) = pair();
+    assert!(
+        super::received(&report).is_none(),
+        "an empty queue holds no descriptor"
+    );
+    let mut child = reporting(&reported).expect("the child starts behind its report");
+    let first = super::received(&report).expect("the report holds a descriptor");
+    let again = super::received(&report).expect("the report stays queued");
+    for descriptor in [&first, &again] {
+        // SAFETY: `fcntl` with `F_GETFD` takes two integers and touches no memory of the caller.
+        let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "{flags}");
+    }
+    let sent = super::killed_through(&again);
+    if sent.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().expect("the case reaps its child");
+    sent.expect("the descriptor names a process");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGKILL),
+        "the descriptor names the child that sent it"
+    );
+    let reaped = super::killed_through(&first).map_err(|error| error.raw_os_error());
+    assert_eq!(reaped, Err(Some(libc::ESRCH)), "behind the child's reap");
+    let (report, reported) = pair();
+    // SAFETY: `report` keeps the socket descriptor open throughout the `shutdown` call.
+    let shut = unsafe { libc::shutdown(report.as_raw_fd(), libc::SHUT_RDWR) };
+    assert_eq!(shut, 0, "the receiving socket shuts down");
+    drop(report);
+    match reporting(&reported) {
+        Err(refused) => assert_eq!(refused.raw_os_error(), Some(libc::EPIPE), "{refused}"),
+        Ok(mut started) => {
+            let _ = started.kill();
+            let _ = started.wait();
+            panic!("a child started behind a report to a closed peer");
+        }
+    }
+    let (report, reported) = pair();
+    let byte = [0_u8];
+    // SAFETY: `send` reads one byte of `byte`, which outlives the call.
+    let sent = unsafe { libc::send(reported.as_raw_fd(), byte.as_ptr().cast(), 1, 0) };
+    assert_eq!(sent, 1, "the byte is sent");
+    assert!(
+        super::received(&report).is_none(),
+        "a message of one byte holds no descriptor"
+    );
+}
+
 /// When leader identification fails, the stop error preserves the cause's kind and names the
 /// leader, the call, and the cause. It names the Linux 5.4 minimum only for errors indicating
 /// missing pidfd support: `ENOSYS` from `pidfd_open` or `EINVAL` from `waitid` on the leader's
@@ -5190,7 +5426,8 @@ fn the_error_of_a_failed_identity_names_the_leader_and_the_kernel_the_stop_needs
 /// holds its child's status and an answer of running, as where another child of the process holds
 /// the id, it requests SIGKILL for the group and calls `kill` zero times: `try_wait` returns the
 /// stored status. With an answer of gone for a child that runs, it requests zero signals and its
-/// error says that the id names no child. A failed answer counts as a held child. In the control
+/// error says that the id names no child. A failed answer requests zero signals too, and
+/// its error says that the child was not read. In the control
 /// the handle's child still runs. `stop_by_id` calls `kill` once and reaps the child after SIGKILL
 /// terminates it. With no bound on the reap, the sender records the group's SIGKILL and sends
 /// nothing, so the leader runs until `kill`, and the stop returns with the leader reaped. Where
@@ -5208,13 +5445,14 @@ fn a_stop_by_the_id_sends_its_leader_nothing_where_the_handle_holds_a_status() {
     let (bound, cause) = (Some(WAIT), refusal(libc::EMFILE));
     let requested = "so the stop requested SIGKILL for its group by its id";
     let unnamed = "and its id names no child of this process, so the stop sent no signal";
+    let unread = "and waitid gave no answer for its id, so the stop sent no signal";
     let (running, gone) = (super::Held::Running, super::Held::Gone);
     let (polled, unreaped) = (2..=usize::MAX, Some(true));
     #[rustfmt::skip]
     let rows = [
         ("a stored status", true, Ok(running), bound, None, requested, 0, (1..=1, 0), None),
         ("a gone answer", false, Ok(gone), bound, None, unnamed, 0, (0..=0, 0), Some(false)),
-        ("a failed answer", false, Err(refusal(libc::EIO)), bound, None, requested, 1, (polled.clone(), 0), None),
+        ("a failed answer", false, Err(refusal(libc::EIO)), bound, None, unread, 0, (0..=0, 0), Some(false)),
         ("the control", false, Ok(running), bound, None, requested, 1, (polled, 0), None),
         ("no bound", false, Ok(running), None, None, requested, 1, (1..=1, 1), None),
         ("a kill that returns ESRCH", false, Ok(running), bound, Some(libc::ESRCH), requested, 1, (1..=1, 0), unreaped),
@@ -5295,6 +5533,11 @@ fn a_stop_whose_open_finds_no_descriptor_or_memory_kills_the_group_by_the_id() {
             .spawn();
         let mut member = Held::new(member.expect("a child in this process's group starts"));
         let unled = super::stop_opened(&mut member, &brief, &mut |_| Err(refusal(libc::EMFILE)));
+        assert!(
+            matches!(unled, Err(super::Unstopped::Failed(_))),
+            "{grace:?}"
+        );
+        let unled = unled.map_err(std::io::Error::from);
         assert_eq!(unled.map_err(|error| error.kind()), Err(kind), "{grace:?}");
         assert!(
             member.pinned.reaped(),
@@ -5313,6 +5556,11 @@ fn a_stop_whose_open_finds_no_descriptor_or_memory_kills_the_group_by_the_id() {
         let mut second = beside(&child);
         let pid = child.id();
         let stopped = super::stop_opened(&mut child, &stop, &mut |_| Err(refusal(code)));
+        assert!(
+            matches!(stopped, Err(super::Unstopped::Failed(_))),
+            "{code}"
+        );
+        let stopped = stopped.map_err(std::io::Error::from);
         let cause = refusal(code);
         let words = format!(
             "the leader {pid} could not be held by a process descriptor, so the stop requested SIGKILL \
@@ -5387,6 +5635,11 @@ fn a_stop_whose_open_is_refused_ends_before_any_signal() {
             None => Ok(OwnedFd::from(std::fs::File::open("/dev/null")?)),
         };
         let stopped = super::stop_opened(&mut child, &stop, &mut opened);
+        assert!(
+            matches!(stopped, Err(super::Unstopped::Refused(_))),
+            "{code:?}"
+        );
+        let stopped = stopped.map_err(std::io::Error::from);
         let cause = refusal(code.unwrap_or(libc::EBADF));
         let words =
             format!("the group of the leader {pid} was not stopped: {call}: {cause}{named}");
@@ -5495,7 +5748,8 @@ fn an_error_of_a_read_names_its_file_and_keeps_the_kind_of_the_failed_call() {
             Row::NoView => (failed(&status, libc::ENOENT), true),
             Row::ViewIsADirectory => {
                 std::fs::create_dir(&status).expect("made");
-                (failed(&status, libc::EISDIR), true)
+                let words = format!("{}: it is no regular file", status.display());
+                (refused(words), true)
             }
             Row::ViewOfAnotherId => {
                 view(own + 1);
@@ -7265,36 +7519,51 @@ fn a_hooked_start_runs_its_settings_hook_and_searches_from_the_childs_directory(
         OsString::from(format!("{long}:bin")),
     )];
     let mut settings = 0;
-    let child = super::spawned_hooked(
-        OsStr::new("tool"),
-        &environ,
-        super::Overlong::Skipped,
-        &mut |command| {
-            settings += 1;
-            command
-                .current_dir(&scratch.0)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            // SAFETY: the hook runs in the forked child before `exec` and calls `umask` alone,
-            // which takes one integer, touches no memory of the caller and is async-signal-safe.
-            unsafe {
-                command.pre_exec(|| {
-                    libc::umask(0o027);
-                    Ok(())
-                });
-            }
-            Ok(())
-        },
-    )
-    .expect("the hooked start finds the program");
-    let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
-        .expect("the case records no signal")
-        .expect("the child's output reads")
-        .expect("the child exits within its minute");
-    assert!(done.status.success(), "{:?}", done.status);
-    assert_eq!(String::from_utf8_lossy(&done.stdout), "bin/tool 0027");
-    assert_eq!(settings, 1, "the hooked start settles one command");
+    let mut printed = |mask: Option<libc::mode_t>| {
+        let child = super::spawned_hooked(
+            OsStr::new("tool"),
+            &environ,
+            super::Overlong::Skipped,
+            &mut |command| {
+                settings += 1;
+                command
+                    .current_dir(&scratch.0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let Some(mask) = mask else {
+                    return Ok(());
+                };
+                // SAFETY: the hook runs in the forked child before `exec` and calls `umask` alone,
+                // which takes one integer, touches no memory of the caller and is async-signal-safe.
+                unsafe {
+                    command.pre_exec(move || {
+                        libc::umask(mask);
+                        Ok(())
+                    });
+                }
+                Ok(())
+            },
+        )
+        .expect("the hooked start finds the program");
+        let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
+            .expect("the case records no signal")
+            .expect("the child's output reads")
+            .expect("the child exits within its minute");
+        assert!(done.status.success(), "{:?}", done.status);
+        String::from_utf8_lossy(&done.stdout).into_owned()
+    };
+    let inherited = printed(None);
+    let mask = if inherited == "bin/tool 0027" {
+        0o077
+    } else {
+        0o027
+    };
+    let hooked = printed(Some(mask));
+    assert!(inherited.starts_with("bin/tool 0"), "{inherited}");
+    assert_ne!(inherited, hooked, "the hook's mask is the inherited one");
+    assert_eq!(hooked, format!("bin/tool {mask:04o}"));
+    assert_eq!(settings, 2, "each hooked start settles one command");
     let refused = super::spawned_hooked(
         OsStr::new("tool"),
         &environ,
@@ -7355,6 +7624,20 @@ fn a_hooked_start_refuses_a_sigchld_action_that_reaps_children() {
             FORKS.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "the refused start forked a child"
+        );
+        let cleared = crate::restart::sigchld_set(libc::SIG_DFL, 0);
+        let cleared = cleared.map_err(|error| error.raw_os_error());
+        assert_eq!(
+            cleared,
+            Ok((libc::SIG_DFL, false)),
+            "the role clears SA_NOCLDWAIT"
+        );
+        let (missing, _) = started();
+        let missing = missing.expect_err("the program is missing");
+        assert_eq!(missing.raw_os_error(), Some(libc::ENOENT), "{missing}");
+        assert!(
+            FORKS.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the counter missed the fork of an admitted start"
         );
         return;
     }
@@ -7716,4 +7999,130 @@ fn the_skip_lists_the_candidates_of_the_entries_below_path_max_bytes_in_order() 
     assert_eq!(list("a/t", &long), Ok(vec!["a/t".to_owned()]));
     let name = "n".repeat(libc::NAME_MAX as usize + 1);
     assert_eq!(list(&name, "/x"), Err(Some(libc::ENAMETOOLONG)));
+}
+
+#[test]
+fn a_fifo_at_the_view_s_name_ends_the_read_with_no_wait_for_a_writer() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let scratch = crate::paths::tests::Scratch::new("view-fifo");
+    let status = scratch.0.join("self/status");
+    std::fs::create_dir(scratch.0.join("self")).expect("made");
+    let name = std::ffi::CString::new(status.as_os_str().as_encoded_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "the FIFO is made");
+    let (root, own) = (scratch.0.clone(), std::process::id());
+    let (told, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || told.send(super::own_view(&root, own)));
+    let seen = read.recv_timeout(Duration::from_secs(5));
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&status);
+    let error = seen
+        .expect("the read waited for a writer")
+        .expect_err("a FIFO is no view");
+    drop(writer);
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+    let words = format!("{}: it is no regular file", status.display());
+    assert_eq!(error.to_string(), words);
+}
+
+const ZERO: &str = "KESTRIKE_PROCESS_DESCRIPTOR_ZERO";
+
+#[test]
+fn pidfd_owns_a_descriptor_0_of_its_process_and_refuses_every_other_0() {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::os::unix::fs::MetadataExt;
+
+    const NAME: &str = "pidfd_owns_a_descriptor_0_of_its_process_and_refuses_every_other_0";
+    let test = crate::restart::case_id(module_path!(), NAME);
+    if crate::restart::started_alone(ZERO, &test).is_none() {
+        let own = Command::new(std::env::current_exe().expect("the test executable"));
+        return crate::restart::rerun(own, module_path!(), NAME, ZERO);
+    }
+    let sleeper = || {
+        let child = Command::new("sleep")
+            .arg("600")
+            .stdin(std::process::Stdio::null())
+            .spawn();
+        child.expect("a child starts")
+    };
+    let (mut child, mut other) = (sleeper(), sleeper());
+    let others = super::pidfd(other.id());
+    let open = |number: libc::c_int| {
+        // SAFETY: `F_GETFD` takes the descriptor number by value and returns its flags.
+        unsafe { libc::fcntl(number, libc::F_GETFD) != -1 }
+    };
+    let on_zero = || {
+        let file = std::fs::metadata("/proc/self/fd/0").ok();
+        file.map(|file| (file.dev(), file.ino()))
+    };
+    // SAFETY: The isolated test thread has exclusive ownership of descriptor 0 when it calls
+    // `close`.
+    let closed = unsafe { libc::close(0) };
+    let own = super::pidfd(child.id());
+    let number = own.as_ref().ok().map(AsRawFd::as_raw_fd);
+    let read = super::answered(libc::P_PIDFD, 0, libc::WNOHANG);
+    drop(own);
+    let dropped = !open(0);
+
+    crate::process_support::call_answered(libc::SYS_pidfd_open, 0);
+    let beside_none = super::pidfd(child.id());
+    let none_left = !open(0);
+    let null = std::fs::File::open("/dev/null").map(IntoRawFd::into_raw_fd);
+    let file = on_zero();
+    let beside_file = super::pidfd(child.id());
+    let file_left = on_zero();
+    // SAFETY: `others` keeps the source pidfd open, and `into_raw_fd` relinquishes the `File`'s
+    // ownership before `dup2` replaces descriptor 0.
+    let placed = others
+        .as_ref()
+        .map(|others| unsafe { libc::dup2(others.as_raw_fd(), 0) });
+    let beside_other = super::pidfd(child.id());
+    let other_left = super::answered(libc::P_PIDFD, 0, libc::WNOHANG);
+    for held in [&mut child, &mut other] {
+        let _ = held.kill();
+        let _ = held.wait();
+    }
+
+    assert_eq!(closed, 0, "premise: the role closes descriptor 0");
+    assert_eq!(number, Some(0), "the kernel's descriptor at 0 is owned");
+    assert_eq!(
+        read.ok(),
+        Some(super::Held::Running),
+        "descriptor 0 names the child"
+    );
+    assert!(dropped, "the owner's drop closes descriptor 0");
+    let refused = |opened: std::io::Result<std::os::fd::OwnedFd>, beside: &str| {
+        let error = opened.expect_err(beside);
+        assert_eq!(error.kind(), std::io::ErrorKind::Other, "{beside}: {error}");
+    };
+    refused(
+        beside_none,
+        "a filter's 0 beside a closed descriptor 0 is owned",
+    );
+    assert!(none_left, "the refused 0 opened descriptor 0");
+    assert_eq!(
+        null.ok(),
+        Some(0),
+        "premise: the null device takes number 0"
+    );
+    refused(beside_file, "a filter's 0 beside a file at 0 is owned");
+    assert!(file.is_some() && file_left == file, "the file at 0 is kept");
+    assert_eq!(
+        placed.ok(),
+        Some(0),
+        "premise: the other child's descriptor is at 0"
+    );
+    refused(
+        beside_other,
+        "a filter's 0 beside another process's descriptor at 0 is owned",
+    );
+    assert_eq!(
+        other_left.ok(),
+        Some(super::Held::Running),
+        "the other child's descriptor at 0 is kept"
+    );
 }

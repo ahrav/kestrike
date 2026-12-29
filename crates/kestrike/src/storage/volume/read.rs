@@ -4,7 +4,6 @@
 //! On a volume that reads ahead, an operation also holds up to `read_ahead` later commands outstanding, one per grant that asks for one while the current command is outstanding or verifying, the first command included; their bytes wait, unverified, until every command before them handed off, and the oldest then becomes the current command.
 //! A command ahead of a first command whose header is unverified starts at the previous command's end window, planned from its extent's end; the header's verification fixes the chunks each command ahead carries, in order.
 //! [`Volume::read`](super::Volume::read) submits the first command; each later command needs one [`Volume::grant_read`](super::Volume::grant_read), which submits it, submits it ahead on a volume that reads ahead, or keeps the grant while a command is outstanding or while the pool, the read share, the table or the device queue is full, so the caller decides when the operation may hold another response buffer.
-//! Commands read whole record-aligned windows of `chunk_len` bytes, as many as fit the command limit, and the last one ends at the read's end: the locator's record end rounded up to the device block, so a read moves no unit padding past the record's last block.
 //! The first command starts at the record's first byte and holds every window of the largest admissible local header, so it carries the header and the chunks of the windows it covers; every later command starts at a window boundary.
 //! The layout is fixed when the header, read from those bytes with its lengths checked against the locator's units and the read's end, verifies; the locator's tail only bounds the read, and nothing from RAM supplies a length or a checksum.
 //! The header is verified before any chunk, chunks verify in order within the tick's byte budget, and a buffer hands off its verified chunks only once all of them verified or the first failing chunk ended the operation.
@@ -25,11 +24,39 @@ use super::super::record::{
     window_crc,
 };
 
+/// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Holder(u16);
+
+impl Holder {
+    pub(crate) fn new(id: u16) -> Option<Self> {
+        (id != u16::MAX).then_some(Self(id))
+    }
+
+    pub(super) fn stored(holder: Option<Self>) -> u16 {
+        holder.map_or(u16::MAX, |holder| holder.0)
+    }
+}
+
 /// A live read operation: a slot in the volume's operation array and the generation that slot had when the operation began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReadOp {
     pub slot: u32,
     pub generation: u64,
+}
+
+/// Each `fold` call must leave `running` in the same state as [`RunningCrc::update`] on `bytes`. Verification compares the completed chunk checksum with the header value.
+pub(crate) trait ChunkFold {
+    /// `fold` receives payload bytes for `op` in object order. `at` gives the starting payload offset; `opens` marks the first bytes of a chunk.
+    fn fold(&mut self, op: ReadOp, at: u64, opens: bool, bytes: &[u8], running: &mut RunningCrc);
+}
+
+pub(super) struct Plain;
+
+impl ChunkFold for Plain {
+    fn fold(&mut self, _: ReadOp, _: u64, _: bool, bytes: &[u8], running: &mut RunningCrc) {
+        running.update(bytes);
+    }
 }
 
 /// A read of one object's records: its one extent, or the extents of its sequence in order. The header must name the identity the read names and pass the read predicate against the volume's session; the lengths and checksums come from the headers.
@@ -54,6 +81,9 @@ pub enum ReadRefusal {
     OpsExhausted,
     /// The lease is over another storage's object.
     ForeignLease,
+    HolderRights,
+    /// `admit` returned `false` for the object's byte bound.
+    Declined,
     /// The volume closed, it has not passed its attach gate, its serving authority refused the read, or the storage left its live phase.
     Closed,
     /// The volume is lost: the device is gone, a tick, a `close` or a submit's driver call unwound, or the refusal of this read's first command lost it.
@@ -313,7 +343,6 @@ pub(super) struct ReadRecord<'a> {
     pub(super) deadline: u64,
     /// The current extent's first unit; zero for a sequence until its first locator is read.
     pub(super) start_unit: u64,
-    /// Bytes from the current extent's record start the read covers: its locator's record end rounded up to the device block, within the extent; zero for a sequence until its first locator is read. A header claiming more fails its length check.
     pub(super) end: u64,
     /// First chunk of the current extent's next command, reset to 0 when the read advances. Two writers: every current-extent submit after its
     /// header verified stores its command's end, and submits before it leave 0
@@ -339,6 +368,7 @@ pub(super) struct ReadRecord<'a> {
     /// The object whose count holds this operation's right, released when the record frees.
     /// `None` marks a raw read, built only under `cfg(test)` by `read_raw`, whose caller keeps the extent; [`Volume::read`](super::Volume::read) stores its record with the right already taken.
     pub(super) right: Option<AllocationId>,
+    pub(super) holder: u16,
     /// The object's extent sequence, for an object of several extents; `start_unit`, `end` and the expected header's position and units describe its current extent.
     pub(super) sequence: Option<Sequence>,
 }
@@ -372,10 +402,10 @@ pub(super) struct Extent {
 
 impl Extent {
     /// The extent `locator` names, read whole blocks of `block` bytes at a time.
-    pub(super) fn of(locator: ExtentLocator, block: u32) -> Self {
+    pub(super) fn of(locator: ExtentLocator, block: u32, whole_unit: bool) -> Self {
         Self {
             start_unit: locator.start_unit(),
-            end: super::attach::read_end(locator, block),
+            end: super::attach::read_end(locator, block, whole_unit),
             len_units: locator.len_units(),
         }
     }

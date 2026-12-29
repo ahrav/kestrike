@@ -7020,12 +7020,13 @@ fn a_marked_process_selects_one_case_by_its_own_arguments() {
         "--test-threads=1",
         "--nocapture"
     ]));
-    let refused: [&[&str]; 9] = [
+    let refused: [&[&str]; 10] = [
         &[],
         &["a::case"],
         &["--exact", "a::case"],
         &["a::case", "--test-threads=1"],
         &["--exact", "--test-threads=1"],
+        &["--exact", "--ignored", "--test-threads=1"],
         &["--exact", "a::case", "b::case", "--test-threads=1"],
         &["--exact", "a::case", "--test-threads=2"],
         &["--exact", "a::case", "--test-threads=1", "--skip", "b"],

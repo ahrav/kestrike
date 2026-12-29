@@ -125,6 +125,15 @@ fn git_in(top: &Path, args: &[&str]) {
     assert!(status.success(), "{args:?}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_below_another_repository_lists_no_tracked_file() {
+    let repository = Scratch::new("selector-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    assert_eq!(super::tracked(&repository.0).unwrap().len(), 1);
+    assert!(super::tracked(&copy).is_err());
+}
+
 const GAP: &str = "select-tests: policy gap: ";
 
 fn written(err: &str) -> (Vec<&str>, Vec<&str>) {
@@ -1620,6 +1629,7 @@ fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it
     let found: std::collections::BTreeSet<String> = [path.to_owned()].into();
     let kept = cleared(path, &name);
     let lines = kept.join("\n");
+    let converted = kept.join("\r\n");
     let rows = [
         (format!("#!/bin/bash\n{lines}\n  exit 2\n}}\n"), false),
         (format!("{}\n", kept[0]), false),
@@ -1632,6 +1642,19 @@ fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it
             true,
         ),
         (format!("{lines}\nunset {name}\n"), true),
+        // A checkout that converts line endings writes each line's end as CR LF. One carriage return
+        // directly ahead of a line feed belongs to the line's end; any other is a byte of its line.
+        (
+            format!("#!/bin/bash\r\n{converted}\r\n  exit 2\r\n}}\r\n"),
+            false,
+        ),
+        (
+            format!("{}\r\n", converted.replacen(" && ", " \r&& ", 1)),
+            true,
+        ),
+        (format!("{converted}\r\nexport {name}=shipped\r\n"), true),
+        (format!("export \\\r\n{converted}\r\n"), true),
+        (format!("{}\r", kept[0]), true),
     ];
     let mut read = Vec::new();
     for (text, _) in &rows {
@@ -3206,6 +3229,14 @@ fn with_net(scratch: &Top) -> PathBuf {
             fs::copy(entry.path(), net.join(entry.file_name())).expect("the file is copied");
         }
     }
+    // The catalog cites tests that this module below a directory of `net` keeps.
+    let kept = "takeover_history_tests/preserve_replay.rs";
+    fs::create_dir(net.join("takeover_history_tests")).expect("the directory is made");
+    fs::copy(
+        top().join("crates/kestrike/src/net").join(kept),
+        net.join(kept),
+    )
+    .expect("the file is copied");
     write_plants(
         scratch,
         &[
@@ -4088,6 +4119,18 @@ fn a_keeper_file_of_net_client_mounted_twice_or_by_an_unread_line_keeps_no_test(
 }
 
 #[test]
+fn a_keeper_file_that_another_file_of_net_mounts_through_a_path_keeps_no_test() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let again = "#[cfg(test)]\n#[path = \"client.rs\"]\nmod client_again;\n";
+    append_to(&net.join("ownership.rs"), again);
+    let loaded = scratch.loaded();
+    let refused = "crates/kestrike/src/net/ownership.rs declares the keeper client under another name through #[path]";
+    let cited = [vec![refused.to_owned()], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
 fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
     let unread = |keeper: &str| {
         format!(
@@ -4110,9 +4153,19 @@ fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
         );
         let loaded = scratch.loaded();
         found.push((line, net_rules(&loaded)));
+        let kept = [
+            "net::client::",
+            "net::owner::",
+            "net::takeover_history_tests::preserve_replay::",
+        ];
         let cited = [
-            vec![unread("client"), unread("owner"), LEFT_OUT.to_owned()],
-            moved(&loaded, &["net::client::", "net::owner::"], &[]),
+            vec![
+                unread("client"),
+                unread("owner"),
+                unread("takeover_history_tests"),
+                LEFT_OUT.to_owned(),
+            ],
+            moved(&loaded, &kept, &[]),
         ]
         .concat();
         expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));
@@ -6278,7 +6331,9 @@ fn an_item_macro_call_outside_the_list_beside_or_above_an_unreached_keeper_is_a_
 }
 
 fn cited_alone(source: &Path, name: &str) -> Result<bool, crate::selector::Error> {
-    Ok(super::exempt(source)?.contains(&name))
+    Ok(!super::exempt(source)?
+        .iter()
+        .any(|(ended, _)| *ended == name))
 }
 
 fn defines(path: &Path, name: &str) -> bool {
@@ -6299,7 +6354,7 @@ fn each_listed_item_macro_of_the_cache_crate_is_defined_with_no_mod_token() {
     let exempt = super::exempt(&source).expect("the sources read");
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (name, cited) in super::ITEM_MACROS {
-        let alone = exempt.contains(&name);
+        let alone = !exempt.iter().any(|(ended, _)| *ended == name);
         let defining: Vec<&str> = cited
             .iter()
             .copied()
@@ -6938,30 +6993,37 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
         ("../made.rs", "make!(labels);\n"),
     ];
     const STALE: &str = "client/stale.rs";
-    let rows: [(&str, Written, &str, Option<&str>); 11] = [
+    const CLIENT: &str = "net/client.rs";
+    type Row = (
+        &'static str,
+        Written,
+        &'static str,
+        Option<(&'static str, &'static str)>,
+    );
+    let rows: [Row; 11] = [
         (
             "macro_rules! labels { () => { mod stale; }; }\nlabels! {}\n",
             &[],
             STALE,
-            Some("labels"),
+            Some(("labels", CLIENT)),
         ),
         (
             "macro_rules! r#labels { () => { mod stale; }; }\nr#labels! {}\n",
             &[],
             STALE,
-            Some("labels"),
+            Some(("labels", CLIENT)),
         ),
         (
             "use crate::mounts as labels;\nlabels! {}\n",
             &[],
             STALE,
-            Some("labels"),
+            Some(("labels", CLIENT)),
         ),
         (
             "use crate::mounts as labels;\n#[cfg(test)]\nmod inner {\n    labels! {}\n}\n",
             &[],
             "client/inner/stale.rs",
-            Some("labels"),
+            Some(("labels", CLIENT)),
         ),
         (
             "#[cfg(test)]\nmod inner {\n    labels! {}\n}\n",
@@ -6973,16 +7035,26 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
             "macro_rules! thread_local { () => { mod stale; }; }\nthread_local! {}\n",
             &[],
             STALE,
-            Some("thread_local"),
+            Some(("thread_local", CLIENT)),
         ),
         (
             "drawn_group_shards! {}\n",
             elsewhere,
             STALE,
-            Some("drawn_group_shards"),
+            Some(("drawn_group_shards", "elsewhere.rs")),
         ),
-        ("labels! {}\n", twice, STALE, Some("labels")),
-        ("labels! {}\n", factory, STALE, Some("thread_local")),
+        (
+            "labels! {}\n",
+            twice,
+            STALE,
+            Some(("labels", "net/frame_seed_tests.rs")),
+        ),
+        (
+            "labels! {}\n",
+            factory,
+            STALE,
+            Some(("thread_local", "factory.rs")),
+        ),
         ("drawn_group_shards! {}\n", &[], STALE, None),
         (
             "labels! { A => \"a\", }\nthread_local! { static A: u8 = const { 0 }; }\n",
@@ -7013,7 +7085,7 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
                 "client.rs holds no mod line of the keeper stale",
             )
         };
-        let problem = called.map_or_else(undeclared, |called| {
+        let problem = called.map_or_else(undeclared, |(called, ender)| {
             let mut callers: Vec<String> = fs::read_dir(&net)
                 .expect("the directory lists")
                 .map(|entry| entry.expect("an entry").path())
@@ -7033,7 +7105,7 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
             callers.sort();
             let caller = &callers[0];
             format!(
-                "crates/kestrike/src/net/{caller} calls the macro {called} beside or above the keeper stale, whose expansion can declare a module this check does not read"
+                "crates/kestrike/src/net/{caller} calls the macro {called} beside or above the keeper stale, and the macro's exemption ended at crates/kestrike/src/{ender}: the check then takes the call as one whose expansion can declare a module it does not read"
             )
         });
         let cited = [vec![problem], missing].concat();
@@ -7928,30 +8000,44 @@ fn a_plant_whose_proof_cell_unit_builds_names_that_target() {
 }
 
 fn name_cell_unit(inventory: &mut Value, modules: &[&str]) {
-    let Value::Object(required) = at_mut(inventory, &["asan", "required"]) else {
-        panic!("the asan entry's required member is an object");
-    };
-    let enrolled = required.get("cell_unit").is_some();
-    if !enrolled {
-        let mut witness = json::Object::new();
-        witness.insert("modules", Value::Array(Vec::new()));
-        witness.insert("tests", Value::Array(Vec::new()));
-        required.insert("cell_unit", Value::Object(witness));
-    }
     let held = ["asan", "required", "cell_unit", "modules"];
     *at_mut(inventory, &held) = super::strings_value(modules);
-    if !enrolled {
-        push_name(inventory, &["asan", "targets"], "cell_unit");
+}
+
+#[test]
+fn an_asan_entry_whose_witness_of_failover_unit_leaves_out_a_tree_of_the_target_is_a_problem() {
+    const REFUSAL: &str = "the asan entry's witnesses of failover_unit are other than \
+                           {'modules': ['failover', 'host'], 'tests': []}";
+    let held = ["asan", "required", "failover_unit", "modules"];
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
+    let rows: [&[&str]; 4] = [
+        &["failover"],
+        &["host"],
+        &["host", "failover"],
+        &["failover", "host", "storage"],
+    ];
+    for modules in rows {
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            *at_mut(inventory, &held) = super::strings_value(modules);
+        });
+        assert_eq!(rule(&scratch, super::asan_entry), [REFUSAL], "{modules:?}");
     }
 }
 
 #[test]
 fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_problem() {
-    const PAST: &str = "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit";
+    const PAST: &str =
+        "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets";
     let scratch = Top::new();
     assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
     scratch.edit("scripts/test-inventory.json", |inventory| {
-        name_cell_unit(inventory, &["storage"]);
+        if let Value::Array(targets) = at_mut(inventory, &["asan", "targets"]) {
+            targets.retain(|target| !matches!(target, Value::String(name) if *name == "cell_unit"));
+        }
+        if let Value::Object(required) = at_mut(inventory, &["asan", "required"]) {
+            required.remove("cell_unit");
+        }
     });
     let found = rule(&scratch, super::asan_entry);
     assert!(found.iter().any(|problem| problem == PAST), "{found:?}");
@@ -7974,7 +8060,8 @@ fn an_asan_entry_that_names_cell_unit_with_other_modules_than_the_target_s_three
     const ABOVE: &str = "storage::device::spdk::hardware_tests";
     const IO2: &str = "storage::device::spdk::hardware_tests::io2";
     let refusal = format!(
-        "the asan entry's modules of cell_unit are other than ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}']"
+        "the asan entry's witnesses of cell_unit are other than \
+         {{'modules': ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}'], 'tests': []}}"
     );
     let scratch = Top::new();
     let problems_with = |modules: &[&str]| {
@@ -8005,6 +8092,15 @@ fn an_asan_entry_that_names_cell_unit_with_other_modules_than_the_target_s_three
     for modules in rows {
         assert_eq!(problems_with(modules), refused, "{modules:?}");
     }
+    problems_with(&[BATCH_MODULE, CELL_MODULE, GATED_MODULE]);
+    let tests = ["asan", "required", "cell_unit", "tests"];
+    let absent = format!("{CELL_MODULE}::a_test_no_source_defines");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &tests, &absent);
+    });
+    let mut named = rule(&scratch, super::asan_entry);
+    named.sort();
+    assert_eq!(named, refused, "{absent}");
     let mut err = Vec::new();
     let (code, _) = checked(&scratch.scratch.0, &mut err);
     let printed = String::from_utf8_lossy(&err);
@@ -8139,9 +8235,15 @@ const LISTED_CALLERS: [&str; 7] = [
     "gated/crash.rs",
 ];
 
+fn call_ended(file: &str, ender: &str) -> String {
+    format!(
+        "the unit_test! of {SHOWN_TREES}/{file} stands above a call of the macro thread_local, and the macro's exemption ended at {SHOWN_TREES}/{ender}: the check then takes the call as one whose expansion can declare a module, whose tests the library's target and cell_unit would both build"
+    )
+}
+
 #[test]
 fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_module_is_a_problem() {
-    let rows: [(&str, &[&str]); 7] = [
+    let rows: [(&str, &[&str]); 8] = [
         ("include!(\"stray_tests.rs\");\n", &["cell/commands.rs"]),
         (
             "stray_modules! { mod stray_tests; }\n",
@@ -8164,6 +8266,10 @@ fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_modu
             "use crate::stray_modules as thread_local;\nthread_local! {}\n",
             &LISTED_CALLERS,
         ),
+        (
+            "fn stray() {\n    wrap! { macro_rules! other { () => {}; } }\n}\n",
+            &LISTED_CALLERS,
+        ),
     ];
     for (planted, refused) in rows {
         let scratch = Top::new();
@@ -8174,10 +8280,11 @@ fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_modu
         fs::write(&commands, format!("{source}\n{planted}")).expect("the source is written");
         let expected: Vec<String> = refused
             .iter()
-            .map(|file| {
-                format!(
+            .map(|file| match refused.len() {
+                1 => format!(
                     "the unit_test! of {SHOWN_TREES}/{file} stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build"
-                )
+                ),
+                _ => call_ended(file, "cell/commands.rs"),
             })
             .collect();
         assert_eq!(
@@ -8199,13 +8306,8 @@ fn a_command_module_below_three_links_of_its_tree_is_held_to_each_form_the_check
             super::UNREAD_LINE
         )
     };
-    let callers = |own: String| {
-        let caller = |file: &&str| {
-            format!(
-                "the unit_test! of {SHOWN_TREES}/{file}{}",
-                super::CALL_BELOW
-            )
-        };
+    let callers = |own: String, ender: &str| {
+        let caller = |file: &&str| call_ended(file, ender);
         let (batch, later) = LISTED_CALLERS.split_at(2);
         let mut expected: Vec<String> = batch.iter().map(caller).collect();
         expected.push(own);
@@ -8225,11 +8327,17 @@ fn a_command_module_below_three_links_of_its_tree_is_held_to_each_form_the_check
         ),
         (
             (format!("{COMPOSED}/mod.rs"), inner, ""),
-            callers(unmounted(&format!("{COMPOSED}/mod.rs"), "measure")),
+            callers(
+                unmounted(&format!("{COMPOSED}/mod.rs"), "measure"),
+                &format!("{COMPOSED}/mod.rs"),
+            ),
         ),
         (
             ("cell/plan_tests.rs".to_owned(), inner, ""),
-            callers(unmounted("cell/plan_tests.rs", "composed")),
+            callers(
+                unmounted("cell/plan_tests.rs", "composed"),
+                "cell/plan_tests.rs",
+            ),
         ),
     ];
     for ((file, ahead, behind), expected) in rows {
@@ -8252,7 +8360,10 @@ fn a_command_module_below_three_links_of_its_tree_is_held_to_each_form_the_check
     symlink(&elsewhere, trees.join(COMPOSED).join("linked")).expect("the link is made");
     assert_eq!(
         rule(&scratch, super::cell_unit_cited),
-        callers(format!("{SHOWN_TREES}/{COMPOSED}/linked{}", super::LINKED))
+        callers(
+            format!("{SHOWN_TREES}/{COMPOSED}/linked{}", super::LINKED),
+            &format!("{COMPOSED}/linked"),
+        )
     );
     let scratch = Top::new();
     let trees = with_storage(&scratch).join(CELL_TREES);
@@ -8374,7 +8485,7 @@ fn the_bare_name_of_a_tree_of_cell_unit_is_a_name_the_target_builds() {
 }
 
 #[test]
-fn a_command_s_own_name_is_a_problem_in_the_library_s_tests_and_none_in_its_asan_tests() {
+fn a_command_s_own_name_is_a_problem_of_both_of_the_library_s_test_lists() {
     const INVENTORY: &str = "scripts/test-inventory.json";
     let lists = [
         (
@@ -8396,18 +8507,13 @@ fn a_command_s_own_name_is_a_problem_in_the_library_s_tests_and_none_in_its_asan
             let named = |test: &str| {
                 format!("{list} in scripts/test-inventory.json name {test}, which cell_unit builds")
             };
-            let own = if path[0] == "asan" {
-                Vec::new()
-            } else {
-                vec![named(command)]
-            };
             let scratch = Top::new();
             scratch.edit(INVENTORY, |inventory| {
                 push_name(inventory, path, command);
             });
             assert_eq!(
                 rule(&scratch, super::cell_unit_cited),
-                own,
+                [named(command)],
                 "{list}: {command}"
             );
             let nested = command.replace("::a_case", "::tests::a_case");
@@ -8481,23 +8587,29 @@ fn a_library_module_witness_at_or_below_a_tree_of_cell_unit_is_a_problem() {
 }
 
 #[test]
-fn a_command_the_library_keeps_stands_in_its_asan_tests_and_not_in_its_required_tests() {
-    let shared = format!(
-        "the library's tests in scripts/test-inventory.json name {KEPT_GATED}, which cell_unit builds"
-    );
-    let lists: [(&[&str], Vec<String>); 2] = [
+fn a_command_the_library_keeps_stands_in_neither_of_the_library_s_test_lists() {
+    let lists: [(&[&str], &str); 2] = [
         (
             &["ordinary", "kestrike", "required", "kestrike", "tests"],
-            vec![shared],
+            "the library's tests",
         ),
-        (&["asan", "required", "kestrike", "tests"], Vec::new()),
+        (
+            &["asan", "required", "kestrike", "tests"],
+            "the library's asan tests",
+        ),
     ];
-    for (path, problems) in lists {
+    for (path, list) in lists {
         let scratch = Top::new();
         scratch.edit("scripts/test-inventory.json", |inventory| {
             push_name(inventory, path, KEPT_GATED);
         });
-        assert_eq!(rule(&scratch, super::cell_unit_cited), problems, "{path:?}");
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "{list} in scripts/test-inventory.json name {KEPT_GATED}, which cell_unit builds"
+            )],
+            "{path:?}"
+        );
     }
 }
 
@@ -9123,10 +9235,51 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
     (found, expected)
 }
 
-/// The lane script's reader ends a line at a line feed alone, as Bash does, so a carriage return
-/// is a character of its line. One inside a quoted word closes no quote: the `#` behind it in that
-/// word starts no comment, and the selector behind the word is read. A comment behind the closed
-/// word still ends the line, and a carriage return ahead of the line feed changes no name.
+/// The lane script's reader ends a line at a line feed. In a script whose every line feed has a
+/// carriage return directly ahead of it, as a checkout that converts line endings writes it,
+/// that carriage return is part of the line's end; there the reader parts from Bash, which keeps
+/// it in the line. Every other carriage return is a character of its line, and so is each one of
+/// a script in which a line feed has none ahead of it. One inside a quoted word closes no quote:
+/// the `#` behind it in that word starts no comment, and the selector behind the word is read. A
+/// comment behind the closed word still ends the line, and a carriage return ahead of the line
+/// feed changes no name.
+///
+/// The second table holds the line ends of both kinds of script. A row marked `true` stands
+/// behind a copy of the lane script with a carriage return ahead of every line feed, and a row
+/// marked `false` behind the script as the checkout holds it, with line feeds alone. A carriage
+/// return that stays in its line is text: glued behind a closing `)`, where Bash reads
+/// `NAME=(a)` with a carriage return behind it as one plain word and no list, in the last word of
+/// a command, or taken by a backslash ahead of it. With the registry's rows of the keeper of
+/// [`CHURN_CASE`] gone, a line that places the name leaves no problem, and a line that places it
+/// nowhere leaves the keeper's problem and the refusal of the name.
+/// - A list on one line that ends in CR LF is a declaration to the reader, as on a line that
+///   ends in a line feed, where Bash, which keeps the carriage return, reads one plain word.
+/// - A list left open over two lines that end in CR LF, whose closing `)` is a word of its own
+///   on the second, is one declaration, as the same two lines are with line feeds.
+/// - With two carriage returns ahead of the line feed, one belongs to the line's end and one
+///   stays glued behind the `)`, so the line declares nothing. A reader that takes every
+///   carriage return off a line's end reads a declaration there.
+/// - As the script's last line, with a carriage return and no line feed behind it, the list
+///   declares nothing. A reader that takes a carriage return off each piece of a split at line
+///   feeds reads a declaration there.
+/// - A backslash ahead of a line's end leaves the list with CR LF as it does with a line feed,
+///   by the reader's own rule, which follows no backslash into the next line where Bash joins
+///   the two: the list ends ahead of the backslash, and the name on the next line stands in no
+///   declaration. A reader that takes the carriage return off a line's end behind a closing
+///   parenthesis alone reads the backslash as taking the carriage return, the list as open and
+///   the name as declared.
+/// - A Cargo test command whose last word is the name places it where the line ends in CR LF as
+///   every line of the script does. Behind the script of line feeds the same line makes a script
+///   of mixed line ends: the carriage return is the commit's own, Bash hands the name on with
+///   it, and the name is refused. A reader that takes a carriage return off every line that ends
+///   in CR LF places the name there.
+/// - The same command with `--list` as its last word runs no test and places nothing, with CR
+///   LF as with a line feed. A reader that leaves the carriage return in a command's last word
+///   reads no `--list` there and places the name.
+/// - A carriage return inside a line that ends in CR LF stays in its line: the `#` behind it
+///   starts no comment, and the name behind that is read and refused. A reader that takes
+///   another carriage return off the line than the one ahead of the line feed reads a comment
+///   there, and no name.
 #[test]
 fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     let rows = [
@@ -9139,6 +9292,52 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     ];
     let (found, expected) = lane_lines(rows);
     assert_eq!(found, expected);
+    let unread = format!(
+        "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+    );
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let refused = vec![unnamed, unread];
+    let command = format!(
+        "step extra deadline 1m cargo test --locked -p kestrike --lib -- --exact {CHURN_CASE}"
+    );
+    let lists = [
+        (true, format!("TSAN_FILTERS=({CHURN_CASE})\r\n"), vec![]),
+        (
+            true,
+            format!("TSAN_FILTERS=(\r\n{CHURN_CASE} )\r\n"),
+            vec![],
+        ),
+        (false, format!("TSAN_FILTERS=(\n{CHURN_CASE} )\n"), vec![]),
+        (
+            true,
+            format!("TSAN_FILTERS=({CHURN_CASE})\r\r\n"),
+            refused.clone(),
+        ),
+        (
+            true,
+            format!("TSAN_FILTERS=({CHURN_CASE})\r"),
+            refused.clone(),
+        ),
+        (
+            false,
+            format!("TSAN_FILTERS=(index:: \\\n{CHURN_CASE}\n)\n"),
+            refused.clone(),
+        ),
+        (
+            true,
+            format!("TSAN_FILTERS=(index:: \\\r\n{CHURN_CASE}\r\n)\r\n"),
+            refused.clone(),
+        ),
+        (true, format!("{command}\r\n"), vec![]),
+        (true, format!("{command} --list\r\n"), refused.clone()),
+        (true, format!(" \r# {CHURN_CASE}\r\n"), refused.clone()),
+        (false, format!("{command}\r\n"), refused),
+    ];
+    let found: Vec<_> = lists
+        .iter()
+        .map(|(converted, lines, _)| (*converted, lines.clone(), sole_lines(lines, *converted)))
+        .collect();
+    assert_eq!(found, lists);
 }
 
 /// `defined` asserts that `file`, a source below `crates`, defines the `fn` that `name` ends in: a
@@ -9178,11 +9377,24 @@ const CHURN_CASE: &str = "storage::churn_tests::a_name";
 /// rule. A name of that keeper in `line` is then the one name a lane holds of it, so the
 /// keeper's problem [`NO_LANE`] shows where the line answers for no keeper.
 fn sole_line(line: &str) -> Vec<String> {
+    sole_lines(line, false)
+}
+
+/// `sole_lines` gives for `lines` what [`sole_line`] gives for a line. Where `converted` is true
+/// it first writes the scratch top's lane script with a carriage return ahead of every line
+/// feed, as a checkout that converts line endings writes it, and appends `lines` behind that.
+fn sole_lines(lines: &str, converted: bool) -> Vec<String> {
     let scratch = Top::new();
     scratch.edit("scripts/test-registry.json", |registry| {
         rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
     });
-    append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), line);
+    let script = scratch.scratch.0.join("scripts/rust-lane.sh");
+    if converted {
+        let text = fs::read_to_string(&script).expect("the script reads");
+        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        fs::write(&script, text).expect("the script is written");
+    }
+    append_to(&script, lines);
     rule(&scratch, super::storage_unit_cited)
 }
 

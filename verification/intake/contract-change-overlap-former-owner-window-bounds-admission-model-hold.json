@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-overlap-former-owner-window-bounds-admission-model-hold",
+  "kind": "contract-change",
+  "changed": "The model quint/overlap.qnt gains the configuration W, its two owners without a lock and with the hold, and verification/quint/expected.json gains the 19 cases of that configuration with their outcomes and, for each completed search, its distinct-state count. The record overlap-former-owner-window-bounds-admission-model names the 19 cases and states noH3 and noH4 in W; its invariant no longer excludes a wait, and it names the clock rates of two hosts as a premise of W. The 61 earlier cases keep their outcomes and their state counts.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "overlap-former-owner-window-bounds-admission-model",
+    "reason": "In W the next owner acknowledges no invalidation while the former owner can still admit, and the former owner admits no hit behind that acknowledgment. Four planted breaks violate those two statements: no hold under each of them, and a hold of DELTA - 2 and a failed read that replaces the mark under the first."
+  }
+}

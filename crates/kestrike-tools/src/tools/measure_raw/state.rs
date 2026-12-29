@@ -7,7 +7,7 @@
 //! `Locked::probed` repeats the owner, mode and emptiness checks and returns an error before
 //! creating the probe if one fails.
 //! Admission then makes one probe file, moves it with the rename that each removal starts with,
-//! and unlinks it: a directory whose file system refuses that rename is refused ahead of fio.
+//! and unlinks it: a directory whose file system refuses that rename is refused ahead of `fio-run`.
 //! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
 //! A read opens the entry with `O_PATH` and `O_NOFOLLOW` and requires a regular file.
 //! The command reopens the verified file through its descriptor, reads it, and syncs it.
@@ -163,7 +163,7 @@ pub(super) fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 }
 
 /// If the final path component is a symlink, the descriptor refers to the symlink itself.
-fn pinned(path: &Path) -> io::Result<File> {
+pub(super) fn pinned(path: &Path) -> io::Result<File> {
     let name = CString::new(path.as_os_str().as_bytes())?;
     opened_at(None, &name, libc::O_PATH, 0)
 }

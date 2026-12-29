@@ -722,19 +722,27 @@ fn s2_a_hit_read_delivers_verified_chunks_then_complete() {
     assert_eq!(arena.report(PoolKind::ReadResponse).free, 4);
 }
 
-/// A read's end is its locator's record end rounded up to the device block, within the extent: a 512-byte device reads to the record's last sector, a 4 KiB device to the record's last unit, and a locator without a tail reads the whole extent.
 #[test]
 fn a_read_s_end_rounds_the_record_end_to_the_device_block() {
     const UNIT: u64 = IO_UNIT as u64;
     let extent = ExtentLocator::new(7, 3).unwrap();
     let ended = extent.ending_at(2 * UNIT + 700);
-    assert_eq!(super::attach::read_end(ended, 512), 2 * UNIT + 1024);
-    assert_eq!(super::attach::read_end(ended, 4096), 3 * UNIT);
-    assert_eq!(super::attach::read_end(extent, 512), 3 * UNIT);
-    assert_eq!(
-        super::attach::read_end(extent.ending_at(3 * UNIT), 512),
-        3 * UNIT
-    );
+    for whole_unit in [false, true] {
+        assert_eq!(
+            super::attach::read_end(ended, 512, whole_unit),
+            2 * UNIT + 1024
+        );
+        assert_eq!(super::attach::read_end(ended, 4096, whole_unit), 3 * UNIT);
+        assert_eq!(super::attach::read_end(extent, 512, whole_unit), 3 * UNIT);
+        assert_eq!(
+            super::attach::read_end(extent.ending_at(3 * UNIT), 512, whole_unit),
+            3 * UNIT
+        );
+    }
+    let one = ExtentLocator::new(7, 1).unwrap().ending_at(1_116);
+    let ends = [(512, false), (512, true), (4_096, false)]
+        .map(|(block, whole_unit)| super::attach::read_end(one, block, whole_unit));
+    assert_eq!(ends, [1_536, UNIT, UNIT]);
 }
 
 /// A read ends at its record's last sector: a record whose bytes end inside its last unit moves its bytes rounded up to the device's 512-byte block and delivers every payload byte, and a locator whose tail falls short of the header's lengths ends the read with a length mismatch before any payload byte.
@@ -1154,6 +1162,11 @@ fn failed_and_short_reads_expose_nothing() {
         nothing_follows(&mut volume, &control);
         let report = volume.report();
         assert_eq!(report.reads_failed, 1);
+        assert_eq!(
+            (report.read_errors, report.write_errors),
+            (1, 0),
+            "{fault:?}"
+        );
         assert_eq!(report.short, u64::from(expected == ReadStatus::Short));
     }
 }
@@ -2375,6 +2388,27 @@ fn an_unmapped_terminal_is_counted_stale_and_changes_nothing() {
 }
 
 #[test]
+fn the_owners_terminals_call_counts_an_unmapped_terminal_stale_once() {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    control.inject(
+        Completion {
+            token: CommandToken::from_raw(1 << 16),
+            status: DeviceStatus::Kernel(4096),
+        },
+        super::super::device::sim::Injection::Foreign,
+    );
+    let before = volume.report().stale;
+    volume.poll_terminals(0, &Vec::with_capacity(4));
+    assert_eq!(
+        volume.report().stale - before,
+        1,
+        "the terminals call, with room in its output, picks the unmapped completion and counts it stale once"
+    );
+}
+
+#[test]
 fn write_faults_fail_the_set_and_never_count_as_complete() {
     for fault in [
         Fault::Short { units: 1 },
@@ -2397,7 +2431,13 @@ fn write_faults_fail_the_set_and_never_count_as_complete() {
         assert!(progress.failed, "{fault:?}");
         assert_eq!(progress.completed_units, 0, "{fault:?}");
         assert!(!progress.is_ready(), "{fault:?}");
-        assert_eq!(volume.report().writes_failed, 1);
+        let report = volume.report();
+        assert_eq!(report.writes_failed, 1);
+        assert_eq!(
+            (report.write_errors, report.read_errors),
+            (1, 0),
+            "{fault:?}"
+        );
     }
 }
 
@@ -3119,7 +3159,14 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         step(&mut volume, &control, &mut out);
         volume.take_unit()
     });
-    assert_eq!(done, Some(UnitDone::Read { slot: 0, unit: 0 }));
+    assert_eq!(
+        done,
+        Some(UnitDone::Read {
+            slot: 0,
+            unit: 0,
+            count: 1
+        })
+    );
     assert_eq!(
         volume.write_room(),
         2,

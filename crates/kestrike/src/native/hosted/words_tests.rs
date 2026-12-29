@@ -307,7 +307,7 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
 fn roomy(gate: &Arc<Gate>) -> Runtime {
     let mut config = link_config();
     (config.metadata_cap, config.body_cap) = (METADATA, BODY_CAP);
-    // The link's owner serves two requests of a peer at once, so the session's slot cap stands at that share and further requests wait in the runtime's entries.
+    // The client states a session slot cap of two, inside the share the link's owner gives one peer, so at most two requests are live at the owner at once and further requests wait in the runtime's entries.
     config.clients[0].caps.slots = 2;
     link_up_over(config, None, gate, Custody::Lent)
 }
@@ -328,6 +328,10 @@ fn held(state: &Path) -> HeldDirectory {
 /// The rule of owner a word holds its socket to: root and the user of the case's thread.
 fn rule() -> Trusted {
     super::super::trust().expect("the rule of owner")
+}
+
+fn asked(state: &Path, trusted: Trusted, line: &str, wait: Duration) -> Result<String, String> {
+    super::asked(&held(state), state, trusted, line, wait)
 }
 
 /// What a case of this module that dials, through [`asked`] or [`dialed`], holds from its first line to its end. A dial leaves its connect thread's handle in [`CONNECTS`] for a later dial to join, so the last dials of a process leave threads that are ended and unjoined at the process's exit; the guard's drop waits for the connect threads in the list to end and joins them. Without it the ThreadSanitizer step of `scripts/rust-lane.sh`, which runs the cases under `native::hosted::` and fails on any report, reports such a thread as leaked.

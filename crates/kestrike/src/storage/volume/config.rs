@@ -36,7 +36,10 @@ pub struct VolumeConfig {
     /// A joined command that fails fails the fill of each of its members, so a payload unit whose writes the device
     /// keeps failing costs every fill of each joined command that covers it, for as long as that unit stands.
     pub write_join: u32,
-    /// The retry budget of a RESET root write and of a suffix block: the failed results one such write or block may take and still be written again with the same bytes. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed RESET write is staged again at once and root writes run outside the recovery I/O share, so this count alone bounds the failed writes of one RESET slot, `1 + metadata_retries` of them.
+    /// The most parts the allocator divides the payload into: with 8, a payload whose eighth holds 6 GiB takes eight parts and a smaller payload one. Each part's first unit stands at its own step of 2 GiB of device address. A placement reads one leaf of the free-run index, up to 16 runs, and takes among its runs that hold the record the run whose part has the fewest records out, then the longest; runs of `2^24 - 1` units and more take turns by part. The host's plan gives 8 for the kind `nvme` and 1 for `ebs` and `hdd`.
+    /// Validation requires `payload_parts` to be 1 or 8, and exactly 1 when `write_join` is nonzero.
+    pub payload_parts: u32,
+    /// Each first-format clear command, RESET root write, and suffix block permits up to `metadata_retries` retries with identical bytes after failed results. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a clear or RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed clear or RESET write is staged again at once, and both run outside the recovery I/O share, so this count alone bounds the failed writes of one clear command or one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
     /// The feed whose coverage positions the storage takes and every root records.
     pub feed: super::super::coverage::FeedContract,
@@ -141,13 +144,13 @@ pub enum GeometryRefusal {
 /// The volume's headroom watermarks for budgeted maintenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VolumeWatermarks {
-    /// Maintenance uses `low_units` as the headroom target `H`, counting placeable units less escrowed units, clamped at zero, plus in-flight units. Placeable units count each maximal free run's whole charges of `c` units, `c` the units of the largest object's first extent (63 when that object spans several extents), so they are at most the free units and a run shorter than `c` counts zero. Validation requires `reserve_units + record_units <= low_units <= payload_units - (payload_units mod c)`. A read whose units rule is not short therefore has free units less the escrow, plus in-flight units, of at least `low_units`, so at the watermark the claimable units are at least `low_units - reserve_units` less the in-flight units the headroom predicate credits, and while every eviction counted in `in_flight_units` also counts toward `retired_units`, a claim that passes the retired-pressure check sees at most `T - 1` of them, `T` being `retired_units`. An owner admitting `puts > 0` PUTs refuses to start below [`structural_floor`](super::super::ValidatedConfig::structural_floor)`(puts)`, `reserve_units + puts × Cmax + T` with `Cmax` the largest object's charged units, at which a read whose units rule is not short keeps at least `puts × Cmax + 1` units claimable for a claim that passes the retired-pressure check. A deployer sets `low_units = structural_floor(puts) + F`, with `F` the margin that covers the predicate's two raw terms: subtracting the escrow overstates the placeable space its placements leave by at most `c - 1` units per live builder, and the in-flight units overstate the placeable space their returns add by at most `c - 1` units per in-flight victim. Those two bounds hold while the escrow is at most the placeable units; a larger escrow clamps their difference to zero and overstates placeable space by the escrow less the placeable units as well, until returns land. The same raw terms can also understate placeable space, since a placement shorter than `c` can leave the placeable units unchanged and each returned extent that joins two free neighbours can add up to `2 * (c - 1)` units beyond its own; after such a read headroom can evict more than the watermark needs.
+    /// Maintenance seeks an eviction victim while free units plus units from evictions in flight total less than `low_units`.
     ///
-    /// An empty volume maximizes placeable units at `payload_units - (payload_units mod c)`, the [`placeable_ceiling`](super::super::ValidatedConfig::placeable_ceiling). `LowUnitsOutOfRange` caps `low_units` at that ceiling, so an empty volume satisfies the threshold when in-flight evictions are zero.
+    /// An empty volume maximizes placeable units at the [`placeable_ceiling`](super::super::ValidatedConfig::placeable_ceiling): the sum over the payload's parts of `L - (L mod c)` for a part of `L` units, which is `payload_units - (payload_units mod c)` on a payload of one part. `LowUnitsOutOfRange` caps `low_units` at that ceiling, so an empty volume satisfies the threshold when in-flight evictions are zero.
     ///
     /// An eviction whose retirement parks on a busy pool gate counts toward `in_flight_units` before service counts it toward `retired_units`, and in between the claimable units can fall short of the floor's bound. The owner's start check counts its PUTs alone; local fills claim against the same clean reserve, so a deployment that streams them beside PUTs sizes `low_units` from the floor of their sum.
     pub low_units: u64,
-    /// Free object slots (free plus in flight) maintenance keeps: `1 <= min_free_slots < O`.
+    /// Maintenance counts free slots, `Filling` slots, and slots with in-flight evictions toward `min_free_slots`. The floor satisfies `1 <= min_free_slots < O`.
     pub min_free_slots: usize,
     /// The retired charge allowance `T`: units of retired objects not yet
     /// returned at or above which fills refuse with pressure, and within
@@ -156,6 +159,10 @@ pub struct VolumeWatermarks {
     /// At `T = Cmax` a victim of `Cmax` units fills the allowance, and every
     /// fill refuses with pressure while the retired charge remains at `T`.
     pub retired_units: u64,
+    /// The bound `S` on the domain's `apart_units`. `StorageConfig::validate` requires `S >= Cmax`.
+    pub apart_units: u64,
+    pub read_units: u64,
+    pub spare_rights: usize,
 }
 
 /// Work one [`Volume::poll_storage`](super::Volume::poll_storage) call may do; every field is positive, and both bursts are at most the table depth.
@@ -167,6 +174,17 @@ pub struct TickConfig {
     pub terminal_burst: u32,
     /// Bytes of arrived reads one `Volume::poll_storage` call may fold into their running header and chunk checksums.
     pub validate_bytes: usize,
+}
+
+impl TickConfig {
+    pub(crate) fn held_to(self, depth: u16) -> Self {
+        let depth = u32::from(depth);
+        Self {
+            submit_burst: self.submit_burst.min(depth),
+            terminal_burst: self.terminal_burst.min(depth),
+            ..self
+        }
+    }
 }
 
 /// Why attach refused. The driver comes back unchanged, the caller's budget is unchanged, and no table exists.
@@ -297,6 +315,7 @@ pub(crate) fn test_volume_on(
         read_ahead: 0,
         metadata_commands: 1,
         write_join: 0,
+        payload_parts: 1,
         metadata_retries: 2,
         clock: TEST_CLOCK,
         feed: TEST_FEED,

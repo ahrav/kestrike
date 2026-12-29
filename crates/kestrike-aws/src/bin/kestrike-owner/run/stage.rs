@@ -2,9 +2,7 @@
 //! registration.
 //!
 //! Up, ahead of every acquisition, the stage takes the bound claim of the mapped device entry and keeps it for
-//! its attach; the mappings file's format holds no mark of the instance a bind bound, so the claim of an entry
-//! read from it is refused, and a `run` that reaches the claim, behind the bring-up's own check of its
-//! inventory, ends there on every host with `StartError::CallerClaim` and nothing acquired.
+//! its attach.
 //!
 //! Up, behind the registration and ahead of the port's attach, a stage whose claim held runs the withheld attach
 //! under it: it resets and connects this host's own controller with no authority and the medium withheld,
@@ -30,10 +28,9 @@ use std::time::Duration;
 
 use kestrike::bind::{Host, Mappings, OwnerLock};
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
-use kestrike::host::plan;
-use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered};
+use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered, marked_eni};
 use kestrike::storage::device::BoundClaim;
-use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits};
+use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits, SpdkConfig};
 
 /// How long a stop of the controller keeps polling for its proof.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -45,6 +42,7 @@ pub(crate) struct Stage<'l> {
     /// The owner lock the attach borrowed, which the connect reads a restart's local record through.
     pub(crate) lock: &'l OwnerLock,
     inventory: &'l Mappings,
+    spdk: SpdkConfig,
     limits: ReservationLimits,
     /// The bound claim of the inventory's device entry, from the stage's claim until its attach takes it.
     claim: Option<BoundClaim>,
@@ -59,12 +57,14 @@ impl<'l> Stage<'l> {
         host: &'l Host,
         lock: &'l OwnerLock,
         inventory: &'l Mappings,
+        spdk: SpdkConfig,
         limits: ReservationLimits,
     ) -> Self {
         Self {
             host,
             lock,
             inventory,
+            spdk,
             limits,
             claim: None,
             pending: Cell::new(None),
@@ -106,13 +106,20 @@ impl<'l> Stage<'l> {
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 
+    /// The stage brings the volume's controller, so its start runs over an owner's inventory.
+    fn brings_device(&self) -> bool {
+        true
+    }
+
     fn claim(&mut self) -> Result<(), String> {
         let Some(entry) = self.inventory.nvme.as_ref() else {
             return Err("the bound claim: the mappings record no device entry".to_owned());
         };
-        // An entry read from the mappings file carries no mark of the instance its bind bound.
-        let claimed = BoundClaim::acquire(self.host, entry, None);
-        self.claim = Some(claimed.map_err(|error| format!("the bound claim: {error:?}"))?);
+        let claimed = BoundClaim::acquire(self.host, entry, self.inventory.marks.nvme);
+        let claimed = claimed.map_err(|error| format!("the bound claim: {error:?}"))?;
+        let interface = marked_eni(self.host, self.inventory);
+        interface.map_err(|error| format!("the network interface's mark: {error:?}"))?;
+        self.claim = Some(claimed);
         Ok(())
     }
 
@@ -124,7 +131,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
             self.host,
             self.lock,
             registration,
-            plan::SPDK,
+            self.spdk,
             self.inventory,
             self.limits,
             claim,

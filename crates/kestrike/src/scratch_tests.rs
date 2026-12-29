@@ -1,3 +1,7 @@
+//! A scratch directory's name has one length in every process. [`named`]
+//! writes the process ID in seven decimal digits for each ID up to 2^22, the
+//! largest that Linux assigns, and [`own_dir`] names its directory through it.
+
 use crate::scratch::{named, own_dir};
 
 #[test]
