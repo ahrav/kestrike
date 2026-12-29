@@ -287,8 +287,8 @@ fn entry_of(chunk: &[u8; ENTRY_LEN]) -> Option<Entry> {
 /// inverted interval, which no entry is, and a reader that knows no floor refuses the page that holds one.
 const FLOOR_LOW: u64 = u64::MAX;
 
-/// A raise of a page's floor leaves one chunk in `FLOOR_SLACK` of the page's entry room free, so a full page raises
-/// its floor once for that many further keys.
+/// A raise of a page's floor leaves one chunk in `FLOOR_SLACK` of the room beside the floor chunk free, so a full
+/// page raises its floor once for each such share of its room in new entries.
 const FLOOR_SLACK: usize = 8;
 
 /// The chunk that states the floor `floor`, below [`FLOOR_LOW`]: the key of no byte set, [`FLOOR_LOW`] as its low
@@ -531,7 +531,7 @@ impl<'a> Draft<'a> {
     }
 
     /// Raises the draft's floor so that its entries fit a page of `page_bytes`, and returns the floor, or `None`
-    /// with the draft unchanged where [`floor_for`] gives none.
+    /// with the draft's entries as they were where [`floor_for`] gives none.
     fn raise(&mut self, page_bytes: usize) -> Option<u64> {
         self.flatten();
         let (_, entries) = floored(self.tail.as_chunks::<ENTRY_LEN>().0);
