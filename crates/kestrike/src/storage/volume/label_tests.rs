@@ -987,7 +987,7 @@ mod positions;
 
 const FIRST: FormatId = FormatId([0x44; 16]);
 
-fn opened_under(
+pub(crate) fn opened_under(
     store: &super::super::device::sim::Media,
     label: Labeled,
     head: Option<Head>,
@@ -999,7 +999,7 @@ fn opened_under(
     (outcome, writes)
 }
 
-fn arbitrary_root_area() -> super::super::device::sim::Media {
+pub(crate) fn arbitrary_root_area() -> super::super::device::sim::Media {
     let store = media(MEDIA);
     let mut words = crate::storage::seeded::SplitMix64::new(0x0B1A_4C0D_E5EE_D003);
     for word in store.borrow_mut()[..16_384].as_chunks_mut::<8>().0 {
@@ -1075,5 +1075,33 @@ fn a_range_over_arbitrary_bytes_ends_blank_or_other_device_by_its_drive_s_head_w
             *store.borrow() == before,
             "{label:?} {head:?}: the media unchanged"
         );
+    }
+}
+
+#[test]
+fn a_later_range_s_plan_gives_no_inputs_that_open_unformatted_over_another_drive_s_data() {
+    use crate::failover::records::LabelState::{Committed, Pending};
+    let foreign = HeadSlots::Roots(OTHER, None);
+    for first in [None, Some(Pending), Some(Committed)] {
+        for slots in [HeadSlots::Zeros, HeadSlots::Other, foreign] {
+            let what = format!("{slots:?} under the first range's label {first:?}");
+            let head = match crate::host::ranges::tests::given(slots, FIRST, first) {
+                Err(refused) => {
+                    assert_ne!(slots, foreign, "{what}: {refused}");
+                    continue;
+                }
+                Ok(head) => head,
+            };
+            for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+                let store = arbitrary_root_area();
+                let before = store.borrow().clone();
+                assert_eq!(
+                    opened_under(&store, label, head),
+                    (MetadataOutcome::OtherDevice, 0),
+                    "{what}: a first start under {label:?}"
+                );
+                assert!(*store.borrow() == before, "{what}: the media unchanged");
+            }
+        }
     }
 }

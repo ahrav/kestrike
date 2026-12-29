@@ -323,6 +323,10 @@ mod owner_view;
 mod owner_view_contradiction_tests;
 #[cfg(test)]
 mod owner_window_order_tests;
+#[cfg(test)]
+mod owners_loop_tests;
+#[cfg(test)]
+mod owners_ports_tests;
 mod pace;
 #[cfg(test)]
 mod pace_model_tests;

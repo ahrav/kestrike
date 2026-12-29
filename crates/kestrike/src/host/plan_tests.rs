@@ -122,7 +122,15 @@ pub(in crate::host) fn configured() -> Config {
         engine_bytes: ENGINE_BYTES,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
+    }
+}
+
+pub(in crate::host) fn shared_by(owners: u8) -> Config {
+    Config {
+        owners,
+        ..configured()
     }
 }
 
@@ -689,6 +697,43 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
         counts,
         [1_024, 1_336, 1_624, 2_136],
         "the pool where the write buffers and the free slots back 4, 23, 32 and 48 large PUTs"
+    );
+}
+
+#[test]
+fn a_plan_names_the_nodes_of_its_owner_s_thread_and_of_its_checks_where_they_differ() {
+    let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).expect("CPUs inside the set's width");
+    let node_of = |cpu: u32| (cpu < 12).then_some(cpu / 6);
+    let said = |recovery: &[usize], kind: DeviceKind, owner: Option<u32>| {
+        let plan = Plan::of(&configured(), set(recovery), Some(&mapped(kind)));
+        let plan = plan.expect("the lab configuration plans");
+        plan.body_checks_apart(owner, node_of)
+    };
+    let nvme = DeviceKind::Nvme;
+    let both = "body checks: the owner's thread stands on node 0, and its checks on CPU 9 of node 1, CPU 11 \
+                of node 1";
+    assert_eq!(said(&[1, 9, 11], nvme, Some(0)).as_deref(), Some(both));
+    let one = "body checks: the owner's thread stands on node 0, and its checks on CPU 9 of node 1";
+    assert_eq!(said(&[1, 5, 9], nvme, Some(0)).as_deref(), Some(one));
+    assert_eq!(
+        said(&[1, 9, 11], nvme, Some(1)),
+        None,
+        "one node holds all three"
+    );
+    assert_eq!(
+        said(&[1, 9, 11], nvme, None),
+        None,
+        "no node is known for the owner"
+    );
+    assert_eq!(
+        said(&[1, 14, 15], nvme, Some(0)),
+        None,
+        "no node is known for the checks"
+    );
+    assert_eq!(
+        said(&[1, 9, 11], DeviceKind::Ebs, Some(0)),
+        None,
+        "no checking thread"
     );
 }
 
@@ -7787,7 +7832,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         .pool(PoolKind::Maintenance);
     assert_eq!((window.count, window.buffer_len), (16, 262_144));
     // The plan budgets two 256 KiB input windows at 24 output bytes per input byte.
-    let funds = super::recovery(cpus(), 12, 0, (262_144, 64 << 20)).expect("the smallest guard");
+    let funds = super::recovery(cpus(), 12, 0, (262_144, 64 << 20), 1).expect("the smallest guard");
     assert_eq!(
         (funds.input_bytes, funds.output_bytes),
         (524_296, 12_582_912)
@@ -9367,7 +9412,7 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_sh
     let limits = plan.storage.volume().recovery;
     assert_eq!(limits.input_bytes, 32_392 + 2 * 262_144);
     assert_eq!(limits.output_bytes, 2 * 262_144 * 24);
-    let small = super::recovery(cpus(), 12, 640, (262_144, 64 << 20)).expect("a small guard");
+    let small = super::recovery(cpus(), 12, 640, (262_144, 64 << 20), 1).expect("a small guard");
     assert_eq!(small.input_bytes, 88 + 2 * 262_144);
     let pools = plan
         .dataplane()
@@ -10642,6 +10687,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
             entries,
             limits.payload_end as usize,
             (262_144, 64 << 20),
+            1,
         );
         let guard = guard.expect("the plan's own guard").input_bytes;
         let mut side = EngineBudget::new(BUDGET);

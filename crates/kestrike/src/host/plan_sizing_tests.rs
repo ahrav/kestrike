@@ -1513,6 +1513,55 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "On `nvme` the owner takes {} datagrams in a poll and sends as many.",
         caps.batch
     ));
+    let processors = 2 + crate::storage::AttachShape::body_checkers(DeviceKind::Nvme) as u64;
+    let budgets = ENGINE_BYTES + 2 * BUDGET as u64;
+    let heap = |owners: u64| crate::bind::PROBE_HEAP + owners * crate::bind::PORT_HEAP;
+    let several = [2, 4].map(|owners: u64| {
+        [
+            owners + 1,
+            owners + 1,
+            owners * processors + 1,
+            owners * (backed / huge),
+            owners * (backed / huge) + heap(owners).div_ceil(huge),
+            owners * budgets,
+        ]
+    });
+    for (row, name) in [
+        "Network interfaces, the host's own among them",
+        "IPv4 addresses, the host's own among them",
+        "Processors, one kept for the host",
+        "Pages of 2 MiB for the arenas",
+        "Pages of 2 MiB with the native environment's heap",
+        "Bytes of the engine budgets and of the two budgets beside each",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let [two, four] = several.map(|figures| grouped(figures[row]));
+        page.states(&format!("| {name} | {two} | {four} |"));
+    }
+    page.states(&format!(
+        "The native environment's heap takes {} bytes for its probe and {} for each owner's port: {} pages for \
+         2 owners and {} for 4.",
+        grouped(crate::bind::PROBE_HEAP),
+        grouped(crate::bind::PORT_HEAP),
+        heap(2).div_ceil(huge),
+        heap(4).div_ceil(huge)
+    ));
+    for (size, interfaces, vcpus, drives) in [
+        ("2xlarge", 4_u64, 8_u64, 1),
+        ("4xlarge", 8, 16, 2),
+        ("8xlarge", 8, 32, 4),
+        ("12xlarge", 12, 48, 2),
+        ("16xlarge", 15, 64, 8),
+        ("24xlarge", 15, 96, 4),
+        ("48xlarge", 24, 192, 8),
+    ] {
+        let owners = (interfaces - 1).min((vcpus - 1) / processors);
+        page.states(&format!(
+            "| i9g.{size} | {interfaces} | {vcpus} | {drives} | {owners} |"
+        ));
+    }
     let bytes = shaped
         .get_bytes
         .expect("the row of nvme counts its GETs by bytes");
