@@ -69,8 +69,8 @@
 //! and its constructor is a method of the configuration, so a lab build can name both beside the door; each
 //! stands under the lab cfg there.
 //!
-//! Limits every record of a run under these items states: which clock ran, by the `clock` line of the
-//! configuration that the run loaded, the fixture where the file holds no such line; the listing is
+//! Limits every record of a run under these items states: which clock ran, by the line in which the owner's
+//! start names the clock source it loaded, `fixture` where its file holds no `clock` line; the listing is
 //! configured; a warm restart counts only with the filled keys covered by a published checkpoint. Under the
 //! fixture a lab owner's portable deadlines do not advance across a restart, and a volume written under it
 //! is wiped before any use outside the lab. No run under the fixture is evidence for a trusted clock or for
@@ -79,16 +79,22 @@
 //!
 //! The wipe holds inside the lab as well, wherever the provider changes. A lab owner reads `SegmentV2` where
 //! the key `clock` of its configuration reads `segment`, the soak's bound run reads it in every build, and
-//! no record names the provider that wrote a deadline: every writer's stored clock contract names
-//! `SegmentV2`, and a load compares the contract's scale alone. So every tenure that loads a retained
-//! checkpoint and its suffixes, a restart's, a takeover's or another program's over the same state
-//! directory, reads the provider that wrote them, and that covers a deadline a newer checkpoint carries over
-//! from an older one. What a load under the other provider does stands behind that load's own clock checks,
-//! which come ahead of every entry: a stored contract that does not decode or names another scale, an
-//! untrusted reading, a reading wider than the host's bound and a load with no monotonic sample ahead of its
-//! reading each refuse the whole warm load for its clock, and on aarch64 `SegmentV2` reads untrusted
-//! wherever the segment's writer is no audited build (`AUDITED_WRITERS`). Past those checks a `SegmentV2`
-//! reader holds the fixture's deadlines, which lie
+//! no record names the provider that wrote a deadline. A root carries the clock contract of its generation,
+//! whose provider field names `SegmentV2` under every writer, and no load judges those bytes: a checkpoint
+//! carries no contract of its writer, and the warm conversion compares the local contract's own encoding
+//! with the local contract. The one check of a provider is the attachment's, which refuses a provider whose
+//! scale is another than the local contract's (`AttachError::ClockScale`) and tells no provider of that
+//! scale from another. So every tenure that loads a retained checkpoint and its suffixes, a restart's, a
+//! takeover's or another program's over the same state directory, must read under the provider that wrote
+//! them, which no code checks: the wipe of the volume and the `reset` are the rule for it. That covers a
+//! deadline a newer checkpoint carries over from an older one. What a load under the other provider does
+//! stands behind that load's own clock checks, which come ahead of every entry: an untrusted reading, a
+//! reading wider than the host's bound and a load with no monotonic sample ahead of its reading each refuse
+//! the whole warm load for its clock, and on aarch64 `SegmentV2` reads untrusted wherever the attempt that
+//! supplied its snapshot found the segment's writer to be no audited build (`AUDITED_WRITERS`). The writer
+//! is judged at that attempt: a reader can use an ordered snapshot again for under 100 ms with no new check
+//! of the writer's process, so it can read trusted just behind a change of the writer. Past those checks a
+//! `SegmentV2` reader holds the fixture's deadlines, which lie
 //! within one lifetime of the fixture's fixed instant, against its own reading: where that reading's earliest
 //! bound has reached such a deadline, as a trusted reading of the true time has, it omits the entry from its
 //! warm load as expired, with no refusal. Past the same checks the lab clock refuses, as a backward step,

@@ -1837,7 +1837,7 @@
   {"case": "a_committed_rollback_and_wave_move_the_owner_file_s_engine_bytes_with_the_build",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "1", "field": "Action"}],
-   "in": ["An earlier artifact from before the key `engine_bytes`, which came with the commit `0e6cccb429`, refuses an owner file that states it, so the line is taken out on each host that owns the volume or stands by for it, just ahead of that host's restart, as `keys_max` is changed; a `clock` line likewise. A volume of more keys than the absent key's budget admits has no plan under that artifact, `kestrike-inspect plan` of that artifact, on the three sizing values, exits 1 for it, and the procedure ends here for the whole color: the wave restarts every owner of the color whose shard is of shared reach, and this step has no way to leave one volume out."]},
+   "in": ["An earlier artifact refuses an owner file with a key it lacks (`engine_bytes`, commit `0e6cccb429`, or `clock`), so the line is taken out on each host that owns the volume or stands by for it, just ahead of that host's restart, as `keys_max` is changed, and `clock=segment` with a wipe and a `reset`. A volume of more keys than the absent key's budget admits has no plan under that artifact, `kestrike-inspect plan` of that artifact, on the three sizing values, exits 1 for it, and the procedure ends here for the whole color: the wave restarts every owner of the color whose shard is of shared reach, and this step has no way to leave one volume out."]},
   {"case": "a_committed_rollback_and_wave_move_the_owner_file_s_engine_bytes_with_the_build",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "1", "field": "Action"}],

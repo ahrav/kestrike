@@ -42,12 +42,18 @@
 //!   holds the mappings to the instance and the boot its reader gave (`Mappings::check_current`): a start
 //!   whose pair does not read, or whose mappings are another instance's or another boot's, ends there, on a
 //!   listed host and on an unlisted one.
-//! - CLOCKS-AHEAD-OF-THE-MARK: under the owner lock, behind the proof of a quiet boot and ahead of the mark's
-//!   rule, the start builds the incarnation's two clock providers from the configuration's key `clock`
-//!   (`clock::clocks`), over the default paths of the bounded-clock daemon's segment and of the hypervisor's
-//!   marker device and under the plan's clock contract. Under the word `segment` the step can wait, up to that
-//!   function's bound and while the stop guard's flag reads unset, for a first trusted reading; it holds the
-//!   owner lock and the plan's storage, and no mark, device, arena or port. A construction the reader refuses
+//! - CLOCKS-AHEAD-OF-THE-MARK: under the owner lock, behind the check of the mark at its current name
+//!   (`quiet_boot`), ahead of the full admission of the marks (`OwnerLock::admit_boot`) and ahead of the lay
+//!   of this start's own mark, the start says which clock source it loaded, by one line on standard error
+//!   that holds the word `segment` or `fixture`, and then builds the incarnation's two clock providers from
+//!   the configuration's key `clock` (`clock::clocks`), over the default paths of the bounded-clock daemon's
+//!   segment and of the hypervisor's marker device and under the plan's clock contract. A mark at a name
+//!   that a removal set it aside to is refused behind this step, by that admission. Under the word
+//!   `segment` the step can wait for a first trusted reading: it polls within that function's budget and
+//!   while the stop guard's flag reads unset. The step holds the owner lock, the plan's storage and, where
+//!   they opened, the descriptors of the segment and of the marker device that the reader it built first
+//!   took, each for reading alone, while the second reader opens and polls both. It holds no dataplane
+//!   device, no arena and no port, and it owns no mark of this start. A construction the reader refuses
 //!   ends the run with `End::Failed` and the refusal in its line. An untrusted reading and a stop request
 //!   that ended the wait end no start: the start goes on with the providers it has, and the fixture stands in
 //!   for neither.
@@ -713,12 +719,14 @@ impl Start<'_> {
         if let Some(stands) = lock.held_note(pool) {
             lines.say(stands);
         }
+        // CLOCKS-AHEAD-OF-THE-MARK: the line names the source this process loaded, ahead of the call's wait.
+        // A wait for the segment's first trusted reading owns no mark of this start and holds no dataplane
+        // device, no arena and no port; the first reader's descriptors of the segment and of the marker device
+        // stay open beside it.
         lines.say(match config.clock {
             ClockSource::Segment => "the clock source this start loaded: segment",
             ClockSource::Fixture => "the clock source this start loaded: fixture",
         });
-        // CLOCKS-AHEAD-OF-THE-MARK: a wait for the segment's first trusted reading holds no mark, no device, no
-        // arena and no port.
         let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
         let clocks = match clocks(config.clock, paths, &plan::CLOCK, stop.flag()) {
             Ok(clocks) => clocks,

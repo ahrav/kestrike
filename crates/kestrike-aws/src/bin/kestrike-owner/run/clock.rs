@@ -16,10 +16,13 @@
 //!   untrusted leaves both providers its readers: the volume and the restart's judgment take or refuse their
 //!   readings by their own rules, and the fixture stands in for neither.
 //! - WAIT-BOUNDED: under `segment` the attachment's reader opens through `SegmentV2::open_waiting`, which
-//!   waits for a first trusted reading no wider than the contract's maximum uncertainty, under the bound
-//!   [`WAIT`] and the caller's stop flag, and states each end of that wait. An untrusted reading at the wait's
-//!   end and a stop request that ended it are no refusal: the function returns both readers. The restart's
-//!   reader opens with no wait.
+//!   polls for a first trusted reading no wider than the contract's maximum uncertainty: it reads, sleeps
+//!   10 ms and reads again while less than the budget [`WAIT`] has passed and the caller's stop flag reads
+//!   unset, so the wait can end one read and one sleep past that budget. An input that cannot be awaited
+//!   ends the wait at its first reading, and an idle timer ends it once 1 s has passed with no new
+//!   generation of the segment or with no writer that the reader admits. An untrusted reading at the
+//!   wait's end and a stop request that ended it are no refusal: the function returns both readers. The
+//!   restart's reader opens with no wait.
 //! - REFUSALS-RETURNED: a construction the reader refuses, for its target or for a setting, is returned as
 //!   the reader's own error, and the caller ends its start on it.
 
@@ -33,9 +36,16 @@ use kestrike::host::lab::lab_clock;
 use kestrike::soak::{CLOCK_BRACKET_NS, CLOCK_READ_ATTEMPTS};
 use kestrike::storage::portable::{ClockContract, PhysicalClock, SegmentV2, SegmentV2Error};
 
-/// The bound on the wait for the attachment reader's first trusted reading (WAIT-BOUNDED): 5 s. The
-/// supervisor's policy gives a start 10 s up to its first status (`START_US`), and the wait stands inside
-/// that start, ahead of the bring-up, so it takes half of those 10 s at the most.
+/// The polling budget of the wait for the attachment reader's first trusted reading (WAIT-BOUNDED): 5 s.
+/// The wait stands inside a start, ahead of the bring-up, and is no reserved share of that start. The
+/// supervisor's policy gives a start 10 s up to its first status (`START_US`, itself a working value), and
+/// the assertion below compares the two constants and nothing else: the wait can end one read and one
+/// sleep of 10 ms past its budget, and no run measured a start's time to its first status with the wait in
+/// it. Under a writer that publishes readings wider than the contract for the whole budget, the start is
+/// later by up to that budget, and a start that then passes `START_US` lengthens a restart past the sum
+/// that the supervisor's policy states. The wait's short ends: an input that cannot be awaited ends it at
+/// once, as does every other reading that no wait changes (`SegmentV2::settled`), and the idle timers end
+/// it after 1 s with no new generation or no admitted writer.
 pub(crate) const WAIT: Duration = Duration::from_secs(5);
 const _: () = assert!(WAIT.as_micros() < START_US as u128);
 
@@ -49,8 +59,8 @@ pub(crate) struct Clocks {
 
 /// Builds both providers of the kind `source` names (ONE-WORD, NO-STAND-IN): two lab clocks, or two readers
 /// of the segment at `segment` beside the marker device at `marker`, on the scale of `contract`. The
-/// attachment's reader waits for its first trusted reading within the contract's maximum uncertainty, for
-/// [`WAIT`] at the most and while `stop` reads unset (WAIT-BOUNDED).
+/// attachment's reader polls for its first trusted reading within the contract's maximum uncertainty, within
+/// the budget [`WAIT`] and while `stop` reads unset (WAIT-BOUNDED).
 ///
 /// # Errors
 ///
@@ -81,10 +91,11 @@ pub(crate) fn clocks(
                 || stop.load(Ordering::Acquire),
                 contract.max_uncertainty_ns,
             )?;
-            // On AArch64 the reading that first admits the daemon's process sets the reader's floor behind
-            // itself, so that reading is never trusted, also under a healthy daemon. The restart's judgment
-            // takes one reading and never waits, so without this reading, which is let go, the first planned
-            // restart would be refused under a healthy daemon.
+            // The restart's judgment takes one reading and never waits. On AArch64 a reader sets its floor at
+            // its first ordered snapshot that is judged with a usable bracket, and trusts a snapshot whose
+            // `as_of` lies at or after that floor. This reading, which is let go, gives the restart's reader
+            // the chance to set its floor ahead of that one judgment. It needs no audited writer to run, and
+            // it makes no later reading trusted.
             let _ = restart.read();
             Clocks {
                 restart: Box::new(restart),

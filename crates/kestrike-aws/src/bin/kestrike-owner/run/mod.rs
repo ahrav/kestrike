@@ -25,12 +25,17 @@
 //! 3. Startup sets up both stream handoffs, installs the stop guard, and acquires the state directory's owner
 //!    lock. The stop guard remains active until the run's last line drains. Failure to acquire the owner lock
 //!    ends the run with status 1.
-//! 4. Under the lock it reads the mark of the boot, at its name and at each name a removal set it aside to.
-//!    Behind that read and ahead of the mark's rule it builds the incarnation's two clock providers from the
-//!    configuration's key `clock` (`clock`): under `fixture`, which a file with no such line reads as, two
-//!    lab clocks, and under `segment` two readers of the bounded-clock daemon's segment, of which the one for
-//!    the volume's attachment waits up to 5 s for a first trusted reading. A construction the reader refuses
-//!    ends the run with status 1; a segment that is absent or reads untrusted ends no run.
+//! 4. Under the lock it checks the mark of the boot at its current name (`quiet_boot`). Behind that check,
+//!    ahead of the full admission of the marks and ahead of the lay of this start's own mark, it says which
+//!    clock source it loaded, by one line on standard error that holds the word `segment` or `fixture`, and
+//!    builds the incarnation's two clock providers from the configuration's key `clock` (`clock`): under
+//!    `fixture`, which a file with no such line reads as, two lab clocks, and under `segment` two readers of
+//!    the bounded-clock daemon's segment, of which the one for the volume's attachment polls for a first
+//!    trusted reading within a budget of 5 s. The wait owns no mark of this start. A construction the reader
+//!    refuses ends the run with status 1. A segment that is absent or reads untrusted ends no run: the
+//!    construction succeeds, a warm load then judges its own reading by its own checks, and a fill that is
+//!    published under an untrusted reading takes an absent pair. Then the marks are admitted, at the mark's
+//!    name and at each name a removal set it aside to.
 //! 5. The verified assignment, the qualification and both lab gates and the file store's client follow. An
 //!    end here is status 1.
 //! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device

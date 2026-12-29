@@ -76,8 +76,9 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 /// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes.
 pub const ENGINE_BYTES: u64 = 1 << 28;
 
-/// The clock provider that the key `clock` names for a lab owner. The loader reads the word and opens
-/// nothing: the owner binary's start builds its providers from this value.
+/// The clock provider that the key `clock` names for a lab owner. Reading the word opens neither the
+/// segment nor the marker device: the loader opens the configuration file, and the owner binary's start
+/// builds its providers from this value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockSource {
     /// `clock=segment`: the bounded-clock daemon's segment, read through the production reader.

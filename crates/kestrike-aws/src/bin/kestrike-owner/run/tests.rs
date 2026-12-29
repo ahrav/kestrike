@@ -3446,10 +3446,12 @@ fn both_clocks_of_an_owner_follow_its_configuration_s_word() {
 }
 
 /// No fixture stands in for a missing segment. Under `segment`, over a segment path and a marker path that
-/// name no file, both providers are readers of that path, and each reads untrusted as missing: the volume
-/// and the restart's judgment then refuse by their own rules. The two names stand in a directory that this
-/// case made for itself by one exclusive `mkdir`, and nothing creates them: the directory's removal at the
-/// case's end takes an empty directory alone. A function that fell back to the lab clock
+/// name no file, both providers are readers of that path, and each reads untrusted as missing. What follows
+/// from such a reading is not this function's and no case's here: the construction succeeds, a warm load
+/// judges its own reading by its own checks, a fill that is published under an untrusted reading takes an
+/// absent pair, and the restart's judgment takes a reading of its own. The two names stand in a directory
+/// that this case made for itself by one exclusive `mkdir`, and nothing creates them: the directory's
+/// removal at the case's end takes an empty directory alone. A function that fell back to the lab clock
 /// where the segment does not open would read trusted here.
 #[test]
 fn a_missing_segment_leaves_both_clocks_its_readers_and_the_fixture_stands_in_for_neither() {
