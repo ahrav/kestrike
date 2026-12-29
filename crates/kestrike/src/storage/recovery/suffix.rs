@@ -8,10 +8,8 @@
 //!   write completion, and carries at most [`runs`](SuffixLog::runs) consecutive blocks. Each block names
 //!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
 //!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
-//!   every block below `S` was written. A failed command stays queued and its next attempt starts at the same LSN,
-//!   so a block keeps its unit bytes across the attempts that carry it at the same distance. When the share cuts
-//!   an attempt shorter and it completes, the next command starts inside the failed one and its blocks name that
-//!   later start.
+//!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued, and the next command carries
+//!   all its blocks from the same LSN, so every write attempt of a block carries the same unit bytes.
 //! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
@@ -889,8 +887,7 @@ impl SuffixLog {
     /// [`flush_due`](Self::flush_due). The caller holds the block's device write buffer before it calls, releases it on
     /// `None`, and calls [`failed`](Self::failed) for a taken block it does not submit. A block the share refuses stays
     /// queued with its payload. The charge leaves the share by the share's drain alone: a block ended through
-    /// [`failed`](Self::failed), submitted or not, keeps its charge, and the share refuses the block's next take while
-    /// it cannot hold a second block.
+    /// [`failed`](Self::failed), submitted or not, keeps its charge.
     pub(crate) fn take_within(
         &mut self,
         share: &mut super::IoShare,
@@ -904,11 +901,21 @@ impl SuffixLog {
         let first = self.sealed.front()?.lsn;
         let (write, session, j) = (self.packer.write(), self.session, self.region.0);
         let (units, _) = units.as_chunks_mut::<UNIT_LEN>();
-        let most = self.run.0.clamp(1, COMMAND_BLOCKS as usize);
+        let whole = self.sent;
+        if whole > 0 {
+            // RESEND-WHOLE: one charge admits the failed command's blocks together.
+            let bytes = whole as u64 * UNIT_LEN as u64;
+            let held = whole <= units.len().min(self.sealed.len());
+            if !held || !share.admit(now, bytes, super::IoClass::Suffix) {
+                return None;
+            }
+        }
+        let most = (self.run.0.clamp(1, COMMAND_BLOCKS as usize)).max(whole);
         let mut taken = 0;
         for (sealed, unit) in (self.sealed.iter_mut().zip(units)).take(most) {
             let turns = taken > 0 && j > 0 && sealed.lsn.is_multiple_of(j);
-            if turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix) {
+            let behind = taken >= whole;
+            if behind && (turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix)) {
                 break;
             }
             let block = Block {
@@ -942,10 +949,11 @@ impl SuffixLog {
         }
     }
 
-    /// Takes the failed write of block `lsn`: the block stays queued with its payload for the next `take_within`.
+    /// If `lsn` matches `outstanding`, `failed` keeps the command's blocks and payloads queued for retry. The next
+    /// successful `take_within` carries all of those blocks (RESEND-WHOLE).
     pub fn failed(&mut self, lsn: u64) {
         if self.outstanding == Some(lsn) {
-            (self.outstanding, self.sent) = (None, 0);
+            self.outstanding = None;
         }
         if self.ring == Ring::Turns {
             self.ring = Ring::Ended;

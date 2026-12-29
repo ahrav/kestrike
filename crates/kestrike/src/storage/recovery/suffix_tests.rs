@@ -3065,61 +3065,96 @@ fn a_command_carries_the_sealed_blocks_from_the_durable_end_and_its_completion_a
     assert_eq!((log.durable(), log.idle()), (6, true));
 }
 
+/// After a posted error, `take_within` returns the failed command at its original LSN with byte-identical blocks.
+/// `take_within` returns `None` if the share or buffer cannot fit the whole command.
 #[test]
-fn a_failed_command_goes_again_from_its_first_lsn_and_a_command_that_starts_inside_it_names_its_own_start()
- {
+fn a_resend_behind_a_posted_error_carries_the_same_blocks_or_none() {
     let named = |units: &[Box<[u8; UNIT_LEN]>], first: u64| -> Vec<u64> {
         let named = (first..)
             .zip(units)
             .map(|(lsn, unit)| command(lsn, &unit[..]));
         named.collect()
     };
-    let mut log = open(0, 10, 10);
-    log.runs(4, 0);
-    sealed_blocks(&mut log, 3);
-    let (_, first) = take_run(&mut log, 4).expect("blocks 0 to 2");
-    assert_eq!(
-        named(&first, 0),
-        [0, 0, 0],
-        "each block names the durable end"
-    );
-    sealed_blocks(&mut log, 1);
-    assert_eq!(take_run(&mut log, 4), None, "ahead of the terminal");
+    let roomy = SuffixLimits {
+        queue_blocks: 16,
+        ..LIMITS
+    };
+    let mut log = opened((roomy, 40), (0, 40), 0);
+    log.runs(16, 0);
+    let block_bytes = UNIT_LEN as u64;
+    let host = super::HostShare {
+        bytes: 8 * block_bytes,
+        interval: 8,
+        owners: 1,
+    };
+    let mut share = super::IoShare::of(host, 3 * block_bytes).expect("a bucket of five blocks");
+    let mut take_at = |log: &mut SuffixLog, now: u64, units: usize| {
+        let mut bytes = vec![0xa5; units * UNIT_LEN];
+        let (lsn, count) = log.take_within(&mut share, now, &mut bytes)?;
+        let (taken, _) = bytes.as_chunks::<UNIT_LEN>();
+        let taken = taken[..count].iter().map(|unit| Box::new(*unit));
+        Some((lsn, taken.collect::<Vec<_>>()))
+    };
+    sealed_blocks(&mut log, 5);
+    let (lsn, first) = take_at(&mut log, 0, 16).expect("blocks 0 to 4");
+    assert_eq!((lsn, named(&first, 0)), (0, vec![0; 5]));
     log.failed(0);
     assert_eq!(log.durable(), 0, "a failed command makes no block durable");
-    let (lsn, again) = take_run(&mut log, 2).expect("blocks 0 and 1 again");
+    sealed_blocks(&mut log, 3);
+    assert_eq!(
+        take_at(&mut log, 3, 16),
+        None,
+        "the bucket of five blocks drained three in three ticks: it holds a prefix of the failed command"
+    );
+    assert_eq!(take_at(&mut log, 4, 16), None, "room for four of the five");
+    assert_eq!(
+        take_at(&mut log, 5, 4),
+        None,
+        "a buffer of four units holds no command of five blocks"
+    );
+    let (lsn, again) = take_at(&mut log, 5, 16).expect("the share holds the five blocks");
     assert_eq!(lsn, 0);
     assert_eq!(
-        again[..],
-        first[..2],
-        "an attempt from the same first LSN encodes the same bytes"
+        again, first,
+        "the five blocks of the failed command with the bytes of its first attempt, while eight are sealed"
     );
+    log.failed(0);
+    assert_eq!(
+        take_at(&mut log, 10, 16).map(|(lsn, units)| (lsn, units == first)),
+        Some((0, true)),
+        "a second posted error is followed by the same command where the share holds no sixth block"
+    );
+    log.failed(0);
+    let (lsn, longer) = take_run(&mut log, 16).expect("a share that holds every sealed block");
+    assert_eq!(
+        (lsn, named(&longer, 0)),
+        (0, vec![0; 8]),
+        "a retry may carry the blocks sealed since behind the failed command's, under the same start"
+    );
+    assert_eq!(
+        longer[..5],
+        first[..],
+        "and the failed command's blocks keep their bytes in it"
+    );
+    log.failed(0);
+    assert_eq!(
+        take_run(&mut log, 7),
+        None,
+        "the retry of a command of eight blocks carries the eight or none"
+    );
+    let (lsn, whole) = take_run(&mut log, 8).expect("a buffer of eight units");
+    assert_eq!((lsn, whole == longer), (0, true));
     log.written(0);
+    assert_eq!(log.durable(), 8, "the completion of the whole command");
+    sealed_blocks(&mut log, 1);
+    let (lsn, rest) = take_run(&mut log, 16).expect("block 8");
     assert_eq!(
-        log.durable(),
-        2,
-        "the completion of two blocks, where the failed command held three"
+        (lsn, named(&rest, 8)),
+        (8, vec![8]),
+        "the command behind a completed retry starts at the durable end and names it"
     );
-    let (lsn, rest) = take_run(&mut log, 4).expect("blocks 2 and 3");
-    assert_eq!((lsn, rest.len()), (2, 2));
-    assert_eq!(
-        named(&rest, 2),
-        [2, 2],
-        "a command that starts inside the failed one names its own start, the durable end"
-    );
-    let parts = |unit: &[u8]| {
-        let parts = decode(Crc32c::detect(), block(2), SESSION, unit, Vec::new());
-        let parts = parts.expect("block 2 decodes");
-        Vec::from_iter(parts.iter().map(|(head, body)| (*head, body.to_vec())))
-    };
-    assert_eq!(
-        parts(&rest[0][..]),
-        parts(&first[2][..]),
-        "block 2 keeps its records under either name"
-    );
-    assert_ne!(rest[0], first[2], "the two attempts state two distances");
-    log.written(2);
-    assert_eq!((log.durable(), log.idle()), (4, true));
+    log.written(8);
+    assert_eq!((log.durable(), log.idle()), (9, true));
 }
 
 #[test]
@@ -3413,16 +3448,27 @@ fn behind_a_failed_long_command_a_shorter_attempt_from_the_same_front_completes_
         "the long command's last block names the command's first LSN"
     );
     log.failed(0);
-    let (lsn, short) = take_run(&mut log, 2).expect("a shorter attempt");
+    assert_eq!(
+        take_run(&mut log, 2),
+        None,
+        "this build's writer sends no shorter attempt: an earlier build's did, and its journals are read"
+    );
+    let mut earlier = opened((limits, REGION), (0, 256), 0);
+    earlier.runs(COMMAND_BLOCKS as usize, 0);
+    for entry in &base {
+        earlier.append(5, &remove(entry, Cause::Evict)).unwrap();
+        earlier.seal();
+    }
+    let (lsn, short) = take_run(&mut earlier, 2).expect("a shorter attempt");
     assert_eq!(lsn, 0, "the shorter attempt starts at the same front");
     assert_eq!(
         short[..],
         long[..2],
         "and carries the bytes of the long command's first two blocks"
     );
-    log.written(0);
-    assert_eq!(log.durable(), 2, "blocks 0 and 1 are durable");
-    let (lsn, later) = take_run(&mut log, 1).expect("the next command");
+    earlier.written(0);
+    assert_eq!(earlier.durable(), 2, "blocks 0 and 1 are durable");
+    let (lsn, later) = take_run(&mut earlier, 1).expect("the next command");
     assert_eq!((lsn, command(2, &later[0][..])), (2, 2));
     let own = Suffix {
         session: SESSION,

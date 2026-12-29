@@ -166,10 +166,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `unit_share_holds` checks whether the recovery I/O share covers `units` checkpoint units at the current tick
     /// and preserves the available share. Waiting for `true` before staging keeps the journal cell free for a
     /// suffix block while the share is short.
+    ///
+    /// RETRY-FIRST: `unit_share_holds` returns `false` while `metadata.delta_retry.1 > 0` and `metadata.delta_shut`
+    /// is `false`.
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let bytes = u64::from(units) * UNIT_LEN as u64;
         let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
-        let holds = (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
+        let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
+        let holds = !retried && (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
         if !holds {
             self.metadata.turn = Turn::Journal;
         }

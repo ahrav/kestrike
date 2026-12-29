@@ -1169,16 +1169,27 @@ impl Replay {
     }
 
     /// The block that `log` hands a write attempt, handed back through `failed`, once the log prints as it did ahead
-    /// of the take.
+    /// of the take. When `outstanding` is `None`, the comparison allows `sent` to change because `failed` preserves
+    /// the send count.
     fn offered(&self, log: &mut SuffixLog) -> Result<Offered, String> {
-        let before = format!("{log:?}");
+        let printed = |log: &SuffixLog| {
+            let print = format!("{log:?}");
+            match print.split_once("outstanding: None, sent: ") {
+                Some((ahead, behind)) => {
+                    let behind = behind.trim_start_matches(|digit: char| digit.is_ascii_digit());
+                    format!("{ahead}{behind}")
+                }
+                None => print,
+            }
+        };
+        let before = printed(log);
         let offered = take(log);
         if let Some((lsn, _)) = offered
             && !matches!(self.driver, Driver::FrontKept)
         {
             log.failed(lsn);
         }
-        match format!("{log:?}") == before {
+        match printed(log) == before {
             true => Ok(offered),
             false => Err("the read of the front block changed the log".into()),
         }

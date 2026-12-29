@@ -8199,6 +8199,51 @@ fn a_failed_or_short_journal_command_on_hdd_is_outstanding_until_its_terminal_an
 }
 
 #[test]
+fn a_checkpoint_unit_waits_from_a_journal_command_s_posted_error_until_its_retry_completes() {
+    let _kind = of_hdd();
+    let storage = storage(1);
+    let buffers = run_arena();
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.platform.ticks(&[Some(1)]);
+    for slot in 0..3 {
+        sealed_removal(&storage, slot);
+    }
+    let token = first_write(&mut dev, 0).expect("the command of blocks 0 to 2");
+    dev.control.hold(token);
+    assert!(
+        dev.volume.unit_share_holds(1),
+        "premise: the share holds a unit beside the first attempt"
+    );
+    dev.control
+        .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+    dev.control.release(token);
+    let mut ticks = 0;
+    while delta_commands(&dev.control).len() < 2 {
+        ticks += 1;
+        assert!(ticks < 16, "the retry is submitted");
+        tick(&mut dev.volume, &dev.control);
+    }
+    let (retry, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    dev.control.hold(retry);
+    for _ in 0..4 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(log_ends(&storage), (3, 0), "premise: the retry is out");
+    assert!(
+        !dev.volume.unit_share_holds(1),
+        "behind the posted error the share admits no unit ahead of the retry's terminal"
+    );
+    dev.control.release(retry);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(log_ends(&storage), (3, 3));
+    assert!(
+        dev.volume.unit_share_holds(1),
+        "the retry completed, and the share holds a unit again"
+    );
+}
+
+#[test]
 fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the_tail_by_the_command_its_blocks_name()
  {
     use super::super::super::recovery::delta_replay::replay;
