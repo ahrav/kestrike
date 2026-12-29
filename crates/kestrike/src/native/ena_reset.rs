@@ -6,13 +6,14 @@
 //! - [`reset_shown`] writes to the device only after all pre-write checks pass.
 //! - Each of the two waits pauses ahead of each read of `DEV_STS` and ends behind the read at which its pauses sum to the reset timeout that the device states in `CAPS`, 3.1 s at most.
 //! - The reset requires the bus-master enable bit to read clear.
+//! - [`kernel_reset_behind`] verifies the reset by reading the device registers after the write to sysfs `reset` returns.
 
 use std::io;
 use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::pci::{Command, nothing_pending, quiet_command};
+use super::pci::{Command, Function, nothing_pending, quiet_command};
 
 /// `DEV_CTL` corresponds to `ENA_REGS_DEV_CTL_OFF` in `ena_regs_defs.h`.
 pub(crate) const DEV_CTL: u64 = 0x54;
@@ -39,6 +40,7 @@ pub(crate) const RESET_IN_PROGRESS: u32 = 0x8;
 /// The first pause of a wait. Each later one is twice the one before it, up to [`INTERVAL`].
 const FIRST: Duration = Duration::from_millis(1);
 const INTERVAL: Duration = Duration::from_millis(10);
+const KERNEL_READS: u32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Register {
@@ -101,6 +103,14 @@ pub(crate) trait DeviceRegisters {
     fn control(&self, value: u32) -> io::Result<()>;
 }
 
+fn valid(registers: &(impl DeviceRegisters + ?Sized), register: Register) -> Result<u32, String> {
+    match registers.read(register) {
+        Ok(u32::MAX) => Err(format!("{} reads all ones", register.name())),
+        Ok(value) => Ok(value),
+        Err(error) => Err(format!("{}: {error}", register.name())),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum At {
     Command,
@@ -116,11 +126,7 @@ pub(crate) fn reset_shown(
     mut pause: impl FnMut(Duration),
 ) -> Result<(), (At, String)> {
     quiet_command(command()).map_err(|why| (At::Command, why))?;
-    let read = |at, register: Register| match registers.read(register) {
-        Ok(u32::MAX) => Err((at, format!("{} reads all ones", register.name()))),
-        Ok(value) => Ok(value),
-        Err(error) => Err((at, format!("{}: {error}", register.name()))),
-    };
+    let read = |at, register| valid(registers, register).map_err(|why| (at, why));
     read(At::Registers, Register::Version)?;
     let controller = read(At::Registers, Register::ControllerVersion)?;
     if controller & CONTROLLER_NUMBERS < LEAST_CONTROLLER {
@@ -168,20 +174,28 @@ pub(crate) fn reset_shown(
     (registers.control(0))
         .map_err(|error| (At::Reset, format!("the write of DEV_CTL 0: {error}")))?;
     awaited(false)?;
-    let status = read(At::ReadBack, Register::DevSts)?;
+    read_back(command, pending, registers).map_err(|why| (At::ReadBack, why))
+}
+
+fn read_back(
+    command: impl Fn() -> io::Result<u16>,
+    pending: impl Fn() -> io::Result<()>,
+    registers: &(impl DeviceRegisters + ?Sized),
+) -> Result<(), String> {
+    let status = valid(registers, Register::DevSts)?;
     if status & (READY | RESET_IN_PROGRESS) != READY {
         let why = format!("DEV_STS {status:#010x} does not read ready with no reset in progress");
-        return Err((At::ReadBack, why));
+        return Err(why);
     }
     for register in QUEUE_ADDRESSES {
-        let address = read(At::ReadBack, register)?;
+        let address = valid(registers, register)?;
         if address != 0 {
             let why = format!("{} reads {address:#010x}", register.name());
-            return Err((At::ReadBack, why));
+            return Err(why);
         }
     }
-    quiet_command(command()).map_err(|why| (At::ReadBack, why))?;
-    nothing_pending(pending()).map_err(|why| (At::ReadBack, why))
+    quiet_command(command())?;
+    nothing_pending(pending())
 }
 
 pub(crate) fn reset_behind(
@@ -195,6 +209,36 @@ pub(crate) fn reset_behind(
         std::thread::sleep,
     )
     .map_err(|(_, why)| io::Error::other(why))
+}
+
+pub(crate) fn kernel_reset_behind(
+    function: &Function,
+    registers: &(impl DeviceRegisters + ?Sized),
+) -> io::Result<()> {
+    let command = function.register();
+    registers.control(0)?;
+    let stands = |register| valid(registers, register).is_ok_and(|address| address != 0);
+    if !QUEUE_ADDRESSES.into_iter().any(stands) {
+        return Err(io::Error::other("no queue address stands"));
+    }
+    function.reset()?;
+    function.set_bus_master(false)?;
+    let read = || {
+        read_back(
+            || command.command(),
+            || command.no_request_pending(),
+            registers,
+        )
+    };
+    let mut shown = read();
+    for _ in 0..KERNEL_READS {
+        if shown.is_ok() {
+            break;
+        }
+        std::thread::sleep(INTERVAL);
+        shown = read();
+    }
+    shown.map_err(io::Error::other)
 }
 
 #[derive(Debug, Clone, Copy)]

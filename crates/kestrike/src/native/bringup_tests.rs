@@ -25,8 +25,8 @@ use super::bringup::{
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, Stop, allowed_devices, claim, controls, current,
-    stations, stop_functions, stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim, controls,
+    current, stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
@@ -370,6 +370,7 @@ pub(super) struct Script {
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
+    unported: Cell<bool>,
 }
 
 impl Script {
@@ -998,7 +999,7 @@ impl Stages<TestPlatform> for Scripted {
         stop_port(port)
     }
 
-    fn stop_allowed(&mut self, _: &Environment, mappings: &Mappings) -> Result<(), String> {
+    fn stop_allowed(&mut self, _: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
         // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
         let refused = self.script.down(ReleaseStage::PortStop);
         self.script.allowed.set(true);
@@ -1027,7 +1028,10 @@ impl Stages<TestPlatform> for Scripted {
             true => Stop::Reset(Rc::clone(&self.script.card)),
             false => Stop::Read,
         };
-        stop_functions([(ENI, Ok((function, stop)))])
+        if self.script.unported.get() {
+            return Err(Unstopped::Unported(ENI.to_owned()));
+        }
+        stop_functions([(ENI, Ok((function, stop)))]).map_err(Unstopped::Unproven)
     }
 
     fn claims(&self) -> bool {

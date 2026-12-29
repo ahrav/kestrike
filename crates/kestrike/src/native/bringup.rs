@@ -210,15 +210,17 @@ use spdk_sys as sys;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
-    Claimed, DataplaneError, StartupReport, allowed_devices, attach_port, claim, current,
-    start_port, stations, stop_allowed, stop_port,
+    Claimed, DataplaneError, StartupReport, Unstopped, allowed_devices, attach_port, claim,
+    current, start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
 use super::ena::{
-    EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked, unreset,
-    unstopped,
+    EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked,
+    unported, unreset, unstopped,
 };
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo, probed};
+use super::env::{
+    EnvConfig, EnvError, Environment, Reservation, Unfinished, echo, probe_words, probed,
+};
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
@@ -520,12 +522,16 @@ pub enum Cause<E> {
     /// [`Stages::stop_function`]; the function may still reach memory, and
     /// nothing was asked.
     Unproven,
+    Unported,
     /// A pool came back from its release with this report. `outstanding` is
     /// the count its release gate read when it came back: payload
     /// descriptors off the free stack, or receive and header buffers
     /// outside the free and the retired sets, the application's leases
     /// among them. Zero means the proof named another device.
-    Pool { report: OpsReport, outstanding: u32 },
+    Pool {
+        report: OpsReport,
+        outstanding: u32,
+    },
     /// The registration refused a stop proof, or its undo failed or was cut
     /// short by the watchdog, as the step says.
     Registration(RegistrationError),
@@ -932,7 +938,7 @@ pub(crate) trait Stages<P: Platform> {
     /// whose stages hold a claim ([`claims`](Self::claims)): the claimed
     /// function's stop is its claim's, which the release asks in this
     /// stop's place ([`stop_function`](Self::stop_function)).
-    fn stop_allowed(&mut self, env: &Environment, mappings: &Mappings) -> Result<(), String>;
+    fn stop_allowed(&mut self, env: &Environment, mappings: &Mappings) -> Result<(), Unstopped>;
     /// Whether the stages hold a claim of the network function
     /// ([`claim`](Self::claim)). The start's caller then claimed that
     /// function, as a hosted start does: its
@@ -1350,11 +1356,21 @@ impl<P: Platform> Stages<P> for Native {
         stop_port(port)
     }
 
-    fn stop_allowed(&mut self, env: &Environment, mappings: &Mappings) -> Result<(), String> {
+    fn stop_allowed(&mut self, env: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
         let port = |bdf: &str| EnaPort::read(env, bdf);
         let host = Host::system();
-        stop_allowed(&host, mappings, port, Command::open, registers_at, |bdf| {
-            probed(env.probe_log(), bdf)
+        let framed = DmaObserved::read(&NativeDma).frames() != Some(false);
+        let files = self.held.is_some() && sys::ENA_PROBE_MARKED;
+        let probed = |bdf: &str| framed && probed(env.probe_log(), bdf);
+        let stopped = stop_allowed(&host, mappings, port, Command::open, registers_at, probed);
+        stopped.map_err(|refused| match refused {
+            Unstopped::Unported(why) if !files => Unstopped::Unproven(why),
+            Unstopped::Unported(why) => {
+                let bdf = mappings.eni.as_ref().map_or("", |eni| &eni.eni.bdf);
+                let words = probe_words(env.probe_log(), bdf);
+                Unstopped::Unported(format!("{why} (the probe: {words})"))
+            }
+            refused => refused,
         })
     }
 
@@ -1611,6 +1627,16 @@ pub fn short_pool<R, E>(
     held: Option<&HeldStart>,
     free: &NodePages,
 ) -> Option<String> {
+    if matches!(&ended.release, Err(held) if held.cause.unported()) {
+        let count = free
+            .total()
+            .map_or("an unread count of".to_owned(), |free| free.to_string());
+        let page = config.arena.hugepage.bytes();
+        return Some(format!(
+            "{count} pages of {page} bytes are free in the hugepage pool {} beside what this start holds",
+            config.hugepage_dir.display()
+        ));
+    }
     let Err(StartError::Arena(failure)) = &ended.body else {
         return None;
     };
@@ -1772,6 +1798,7 @@ where
         mappings,
         supervisor,
         lines,
+        contained: observed.frames() == Some(false),
         ran: Vec::new(),
         platform: PhantomData,
     };
@@ -1797,7 +1824,7 @@ where
             let (body, devices) = match env.unheld() {
                 // The environment is live and not ready: its probe ran, so the stop of what it was allowed stands ahead of its finish, as for a start that attached no port.
                 Some(refused) => {
-                    let stopped = start.stop_allowed(&env).map(|()| None);
+                    let stopped = start.stop_allowed(&env, false).map(|()| None);
                     let refused = StartError::Environment(EnvError::Pin(refused));
                     (Err(refused), stopped)
                 }
@@ -1865,6 +1892,12 @@ fn lifted<R, E>(
     ended
 }
 
+impl<E> Cause<E> {
+    pub fn unported(&self) -> bool {
+        matches!(self, Self::Unported)
+    }
+}
+
 /// A release stage that refused, and why.
 type Refused<E> = (ReleaseStage, Cause<E>);
 
@@ -1924,6 +1957,7 @@ struct Start<'s, P, S> {
     supervisor: Arc<dyn Supervisor>,
     /// The writer the start's caller lent for the port's reset log.
     lines: Option<&'s Handoff>,
+    contained: bool,
     ran: Vec<ReleaseStage>,
     platform: PhantomData<fn(P)>,
 }
@@ -1985,7 +2019,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         let mut registration = match self.stages.register(env, arena, config.dma) {
             Ok(registration) => registration,
             Err(error) => {
-                let release = self.stop_allowed(env).map(|()| None);
+                let release = self.stop_allowed(env, false).map(|()| None);
                 return (Err(StartError::Registration(error)), release);
             }
         };
@@ -2021,6 +2055,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         if let Some(lines) = self.lines {
             port.replay_to(lines);
         }
+        port.contained(self.contained);
         caller.completed(Stage::PortAttach);
         // The device the port's attach leased, kept here because a body may take the port's proof and its lease with it.
         let leased = port.device_lease().map(DeviceLease::device);
@@ -2159,7 +2194,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         }
         let port = match port {
             None => {
-                self.stop_allowed(env)?;
+                self.stop_allowed(env, registration.devices() > 0)?;
                 None
             }
             Some((mut port, _)) => {
@@ -2258,19 +2293,26 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// second time, and makes no stop of the allowed functions. For a start
     /// that claimed nothing the stage hands that stop what shows the start's control: the
     /// environment, whose port at the recorded address the stop reads.
-    fn stop_allowed<E>(&mut self, env: &Environment) -> Result<(), Refused<E>> {
+    fn stop_allowed<E>(&mut self, env: &Environment, leased: bool) -> Result<(), Refused<E>> {
         let stage = ReleaseStage::PortStop;
-        let shown = if self.stages.claims() {
-            self.stages.stop_function().is_ok()
+        let cause = if self.stages.claims() {
+            self.stages.stop_function().err().map(|_| Cause::Unproven)
         } else {
-            let stopped = self.stages.stop_allowed(env, self.mappings);
-            if let (Err(why), Some(lines)) = (&stopped, self.lines) {
-                unstopped(lines, why);
+            match self.stages.stop_allowed(env, self.mappings) {
+                Ok(()) => None,
+                Err(Unstopped::Unported(why)) if !leased => {
+                    self.lines.inspect(|lines| unported(lines, &why));
+                    Some(Cause::Unported)
+                }
+                Err(Unstopped::Unported(why) | Unstopped::Unproven(why)) => {
+                    self.lines
+                        .inspect(|lines| unstopped(lines, &why, self.contained));
+                    Some(Cause::Unproven)
+                }
             }
-            stopped.is_ok()
         };
-        if !shown {
-            return Err((stage, Cause::Unproven));
+        if let Some(cause) = cause {
+            return Err((stage, cause));
         }
         self.ran.push(stage);
         Ok(())

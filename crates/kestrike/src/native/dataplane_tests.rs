@@ -8,8 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use super::PATCHES;
 use super::burst::Unproven;
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, Stop, allowed_devices, claim, current_eni,
-    marked_eni, stations, stop_allowed, stop_functions,
+    DataplaneError, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim,
+    current_eni, marked_eni, stations, stop_allowed, stop_functions,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReading, PortReport};
@@ -310,6 +310,28 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
         );
         let left = (Ok(()), Some(LIVE), Some(QUIET));
         assert_eq!(seen, left, "the controller on {driver:?}");
+    }
+}
+
+#[test]
+fn a_probe_that_left_no_port_is_told_apart_from_a_port_that_did_not_read() {
+    let recorded = mappings(false);
+    let rows = [
+        (PortReading::Absent, true, true),
+        (PortReading::Failed, true, false),
+        (PortReading::Absent, false, false),
+    ];
+    for (reading, probed, unported) in rows {
+        let scratch = Scratch::new("");
+        let host = scratch.host();
+        function_files(&host.pci(BDF), LIVE, Some(true));
+        bound(host, BDF, VFIO);
+        let port = |_: &str| reading.clone();
+        let card = |_: &str| Ok(Card::default());
+        let stopped = stop_allowed(host, &recorded, port, file_backed, card, |_| probed);
+        let told = matches!(stopped, Err(Unstopped::Unported(_)));
+        assert_eq!(told, unported, "{reading:?} {probed}: {stopped:?}");
+        assert!(stopped.is_err());
     }
 }
 

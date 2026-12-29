@@ -32,3 +32,9 @@ fn a_reset_through_the_port_s_registers_ends_every_address_ahead_of_the_close() 
                  close: 0\nheld-behind-the-close: 0\nfreed-behind-the-close: 0\n";
     assert_eq!(printed("start-stop-reset-close"), lines);
 }
+
+#[test]
+fn a_page_that_the_library_maps_is_marked_as_one_it_never_frees() {
+    let lines = "page-0-kept: 1\npage-1-kept: 1\npage-2-kept: 0\n";
+    assert_eq!(printed("kept-pages"), lines);
+}

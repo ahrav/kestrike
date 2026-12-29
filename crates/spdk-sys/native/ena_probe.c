@@ -71,6 +71,7 @@
 #include <rte_devargs.h>
 #include <rte_ethdev.h>
 #include <rte_mbuf.h>
+#include <rte_memory.h>
 #include <rte_memzone.h>
 #include <rte_timer.h>
 #include <spdk/env.h>
@@ -745,6 +746,32 @@ static int awaited(uint16_t port, uint32_t in_progress)
 	return refused("the status did not change");
 }
 
+int spdk_sys_keep_pages(void);
+void eal_memalloc_mem_event_notify(enum rte_mem_event event, const void *start, size_t len);
+
+static int kept_pages(void)
+{
+	const struct rte_memzone *zone = rte_memzone_reserve_aligned("kept-pages", 4 * PAGE, SOCKET_ID_ANY, 0, PAGE);
+	struct rte_memseg *pages[3];
+	unsigned i;
+
+	if (zone == NULL) {
+		return refused("no zone of four pages");
+	}
+	for (i = 0; i < 3; i++) {
+		pages[i] = rte_mem_virt2memseg((char *)zone->addr + i * PAGE, NULL);
+		if (pages[i] == NULL || pages[i]->hugepage_sz != PAGE) {
+			return refused("the zone does not lie in pages of 4 KiB");
+		}
+		pages[i]->flags = 0;
+	}
+	eal_memalloc_mem_event_notify(RTE_MEM_EVENT_ALLOC, pages[0]->addr, 2 * PAGE);
+	for (i = 0; i < 3; i++) {
+		printf("page-%u-kept: %d\n", i, (pages[i]->flags & RTE_MEMSEG_FLAG_DO_NOT_FREE) != 0);
+	}
+	return 0;
+}
+
 static int stopped(const struct device *d, const struct started *started, bool resets)
 {
 	unsigned freed, holding;
@@ -819,7 +846,8 @@ int main(int argc, char **argv)
 		device.deaf = true;
 	} else if (strcmp(argv[1], "old-version") == 0) {
 		controller = CONTROLLER_VERSION_REFUSED;
-	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0) {
+	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0 &&
+		   strcmp(argv[1], "kept-pages") != 0) {
 		return refused("the first word names no stand-in");
 	}
 	device.takes = (unsigned)strtoul(argv[2], NULL, 10);
@@ -859,8 +887,14 @@ int main(int argc, char **argv)
 	opts.no_huge = true;
 	opts.mem_size = 64;
 	opts.shm_id = -1;
+	if (spdk_sys_keep_pages() != 0) {
+		return refused("the event of the library's memory did not register");
+	}
 	if (spdk_env_init(&opts) != 0) {
 		return refused("the environment did not initialize");
+	}
+	if (strcmp(argv[1], "kept-pages") == 0) {
+		return kept_pages();
 	}
 	driver = spdk_sys_pci_driver("net_ena");
 	if (driver == NULL) {
