@@ -13,6 +13,7 @@ mod beside;
 mod bounded;
 #[cfg(target_os = "linux")]
 mod holder;
+mod launch;
 #[cfg(target_os = "linux")]
 mod limits;
 mod operands;
@@ -44,6 +45,7 @@ pub(crate) use beside::install_beside;
 pub(crate) use bounded::{bounded, bounded_started, nonblocking, read_once};
 #[cfg(target_os = "linux")]
 pub(crate) use holder::Holder;
+pub(crate) use launch::{launched, launched_under};
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,

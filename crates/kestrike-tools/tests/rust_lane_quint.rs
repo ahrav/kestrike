@@ -369,7 +369,7 @@ fn scratch_git(lane: &Lane, mut command: Command) -> Command {
 }
 
 fn git(lane: &Lane, root: &Path, words: &[&str]) {
-    let mut command = scratch_git(lane, lane.command(which("git")));
+    let mut command = scratch_git(lane, lane.launched(which("git")));
     crate::git_support::unmaintained(&mut command)
         .args(words)
         .current_dir(root);
@@ -460,7 +460,7 @@ fn shown(step: &Run) -> String {
 }
 
 fn head(lane: &Lane, root: &Path) -> String {
-    let mut command = scratch_git(lane, lane.command(which("git")));
+    let mut command = scratch_git(lane, lane.launched(which("git")));
     command.args(["rev-parse", "HEAD"]).current_dir(root);
     let read = lane.run(command);
     assert_eq!(read.code, Some(0), "{}", read.stderr);
@@ -1548,7 +1548,7 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
 }
 
 fn commit(lane: &Lane, root: &Path, name: &str) -> String {
-    let mut command = scratch_git(lane, lane.command(which("git")));
+    let mut command = scratch_git(lane, lane.launched(which("git")));
     command
         .args(["rev-parse", "--verify", name])
         .current_dir(root);

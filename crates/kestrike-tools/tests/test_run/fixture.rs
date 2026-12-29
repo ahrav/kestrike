@@ -21,7 +21,7 @@ use regex::Regex;
 
 use super::standins;
 use crate::pre_push_checks::push::fresh;
-use crate::restart::bounded;
+use crate::restart::{bounded, launched};
 use crate::scratch_support::scratch_root;
 
 const GIT_LIMIT: Duration = Duration::from_secs(60);
@@ -254,7 +254,7 @@ fn repository(tree: &Path, kind: &str) -> String {
 }
 
 fn git(tree: &Path, args: &[&str]) -> Vec<u8> {
-    let mut command = Command::new("git");
+    let mut command = launched("git");
     crate::git_support::unmaintained(&mut command)
         .args([
             "-c",

@@ -129,7 +129,10 @@ impl Repository {
 
     /// `command` starts `program` in the repository with the repository's environment alone.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        let mut command = Command::new(program);
+        self.within(Command::new(program))
+    }
+
+    fn within(&self, mut command: Command) -> Command {
         command
             .env_clear()
             .envs(self.env.iter().cloned())
@@ -149,7 +152,7 @@ impl Repository {
     /// ends by itself with another status than 0 fails the row by its arguments and its standard
     /// error. On every other target git runs under no bound.
     pub fn run(&self, directory: &Path, args: &[&str], paths: &[&Path]) -> Vec<u8> {
-        let mut command = self.command("git");
+        let mut command = self.within(crate::restart::launched("git"));
         command.current_dir(directory).args(args).args(paths);
         #[cfg(target_os = "linux")]
         let output = crate::restart::bounded(command, LIMIT);

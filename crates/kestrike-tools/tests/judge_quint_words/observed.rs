@@ -16,7 +16,7 @@ use super::evidence::{self, REGISTRY, runner, top};
 use super::scenarios::Scenario;
 
 use crate::paths::tests::Scratch;
-use crate::restart::bounded;
+use crate::restart::{bounded, launched};
 use crate::scratch_support::scratch_root;
 
 pub(super) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -41,7 +41,7 @@ pub(super) struct Ended {
 /// Of [`RUN_VARIABLES`], the child's environment holds those of `variables` alone. An instrumented
 /// child writes its coverage profile to `/dev/null`, so the profile is no entry of a snapshot.
 pub(super) fn started(directory: &Path, args: &[&str], variables: &[(&str, &str)]) -> Ended {
-    let mut command = Command::new(BINARY);
+    let mut command = launched(BINARY);
     command
         .arg(top())
         .arg("judge-quint")

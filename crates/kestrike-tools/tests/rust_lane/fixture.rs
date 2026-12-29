@@ -34,7 +34,7 @@ pub(crate) fn git_env(command: &mut Command) {
 pub(crate) const INIT: [&str; 3] = ["init", "--quiet", "--template="];
 
 fn git_command(lane: &Lane, root: &Path) -> Command {
-    let mut command = lane.command("git");
+    let mut command = lane.launched("git");
     git_env(&mut command);
     crate::git_support::unmaintained(&mut command);
     command

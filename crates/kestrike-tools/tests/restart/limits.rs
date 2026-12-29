@@ -16,6 +16,7 @@ use super::bounded::{
     Cleanup, KEPT, Sent, bounded, bounded_by, bounded_started, bounded_with, nonblocking, raw,
     read_once, watch,
 };
+use super::launch::{launched, launched_under};
 use super::run::{Removed, Start};
 use super::token::started_again;
 use super::traced::trace_me;
@@ -660,19 +661,35 @@ fn a_traced_stop_is_no_end_of_the_child() {
 const ORPHAN: &str = "restart::limits::a_child_gets_sigkill_when_its_starter_ends";
 const ORPHAN_AT: &str = "KESTRIKE_TOOLS_ORPHAN";
 
-/// The role's thread that started the sleeper ends when the role's process exits. The sleeper
-/// ignores every signal it can ignore, so SIGKILL alone ends it ahead of its own end.
-/// `env` sets the ignored signal dispositions before the shell publishes its PID.
 #[test]
 fn a_child_gets_sigkill_when_its_starter_ends() {
-    if let Some(place) = started_again(ORPHAN_AT) {
+    ends_with_its_starter(ORPHAN, ORPHAN_AT, |program| Command::new(program));
+}
+
+const LAUNCHED_ORPHAN: &str =
+    "restart::limits::a_launched_child_gets_sigkill_when_its_starter_ends";
+const LAUNCHED_ORPHAN_AT: &str = "KESTRIKE_TOOLS_LAUNCHED_ORPHAN";
+
+#[test]
+fn a_launched_child_gets_sigkill_when_its_starter_ends() {
+    ends_with_its_starter(LAUNCHED_ORPHAN, LAUNCHED_ORPHAN_AT, |program| {
+        launched(program)
+    });
+}
+
+/// The role's thread that started the sleeper ends when the role's process exits. The sleeper
+/// ignores every signal it can ignore, so SIGKILL alone ends it ahead of its own end.
+/// `env` sets the ignored signal dispositions before the shell publishes its PID. `command`
+/// builds the sleeper's command.
+fn ends_with_its_starter(case: &str, at: &str, command: fn(&str) -> Command) {
+    if let Some(place) = started_again(at) {
         let seen = place.join("seen");
         std::thread::spawn(move || {
             let seen = waited_for(&seen);
             std::process::exit(if seen.is_some() { 0 } else { 3 });
         });
         let sleeps = "echo $$ > \"$1\" && exec /usr/bin/sleep \"$2\"";
-        let mut sleeper = Command::new("/usr/bin/env");
+        let mut sleeper = command("/usr/bin/env");
         sleeper
             .args(["--ignore-signal", "/bin/sh", "-c", sleeps, "sh"])
             .arg(place.join("id"))
@@ -680,8 +697,8 @@ fn a_child_gets_sigkill_when_its_starter_ends() {
         let output = bounded(sleeper, AHEAD);
         panic!("the sleeper ended: {output:?}");
     }
-    let mut command = restarted(ORPHAN);
-    let start = Start::of(&mut command, ORPHAN_AT);
+    let mut command = restarted(case);
+    let start = Start::of(&mut command, at);
     let (id, seen) = (start.place().join("id"), start.place().join("seen"));
     let sleeper = RefCell::new(None);
     let begun = Instant::now();
@@ -706,6 +723,118 @@ fn a_child_gets_sigkill_when_its_starter_ends() {
         watched.ended_early(begun),
         "the sleeper ends with the process that started it"
     );
+}
+
+/// The start behind the hook is the reference: the program that both commands name by a bare name
+/// is found on the child's `PATH` and prints what it got. `posix_spawn` leaves the signals 32 and
+/// 33 ignored, which the C library keeps for its threads, so the program takes them out of the
+/// ignored signals it prints.
+#[test]
+fn a_launched_program_gets_what_a_start_behind_the_hook_gives_it() {
+    let scratch =
+        crate::paths::tests::Scratch::within(crate::scratch_support::scratch_root(), "launched");
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the directory is made");
+    let shows = "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\npwd\numask\n/usr/bin/env | /usr/bin/sort\n\
+                 /usr/bin/grep '^Sig[PBC]' /proc/$$/status\n\
+                 ignored=$(/usr/bin/sed -n 's/^SigIgn:.//p' /proc/$$/status)\n\
+                 printf 'ignored %x\\n' $((0x$ignored & ~0x180000000))\n/usr/bin/readlink /proc/$$/exe\n\
+                 /usr/bin/ls /proc/$$/fd\n/usr/bin/readlink /proc/$$/fd/0\n\
+                 set -- $(/usr/bin/cut -d ' ' -f 4-6 /proc/$$/stat)\n\
+                 echo \"parent $1 leads $(($2 == $$)) session $3\"\necho told >&2\nexit 3\n";
+    super::executable(&bin.join("shows"), shows);
+    let given = |mut command: Command| {
+        command
+            .args(["one", "two words", "", "*"])
+            .env_clear()
+            .env("PATH", &bin)
+            .env("NAMED", "a value")
+            .current_dir(&scratch.0);
+        let output = bounded(command, LIMIT);
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).expect("UTF-8");
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    };
+    let hooked = given(Command::new("shows"));
+    assert_eq!(
+        (hooked.0, hooked.2.as_str()),
+        (Some(3), "told\n"),
+        "{hooked:?}"
+    );
+    assert!(hooked.1.contains("two words\n\n*\n"), "{hooked:?}");
+    assert!(
+        hooked
+            .1
+            .contains(&format!("parent {} leads 1 ", std::process::id())),
+        "{hooked:?}"
+    );
+    assert_eq!(given(launched("shows")), hooked);
+}
+
+#[test]
+fn a_launch_sets_the_umask_it_names() {
+    let mut command = launched_under(0o027, "/bin/sh");
+    command.args(["-c", "umask"]);
+    let output = bounded(command, LIMIT);
+    assert_eq!(
+        (output.status.code(), output.stdout.as_slice()),
+        (Some(0), &b"0027\n"[..])
+    );
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_launch_of_an_absent_program_exits_127_with_its_name_and_the_error() {
+    let output = bounded(launched("/absent/program"), LIMIT);
+    let told = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(127), "{told}");
+    assert_eq!(told, "/absent/program: No such file or directory\n");
+}
+
+/// The shell stands between this process and the launch, so the launch reads another parent than
+/// the one it was built for. The word behind the launch keeps the shell from running it in its
+/// own place.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_launch_under_another_parent_runs_nothing() {
+    let scratch =
+        crate::paths::tests::Scratch::within(crate::scratch_support::scratch_root(), "launched");
+    let mark = scratch.0.join("mark");
+    let mut built = launched("/usr/bin/touch");
+    built.arg(&mark);
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "\"$@\"; exit $?", "sh"])
+        .arg(std::env::current_exe().expect("the test executable"))
+        .args(built.get_args());
+    let output = bounded(shell, LIMIT);
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    assert!(!mark.exists(), "the program ran under another parent");
+}
+
+#[cfg(target_env = "gnu")]
+const UNFORKED: &str = "restart::limits::a_start_of_a_launched_command_enters_no_fork";
+#[cfg(target_env = "gnu")]
+const UNFORKED_AT: &str = "KESTRIKE_TOOLS_UNFORKED";
+
+/// The executable's own fork handler counts each `fork` of the C library.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_start_of_a_launched_command_enters_no_fork() {
+    if !alone(UNFORKED, UNFORKED_AT) {
+        return;
+    }
+    let forks = || crate::FORKS.load(std::sync::atomic::Ordering::Relaxed);
+    let before = forks();
+    let started = bounded(launched("/bin/true"), LIMIT);
+    assert!(started.status.success(), "{started:?}");
+    assert_eq!(forks(), before, "the launched start");
+    let hooked = bounded(Command::new("/bin/true"), LIMIT);
+    assert!(hooked.status.success(), "{hooked:?}");
+    assert_eq!(forks(), before + 1, "the start behind the hook");
 }
 
 const LOST: &str = "restart::limits::a_child_that_another_wait_reaped_gets_no_signal";

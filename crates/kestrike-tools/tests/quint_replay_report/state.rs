@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 
 use kestrike_tools::json::{self, Value};
@@ -15,7 +15,7 @@ use regex::Regex;
 
 use super::{Corpus, Entry, JAVA, LAUNCHER, LIMIT, QUINT, Row, TOOL, array, member, object, text};
 use crate::pre_push_checks::push::{fresh, top};
-use crate::restart::{bounded, executable};
+use crate::restart::{bounded, executable, launched};
 use crate::scratch_support::scratch_root;
 
 /// The stand-in of `python3`: a start of it leaves `python-started` in the state directory.
@@ -150,7 +150,7 @@ impl State {
         drop(model);
         let tree = dir.join("tree");
         let git = |words: &[&str]| {
-            let mut git = Command::new("git");
+            let mut git = launched("git");
             crate::git_support::unmaintained(&mut git)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
                 .arg(&tree)
@@ -196,7 +196,7 @@ impl State {
             written.map_err(|error| format!("the report of {case}: {error}"))?;
         }
         let state = self.dir.to_str().expect("the state's path is text");
-        let mut command = Command::new("bash");
+        let mut command = launched("bash");
         command
             .args(["scripts/tool.sh", "quint-check", "--quint"])
             .arg(at("quint"))

@@ -14,8 +14,8 @@ use std::sync::LazyLock;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, WITHIN, ended, head_read, observed, scratch, tool, tree};
-use crate::restart::{bounded, executable, waitable};
+use crate::quint_check::{Outcome, WITHIN, ended, head_read, observed, scratch, tree};
+use crate::restart::{bounded, executable, launched, waitable};
 
 const FROZEN: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
@@ -285,7 +285,8 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         );
     }
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
-    let mut cmd = tool(top);
+    let mut cmd = launched(env!("CARGO_BIN_EXE_kestrike-tools"));
+    cmd.arg(top).arg("quint-check");
     let mut path = root.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
     cmd.arg("--quint")

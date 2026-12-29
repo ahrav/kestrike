@@ -12,7 +12,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use sha1::Sha1;
 
-use crate::restart::bounded;
+use crate::restart::{bounded, launched};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -217,7 +217,7 @@ pub(super) fn repository(case: &Path, top: &Path) {
             "replay",
         ][..],
     ] {
-        let mut command = Command::new("/usr/bin/git");
+        let mut command = launched("/usr/bin/git");
         crate::git_support::unmaintained(&mut command)
             .arg("-C")
             .arg(top)
@@ -319,7 +319,7 @@ fn differing(row: &Object) -> Vec<String> {
 /// its output with the entries of the working directory the run made or changed.
 fn replayed(row: &Object, top_files: &Object) -> (std::process::Output, Object) {
     let laid = laid(row, top_files);
-    let mut command = Command::new(BINARY);
+    let mut command = launched(BINARY);
     command
         .arg(&laid.top)
         .arg("scan-barriers")

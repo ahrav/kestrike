@@ -17,7 +17,6 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -125,7 +124,7 @@ fn shell_within(
     arguments: &[&str],
     variables: &[(&str, &str)],
 ) -> Ran {
-    let mut command = Command::new("/bin/sh");
+    let mut command = crate::restart::launched("/bin/sh");
     command
         .arg("-c")
         .arg(script)

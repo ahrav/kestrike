@@ -5,9 +5,11 @@
 //! child's state solely through `waitid`. The integration tests and the library's unit tests both
 //! include this file and `sigchld.rs`.
 
+use std::ffi::{CStr, OsStr};
 use std::fmt;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -267,6 +269,25 @@ pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
     crate::process_support::opened(id)
 }
 
+/// The program of a command that starts this test executable again as a launcher, which the test
+/// executable `tools` builds in `launch.rs`: the file this process runs.
+pub(super) const LAUNCHER: &str = "/proc/self/exe";
+
+/// The first argument of such a command. The parent's process id, the umask in octal, the program
+/// and the program's own arguments follow it. [`UNSET`] in the place of the id or of the umask
+/// leaves the parent-death signal or the umask as the started process has it.
+pub(super) const LAUNCH_WORD: &CStr = c"--launch-of-the-test-executable";
+pub(super) const UNSET: &str = "-";
+
+/// `dies_with_its_starter` holds for a command whose launcher asks for the parent-death signal
+/// itself.
+fn dies_with_its_starter(command: &Command) -> bool {
+    let mut args = command.get_args().map(OsStr::as_bytes);
+    command.get_program() == LAUNCHER
+        && args.next() == Some(LAUNCH_WORD.to_bytes())
+        && args.next().is_some_and(|parent| parent != UNSET.as_bytes())
+}
+
 /// `at_parent_death` makes the child that `command` starts get `SIGKILL` when the thread that
 /// starts it ends. A child whose parent is no longer the process that started it fails its start.
 fn at_parent_death(command: &mut Command) {
@@ -308,7 +329,9 @@ struct Held {
 
 impl Held {
     /// `start` starts `command` as the leader of a new process group with standard input connected
-    /// to `/dev/null` and both output streams piped, and takes the child's pidfd from `open`.
+    /// to `/dev/null` and both output streams piped, and takes the child's pidfd from `open`. A
+    /// command for which [`dies_with_its_starter`] holds gets no hook, so the standard library
+    /// starts it without a `fork`.
     ///
     /// # Panics
     ///
@@ -317,7 +340,9 @@ impl Held {
         command: &mut Command,
         open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
     ) -> (Self, Streams) {
-        at_parent_death(command);
+        if !dies_with_its_starter(command) {
+            at_parent_death(command);
+        }
         let child = command
             .process_group(0)
             .stdin(Stdio::null())

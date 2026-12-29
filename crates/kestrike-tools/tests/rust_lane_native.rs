@@ -49,7 +49,7 @@ use regex::Regex;
 
 use crate::fis_support::absent;
 use crate::pre_push_checks::push::{Run, directory, top};
-use crate::restart::{bounded, executable, shell_word};
+use crate::restart::{bounded, executable, launched, shell_word};
 use crate::rust_lane::{LIMIT, Lane, own_path};
 use crate::scratch_support::executable_on;
 
@@ -102,7 +102,7 @@ fn copied(from: &Path, to: &Path) {
 /// unless it exits 0. Where `tmp` is `Some`, `TMPDIR` names it. `ran` returns the bytes of the
 /// standard output.
 fn ran(program: &str, args: &[&OsStr], tmp: Option<&Path>) -> Vec<u8> {
-    let mut command = Command::new(program);
+    let mut command = launched(program);
     command.args(args);
     if let Some(tmp) = tmp {
         command.env("TMPDIR", tmp);

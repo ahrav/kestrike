@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use regex::Regex;
 
 use super::corpus::{Corpus, Entry, Row, array, member, object, string, text};
 use crate::pre_push_checks::push::{fresh, top};
-use crate::restart::{bounded, executable};
+use crate::restart::{bounded, executable, launched};
 use crate::scratch_support::scratch_root;
 
 const TOOL: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -152,7 +152,7 @@ impl State {
         drop(model);
         let tree = dir.join("tree");
         let git = |words: &[&str]| {
-            let mut git = Command::new("git");
+            let mut git = launched("git");
             crate::git_support::unmaintained(&mut git)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
                 .arg(&tree)
@@ -273,7 +273,7 @@ impl State {
             written.map_err(|error| format!("the report of {case}: {error}"))?;
         }
         let state = self.dir.to_str().expect("the state's path is text");
-        let mut command = Command::new("bash");
+        let mut command = launched("bash");
         command
             .args(["scripts/tool.sh", "quint-check", "--quint"])
             .arg(at("quint"))

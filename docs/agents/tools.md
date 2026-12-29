@@ -418,6 +418,16 @@ A fork copies the page tables of the process's resident memory, so a start behin
 costs time in proportion to what the process holds resident. The case
 `a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
 process of its own, since its readings count the whole process's allocator and resident memory.
+glibc holds one lock of its own across each `fork`, so the forks of the cases' threads run one
+behind another, and a case waits for the forks of every other. A program that a fixture runs to its
+end under `bounded` therefore starts by a command of `launched`
+(`crates/kestrike-tools/tests/restart/launch.rs`), and one that needs a umask alone by a command of
+`launched_under`. Such a command starts this test executable again: a function of its `.init_array`
+sets the parent-death signal or the umask ahead of `main`, checks the parent, and gives the process
+to the program through `execvp`. It needs no hook, so the standard library starts it through
+`posix_spawn`, which copies no page table and takes no such lock. A case that puts a hook of its own
+on the command, that bounds the child's memory, or that reads the child as soon as it is started
+builds its command with `Command::new`, as `bounded` then puts the hook on it.
 On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` carries no hook: its
 working directory is the staging directory's descriptor under `/proc/self/fd`, which needs procfs
 at `/proc`. The standard library then starts the writer through `posix_spawn` where the C library

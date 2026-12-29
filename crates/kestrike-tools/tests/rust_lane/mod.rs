@@ -57,7 +57,7 @@ use kestrike_tools::genmc::configuration::shapes_as_variable;
 use crate::fis_support::process::{Running, spawn};
 use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat, marker as read_marker};
-use crate::restart::{bounded, bounded_by_work, executable};
+use crate::restart::{bounded, bounded_by_work, executable, launched};
 use crate::rust_lane_workflows::workflow::checkout_lane_commands;
 use crate::scratch_support::scratch_root;
 use tree::{EVIDENCE_LIMIT, Tree};
@@ -332,6 +332,12 @@ impl Lane {
         self.command_over(program, std::env::vars_os().map(|(name, _)| name))
     }
 
+    /// `launched` is [`Lane::command`] through [`launched`], for a program that
+    /// [`Lane::run`] runs to its end.
+    pub(crate) fn launched(&self, program: impl AsRef<OsStr>) -> Command {
+        self.over(launched(program), std::env::vars_os().map(|(name, _)| name))
+    }
+
     /// `command_over` first removes each name of `inherited` that [`removed`] matches and then sets
     /// the lane's own values, so the lane's `STUB_PIDS` replaces an inherited one.
     fn command_over(
@@ -339,7 +345,10 @@ impl Lane {
         program: impl AsRef<OsStr>,
         inherited: impl IntoIterator<Item = OsString>,
     ) -> Command {
-        let mut command = Command::new(program);
+        self.over(Command::new(program), inherited)
+    }
+
+    fn over(&self, mut command: Command, inherited: impl IntoIterator<Item = OsString>) -> Command {
         for name in inherited {
             if removed(&name) {
                 command.env_remove(name);

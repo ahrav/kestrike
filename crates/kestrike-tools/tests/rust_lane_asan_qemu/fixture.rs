@@ -173,7 +173,7 @@ impl Fixture {
             source.push_str("return s; }");
         }
         write_at(lane, "install/x.c", source);
-        let mut cc = lane.command("cc");
+        let mut cc = lane.launched("cc");
         cc.current_dir(lane.path("install"));
         if instrumented {
             cc.arg("-fsanitize=address");
@@ -181,7 +181,7 @@ impl Fixture {
         cc.args(["-c", "x.c", "-o", "x.o"]);
         success(&lane.run(cc));
         for archive in archives {
-            let mut ar = lane.command("ar");
+            let mut ar = lane.launched("ar");
             ar.current_dir(lane.path("install"));
             ar.args(["rcs", &format!("lib/{archive}"), "x.o"]);
             success(&lane.run(ar));

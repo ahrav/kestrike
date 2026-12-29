@@ -731,11 +731,7 @@ impl Fixture {
 
     /// `command` prepares `program` in the repository with the fixture's environment alone.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
-        let mut command = Command::new(program);
-        command
-            .env_clear()
-            .envs(self.env.iter().cloned())
-            .current_dir(&self.repo);
+        let mut command = self.within(Command::new(program));
         let umask = self.umask;
         // SAFETY: the closure runs in the child before `execve` and calls `umask` alone, which is
         // async-signal-safe and always succeeds.
@@ -748,9 +744,18 @@ impl Fixture {
         command
     }
 
+    fn within(&self, mut command: Command) -> Command {
+        command
+            .env_clear()
+            .envs(self.env.iter().cloned())
+            .current_dir(&self.repo);
+        command
+    }
+
     /// `git` runs `git args`, fails the case unless it passes, and returns its trimmed standard output.
     pub fn git(&self, args: &[&str]) -> String {
-        let stdout = git_passes(&|| self.command("git"), args);
+        let git = || self.within(crate::restart::launched_under(self.umask, "git"));
+        let stdout = git_passes(&git, args);
         String::from_utf8(stdout)
             .expect("git writes UTF-8")
             .trim()

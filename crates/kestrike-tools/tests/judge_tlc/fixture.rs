@@ -27,7 +27,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use kestrike_tools::tla_check::{self, Case};
 
-use crate::restart::bounded;
+use crate::restart::{bounded, launched};
 use crate::scratch_support::scratch_root;
 
 pub(crate) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -592,7 +592,7 @@ impl Fixture {
     }
 
     pub(crate) fn command(&self, words: &[OsString]) -> Command {
-        let mut command = Command::new(BINARY);
+        let mut command = launched(BINARY);
         command.arg(&self.top).arg("judge-tlc").args(words);
         command
     }

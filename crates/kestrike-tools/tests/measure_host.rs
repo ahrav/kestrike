@@ -16,7 +16,7 @@ use kestrike_tools::measure::sha256;
 
 use crate::model_links::runs::{UNREAD_WITHIN, unread};
 use crate::paths::tests::Scratch;
-use crate::restart::{bounded, bounded_started};
+use crate::restart::{bounded, bounded_started, launched};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -281,7 +281,7 @@ impl Case {
 }
 
 fn started(words: &[OsString]) -> Command {
-    let mut command = Command::new(BINARY);
+    let mut command = launched(BINARY);
     command.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     command.args(words);
     command
