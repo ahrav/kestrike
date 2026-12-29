@@ -312,6 +312,14 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
         self.exchange.write(key, write)
     }
 
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        self.exchange.write_all(writes)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.exchange.pause(us)
+    }
+
     fn limit(&self, key: &str) -> usize {
         self.exchange.limit(key)
     }
