@@ -34,7 +34,18 @@ struct Walk {
     whole: u64,
 }
 
+const BEHIND: usize = 8;
+
+struct Behind {
+    op: ReadOp,
+    range: Range<u64>,
+    session: Option<Session>,
+    whole: u64,
+    result: HitResult,
+}
+
 pub(super) struct Walks {
+    behind: Vec<Behind>,
     crc: Crc32c,
     runs: ZeroRuns,
     walks: Box<[Walk]>,
@@ -58,7 +69,8 @@ impl Walks {
         let entry = size_of::<u32>() + DATA_DIGEST_LEN;
         slots
             .checked_mul(size_of::<Walk>() + size_of::<Absorbed>())?
-            .checked_add(slots.checked_mul(fragments)?.checked_mul(entry)?)
+            .checked_add(slots.checked_mul(fragments)?.checked_mul(entry)?)?
+            .checked_add(BEHIND * size_of::<Behind>())
     }
 
     pub(super) fn new(crc: Crc32c, read_ops: u32, fragments: usize) -> Self {
@@ -77,6 +89,7 @@ impl Walks {
         };
         let slots = read_ops as usize;
         Self {
+            behind: Vec::with_capacity(BEHIND),
             crc,
             runs: ZeroRuns::new(),
             walks: vec![idle; slots].into_boxed_slice(),
@@ -144,6 +157,7 @@ impl Walks {
             fragments,
             tagged,
             summed,
+            behind: _,
         } = self;
         *summed = summed.saturating_add(bytes.len() as u64);
         let slot = op.slot as usize;
@@ -255,12 +269,29 @@ impl Walks {
         }
     }
 
+    fn holds_other(&self, op: ReadOp, start: u64) -> bool {
+        let walk = self.walks.get(op.slot as usize);
+        walk.is_some_and(|walk| {
+            walk.live && walk.generation == op.generation && walk.start != start
+        })
+    }
+
+    pub(super) fn forget_behind(&mut self) {
+        self.behind.clear();
+    }
+
     pub(super) fn take(
         &mut self,
         op: ReadOp,
         range: &Range<u64>,
         session: Option<Session>,
     ) -> Taken<'_> {
+        let next = |held: &Behind| held.op == op && held.range.start == range.start;
+        if let Some(at) = self.behind.iter().position(next) {
+            let held = self.behind.swap_remove(at);
+            let made = Made(&held.result);
+            self.install(op, &held.range, held.session, made, held.whole);
+        }
         let Self {
             crc,
             runs,
@@ -389,6 +420,20 @@ impl<S: Fn(ReadOp) -> Option<Session>> ChunkFold for Lent<'_, S> {
         let (named, made) = (Named::of(note), Made(result));
         let current = named.epoch == self.ring.epoch() && made.epoch() == named.epoch;
         let whole = if current { made.whole() } else { 0 };
-        self.walks.install(op, &range, named.session, made, whole);
+        if self.walks.holds_other(op, range.start) {
+            self.walks.behind.push(Behind {
+                op,
+                range,
+                session: named.session,
+                whole,
+                result: *result,
+            });
+        } else {
+            self.walks.install(op, &range, named.session, made, whole);
+        }
+    }
+
+    fn holds_another(&self) -> bool {
+        self.walks.behind.len() < BEHIND
     }
 }
