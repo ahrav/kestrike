@@ -1,5 +1,5 @@
 use crate::storage::owner_fixture::{
-    Device, Shape, arena, publish, sequence_storage_for_puts, storage,
+    Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
 };
 use crate::storage::{CpuSet, Crc32c, EngineBudget};
 
@@ -190,6 +190,73 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
         charged[0], charged[1],
         "the second start charges no second ring"
     );
+}
+
+#[test]
+fn the_owner_counts_each_hit_s_bytes_under_the_keyed_hash_and_under_the_crc() {
+    let sizes = [
+        (10, 1_000),
+        (64, 4_096),
+        (0, 2 * FRAGMENT),
+        (10, 3 * FRAGMENT + 5),
+    ];
+    let storage = storage_filling(4, 4);
+    let buffers = crate::storage::volume_fixture::arena_with(8, 5);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let mut device = Device::new(&storage, &buffers);
+    let mut objects = Vec::new();
+    for (name, (metadata, body)) in (1u8..).zip(sizes) {
+        let object = payload(metadata + body, 44 + u64::from(name));
+        publish(&storage, &mut device, &key(name), metadata, &object);
+        objects.push((name, metadata, body, object));
+    }
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    owner
+        .check_bodies_on(&[cpu], &mut EngineBudget::new(1 << 20))
+        .expect("the checking thread starts");
+    assert!(owner.hits_checked_apart());
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    assert_eq!(owner.hits_hashed(), (0, 0));
+    let mut asked = 0;
+    for (name, metadata, body, object) in &objects {
+        let (now, wait) = (turn * 100, 600_000_000);
+        let id = client
+            .get(key(*name), *metadata as u32, *body as u32, now, wait)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            6_000_000,
+            |clients| {
+                std::thread::yield_now();
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        assert_eq!(client.outcome(id), Some(Outcome::Complete));
+        assert_eq!(&bytes, object);
+        assert!(client.retire(id), "the finished GET retires");
+        asked += (metadata + body) as u64;
+        assert_eq!(
+            owner.hits_hashed(),
+            (asked, asked),
+            "behind the hit of {metadata} and {body} bytes"
+        );
+    }
+    assert_eq!(asked, 1_010 + 4_160 + 16_384 + 24_591);
+    assert_eq!(owner.hits_hashed(), (46_145, 46_145));
 }
 
 const PEER: usize = 1;
