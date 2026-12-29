@@ -93,6 +93,7 @@ A void run stays on record with its counts and its word, and it voids nothing of
 | Word | What voids the row |
 |---|---|
 | `cut` | The span did not run to its end, or its tenure ended inside it |
+| `load` | A pass that started ahead of the load's end |
 | `requests` | A refused or a failed request, a get or a fill. A percentile over the successes alone is no result |
 | `log` | The gate. `why` gives its reason: `unread`, a sample that no turn read; `another`, samples that are not of the tenure's one log; `back`, an end that read lower at the close; `idle`, a measured certified end that did not move past the opening head |
 | `passes`, `share` | Reads that bound no share, or a share under 95 percent |
@@ -106,13 +107,13 @@ The report voids the row behind a run as well, by three rules that no run applie
 - Two sources of a count differ.
 - The report counts the misses on loaded keys again from the saved file, by key against the `population_objects` of the run's own workload. It states that count beside the row, apart from the refused and the failed.
 
-A fill of the population's load that the owner refused is sent again until it is acknowledged. `RECORD` counts such fills, and they void nothing.
+A fill of the population's load that the owner refused is sent again until it is acknowledged. `RECORD` counts such fills under `load`, and they void nothing. The load runs with the log closed, so the count is expected at 0.
 
 ### What can refuse a fill here
 
 | Refusal | Status at the client | In this composition |
 |---|---|---|
-| The log is required and not open | `ObjectPressure` | Between the tenure's first Publish and the log's opening alone, so in the load |
+| The log is required and not open | `ObjectPressure` | Between the tenure's first Publish and the log's opening alone. Both fall behind the load and ahead of the hit span, where no fill is sent |
 | The log's reserved end | `ObjectPressure` | A step of the log extends it once the head stands within 32 blocks of it. At the tape's rate a step has to come more than half a second late |
 | The certified end and `uncertified` | `ObjectPressure` | A step certifies what is durable. At the tape's rate no step for more than a second |
 | The log's capacity and the tenure's bound | `ObjectPressure` | Ruled out by the plan, whose journal holds a block for each fill of the load and of the span |
@@ -147,7 +148,7 @@ They read the same in the `RECORD` of every run of the fill row. A run whose `RE
 
 ### What the fill row does not hold
 
-- The tenure opened cold and its fills are recorded in an open log. So the charge for superseded units that a tenure's first recorded fill takes is 0 there, and a met fill row is no evidence on that charge.
+- The tenure opened cold, so no warm load found an entry superseded, and the charge for superseded units that a tenure's first recorded fill takes is 0 there. The fills of its own load add nothing to it, whether the log recorded them or not. A met fill row is no evidence on that charge.
 - The row holds nothing that the owner does behind its acknowledgment of a fill. A step of the log runs on the lane's thread and holds the capture mutex for up to three closures, none with a store call. A fill that meets it is refused and does not wait, and a refused fill enters no percentile. The journal tenure's rows measure a fill's publication with a pass in flight on an owner with no duties and no lane. This row measures it on an owner whose duties and lane run. A change that touches the lane or the duties on a fill's path still supplies the fuller composition, as the kind's sealed file asks.
 - The log's `uncertified`, `step` and `margin` are the fixture's, a quarter of the plan's. They refuse a fill sooner than an owner under the plan would.
 
