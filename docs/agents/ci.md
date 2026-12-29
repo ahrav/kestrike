@@ -3745,9 +3745,14 @@ the bytes it reads to the revision's stored objects, whatever Git reports of
 the checkout. For each file that its own readers and the registry check's
 reader read below the checkout's top, it takes Git's blob ID of the bytes
 that read returned and compares it with the ID the revision's tree names at
-that path, listed with replace refs off. A read counts as below the top by
-the file's resolved name where its path holds a `..` component or reaches
-the checkout through a link above it. It refuses, with exit 2, a path
+that path, listed with replace refs off. A read is compared at its place:
+its path with the directory of the last name resolved and the last name as
+the reader spelled it. A file that a reader reaches through a link, inside
+the checkout or above it, is so compared under its directory's own name,
+and a link that is the path's last name is compared as the link the
+revision stores. The reader takes the place while it holds the file open,
+and where the directory does not resolve by its name, the name the kernel
+gives the open file stands in. It refuses, with exit 2, a path
 whose ID differs, a path the revision stores as a link or a submodule, a
 path the index holds and the revision does not, and an optional pinned file
 or the runbook README that its read found absent and the revision stores;
