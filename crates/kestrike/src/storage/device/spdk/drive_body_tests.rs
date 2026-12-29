@@ -1171,7 +1171,14 @@ impl crate::host::several::Ports<TestPlatform> for Leased {
     }
 }
 
-type Seen = (usize, std::path::PathBuf, Option<Split>, usize, String);
+type Seen = (
+    usize,
+    std::path::PathBuf,
+    Option<Split>,
+    usize,
+    String,
+    Option<String>,
+);
 
 #[derive(Default)]
 struct Waits {
@@ -1200,6 +1207,9 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
             frame.plan.range(),
             frame.budget.limit(),
             frame.seat.entry().volume.clone(),
+            (frame.lock.entered().ok())
+                .and_then(|record| record.nvme)
+                .map(|lent| lent.volume),
         );
         self.seen.lock().unwrap().push(seen);
         self.began[frame.owner].fetch_add(1, Ordering::AcqRel);
@@ -1238,6 +1248,16 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
         made.create(dir.join(format!("owner.{owner}")))
             .expect("the owner's state directory");
+        let sample = crate::bind::mappings_tests::sample(None);
+        let alone = crate::bind::Mappings {
+            nvme: None,
+            eni: Some(crate::bind::mappings_tests::eni(0)),
+            ..sample
+        };
+        let record = dir.join(format!("owner.{owner}")).join("mappings");
+        alone
+            .write(&record)
+            .expect("the owner's record of an interface alone");
     }
     let config = crate::host::config::Config {
         state: dir.clone(),
@@ -1273,6 +1293,7 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         permitted: &permitted,
         standing: 64,
         controller: None,
+        boot: Some(BOOT),
         bind: &bind,
         frames: &frames,
         ports: &ports,
@@ -1322,6 +1343,7 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
             Split::new(2, owner),
             allowance,
             NAMES[usize::from(owner)].to_owned(),
+            Some(NAMES[usize::from(owner)].to_owned()),
         )
     };
     assert_eq!(

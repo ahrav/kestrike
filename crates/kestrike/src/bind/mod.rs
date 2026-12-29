@@ -410,6 +410,8 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+#[cfg(test)]
+mod lent_entry_tests;
 mod listing;
 #[cfg(test)]
 mod listing_tests;
@@ -619,7 +621,7 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::swept_name;
 pub use lock::{
     DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,
-    OverflowUserRefusal, OwnerLock, path_still_names,
+    OverflowUserRefusal, OwnerLock, Unlent, path_still_names,
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;

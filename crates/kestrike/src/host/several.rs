@@ -466,7 +466,7 @@ impl<'a> Places<'a> {
 #[path = "several_ranged.rs"]
 mod ranged;
 
-pub use ranged::{Frame, Frames, Guarded, Parts, Ranged, Serves, guarded};
+pub use ranged::{Frame, Frames, Guarded, Marked, Parts, Ranged, Serves, guarded, under_mark};
 
 #[cfg(test)]
 #[path = "several_tests.rs"]
