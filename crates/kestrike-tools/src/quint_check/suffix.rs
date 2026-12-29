@@ -425,6 +425,7 @@ const LOWERS_STANDING_CUT: Pairs = &[(
     ),
 )];
 /// The dropped suffix ends at or below the cut, so a recovery would skip it even if kept and load the same membership.
+/// The model alone hands such a chain over: the code runs a pass of its own over a predecessor's checkpoint.
 const DROPS_CHAIN: Pairs = &[(KEEPS_RECORD, transfer_writes!("[]", "cut", "base"))];
 const CERTIFY_MOVES_SEALED_CUT: Pairs = &[(
     r#"tick("certify"), phase' = phase, sameLog, sameRecord,"#,

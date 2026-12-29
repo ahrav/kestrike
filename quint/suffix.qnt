@@ -145,8 +145,8 @@ module suffix {
   /// Ghost: the next entry id at the last fallback, 0 before any. Every entry acknowledged before that fallback has
   /// a lower id.
   var dropFloor: int
-  /// Ghost: the record's cut, checkpoint, chain and name at the last stop of all mutations, the initial record's before
-  /// any.
+  /// Ghost: the record's cut, checkpoint and chain, and whether it names a checkpoint, at the last stop of all
+  /// mutations; the initial record's before any.
   var sealedRecord: (int, Set[Mutation], List[Suffix], bool)
   /// The state an action starts from, for `RefusalChangesNothing`.
   var prior: (Set[Mutation], Set[int], List[Mutation], int, int)
@@ -835,8 +835,10 @@ module suffix {
   /// from, whose live set and head the transfer fixed.
   val HandoffCutIsExact = ev == "handoffRecover" implies (recovered == prior._1
     or (damage and damagedLsns.exists(l => l >= cut and l < prior._4)))
-  /// The transfer's write keeps the record: from the stop of all mutations to the recovery behind the transfer, the
-  /// record's cut, checkpoint, chain and name are the ones of that stop. The recovery reads all four.
+  /// The transfer's write keeps the record: in the phases `sealed` and `transferred` the record's cut, checkpoint and
+  /// chain, and whether it names a checkpoint, are as the stop of all mutations left them. The recovery reads all four.
+  /// This holds of the schedules of `drainStep`: `landAsked`, which it leaves out, writes the record in `sealed` where
+  /// a Publish stands asked and not landed at that stop.
   val TransferKeepsRecord = Set("sealed", "transferred").contains(phase) implies (cut, base, chain, named) == sealedRecord
   /// The dropped set never returns: a recovery behind a fallback, the cold open first, loads no entry acknowledged
   /// before the fallback, and the cold open loads none at all.
