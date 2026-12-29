@@ -79,6 +79,9 @@ mod verification {
 
     /// The reciprocal `2^72 / 3` rounded down gives another span count than
     /// `bytes / span`, at a byte count where the production one gives it.
+    /// `buffers` subtracts the first command's span from an offset before it
+    /// divides, so the offset is `span + bytes` and the production count and
+    /// the planted one divide the same bytes.
     #[kani::proof]
     fn a_planted_reciprocal_rounded_down_differs_from_the_quotient() {
         let span = 3 * UNIT;
