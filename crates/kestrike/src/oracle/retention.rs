@@ -178,8 +178,7 @@
 //!   A dropped sample can be the one that ruled out a witnessed publication,
 //!   so the reduced view can read as live-only an entry that the full
 //!   history leaves out for an uncertain removal alone: the preservation
-//!   account then succeeds where an unknown exclusion is due, or where a
-//!   binding fact would make the entry a member.
+//!   account then succeeds where an unknown exclusion is due.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
@@ -611,7 +610,11 @@ fn owed(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: &Row
 /// The publications of `named`'s key and label that may take hold, each
 /// with the segment it may take hold in. `named` is a captured entry, and
 /// `live` holds the rows [`owed`] reads.
-fn publications<'r>(live: &[&'r Row], log: &ActivationLog, named: &Row) -> Vec<(&'r Row, Tenure)> {
+pub(super) fn publications<'r>(
+    live: &[&'r Row],
+    log: &ActivationLog,
+    named: &Row,
+) -> Vec<(&'r Row, Tenure)> {
     live.iter()
         .copied()
         .filter(|row| {
@@ -753,7 +756,11 @@ pub(super) fn damages(
 }
 
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
-fn captured_in<'r>(rows: &[&'r Row], activation: &Activation, cut: CutId) -> Vec<&'r Row> {
+pub(super) fn captured_in<'r>(
+    rows: &[&'r Row],
+    activation: &Activation,
+    cut: CutId,
+) -> Vec<&'r Row> {
     rows.iter()
         .copied()
         .filter(|row| {
@@ -2053,7 +2060,6 @@ fn required_set<'r>(
 /// publication, replacement or invalidation whose outcome is unknown, in
 /// capture order: with every such cancelled or timed-out row removed, the
 /// set keeps them. A history that holds no such row has no such entry.
-/// [`preserved`](super::preservation::preserved) asks each for its fact row.
 /// A cancelled or timed-out publication or replacement of a captured entry's
 /// own label stays among the rows: the capture shows that a publication of
 /// that label landed, and the publication's version decides which interval

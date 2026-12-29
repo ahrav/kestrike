@@ -7,7 +7,7 @@ use super::coverage::Cover;
 use super::evidence::{Decision, DurableFact, Evidence};
 use super::golden::*;
 use super::history::History;
-use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, Tenure};
+use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{Failure, NoInformation, Outcome};
 use super::script::Script;
@@ -1049,7 +1049,7 @@ fn a_cut_record_is_no_capture_for_a_later_cold_start() {
 }
 
 /// A hit of `key`'s `label` with a complete delivery of its bytes.
-fn hit(s: &mut Script, key: KeyId, label: Label) {
+fn hit(s: &mut Script, key: KeyId, label: Label) -> OpId {
     let op = s.lookup(key, HIT, Some(label));
     s.deliver(
         op,
@@ -1059,6 +1059,7 @@ fn hit(s: &mut Script, key: KeyId, label: Label) {
         Outcome::Complete,
         bytes(key, label, BODY),
     );
+    op
 }
 
 /// When a history of [`recovered_and_read`] records its damage rows, and the
@@ -1655,48 +1656,62 @@ fn an_exclusion_by_an_unknown_outcome_is_inconclusive() {
     assert_eq!(verdict.violated(), Some((Obligation::Restart, unserved)));
 }
 
-/// Under a timed-out invalidation, one fact row recorded ahead of the
-/// activation decides a captured entry: an exclusion takes it out of the
-/// members and fails its restore, and a binding makes it a member that must
-/// be served. Each case edits the first, or its bound copy, by one step. The
-/// fact behind the activation, on another label of the key or beside the
-/// other fact leaves the judgment inconclusive, and so does a binding beside
-/// a timed-out publication of another label, which may have removed the
-/// entry. The history with no fact row is the timed-out arm of
-/// [`an_exclusion_by_an_unknown_outcome_is_inconclusive`]. An entry that its
-/// own fact excludes is captured ahead of the judged one in every case, so a
-/// judgment of the first such entry alone fails the bound case.
+/// A fact row recorded behind an unanswered invalidation of a captured entry
+/// and ahead of the activation decides the entry: an exclusion takes it out
+/// of the members and fails a restore or a hit of it, and a binding makes it
+/// a member that a hit serves or damage excuses. The judgment stays
+/// inconclusive with the fact behind the activation or on another label,
+/// with both facts, and with a binding beside another unanswered effect that
+/// may have removed the entry. The history with no fact row is the timed-out
+/// arm of [`an_exclusion_by_an_unknown_outcome_is_inconclusive`]. Another
+/// entry is captured ahead in every case, under a cancelled invalidation. An
+/// exclusion takes it out beside a timed-out publication of another label,
+/// so a judgment of the first such entry alone fails the bound case. In the
+/// revived case it is bound and unserved, so the restore fails ahead of it.
 #[test]
 fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     use super::preservation::preserved;
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Edit {
         None,
+        Frozen,
+        Revived,
+        Surfaced,
+        /// A fact row with no unanswered invalidation of the key is left to
+        /// the rules that hold without it.
+        Uninvalidated,
         Bound,
         Served,
-        Revived,
+        Excused,
         Behind,
         OtherLabel,
-        Frozen,
         BothFacts,
+        BothRestored,
         Replaced,
+        InvalidatedAgain,
     }
     let revived = "a recovery-safe exclusion was revived after restart";
     let unserved = "a retained entry outside every damage set was never served after host loss";
     let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let cancelled = Outcome::NoInformation(NoInformation::Cancelled);
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
-    // The members and the served, or the violated rule, or `None` for an unknown exclusion.
+    // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     let cases = [
-        (Edit::None, Ok((0, 0))),
-        (Edit::Bound, Err(Some(unserved))),
-        (Edit::Served, Ok((1, 1))),
+        (Edit::None, Ok((0, 0, 0))),
+        (Edit::Frozen, Ok((0, 0, 0))),
         (Edit::Revived, Err(Some(revived))),
+        (Edit::Surfaced, Err(Some(revived))),
+        (Edit::Uninvalidated, Ok((1, 1, 0))),
+        (Edit::Bound, Err(Some(unserved))),
+        (Edit::Served, Ok((1, 1, 0))),
+        (Edit::Excused, Ok((1, 0, 1))),
         (Edit::Behind, Err(None)),
         (Edit::OtherLabel, Err(None)),
-        (Edit::Frozen, Ok((0, 0))),
         (Edit::BothFacts, Err(None)),
+        (Edit::BothRestored, Err(Some(revived))),
         (Edit::Replaced, Err(None)),
+        (Edit::InvalidatedAgain, Err(None)),
     ];
     for (edit, expected) in cases {
         let mut s = Script::new();
@@ -1704,51 +1719,77 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         s.publish(K, A, BODY);
         s.captured(RECOVERED, (J, C), cut, (0, 2));
         let captured = s.captured(RECOVERED, (K, A), cut, (0, 1));
-        s.invalidate(J, timed_out);
-        s.fact(RECOVERED, J, C, excluded);
-        s.invalidate(K, timed_out);
+        s.invalidate(J, cancelled);
+        if edit == Edit::Revived {
+            s.fact(RECOVERED, J, C, bound);
+        } else {
+            let open = s.begin_publish(J, Label(21), BODY, None);
+            s.close(open, Some(timed_out));
+            s.fact(RECOVERED, J, C, excluded);
+        }
+        if edit != Edit::Uninvalidated {
+            s.invalidate(K, timed_out);
+        }
+        if edit == Edit::Replaced {
+            let open = s.begin_publish(K, B, BODY, None);
+            s.close(open, Some(timed_out));
+        }
         match edit {
-            Edit::None | Edit::Revived => s.fact(RECOVERED, K, A, excluded),
-            Edit::Bound | Edit::Served => s.fact(RECOVERED, K, A, bound),
-            Edit::Behind => {}
-            Edit::OtherLabel => s.fact(RECOVERED, K, B, excluded),
+            Edit::None | Edit::Revived | Edit::Surfaced | Edit::Uninvalidated => {
+                s.fact(RECOVERED, K, A, excluded);
+            }
             Edit::Frozen => s.exclusion(RECOVERED, K, A, 1),
-            Edit::BothFacts => {
+            Edit::OtherLabel => s.fact(RECOVERED, K, B, excluded),
+            Edit::BothFacts | Edit::BothRestored => {
                 s.fact(RECOVERED, K, A, excluded);
                 s.fact(RECOVERED, K, A, bound);
             }
-            Edit::Replaced => {
-                let open = s.begin_publish(K, B, BODY, None);
-                s.close(open, Some(timed_out));
-                s.fact(RECOVERED, K, A, bound);
-            }
+            Edit::Behind => {}
+            _ => s.fact(RECOVERED, K, A, bound),
+        }
+        if edit == Edit::InvalidatedAgain {
+            s.invalidate(K, timed_out);
+        }
+        if matches!(edit, Edit::Surfaced | Edit::Excused) {
+            s.damaged(RECOVERED, Some(1));
         }
         s.activate(RECOVERED, Some(t1), Some(cut));
         if edit == Edit::Behind {
             s.fact(RECOVERED, K, A, excluded);
         }
         s.in_tenure(Some(t1));
-        if matches!(edit, Edit::Served | Edit::Revived) {
-            s.restore(K, A, cut);
-        }
-        if edit == Edit::Served {
-            let op = s.lookup(K, HIT, Some(A));
-            s.deliver(op, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
-        } else {
-            s.lookup(K, MISSING, None);
+        let mut broke = captured;
+        match edit {
+            Edit::Surfaced => broke = hit(&mut s, K, A),
+            Edit::Revived | Edit::BothRestored => {
+                broke = s.restore(K, A, cut);
+                hit(&mut s, K, A);
+            }
+            Edit::Served | Edit::Uninvalidated => {
+                s.restore(K, A, cut);
+                hit(&mut s, K, A);
+            }
+            _ => {
+                s.lookup(K, MISSING, None);
+            }
         }
         let history = s.finish();
         let verdict = check(&history);
         assert!(matches!(verdict, Verdict::Pass(_)), "{edit:?}: {verdict:?}");
-        let judged = match preserved(&history) {
-            Ok(accounts) => Ok((accounts[0].members, accounts[0].served)),
-            Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })) => {
-                assert_eq!(op, captured, "{edit:?}");
-                Err(None)
-            }
-            Err(verdict) => Err(verdict.violated().map(|(_, rule)| rule)),
-        };
-        assert_eq!(judged, expected, "{edit:?}");
+        let judged = preserved(&history)
+            .map(|accounts| {
+                let account = &accounts[0];
+                (account.members, account.served, account.excused.len())
+            })
+            .map_err(|verdict| match verdict {
+                Verdict::Violation(violation) => {
+                    assert_eq!(violation.obligation, Obligation::Restart, "{edit:?}");
+                    (violation.op, Some(violation.rule.text()))
+                }
+                Verdict::Inconclusive(Inconclusive::UnknownExclusion { op }) => (op, None),
+                verdict => panic!("{edit:?}: {verdict:?}"),
+            });
+        assert_eq!(judged, expected.map_err(|rule| (broke, rule)), "{edit:?}");
     }
 }
 
