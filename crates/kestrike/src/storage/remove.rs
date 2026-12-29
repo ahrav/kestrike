@@ -77,8 +77,7 @@
 //! `Closed`: the mapping and the association stay, a serving shard still
 //! commits the fresh even, and nothing is acknowledged. A found pair's suffix
 //! record, appended after the cutoff read and before any store, is the other
-//! late decision: its refusal is `History`, with the same effects as the late
-//! `Closed`. Exact removal stays
+//! late decision: its refusal is `History`. Exact removal stays
 //! permitted after close, as the cleanup it is, and reads no cutoff.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
@@ -98,7 +97,7 @@ use super::publish::{
     terminate_if_exhausting,
 };
 use super::recovery::delta::{Cause, Identity};
-use super::shards::{Hold, ShardImage};
+use super::shards::{Hold, ShardControl, ShardImage};
 use crate::index::{
     BucketView, Busy, Key, KeyRoute, OverflowLink, Prefetch, RouteError, ShardIndex, TERMINAL,
     Unstable, control_without, held_pairs, read_stable,
@@ -138,10 +137,7 @@ pub(crate) enum RemoveError {
     History,
 }
 
-/// Why a key was not invalidated. No mapping, association or count
-/// changed; a failed gate try counts in the telemetry, `Corrupt` poisons the
-/// gate, only the late `Closed` and `History` move the sequence, each by one
-/// empty step in a serving shard, and the call is not an acknowledgement.
+/// Every refusal preserves the key's mapping. Each failed gate try increments the failed-try count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvalidateError {
     Withdrawn,
@@ -164,8 +160,7 @@ pub enum InvalidateError {
     Contended,
     /// The shard's tables are malformed; the gate is poisoned.
     Corrupt,
-    /// The tenure's suffix refused the invalidation's record, or no clock sample was available. No mapping or
-    /// association ended and nothing is acknowledged; a serving shard committed an empty step.
+    /// A history refusal preserves the key's mapping. The same gate hold revokes the key's fill attempt.
     History,
 }
 
@@ -200,7 +195,7 @@ enum Ending {
     /// undeparted attempt of the pair's fingerprint associated: nothing
     /// changed.
     Replacing,
-    /// The suffix refused the removal's record: like `Closed`, the bracket committed with nothing else stored.
+    /// The suffix refused the removal's record, and the hold revoked the attempt that an invalidation names.
     History,
 }
 
@@ -900,6 +895,19 @@ fn clear_member(
     cleared
 }
 
+#[inline(always)]
+fn revoke(hold: &Hold<'_>, control: &ShardControl, joint: Option<Joint<'_>>) -> Option<FillSerial> {
+    let (state, serial, place, _) = joint?.association?;
+    // Revocation makes the attempt's publication refuse, so its place is
+    // refunded here; its owner keeps the credit until its end.
+    place_claim::refund(hold, control, place);
+    fill::revoke(state);
+    probe::event(Event::Revoked {
+        serial: serial.get(),
+    });
+    Some(serial)
+}
+
 /// Whether the chain behind emptied overflow bucket `overflow`, from its
 /// link `carried`, may pass to the predecessor. The walk reached `overflow`
 /// after `followed` links and stopped at the found pair, so this is the only
@@ -945,7 +953,7 @@ fn carried_chain_holds(
 /// pair, `append`, the suffix record, before any mapping or revocation store.
 /// A closed cutoff ends the hold with [`Ending::Closed`], a refused append
 /// with its error, [`Ending::History`] for a suffix refusal; either commits
-/// the bracket with nothing else stored. Otherwise returns the committed or
+/// the bracket. A suffix refusal also revokes the attempt named by `joint`. Otherwise returns the committed or
 /// terminal sequence value and what ended.
 ///
 /// `lost_capacity` is `N - V` for the `V` a shard keeps at its terminal
@@ -1085,6 +1093,7 @@ fn clear(
     if found.is_some()
         && let Err(refused) = append()
     {
+        revoke(&hold, control, joint);
         keep(busy);
         return Err(refused);
     }
@@ -1104,17 +1113,7 @@ fn clear(
             slot: found.id.slot_index(),
         });
     }
-    let revoked = joint.and_then(|joint| {
-        let (state, serial, place, _) = joint.association?;
-        // Revocation makes the attempt's publication refuse, so its place is
-        // refunded here; its owner keeps the credit until its end.
-        place_claim::refund(&hold, control, place);
-        fill::revoke(state);
-        probe::event(Event::Revoked {
-            serial: serial.get(),
-        });
-        Some(serial)
-    });
+    let revoked = revoke(&hold, control, joint);
     let sequence = busy.map_or(TERMINAL, Busy::commit);
     probe::event(Event::Committed { sequence });
     Ok(Cleared {
