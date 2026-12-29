@@ -24,6 +24,8 @@ const CONSTANTS: Settings = &[
     ("BOUND", "0"),
     ("TENURES", "2"),
     ("FILLS", "1"),
+    ("SHARED", "2"),
+    ("AGAIN", "false"),
     ("NAMED", "\"row\""),
     ("MIXED", "false"),
     ("HITS", "0"),
@@ -31,7 +33,11 @@ const CONSTANTS: Settings = &[
 ];
 const PAIR: (&str, &str) = ("FILLS", "2");
 const LATER: (&str, &str) = ("TENURES", "3");
+const THREE: (&str, &str) = ("SHARED", "3");
+const VERSION: (&str, &str) = ("AGAIN", "true");
 const BLOCK: (&str, &str) = ("NAMED", "\"block\"");
+const BOTH: (&str, &str) = ("NAMED", "\"both\"");
+const LEFT_OUT: (&str, &str) = ("NAMED", "\"omitted\"");
 const ANY_ROLE: (&str, &str) = ("MIXED", "true");
 const READ: (&str, &str) = ("HITS", "1");
 const BY_TURNS: (&str, &str) = ("TURNS", "true");
@@ -39,21 +45,31 @@ const TURNS: Settings = &[BY_TURNS];
 const TWO: Settings = &[PAIR];
 const THIRD: Settings = &[LATER];
 const UNDER_A_HIT: Settings = &[READ];
+const AGAIN: Settings = &[VERSION];
+const TWO_VERSIONS: Settings = &[PAIR, VERSION];
+const THIRD_IN_ANY_ROLE: Settings = &[LATER, ANY_ROLE];
 
 #[rustfmt::skip]
-const SEARCHES: [(&str, &str, Settings, &[forms::Mutation]); 12] = [
+const SEARCHES: [(&str, &str, Settings, &[forms::Mutation]); 19] = [
     ("safety", "safety", &[], &[]),
     ("block-safety", "safety", &[BLOCK], &[]),
     ("hit-safety", "safety", UNDER_A_HIT, &[]),
     ("two-fills-safety", "safety", TWO, &[]),
     ("turns-safety", "safety", TURNS, &[]),
+    ("later-version-safety", "safety", AGAIN, &[]),
+    ("omitted-version-safety", "safety", &[VERSION, BOTH], &[]),
+    ("omitted-version-third-tenure-safety", "safety", &[LATER, VERSION, BOTH], &[]),
+    ("three-owners-safety", "safety", &[THREE], &[]),
+    ("three-owners-one-omitted-safety", "safety", &[THREE, LEFT_OUT], &[]),
     ("third-tenure-safety", "safety", THIRD, &[]),
     ("names-alone", HIT, UNDER_A_HIT, EVERY_WAIT_OFF),
     ("broad-two-fills-hit-safety", "safety", &[PAIR, READ], &[]),
     ("broad-two-fills-turns-safety", "safety", &[PAIR, BY_TURNS], &[]),
     ("broad-block-third-tenure-safety", "safety", &[LATER, BLOCK, READ], &[]),
     ("broad-any-role-two-fills-safety", "safety", &[PAIR, ANY_ROLE], &[]),
-    ("broad-any-role-third-tenure-safety", "safety", &[LATER, ANY_ROLE], &[]),
+    ("broad-any-role-third-tenure-safety", "safety", THIRD_IN_ANY_ROLE, &[]),
+    ("broad-two-later-versions-safety", "safety", TWO_VERSIONS, &[]),
+    ("broad-later-version-third-tenure-safety", "safety", &[LATER, VERSION], &[]),
 ];
 
 const REPUBLISHED: &[&str] = &["askPublish(Set())", "answer"];
@@ -74,6 +90,46 @@ const LOST: &[&str] = &["recover(Set(), 0, 0, Set(0), Set())"];
 const OMITTED: &[&str] = &["recover(Set(), 0, 0, Set(), Set(1))"];
 const HOLED: &[&str] = &["recover(Set(2), 0, 0, Set(), Set())"];
 const OPENED: &[&str] = &["openLog", "answer"];
+const FLUSHED: &[&str] = &["flush"];
+const REPLACED: &[&str] = &[
+    "evict(2)",
+    "askPublish(Set())",
+    "answer",
+    "reuse(2)",
+    "begin(3, 3, 1)",
+    "endFirst(3, true)",
+    "send(1, false)",
+    "endTail(1, true)",
+    "publish(3)",
+];
+const REPLACE_MISREAD: &[&str] = &[
+    "crash",
+    "cease(1, false)",
+    "recover(Set(), 1, 0, Set(), Set())",
+];
+const REPLACED_ON_ONE_PAGE: &[&str] = &[
+    "evict(1)",
+    "evict(2)",
+    "askPublish(Set())",
+    "answer",
+    "reuse(1)",
+    "reuse(2)",
+    "begin(3, 2, 1)",
+    "begin(4, 3, 1)",
+    "endFirst(3, true)",
+    "endFirst(4, true)",
+    "send(1, false)",
+    "endTail(1, true)",
+    "publish(3)",
+    "publish(4)",
+    "flush",
+    "flush",
+    "flush",
+    "flush",
+    "askEnd",
+    "answer",
+    "reuse(3)",
+];
 const ONE_OF_TWO_LOST: &[&str] = &[
     "evict(2)",
     "askPublish(Set())",
@@ -90,7 +146,28 @@ const ONE_OF_TWO_LOST: &[&str] = &[
 ];
 
 #[rustfmt::skip]
-const RUNS: [(&str, Settings, Parts, &str); 13] = [
+const RUNS: [(&str, Settings, Parts, &str); 20] = [
+    ("later-version-on-another-page-and-the-old-page-back", AGAIN,
+     &[REPLACED, FLUSHED, CERTIFIED, FIRST_BACK],
+     "st.index == Set(3) and own(3) and st.pool == Set(0, 2) and st.count.get(1) == 1"),
+    ("later-version-on-the-page-of-the-one-it-replaces", TWO_VERSIONS, &[REPLACED_ON_ONE_PAGE],
+     "st.index == Set(4) and own(4) and page(1).rows == Set(3, 4) and st.count.get(1) == 1 and st.pool == Set(0, 2)"),
+    ("later-version-with-no-row", AGAIN,
+     &[SECOND_LEFT, REPUBLISHED, SECOND_BACK, &["begin(3, 3, NONE)"], FIRST_WRITTEN, PUBLISHED, FLUSHED, CERTIFIED,
+       FIRST_BACK],
+     "st.index == Set(3) and own(3) and st.pool == Set(0, 1, 2)"),
+    ("misread-REPLACE-brings-the-earlier-version-back", AGAIN, &[REPLACED, REPLACE_MISREAD],
+     "st.index == Set(1) and own(1)"),
+    ("covered-version-stays-out-behind-a-misread-REPLACE", AGAIN,
+     &[REPLACED, &["evict(3)", "cover"], REPLACE_MISREAD],
+     "st.index == Set() and st.omitted == Set(1) and st.mark == 3"),
+    ("fill-takes-a-page-ahead-of-the-pass-s-last-unit", &[LATER, BOTH],
+     &[&["crash", "cease(1, false)", "recover(Set(), 1, 0, Set(), Set(2))"], REPUBLISHED, FIRST_BACK,
+       &["sweep(0)", "begin(3, 2, 0)", "sweep(1)"]],
+     "tailAt(0).rows == Set(3) and st.count.get(0) == 1 and st.bits == Set() and st.pool == Set(1)"),
+    ("one-owner-leaves-one-is-omitted-and-one-stays", &[LATER, THREE],
+     &[STOPPED, OMITTED, OPENED, SECOND_LEFT, REPUBLISHED, FIRST_BACK, SECOND_BACK, &["sweep(0)"]],
+     "st.index == Set(3) and own(3) and st.count.get(0) == 1 and st.bits == Set() and st.pool == Set(1, 2, 3)"),
     ("lone-fill-on-an-idle-device-leaves-with-its-turn", TURNS,
      &[FIRST_LEFT, REPUBLISHED, FIRST_BACK, FILL, &["turnEnds(false)", "endTail(1, true)"], FIRST_WRITTEN, PUBLISHED],
      "st.index == Set(2, 3) and own(3) and page(1).rows == Set(3)"),
@@ -145,6 +222,7 @@ const KEPT: &str = "FailedPageIsKept";
 const ONCE: &str = "TailIsWrittenOnce";
 const EXACT: &str = "LostPageLosesItsOwnersAlone";
 const OTHERS: &str = "OtherOwnersStand";
+const FREE: &str = "PoolIsFree";
 
 const AT_ITS_FLUSH: forms::Mutation = (
     "val certified = end > 0 and end <= certain",
@@ -160,31 +238,75 @@ const EVERY_WAIT_OFF: &[forms::Mutation] = &[
         "val certified = true",
     ),
     UNREAD,
+    NOT_SPARED,
+    (BEHIND, "val behind = true"),
 ];
+const NOT_SPARED: forms::Mutation = (
+    "val spared = s.bits.contains(t) and not(republished(s))",
+    "val spared = false",
+);
+const BEHIND: &str = "val behind = republished(st)";
+const BITS: &str = "val bits = omitted.map(o => s.objects.get(o).place.tail).exclude(Set(NONE))";
+const COUNTED: &str = "val counted = if (t == NONE) st.count else st.count.setBy(t, n => n + 1)";
+const FOUND: &str = "val held = found";
 const HELD: &str = "val held = Set(t).union(owners.map(o => object(o).place.first))";
 
 #[rustfmt::skip]
-const CONTROLS: [Control; 22] = [
+const CONTROLS: [Control; 33] = [
+    ("replaced-owner-s-units-back-at-the-append", UNNAMED, TWO_VERSIONS,
+     &[REPLACED, &["begin(4, 2, 0)"]],
+     &[("st' = settled(noted(listed, \"dead\"",
+        "st' = settled(noted(old.fold(listed, (s, v) => leave(s, v)), \"dead\"")]),
+    ("later-version-counted-on-the-earlier-one-s-page", UNNAMED, TWO_VERSIONS,
+     &[REPLACED, FLUSHED, CERTIFIED, FIRST_BACK, &["begin(4, 2, 1)"]],
+     &[(COUNTED, "val counted = if (t == NONE) st.count \
+        else st.count.setBy(old.fold(t, (_, v) => object(v).place.tail), n => n + 1)")]),
+    ("two-versions-on-one-page-counted-once", FREE, TWO_VERSIONS, &[REPLACED_ON_ONE_PAGE],
+     &[(COUNTED, "val counted = if (t == NONE or old.exists(v => object(v).place.tail == t)) st.count \
+        else st.count.setBy(t, n => n + 1)")]),
+    ("version-that-a-later-one-supersedes-not-held", UNNAMED, &[BOTH], &[&["begin(3, 2, 0)"]],
+     &[(FOUND, "val held = found.filter(o => not(found.exists(v => supersedes(v, o))))")]),
+    ("INVALIDATE-covers-the-installed-version-alone", "CoveredIsNotServed", AGAIN,
+     &[REPLACED, &["evict(3)", "cover"], REPLACE_MISREAD],
+     &[("val barred = found.filter(o => covered(o))", "val barred = found.filter(o => o == st.mark)")]),
+    ("bit-cleared-at-the-Publish-s-submit", UNNAMED, THIRD,
+     &[STOPPED, OMITTED, OPENED, SECOND_LEFT, CERTIFIED, &["askPublish(Set())"], SECOND_BACK, &["begin(3, 3, 0)"]],
+     &[("st' = {...st, asked: r}", "st' = {...st, asked: r, bits: if (r.by == st.tenure) Set() else st.bits}")]),
+    ("pass-ahead-of-the-Publish-s-answer", UNNAMED, THIRD,
+     &[STOPPED, OMITTED, OPENED, SECOND_LEFT, CERTIFIED, SECOND_BACK,
+       &["askPublish(Set())", "sweep(0)", "begin(3, 3, 0)"]],
+     &[(BEHIND, "val behind = records.exists(r => r.by == st.tenure)")]),
+    ("pass-behind-a-Publish-that-keeps-an-earlier-suffix", UNNAMED, &[LATER, BLOCK],
+     &[&["crash", "cease(2, false)", "recover(Set(), 1, 0, Set(), Set(1))", "askPublish(Set(1))", "answer", "sweep(0)",
+         "begin(3, 3, 0)"]],
+     &[("s.record.by == s.tenure and s.record.cut >= s.starts.get(s.tenure)", "s.record.by == s.tenure")]),
+    ("bit-left-out-beside-an-installed-owner", UNNAMED, THIRD,
+     &[STOPPED, OMITTED, OPENED, SECOND_LEFT, CERTIFIED, SECOND_BACK, &["begin(3, 3, 0)"]],
+     &[(BITS, "val bits = omitted.map(o => s.objects.get(o).place.tail).filter(u => count.get(u) == 0)")]),
+    ("bit-on-every-unit-behind-a-damaged-checkpoint-unit", FREE, THIRD_IN_ANY_ROLE,
+     &[STOPPED, HOLED, REPUBLISHED, &["sweep(2)"]],
+     &[(BITS, "val bits = if (s.holed) tailUnits \
+        else omitted.map(o => s.objects.get(o).place.tail).exclude(Set(NONE))")]),
+    ("bit-stays-on-a-page-that-came-back", FREE, THIRD_IN_ANY_ROLE,
+     &[STOPPED, OMITTED, OPENED, SECOND_LEFT, REPUBLISHED, FIRST_BACK, SECOND_BACK,
+       &["begin(3, 0, 1)", "sweep(0)"]],
+     &[("bits: s.bits.exclude(Set(u))}, \"twice\"", "bits: s.bits}, \"twice\"")]),
     ("unit-freed-at-the-first-member-s-removal", UNNAMED, &[],
      &[FIRST_LEFT, CERTIFIED, FIRST_BACK, &["begin(3, 2, 0)"]],
-     &[("val stands = ownersOf(s, u) != Set()",
-        "val stands = ownersOf(s, u) != Set() and ownersOf(s, u) == s.tails.get(u).rows")]),
+     &[("if (left == 0 and not(spared))", "if (not(spared))")]),
     ("unit-freed-at-the-last-removal-s-flush", UNNAMED, &[],
      &[FIRST_LEFT, CERTIFIED, FIRST_BACK, SECOND_LEFT, &["flush"], SECOND_BACK, &["begin(3, 2, 0)"]],
      &[AT_ITS_FLUSH]),
     ("page-count-from-the-installed-owners-alone", UNNAMED, THIRD,
      &[STOPPED, OMITTED, OPENED, SECOND_LEFT, CERTIFIED, SECOND_BACK, &["begin(3, 3, 0)"]],
-     &[("val counted = held", "val counted = index")]),
+     &[(BITS, "val bits = Set()")]),
     ("last-owner-s-wait-taken-for-every-owner", UNNAMED, THIRD,
-     &[STOPPED, OMITTED, OPENED, SECOND_LEFT, CERTIFIED, SECOND_BACK, &["begin(3, 3, 0)"]],
-     &[("val left = Set(o)",
-        "val left = ownersOf(st, object(o).place.tail).filter(v => not(st.index.contains(v)) and removalEnd(v) <= end)")]),
+     &[STOPPED, OMITTED, OPENED, SECOND_LEFT, CERTIFIED, SECOND_BACK, &["begin(3, 3, 0)"]], &[NOT_SPARED]),
     ("owner-of-a-misread-INSERT-forgotten", UNNAMED, &[LATER, BLOCK],
      &[&["crash", "cease(2, false)", "recover(Set(), 1, 0, Set(), Set())", "begin(3, 3, 1)"]],
      &[(HANDS_OUT, "def handsOut: bool = not(st.holed)")]),
-    ("count-at-zero-behind-a-damaged-checkpoint-unit", UNNAMED, THIRD,
-     &[STOPPED, HOLED, OPENED, FIRST_LEFT, CERTIFIED, FIRST_BACK,
-       &["begin(3, 2, 0)"]],
+    ("fill-ahead-of-the-Publish-behind-a-damaged-checkpoint-unit", UNNAMED, &[LATER, VERSION],
+     &[STOPPED, HOLED, OPENED, &["begin(3, 3, NONE)"]],
      &[(HANDS_OUT, "def handsOut: bool = opened")]),
     ("header-s-name-not-compared", HIT, &[],
      &[FIRST_LEFT, &["flush"], FIRST_BACK, FILL, FIRST_WRITTEN, &["crash", "cease(1, false)"], WHOLE],
@@ -192,10 +314,10 @@ const CONTROLS: [Control; 22] = [
     ("row-s-allocation-word-not-compared", HIT, &[],
      &[FIRST_LEFT, SECOND_LEFT, &["flush", "flush"], FIRST_BACK, SECOND_BACK,
        &["begin(3, 3, 0)", "send(0, false)", "endTail(0, true)", "crash", "cease(2, false)"], WHOLE],
-     &[AT_ITS_FLUSH, ("val worded = row.rows.contains(o)", "val worded = row != TORN")]),
+     &[AT_ITS_FLUSH, ("val worded = rowsAt(o).contains(o)", "val worded = rowsAt(o) != Set()")]),
     ("early-publication-behind-the-first-page-alone", WRITTEN, &[],
      &[FIRST_LEFT, REPUBLISHED, FIRST_BACK, FILL, FIRST_WRITTEN, PUBLISHED],
-     &[("val row = tailAt(t).step == \"done\"", "val row = true")]),
+     &[("val row = if (t == NONE) true else tailAt(t).step == \"done\"", "val row = true")]),
     ("early-publication-behind-the-tail-page-alone", WRITTEN, &[],
      &[FIRST_LEFT, REPUBLISHED, FIRST_BACK, FILL, PAGE_WRITTEN, PUBLISHED],
      &[("val first = object(o).write == \"done\"", "val first = true")]),
@@ -221,12 +343,12 @@ const CONTROLS: [Control; 22] = [
         "st' = noted({...withTail(st, object(o).place.tail, {step: \"sent\", rows: index, sent: index, sends: 2, waits: 0}), \
          index: index, log:")]),
     ("lost-page-s-first-pages-handed-out", "LostPageIsHeld", THIRD, &[STOPPED, LOST, OPENED, FILL],
-     &[("val held = found", "val held = index")]),
+     &[(FOUND, "val held = index")]),
     ("lost-page-takes-another-page-s-owners", EXACT, &[], &[ONE_OF_TWO_LOST],
-     &[("val lost = found.filter(o => unread.contains(object(o).place.tail))",
-        "val lost = found.filter(_ => unread != Set())")]),
+     &[("val lost = listed.filter(o => unread.contains(object(o).place.tail))",
+        "val lost = listed.filter(_ => unread != Set())")]),
     ("lost-page-s-owners-stay-listed", EXACT, &[], &[STOPPED, LOST],
-     &[("val index = found.exclude(lost).exclude(omitted)", "val index = found.exclude(omitted)")]),
+     &[("val index = listed.exclude(lost).exclude(omitted)", "val index = listed.exclude(omitted)")]),
     ("removal-takes-the-page-s-other-owners", OTHERS, &[], &[FIRST_LEFT],
      &[("val gone = Set(o)", "val gone = tailAt(object(o).place.tail).rows")]),
     ("page-waits-as-long-as-the-device-is-busy", "PageWaitsOneTurnAtMost", TURNS,
@@ -302,7 +424,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         expected: Expected::Violation,
         mutations: owned(&[(
             STAY,
-            "val stay = ready.filter(t => ownersOf(st, t).size() < 2)",
+            "val stay = ready.filter(t => fillsOf(st, t).size() < 2)",
         )]),
         ..progress("control-page-waits-for-a-second-fill")
     })?;
