@@ -807,10 +807,18 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
                 at += 1;
                 continue;
             };
-            let flight = self.flights.swap_remove(held);
-            let (word, key) = (flight.word, flight.request.key);
             let met = late.iter().position(|&(unbegun, _)| unbegun == id);
             let met = met.map(|at| late.swap_remove(at).1);
+            let recordless = met == Some(Unbegun::Begin(BeginError::FillSlotsFull));
+            if recordless && self.turn.is_some() {
+                self.recordless.push(id);
+                let waits = self.tally.record_waits;
+                self.tally.record_waits = waits.map(|waits| waits.saturating_add(1));
+                ended.remove(at);
+                continue;
+            }
+            let flight = self.flights.swap_remove(held);
+            let (word, key) = (flight.word, flight.request.key);
             if let Some(cause) = met {
                 if let (Some(turn), Unbegun::Admission | Unbegun::Reserve(_)) =
                     (&mut self.turn, cause)

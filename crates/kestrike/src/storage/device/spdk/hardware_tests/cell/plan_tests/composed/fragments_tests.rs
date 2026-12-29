@@ -1,13 +1,19 @@
+use std::cell::Cell;
+
 use serde_json::Value;
 
 use super::cell::arrival::{self, AT_OFFER, FRAGMENT, IN_TURN, Turn, Word};
 use super::cell::binding::OwnerTurn;
-use super::cell::ops::{BLOCK, BLOCKS, Class, Pool};
-use super::cell::owner_tests::Scratch;
+use super::cell::ops::{BLOCK, BLOCKS, Class, Local, Op, Ops, Outcome, Pool, Request};
+use super::cell::owner::{ENGINE_BUDGET, Storages, open, stop};
+use super::cell::owner_tests::{Scratch, shape};
 use super::cell::phases::{End, Plan};
 use super::cell::phases_tests::FIRST_US;
 use super::cell::sim::Sim;
 use super::input::Fills;
+use super::ops::{Counted, Ended};
+use super::rig::Composed;
+use super::rig_tests::member;
 use super::run::{Given, Ran, five_phases};
 use super::run_tests::{
     FULL_SEED, GOLDEN_COMPOSED, GOLDEN_SAMPLES, STEP_US, fixture_run_over, full_plan, full_tape,
@@ -389,4 +395,74 @@ fn with_the_word_unset_the_run_lays_no_fragment_and_the_fixture_s_run_writes_the
     }
     assert_eq!(ran.composed.as_deref(), Some(GOLDEN_COMPOSED));
     assert_eq!(ran.cell.samples.text(), GOLDEN_SAMPLES);
+}
+
+#[test]
+fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_record_held_stays_in_flight_and_is_acknowledged()
+ {
+    let (shape, scratch) = (shape(), Scratch::new());
+    let turn = OwnerTurn {
+        maintain: 1,
+        rest_us: 1_000,
+        puts: 3,
+        run_waiters: 3,
+        run_wait_us: 5_000,
+        requests: 6,
+    };
+    assert_eq!(
+        shape.filling(),
+        2,
+        "premise: the tenure holds two fill records"
+    );
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    let storages = Storages::default();
+    let (record, tenure) = {
+        let mut rig = Composed::over(&mut sim, &shape, member(ENGINE_BUDGET));
+        rig.turn = Some(turn);
+        open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()))
+    };
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let storage = tenure.volume().storage();
+    let pool = laid(6, &shape.classes);
+    let now = Cell::new(1_000u64);
+    let mut clock = || Some(now.get());
+    let words = Ended::default();
+    let mut local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
+    local.pool = Some(&pool);
+    let of = (storage, shape.classes.as_slice(), u64::MAX);
+    let ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
+    let mut ops = ops.under(Some(turn));
+    let mut ended = Vec::new();
+    for key in [1, 2, 3] {
+        let request = Request {
+            op: Op::Fill,
+            key,
+            version: 1,
+            class: 0,
+        };
+        assert_eq!(ops.start(key, request), None, "{key}");
+        assert_eq!(ops.begins(key, now.get()), now.get());
+    }
+    for _ in 0..4_096 {
+        if ended.len() == 3 {
+            break;
+        }
+        now.set(now.get() + 100);
+        ops.turn(now.get());
+        ops.step(&mut ended);
+    }
+    ended.sort_unstable_by_key(|&(id, _)| id);
+    let acked = [1, 2, 3].map(|id| (id, Outcome::Acked));
+    assert_eq!(ended, acked, "{:?}", ops.tally.refused);
+    let waits = ops.tally.record_waits.expect("the planned turn's count");
+    assert!(
+        waits > 0,
+        "premise: the third start finds both records held"
+    );
+    assert!(ops.tally.refused.is_empty(), "{:?}", ops.tally.refused);
+    let counts = pool.arrival.as_ref().expect("an arrival").counts();
+    assert_eq!(counts.bodies, 3 + waits, "each start offers the body once");
+    drop(ops);
+    stop(&mut sim, tenure).unwrap();
 }
