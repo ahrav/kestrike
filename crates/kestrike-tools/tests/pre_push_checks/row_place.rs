@@ -268,6 +268,26 @@ fn above(directory: &Path, entry: &Path) -> bool {
 fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
+    // The tool judges its scratch directory ahead of the ref lines and reads an unset or empty
+    // `TMPDIR` as `/tmp`, so both rounds need a `/tmp` it accepts. A push of no ref line plans no
+    // check, and its exit is that judgment's.
+    fx.unset("TMPDIR");
+    let asked = fx.push(&[]);
+    let refusal = asked
+        .stderr
+        .lines()
+        .find(|line| line.starts_with("pre-push: the scratch directory /tmp "));
+    match (asked.code, refusal) {
+        (Some(0), _) => {}
+        (Some(2), Some(reason)) => {
+            eprintln!("skipped: the row placement case needs a /tmp the tool accepts: {reason}");
+            return;
+        }
+        _ => panic!(
+            "the push of no ref line ended with {:?}: {}",
+            asked.code, asked.stderr
+        ),
+    }
     for value in [None, Some("")] {
         fx.clear();
         match value {

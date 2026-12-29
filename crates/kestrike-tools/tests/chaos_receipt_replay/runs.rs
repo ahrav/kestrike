@@ -242,6 +242,39 @@ fn the_judges_start_with_the_tools_own_environment() {
 #[test]
 fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
     let tree = Tree::new(COPY);
+    // The tool judges its scratch parent ahead of the replay and reads an unset or empty `TMPDIR`
+    // as `/tmp`, so both rounds need a `/tmp` it accepts. A run with `TMPDIR` removed gives that
+    // judgment.
+    let mut command = tree.command();
+    command
+        .env("UNDER", fs::canonicalize("/tmp").expect("/tmp resolves"))
+        .env_remove("TMPDIR");
+    let asked = finished(started(&mut command));
+    let refused = asked
+        .stderr
+        .strip_prefix("chaos-receipt-replay: the scratch tree cannot be made under /tmp: ")
+        .is_some_and(|sentence| {
+            [
+                "it belongs to another account than the effective user and root\n",
+                "group or others can write it and it has no sticky bit\n",
+            ]
+            .contains(&sentence)
+        });
+    match (asked.code, asked.stderr.as_str()) {
+        // The judge's record of this run is removed, so each round reads its own.
+        (Some(0), "") => drop(place(&tree)),
+        (Some(1), reason) if refused => {
+            eprintln!(
+                "skipped: the scratch tree case needs a /tmp the tool accepts: {}",
+                reason.trim_end()
+            );
+            return;
+        }
+        (code, error) => panic!(
+            "the run with TMPDIR removed ended with {code:?}: {error}{}",
+            asked.stdout
+        ),
+    }
     for set in [false, true] {
         let mut command = tree.command();
         command.env("UNDER", fs::canonicalize("/tmp").expect("/tmp resolves"));
