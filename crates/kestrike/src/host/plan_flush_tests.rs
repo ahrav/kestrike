@@ -1296,11 +1296,12 @@ fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and
 /// At `object_bytes = 253_888`, the largest object occupies 63 units. Two journal blocks hold the REMOVE records
 /// of 110 objects, so the retired allowance is 2 x 55 x 63 + 1 units, 6,931, unless twice the units of the plan's
 /// PUTs and one come to more: 48 large PUTs and 208 small ones hold 3,856 units, for 7,713. At 4,000,000,000 stated bytes a
-/// second, 80 ms yields 320,000,000 bytes: 78,125 units and 4,678 objects of 68,400 bytes. The low-unit mark
+/// second, 120 ms yields 480,000,000 bytes: 117,187 units, and more objects of one unit than the 12,960 that an owner
+/// removes in that time. The low-unit mark
 /// stands above the allowance by the units of the plan's PUTs and one unit, 63 units a large PUT and 4 a small
 /// one.
 #[test]
-fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowance_and_its_two_marks()
+fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_120_ms_above_its_allowance_and_its_two_marks()
  {
     let read = |gib: u64, keys_max, bytes: Option<u64>| {
         let config = Config {
@@ -1326,13 +1327,10 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowanc
         )
     };
     assert_eq!(
-        (2 * 55 * 63 + 1, 320_000_000 / 4_096, 320_000_000 / 68_400),
-        (6_931, 78_125, 4_678)
+        (2 * 55 * 63 + 1, 480_000_000 / 4_096, 108_000 * 120 / 1_000),
+        (6_931, 117_187, 12_960)
     );
-    assert_eq!(
-        (64 + 7_016, 1_280_000_000 / 4_096, 1_280_000_000 / 68_400),
-        (7_080, 312_500, 18_713)
-    );
+    assert_eq!((64 + 7_016, 1_920_000_000 / 4_096), (7_080, 468_750));
     assert_eq!(
         (
             320_u64 * 262_144 * 80 / 1_000 / 4_096,
@@ -1341,7 +1339,10 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowanc
         (1_638, 98)
     );
     assert_eq!((48 * 63 + 208 * 4, 2 * 3_856 + 1), (3_856, 7_713));
-    for (keys, share, allowance) in [(200_000, 195, 6_931), (1_000_000, 976, 7_713)] {
+    for (keys, floor, allowance) in [
+        (200_000, 195 + 7_016, 6_931),
+        (1_000_000, 976 + 12_960, 7_713),
+    ] {
         let (_, retired, low, slots, _) = read(64, keys, None);
         assert_eq!(
             (retired, low, slots),
@@ -1351,21 +1352,21 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowanc
         let (_, retired, low, slots, _) = read(64, keys, Some(4_000_000_000));
         assert_eq!(
             (retired, low, slots),
-            (allowance + 78_125, allowance + 78_125, share + 7_016),
-            "{keys} keys at 4,000,000,000 bytes a second: a plan with small places rests a slot for each unit \
-             its rate rests, up to the 7,016 above the keys, which is more than the rate's 4,678 objects"
+            (allowance + 117_187, allowance + 117_187, floor),
+            "{keys} keys at 4,000,000,000 bytes a second: a plan with small places rests a slot for each removal \
+             of 120 ms, up to the 7,016 above the keys or one slot in 32"
         );
     }
     let (_, retired, low, slots, _) = read(64, 1_000_000, Some(16_000_000_000));
     assert_eq!(
         (retired, low, slots),
-        (7_713 + 312_500, 7_713 + 312_500, 976 + 18_713),
-        "1,000,000 keys at 16,000,000,000 bytes a second: the share and the rate's slots stand above 7,080"
+        (7_713 + 468_750, 7_713 + 468_750, 976 + 12_960),
+        "1,000,000 keys at 16,000,000,000 bytes a second: one owner's removals bound the slots"
     );
     let rows = [
         (1, 225_540, 7_048, 3_314),
-        (10, 2_584_836, 78_125, 39_627),
-        (64, 16_740_612, 78_125, 264_322),
+        (10, 2_584_836, 80_776, 39_585),
+        (64, 16_740_612, 117_187, 263_702),
     ];
     for (gib, units, rest, at_rest) in rows {
         let (payload, retired, low, _, promised) = read(gib, 200_000, Some(4_000_000_000));

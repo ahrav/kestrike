@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::NAME;
 use super::figure::Figures;
 use super::record;
+use super::share;
 use super::unit::{self, Host};
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
@@ -16,14 +17,21 @@ use crate::stream::{catch_file_size_signal, emit};
 use crate::tools::measure_pair::published;
 
 const GENERATOR_PPM: u64 = 250_000;
-const FLAGS: &str =
-    "--owners --run --cycle --workload --commit --executable --record --generator-ppm";
+const BURST_S: u64 = 20;
+const FLAGS: &str = "--owners --run --cycle --workload --commit --executable --record \
+                     --generator-ppm --burst-s --burst-bytes";
 const UNIT: &str = "--unit takes DIR=SERIAL, with a SERIAL of 1 to 20 printable ASCII characters \
                     with no space and no =, or a volume ID";
 
-const USAGE: &str = "\
+pub(super) const USAGE: &str = "\
 usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN --cycle CYCLE
          --workload FILE --commit COMMIT --executable SHA256 --record FILE [--generator-ppm PPM]
+         [--burst-s N] [--burst-bytes N]
+       measure-host share --series FILE [--series FILE]... --record FILE
+       measure-host start --owner DEVICE=SERIAL@CPUS [--owner ...]... --dir DIR [--load-at-us N] -- PROGRAM
+       measure-host run --kind KIND --drive DEVICE=SERIAL@CPUS --ceiling FILE ... --dir DIR
+run measures raw drives and the cache on them in pairs, share judges the cache's share of their ceiling and
+start runs owners in step. Each of the three words alone prints its text.
 On the measurement road this tool stands behind kestrike-measure and ahead of measure-trace:
 docs/agents/tools.md, section The measurement road. Section The tool measure-host there states the rest.
 judge gives one figure for the N owners that ran in step on this host in this boot, each one run of
@@ -34,14 +42,25 @@ printable ASCII characters with no space and no =, or a volume ID (vol and hexad
 kinds ebs and hdd a volume ID reads alike with and without its hyphen. COMMIT is the starter's word, so
 SHA256, the executable's digest as measure-symbols prints it, is held beside it. PPM bounds each owner's
 generator share, of saturation alone, 1 to 1000000 and 250000 where unset. No RUN begins with --.
+A drive can serve a burst to the first load that asks for more than it holds. Beside each phase's own rate
+the record states under settled the rate behind the burst: behind --burst-s seconds of the shared window, 5
+to 86400 and 20 where unset, or for load behind the microsecond by which --burst-bytes bytes, one sum over
+all owners, had ended in it, where given. A completion at settled.begin_us itself counts behind seconds and
+is left out behind bytes. It is null where fewer than five seconds stand behind them, and where the bytes
+never come together. For saturation it
+counts the hits alone.
+steady-delivered-ppm is of the time in which steady offered load to every owner, from the shared window's
+begin to the least of the owners' last intended sends of a get: the share of the gets due in it, by their
+intended send, that ended hit or miss in it. Owners that all answer late read under 1000000 by the gets
+they answered behind it. Where no get was due in it the line is absent and the record's ppm is null.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N, or an N of 0 (no unit); a directory that is absent or not
                  read, a link at DIR being followed; one of its three files that is absent, not read or a
                  link; a member of cell-record or cell-identity that is absent or of no form the cell
                  writes; an exit other than 0, read ahead of the kind, the generator and the samples; an
-                 exit of 0 beside a failure or a hit reported from draining; five phases with no judged
-                 line; three phases with one, with a verdict other than none or with a class other than
-                 characterization
+                 exit of 0 beside a failure or a hit reported from draining; counts from draining of
+                 other phases than those that ran; five phases with no judged line; three phases with
+                 one, with a verdict other than none or with a class other than characterization
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot
@@ -51,10 +70,12 @@ A refusal prints one word, the unit's serial and the reason:
                  pool_bytes, concurrency, fills_in_flight or journal
   serving        for the kind ebs alone, a record whose serving is absent or null: its owner served under a
                  clock that stood still and sent no Report behind its attach gate
+  queue          a record whose io.queue states another count of queue pairs than its owner asked; an owner
+                 that was granted fewer ends at its attach, and its record reads missing
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
                  another saturation than the samples'; for a compare other than edges, compared bytes below
-                 the hit bytes or beside none; under edges, compared bytes under 128 a hit or over 1 GiB a
-                 get that ended hit or error
+                 the hit bytes or beside none; under edges, compared bytes under 128 a hit or over the
+                 records, body and metadata of at most 1 GiB, of the gets that ended hit or error
   judge          a samples file of another digest, run or seed than its record's, or of a short run and of
                  another kind or other phases; one of five phases that measure-judge samples refuses; one
                  of three with a get mismatched or off its tape; or one that no run of the cell writes
@@ -71,8 +92,8 @@ Exit 0: the record and every line are whole; with standard output closed the com
 prints no line and exits 0. Exit 1: a refusal, with its record and no HOST line. Exit 2:
 a usage fault, another system than Linux on x86-64 or aarch64, a time namespace other than the host's or
 not read, SIGXFSZ not caught, an entry at FILE, or a workload file, clock or boot not read; no record. Exit
-3: FILE or the lines are not written whole, and FILE may stand. A line that standard error refuses leaves
-the exit as it is.
+3: the publication of FILE or the write of the lines failed, and FILE may stand: a sync that fails behind a
+whole FILE ends 3 as well. A line that standard error refuses leaves the exit as it is.
 ";
 
 pub(super) type Call = (Asked, Workload, Host);
@@ -87,6 +108,8 @@ pub(super) struct Asked {
     pub(super) executable: String,
     pub(super) record: PathBuf,
     pub(super) bound_ppm: u64,
+    pub(super) burst_s: u64,
+    pub(super) burst_bytes: Option<u64>,
 }
 
 fn unit(word: &OsString) -> Option<(PathBuf, String)> {
@@ -101,7 +124,7 @@ fn unit(word: &OsString) -> Option<(PathBuf, String)> {
 
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
     let Some((_, rest)) = args.split_first().filter(|(word, _)| *word == "judge") else {
-        return Err("the first word is not judge".to_owned());
+        return Err("the first word is not judge, share, start or run".to_owned());
     };
     let (mut units, mut others) = (Vec::new(), Vec::new());
     let mut words = rest.iter();
@@ -115,7 +138,7 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         }
     }
     let flags: Vec<&str> = FLAGS.split(' ').collect();
-    let values = input::flags::<8>(&others, flags[..].try_into().expect("eight flags"))?;
+    let values = input::flags::<10>(&others, flags[..].try_into().expect("ten flags"))?;
     let value = |flag: &str| {
         let at = flags.iter().position(|name| *name == flag);
         values[at.expect("a flag of the list")].ok_or(format!("{flag} is missing"))
@@ -139,6 +162,16 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
     if !(1..=1_000_000).contains(&bound_ppm) {
         return Err("--generator-ppm takes 1 to 1000000".to_owned());
     }
+    let burst = value("--burst-s").map(|_| number("--burst-s"));
+    let burst_s = burst.unwrap_or(Ok(BURST_S))?;
+    if !(5..=86_400).contains(&burst_s) {
+        return Err("--burst-s takes 5 to 86400".to_owned());
+    }
+    let burst = value("--burst-bytes").map(|_| number("--burst-bytes"));
+    let burst_bytes = burst.map_or(Ok(None), |bytes| bytes.map(Some))?;
+    if burst_bytes == Some(0) {
+        return Err("--burst-bytes takes 1 or more".to_owned());
+    }
     let named = |run: &str| {
         let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
         (1..=64).contains(&run.len()) && run.bytes().all(plain)
@@ -155,12 +188,12 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         executable: text("--executable", "a lowercase SHA-256", &sha256::is_hex)?,
         record: PathBuf::from(value("--record")?),
         bound_ppm,
+        burst_s,
+        burst_bytes,
     })
 }
 
 fn prepared(args: &[OsString]) -> Result<Call, String> {
-    let caught = catch_file_size_signal();
-    caught.map_err(|error| format!("SIGXFSZ cannot be caught: {error}"))?;
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let asked = input::admit(os, arch, args, arguments);
     let asked = asked.map_err(|why| format!("{why}\n{USAGE}"))?;
@@ -175,12 +208,35 @@ fn prepared(args: &[OsString]) -> Result<Call, String> {
     Ok((asked, workload, host))
 }
 
-fn said(text: &str, exit: u8) -> u8 {
+pub(super) fn said(text: &str, exit: u8) -> u8 {
     let _ = emit(io::stderr().as_fd(), &format!("{NAME}: {text}\n"));
     exit
 }
 
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    if let Err(error) = catch_file_size_signal() {
+        return said(&format!("SIGXFSZ cannot be caught: {error}"), 2);
+    }
+    match args.split_first() {
+        Some((word, rest)) if word == "share" => return share::run(rest),
+        #[cfg(all(
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        Some((word, rest)) if word == "start" || word == "run" => {
+            let run = word == "run";
+            return if run {
+                super::run::run(top, rest)
+            } else {
+                super::start::run(rest)
+            };
+        }
+        _ => {}
+    }
+    judged(args, true)
+}
+
+pub(super) fn judged(args: &[OsString], shown: bool) -> u8 {
     let call = match prepared(args) {
         Ok(call) => call,
         Err(why) => return said(&why, 2),
@@ -191,7 +247,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         said(&format!("{} {serial}: {}", refusal.word, refusal.why), 1);
     }
     let record = record::text(&call, &judged);
-    let lines = judged.as_ref().map(|held| record::lines(&call.1, held));
+    let lines = judged.as_ref().ok().filter(|_| shown);
+    let lines = lines.map(|held| record::lines(&call.1, held));
     let written = published(&call.0.record, &record).and_then(|()| {
         let written = emit(io::stdout().as_fd(), &lines.unwrap_or_default());
         written.map_err(|error| format!("the lines are not written whole: {error}"))

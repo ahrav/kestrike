@@ -1,9 +1,8 @@
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, PoisonError};
 
 use super::{
-    BEGUN, LAB, Round, STORE_US, SlotRun, Stepping, Volume, WHOLE_SLOT, configured, opened,
-    planned, tenure_under,
+    BEGUN, LAB, Round, STORE_US, SlotRun, Stepping, Volume, WHOLE_SLOT, alone_at_a_gigabyte,
+    configured, opened, planned, tenure_under,
 };
 use crate::failover::records::{UNIT_ENTRIES, delta_blocks};
 use crate::host::Exit;
@@ -82,11 +81,8 @@ impl Drop for Projected {
     }
 }
 
-/// One owner of these tables stands at a time: each holds up to a gigabyte, and the lane bounds a process's peak.
-static ONE_OWNER: Mutex<()> = Mutex::new(());
-
 fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
-    let _one_owner = ONE_OWNER.lock().unwrap_or_else(PoisonError::into_inner);
+    let _alone = alone_at_a_gigabyte();
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_bytes: 1 << 30,
