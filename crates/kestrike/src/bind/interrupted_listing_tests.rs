@@ -142,7 +142,8 @@ const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >>
 /// argument names the torn runs as the third
 /// argument of [`TORN`] does: `first`, `later`, `ticking-odd` and
 /// `ticking-first` tear the runs they tear there, `twice` tears the first
-/// and the second run alone and `every` every run, and any other word
+/// and the second run alone, `second-third` the second and the third run
+/// alone and `every` every run, and any other word
 /// tears no run. Where
 /// that argument starts with `ticking`, each run prints a member
 /// `expires` of 3000 one lower than the run before it, as `ip` prints a
@@ -150,7 +151,8 @@ const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >>
 const TORN6: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
      cat > /dev/null; \
      case \"$4:$((runs % 2)):$runs\" in \
-     first:0:0 | ticking-odd:0:* | ticking-first:0:0 | later:*:[!0]* | twice:?:[01] | every:*) \
+     first:0:0 | ticking-odd:0:* | ticking-first:0:0 | later:*:[!0]* | twice:?:[01] \
+     | second-third:?:[12] | every:*) \
      listed=\"$3\" ;; \
      *) listed=\"$2\" ;; esac; \
      case \"$4\" in \
@@ -2360,7 +2362,18 @@ const NONE_LISTED: &str = "[]";
 /// proxy listing a second line, a blank one among them, would have its
 /// runs compared as printed lines and be refused so.
 ///
-/// The third row is the control: every run prints the hop's entry, the
+/// In the third row the first run prints the hop's entry, the second and
+/// the third an array of no entry, and every later run the hop's entry
+/// again. The second and the third run agree and lack the entry the
+/// first run printed, so they do not settle the read, which runs on: the
+/// fourth and the fifth run agree and hold that entry, and the read
+/// settles on the fifth. The bind is refused for the hop itself, with
+/// `Neighbor`, behind those five runs and one of the ordinary listing. A
+/// read that failed at the first pair that agrees and lacks an earlier
+/// entry would refuse with `"neighbors"` behind three runs, and one that
+/// never settled behind such a pair would refuse so behind six.
+///
+/// The fourth row is the control: every run prints the hop's entry, the
 /// read settles in two runs, and the bind is refused for the hop itself,
 /// with `Neighbor`, behind those two runs and one of the ordinary
 /// listing.
@@ -2385,6 +2398,13 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
                 NONE_LISTED,
                 Err(hop.clone()),
                 vec![3, 1],
+                vec![(Read::Neighbors, Ended::Listed); 2],
+            ),
+            (
+                "second-third",
+                NONE_LISTED,
+                Err(hop.clone()),
+                vec![5, 1],
                 vec![(Read::Neighbors, Ended::Listed); 2],
             ),
             (
