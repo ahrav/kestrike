@@ -1351,6 +1351,14 @@ impl Pool {
         }
     }
 
+    /// The hints target the record and table entries that claim and bind will write for `slot`.
+    #[inline(always)]
+    pub(super) fn prefetch_slot_claim(&self, slot: usize) {
+        self.prefetch_record(slot);
+        // SAFETY: `self.control` is the control mapping `self.image` was laid out for, and the pool's construction initialized its tables.
+        unsafe { self.image.tables.prefetch_claim_tables(&self.control, slot) }
+    }
+
     #[inline(always)]
     fn prefetch_window_records(&self, start: usize) {
         for line in 0..WINDOW_LINES {
