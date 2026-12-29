@@ -3,7 +3,7 @@
 //!
 //! Each file under `recovery_replay_fixtures` holds one behavior as TLC printed it, with its recipe, its step count
 //! and the SHA-256 of the model's text. The section "Replay against the storage's recovery" of `tla/README.md` holds
-//! the directed module that gives the three behaviors and the two places where the code and the model part.
+//! the directed module that gives the three behaviors and the places where the code and the model part.
 //!
 //! # The driver
 //!
@@ -14,7 +14,7 @@
 //! | `Publish(r)` | the fill's publication, then a capture pass and its checkpoint, written |
 //! | `Crash` | the volume and its storage dropped; the control half of the simulated device outlives them |
 //! | `OldLand(w)` | the dead tenure's commands of `w` released, then a device tick that takes them |
-//! | `OldDrop(w)` | none |
+//! | `OldDrop(w)` | the same, each command first marked for the device to lose it with no byte moved |
 //! | `Replay` | the warm attach up to its loaded stage and `begin_replay`, where no earlier step made them, then the advance by one feed position |
 //! | `Recover` | the same attach where no `Replay` made it, then `complete_replay` |
 //! | `Reuse(u)` | one reservation, kept to the end |
@@ -36,8 +36,7 @@
 //! - the record header on each unit's extent (`per.media`), a unit that no reservation has named standing for an empty one;
 //! - the entries of the last written checkpoint, read from its slot on the medium, and ahead of the first one that none
 //!   is named (`per.roots`);
-//! - the write commands of the dead tenure that the device holds (`old.q`). The device keeps the write that `OldDrop`
-//!   takes out of the model's queue, so from that step on it holds that write beside the model's;
+//! - the write commands of the dead tenure that the device holds (`old.q`);
 //! - the phase (`done`): `running` while the first tenure is live; `crashed` with no volume attached or a second tenure
 //!   below live; `Recovered` and `Withheld` with the second tenure live, with and without a granted label.
 //!
@@ -71,7 +70,7 @@ use sha2::{Digest, Sha256};
 
 use super::allocation::ExtentReservation;
 use super::checkpoint::tests::{load_limits, whole_entries};
-use super::device::sim::{Media, SimControl, media};
+use super::device::sim::{Fault, Media, SimControl, media};
 use super::device::{BufferArena, CommandToken};
 use super::extent::ExtentLocator;
 use super::keyops_replay_tests::altered;
@@ -340,8 +339,6 @@ struct World {
     /// The checkpoint that a `Publish` wrote.
     named: Option<NamedCheckpoint>,
     dead: Option<Dead>,
-    /// The writes that an `OldDrop` took out of the model's queue.
-    dropped: BTreeSet<Queued>,
 }
 
 impl World {
@@ -426,14 +423,17 @@ impl World {
         waiting.map(|command| written(command.token)).collect()
     }
 
-    /// Releases the commands of the dead tenure's `write` and lets the device take them. The bytes they name are those
-    /// that the fill submitted: the dropped command table leaves the buffer of each command it had accepted out of the
-    /// pools, and the arena of [`replay`] stays mapped past the death.
-    fn old_land(&self, write: Queued) -> Result<(), String> {
+    /// Ends the dead tenure's `write` at the device, which moves its bytes whole or, where the write is `lost`, none.
+    /// The bytes are those that the fill submitted: the dropped command table leaves the buffer of each command it had
+    /// accepted out of the pools, and the arena of [`replay`] stays mapped past the death.
+    fn end_old(&self, write: Queued, lost: bool) -> Result<(), String> {
         let Dead { control, writes } = self.dead.as_ref().ok_or("no tenure died")?;
         let held = writes.iter().find(|(held, _)| *held == write);
         let (_, commands) = held.ok_or("the dead tenure left no such write")?;
         for command in commands {
+            if lost {
+                control.fault(*command, Fault::DropCommand);
+            }
             control.release(*command);
         }
         control.tick(commands.len() as u32);
@@ -725,10 +725,7 @@ fn agree(
     if written.as_ref().map(Option::as_ref) != named.map(Some) {
         return Err("checkpoint entries".into());
     }
-    // The device holds the dropped writes beside the model's queue, which no longer names them.
-    let queued = state.old.q.is_disjoint(&world.dropped);
-    let held: BTreeSet<Queued> = state.old.q.union(&world.dropped).copied().collect();
-    if !queued || world.old_writes(format) != Some(held) {
+    if world.old_writes(format).as_ref() != Some(&state.old.q) {
         return Err("old writes".into());
     }
     let phase = tenure.map_or("crashed", |tenure| match tenure.volume.readiness() {
@@ -774,7 +771,6 @@ fn replay(json: &str, recipe: &[&str], driver: Driver) -> Result<(), String> {
         units: BTreeMap::new(),
         named: None,
         dead: None,
-        dropped: BTreeSet::new(),
     };
     let mut path = (1..).zip(path);
     inline(|| {
@@ -798,10 +794,8 @@ fn replay(json: &str, recipe: &[&str], driver: Driver) -> Result<(), String> {
                         break;
                     }
                     Step::OldLand(_) if driver == Driver::OldLandSkipped => {}
-                    Step::OldLand(write) => world.old_land(write).map_err(at)?,
-                    Step::OldDrop(write) => {
-                        world.dropped.insert(write);
-                    }
+                    Step::OldLand(write) => world.end_old(write, false).map_err(at)?,
+                    Step::OldDrop(write) => world.end_old(write, true).map_err(at)?,
                     step => {
                         if tenure.is_none() {
                             let attached = Tenure::attach(&world, &storage, &arena, second);
