@@ -5,9 +5,9 @@
 //! of another label of its key that takes effect after the entry's, at any
 //! response ordinal, or a recorded expiry or logical eviction of it after
 //! its capture and before the activation. An
-//! invalidation the activated tenure linearizes before it restores the
-//! entry, or anywhere in that tenure when it never restores it, also
-//! removes it. An entry such an invalidation or publication
+//! invalidation that the activated tenure linearizes removes it as well
+//! where that tenure never
+//! restores the entry. An entry such an invalidation or publication
 //! leaves in only some legal orders, or that a cancelled or timed-out one
 //! that may still land may cover or supersede, is optional. Every required
 //! entry is restored in the activated tenure from that cut unless a damage
@@ -31,9 +31,11 @@
 //! lookup, restore, expiry or eviction of a label it would cover, in a later
 //! tenure or after its landing window in that segment, forces its
 //! omission. An
-//! invalidation in the activated tenure counts
-//! before the entry's first restore there, or anywhere in that tenure when
-//! it never restores the entry.
+//! invalidation in the activated tenure counts anywhere in a tenure that
+//! never restores the entry. In one that restores it, an invalidation ahead
+//! of the restore would leave the restore a covered version, so it counts
+//! there only where no row names the version that the cut captured, before
+//! the entry's first restore.
 //! A cut record before an activation records that the activated cut
 //! exists, whatever entries it holds: the activation's retained set is what
 //! that cut captured, which may be nothing. A cut record is no capture: it
@@ -88,11 +90,15 @@
 //!
 //! A publication without the witness that lands keeps
 //! the entry under the rules above, which require it unless an effect
-//! removes it. The removal is read with that publication landed
-//! ([`landing`]), so a use of the label behind a timed-out invalidation of
-//! it shows that the invalidation did not take hold. A cancelled or
-//! timed-out publication of another label removes the entry only where some
-//! legal order lands the two. Effects that may have
+//! removes it. The removal is read with that publication landed, and it
+//! counts only where one legal order lands the publication and places the
+//! effect where it removes the entry ([`Capture::effects`]): a publication of
+//! another label or an unversioned invalidation behind the publication, an
+//! interval invalidation of its version anywhere. So a use of the label
+//! behind a timed-out invalidation shows that the invalidation did not take
+//! hold, whether real time or the clock places the use behind it, and a use
+//! of another label shows which attempt at that label landed, and when.
+//! Effects that may have
 //! removed the entry under each such publication excuse its omission and
 //! leave a restore of it standing, since one of them explains the restore.
 //!
@@ -161,12 +167,9 @@
 //!
 //! What the check leaves:
 //!
-//! - It reads the removal by an invalidation by the rules above and not by
-//!   the search, so one that no legal order joins with the landed publication
-//!   can still excuse an omission: one that the clock alone orders ahead of a
-//!   hit, or one that overlaps the entry's restore. A publication of another
-//!   label that lands beside the entry's excuses it as well where every legal
-//!   order places it first.
+//! - Where no publication lands, it reads the removal from the capture by
+//!   the rules above and not by the search, which has no publication to
+//!   place an effect beside.
 //! - Each live-only label of a key is explained by a search of its own,
 //!   which no one legal order need join.
 //! - A visibility end by collision collateral or by the end of a grace is
@@ -502,6 +505,12 @@ fn records_expiry(row: &Row) -> bool {
 /// invalidation takes hold in, and no segment for a recorded expiry or
 /// eviction. A caller that forces the landing of `published` passes the rows
 /// in which it landed ([`landing`]); no landing is forced here.
+///
+/// An invalidation of the activated tenure removes nothing where that tenure
+/// restores the entry: ahead of the restore it would leave the restore a
+/// covered version, which no legal order holds. Where the capture stands for
+/// the publication, whose version no row names, one invoked ahead of the
+/// restore's response counts.
 fn removals(
     rows: &[&Row],
     log: &ActivationLog,
@@ -537,7 +546,10 @@ fn removals(
                 }
             }
             ActionKind::Invalidate => {
-                let landings = invalidated(rows, row, published, tenure, first_restore, log);
+                let mut landings = invalidated(rows, row, published, tenure, first_restore, log);
+                if first_restore.is_some() && published.kind != ActionKind::Captured {
+                    landings.retain(|&segment| segment < tenure);
+                }
                 removals.extend(landings.into_iter().map(|segment| (at, Some(segment))));
             }
             _ => {
@@ -616,6 +628,18 @@ fn reading<'r>(live: &[&'r Row], log: &ActivationLog, entry: &Row, later: bool) 
     }
 }
 
+/// One effect whose landing beside a candidate the key search decides
+/// ([`Capture::effects`]).
+struct Effect {
+    /// Its place in the rows of [`Capture::live`].
+    at: usize,
+    /// The segment it takes hold in.
+    segment: Tenure,
+    /// Whether it removes the entry wherever it lands in that segment. One
+    /// that does not removes the entry only behind the candidate.
+    anywhere: bool,
+}
+
 /// One captured entry at an activation, with the rows its class is read on
 /// ([`owed`]).
 struct Capture<'r> {
@@ -670,44 +694,79 @@ impl<'r> Capture<'r> {
     }
 
     /// The effects that may remove the entry once candidate `published`
-    /// landed ([`removals`]) and whose own landing beside it is the key
-    /// search's to decide, as `seen` reads `live`: each by its place in
-    /// `live` with its segment. `None` where an effect removes the entry
-    /// whatever that search answers.
+    /// landed ([`removals`]) and that only the key search can place beside
+    /// it, as `seen` reads `live`. `None` where an effect removes the entry
+    /// in every order that lands the candidate, or in one that no use of the
+    /// key opposes.
     ///
-    /// A cancelled or timed-out publication of another label is asked: a use
-    /// of its label can show that another attempt at it landed.
-    fn effects(&self, seen: &Reading<'_>, published: &Row) -> Option<Vec<(usize, Tenure)>> {
+    /// A recorded expiry or eviction asks nothing. An effect removes the
+    /// entry wherever it lands where it is an interval invalidation, whose
+    /// cover of a version is permanent, or where every order places it
+    /// behind the candidate. An acknowledged one of these landed. A
+    /// cancelled or timed-out invalidation behind the candidate may have
+    /// landed where nothing opposes it ([`unopposed`]). The search decides
+    /// every other one, a cancelled or timed-out publication of another
+    /// label among them: a use of that label can show that another attempt
+    /// at it landed.
+    fn effects(&self, seen: &Reading<'_>, published: &Row) -> Option<Vec<Effect>> {
+        let effect = |rows: &[&Row], landed: &Row, (at, segment): (usize, Option<Tenure>)| {
+            let segment = segment?;
+            let effect = rows[at];
+            let invalidation = effect.kind == ActionKind::Invalidate;
+            let origin = self.log.tag(landed);
+            let behind = segment > origin || precedes(rows, landed, effect, segment, self.log);
+            let anywhere = behind || (invalidation && effect.covers.is_some());
+            let certain = if effect.pending_effect() {
+                invalidation && behind && unopposed(rows, self.log, effect, segment)
+            } else {
+                anywhere
+            };
+            (!certain).then_some(Effect {
+                at,
+                segment,
+                anywhere,
+            })
+        };
         copied(self.live, &seen.copies, |rows| {
             landing(rows, self.log, published, |rows, landed| {
                 let removals = removals(rows, self.log, self.activation, self.entry, landed);
-                let asked = removals.into_iter().map(|(at, segment)| {
-                    let effect = rows[at];
-                    let asks = effect.kind != ActionKind::Invalidate && effect.pending_effect();
-                    segment.filter(|_| asks).map(|segment| (at, segment))
-                });
-                asked.collect()
+                (removals
+                    .into_iter()
+                    .map(|removal| effect(rows, landed, removal)))
+                .collect()
             })
         })
         .flatten()
     }
 
-    /// Whether some legal order lands both candidate `published` and the
-    /// effect at place `at` of `live`, as `ordered` reads `whole`.
+    /// Whether some legal order lands candidate `published` and lands
+    /// `effect` where it removes the entry, as `ordered` reads `whole`.
     fn removes(
         &self,
         ordered: &Reading<'_>,
         published: &Row,
-        at: usize,
+        effect: &Effect,
         search: KeySearch<'_>,
     ) -> Result<bool, Inconclusive> {
-        let effect = self.live[at];
+        let row = self.live[effect.at];
         copied(self.whole, &ordered.copies, |rows| {
-            let copies = landed(rows, self.log, published).zip(landed(rows, self.log, effect));
-            copies.map_or(Ok(false), |(origin, removal)| {
-                let copies = [(published, origin), (effect, removal)];
-                lands_together(rows, self.log, &copies, search)
-            })
+            let removal = if row.kind == ActionKind::Invalidate {
+                Some(decided(row, effect.segment, Outcome::Acknowledged))
+            } else {
+                landed(rows, self.log, row)
+            };
+            let Some((origin, removal)) = landed(rows, self.log, published).zip(removal) else {
+                return Ok(false);
+            };
+            let orders = if effect.anywhere {
+                vec![(origin, removal)]
+            } else {
+                ahead_of(rows, self.log, &origin, &removal)
+            };
+            any_held(orders.into_iter().map(|(origin, removal)| {
+                let copies = [(published, origin), (row, removal)];
+                lands_together(rows, self.log, &copies, &mut *search)
+            }))
         })
     }
 
@@ -782,6 +841,8 @@ fn owed(
         .partition(witnessed);
 
     let mut explained = false;
+    // The reasons that leave open whether a candidate that lands keeps the
+    // entry, and whether one lands that an effect may have removed.
     let (mut keeping_stopped, mut other_stopped) = (None, None);
     'candidates: for published in plain {
         for (seen, ordered) in readings() {
@@ -794,7 +855,7 @@ fn owed(
                 Some(asked) => any_held(
                     asked
                         .iter()
-                        .map(|&(at, _)| capture.removes(ordered, published, at, &mut *search)),
+                        .map(|effect| capture.removes(ordered, published, effect, &mut *search)),
                 ),
             };
             match capture.lands(ordered, published, &mut *search) {
@@ -802,17 +863,22 @@ fn owed(
                 Ok(true) => match removed(&mut *search) {
                     Ok(false) => return Owed::Restore,
                     Ok(true) => explained = true,
-                    Err(reason) => keeping_stopped = keeping_stopped.or(Some(reason)),
+                    Err(reason) => {
+                        explained = true;
+                        keeping_stopped = keeping_stopped.or(Some(reason));
+                    }
                 },
-                Err(reason) if effects.is_none() => {
-                    other_stopped = other_stopped.or(Some(reason));
+                Err(reason) => {
+                    let removes = effects.as_ref().is_none_or(|asked| !asked.is_empty());
+                    other_stopped = other_stopped.or(removes.then_some(reason));
+                    keeping_stopped = keeping_stopped.or(effects.is_some().then_some(reason));
                 }
-                Err(reason) => keeping_stopped = keeping_stopped.or(Some(reason)),
             }
             break;
         }
     }
-    // The class where no candidate whose search stopped lands.
+    // The class where no candidate that a stopped search left open lands,
+    // and every removal that one left open holds.
     let mut lands = |published: &Row| {
         any_held(readings().map(|(_, ordered)| capture.lands(ordered, published, &mut *search)))
     };
@@ -2082,10 +2148,23 @@ pub(crate) type KeySearch<'s> = &'s mut dyn FnMut(
 /// satisfies the inclusive clock bounds of every placement in `tenure`
 /// ([`placements`]).
 fn sampled_in(live: &[&Row], log: &ActivationLog, row: &Row, tenure: Tenure) -> bool {
+    samples_within(live, log, row, (log.place(row), log.latest(row)), tenure)
+}
+
+/// Whether the sample of `row` satisfies the inclusive clock bounds that the
+/// rows of every key set in `tenure`, among the placements from `place` up
+/// to `latest`.
+fn samples_within(
+    live: &[&Row],
+    log: &ActivationLog,
+    row: &Row,
+    (place, latest): (Place, Tenure),
+    tenure: Tenure,
+) -> bool {
     let Some(sample) = row.sample() else {
         return true;
     };
-    (placements(live, row, log.place(row), log.latest(row), log).iter())
+    (placements(live, row, place, latest, log).iter())
         .filter(|placement| placement.tenure == tenure)
         .all(|placement| {
             placement.floor.is_none_or(|floor| floor <= sample)
@@ -2178,6 +2257,60 @@ fn refusing<T>(
         .map(|(row, segment)| (row, refused(log, row, segment)))
         .collect();
     copied(live, &refused, read)
+}
+
+/// The copies of `first` and `last`, landed in one segment with overlapping
+/// intervals, for the ways in which an order can place `first` ahead of
+/// `last`: each pair ends `first` at one ordinal and starts `last` behind it.
+///
+/// Every order that places them so agrees with one of the pairs. Between two
+/// ends of other rows the latest ordinal stands for each one, since an
+/// earlier one puts `first` ahead of more rows and `last` behind the same
+/// ones. A pair in which a copy's sample no longer fits the segment's clock
+/// is left out: the key search orders the samples of one key alone.
+fn ahead_of(rows: &[&Row], log: &ActivationLog, first: &Row, last: &Row) -> Vec<(Row, Row)> {
+    let segment = log.tag(first);
+    let ((begun, ended), (behind, until)) = (first.interval(), last.interval());
+    let from = begun.max(behind.saturating_sub(1));
+    let to = ended.min(until.saturating_sub(1));
+    let ends = (rows.iter()).map(|row| row.interval().1);
+    let ends = ends.filter(|&end| from < end && end <= to);
+    let splits: std::collections::BTreeSet<u32> =
+        (ends.map(|end| end - 1).chain((from <= to).then_some(to))).collect();
+    // Above every tenure, so that the segment is one placement of several.
+    let latest = Tenure {
+        g: u64::MAX,
+        a: u64::MAX,
+    };
+    let fits =
+        |copy: &Row| samples_within(rows, log, copy, (Place::AtLeast(segment), latest), segment);
+    let copies = splits.into_iter().map(|split| {
+        let (mut first, mut last) = (first.clone(), last.clone());
+        first.responded = Some(Ordinal(split));
+        last.invoked = Some(Ordinal(split + 1));
+        (first, last)
+    });
+    copies
+        .filter(|(first, last)| fits(first) && fits(last))
+        .collect()
+}
+
+/// Whether nothing opposes the landing of cancelled or timed-out
+/// invalidation `row` in `segment`: every order that refuses it stays legal
+/// with it landed. A row opposes it where it selects a label of the key in
+/// `segment` or above, which the invalidation may cover, or publishes in
+/// `segment` from a fill that the invalidation may revoke, unless every
+/// order places that row first.
+fn unopposed(rows: &[&Row], log: &ActivationLog, row: &Row, segment: Tenure) -> bool {
+    !rows.iter().any(|&other| {
+        let at = log.tag(other);
+        let publishes = matches!(other.kind, ActionKind::Publish | ActionKind::Replace)
+            && other.outcome == Some(Outcome::Acknowledged)
+            && other.key() == row.key()
+            && at == segment;
+        (publishes || (selects_published(other, row.key()) && at >= segment))
+            && !(at == segment && precedes(rows, other, row, segment, log))
+    })
 }
 
 /// Whether some legal order of the key's operations lands each row of

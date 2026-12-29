@@ -1411,6 +1411,102 @@ fn with_no_witness_an_entry_is_owed_under_the_attempt_that_lands() {
     }
 }
 
+/// An effect excuses an omission only where one legal order holds it beside
+/// the publication that the cut captured, at a place where it removes A.
+/// Each history stands with a witnessed attempt beside the plain one and
+/// without it.
+///
+/// A hit of B places B's publication ahead of both attempts at A, however
+/// late its acknowledgment comes, and it shows that a retry of B behind the
+/// capture was refused: neither superseded A. A hit of A invoked ahead of a
+/// timed-out cover still reads A behind it where a miss orders the two: the
+/// cover ended ahead of the miss, and the miss read an earlier second. So
+/// the cover did not take hold. Without the hit or the miss each effect may
+/// have removed A.
+///
+/// A cover that T1 acknowledges across its restore of A can only follow the
+/// restore, so A is a member of the account, and one that T1 never served
+/// fails it. Where T1 restores nothing the same cover removes A.
+#[test]
+fn an_effect_excuses_an_omission_only_beside_the_landed_publication() {
+    use super::preservation::{NEVER_SERVED, preserved};
+    use super::tenure_golden::{CUT, T1};
+    let attempts = |s: &mut Script, witnessed: bool| {
+        if witnessed {
+            witnessed_attempt(s, None);
+        }
+        attempt(s, 2, None);
+    };
+    for witnessed in [true, false] {
+        let name = |case: &str| format!("{case}, witnessed {witnessed}");
+        let omitted = |ahead: &dyn Fn(&mut Script), behind: &dyn Fn(&mut Script)| {
+            let mut s = Script::new();
+            ahead(&mut s);
+            s.captured(RECOVERED, (K, A), CUT, (0, 1));
+            behind(&mut s);
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            s.finish()
+        };
+        for (read, due) in [(true, Due::Lost), (false, Due::Passes)] {
+            let late = |s: &mut Script| {
+                let mut other = s.begin_publish(K, B, BODY, None);
+                other.set_version(8);
+                if read {
+                    hit(s, K, B);
+                }
+                attempts(s, witnessed);
+                s.close(other, Some(ACK));
+            };
+            let acknowledged = omitted(&late, &|_| {});
+            judges(&name("B acknowledged late"), &acknowledged, due);
+            let ahead = |s: &mut Script| {
+                attempt_of_b(s, 8, None);
+                if read {
+                    hit(s, K, B);
+                }
+                attempts(s, witnessed);
+            };
+            let retried = omitted(&ahead, &|s| attempt_of_b(s, 9, None));
+            judges(&name("a retry of B"), &retried, due);
+
+            let ordered = |s: &mut Script| {
+                let lookup = s.begin_lookup(K, ClockSample::Seconds(6));
+                invalidate_version(s, 2, TIMED_OUT);
+                if read {
+                    let miss = s.begin_lookup(K, ClockSample::Seconds(5));
+                    s.end_lookup(miss, MISSING, None);
+                }
+                s.end_lookup(lookup, HIT, Some(A));
+            };
+            let covered = omitted(&|s| attempts(s, witnessed), &ordered);
+            judges(&name("a cover ahead of a hit"), &covered, due);
+        }
+
+        let account = |restores: bool| {
+            let mut s = Script::new();
+            attempts(&mut s, witnessed);
+            let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            let mut cover = s.begin_invalidate(K);
+            cover.set_covers(Cover::Range { lo: 2, hi: 2 });
+            if restores {
+                RESTORES(&mut s);
+            }
+            s.close(cover, Some(ACK));
+            let history = s.finish();
+            judges(&name("a cover across the restore"), &history, Due::Passes);
+            let members = preserved(&history).map(|accounts| accounts[0].members);
+            (members, captured)
+        };
+        let (restored, captured) = account(true);
+        let Err(Verdict::Violation(failed)) = restored else {
+            panic!("{}: {restored:?}", name("never served"));
+        };
+        assert_eq!((failed.rule.text(), failed.op), (NEVER_SERVED, captured));
+        assert_eq!(account(false).0, Ok(0), "{}", name("nothing restored"));
+    }
+}
+
 /// A witnessed publication whose fill a timed-out invalidation revoked,
 /// which the early end of B by expiry proves, though the publication's own
 /// clock fits. It landed in no legal order, so it makes no entry live-only:
@@ -2187,7 +2283,9 @@ fn a_publication_invoked_behind_the_capture_is_not_the_cuts_member() {
 /// one publication carries the witness asks no search, since a restore shows
 /// that the publication landed, and fails. An omission of it asks whether the
 /// publication lands. An omission of an entry whose one attempt carries no
-/// witness is a loss whatever the search would have answered.
+/// witness is a loss whatever the search would have answered. Beside a
+/// timed-out cover that a hit overlaps, the search says whether the cover
+/// removed the entry, and a stop leaves that open.
 ///
 /// A search that answers settles what a stopped one leaves open: a
 /// publication that lands and keeps the entry makes its omission a loss. One
@@ -2239,6 +2337,17 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     let plain_alone = around_the_capture(|s| attempt(s, 1, None), OMITS, OMITS);
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(judged(&plain_alone, &[]), Err(lost));
+    let may_remove = around_the_capture(
+        |s| attempt(s, 1, None),
+        |s| {
+            let read = s.begin_lookup(K, ClockSample::Seconds(1));
+            invalidate_version(s, 1, TIMED_OUT);
+            s.end_lookup(read, HIT, Some(A));
+        },
+        OMITS,
+    );
+    assert_eq!(judged(&may_remove, &[]), Ok(Some(reason)));
+    assert_eq!(judged(&may_remove, &[1]), Ok(None));
 
     let kept = witnessed_beside(&[2, 3], OMITS, OMITS);
     assert_eq!(judged(&kept, &[2]), Err(lost));

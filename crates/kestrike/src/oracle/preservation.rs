@@ -13,8 +13,8 @@
 //! account counts as a member.
 //! Retention removes an entry for an effect below the activated tenure, an
 //! expiry or eviction counting when recorded before the activation, and for
-//! an invalidation in the activated tenure before the entry's first restore
-//! there, or anywhere in that tenure when it never restores the entry. No
+//! an invalidation in the activated tenure where that tenure never restores
+//! the entry. No
 //! other effect removes an entry: a member that an acknowledged
 //! invalidation, a publication of another label of its key, an expiry or an
 //! eviction ends after its restore and before a lookup serves it stays in
