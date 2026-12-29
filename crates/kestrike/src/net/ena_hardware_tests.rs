@@ -124,9 +124,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Cause, Dataplane,
-    DataplaneConfig, DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link,
-    MarkKeeper, Native, OpsReport, Port, PortError, RecoveryStage, RecoveryWatch, Release,
-    ReleaseStage, Returned, Role, Stages, StartError, StartupReport, Station, StopFailure,
+    DataplaneConfig, DataplaneError, DeviceStopped, DmaObserved, DmaPolicy, EnaPort, Ended,
+    Handoff, Link, MarkKeeper, Native, OpsReport, Port, PortError, RecoveryStage, RecoveryWatch,
+    Release, ReleaseStage, Returned, Role, Stages, StartError, StartupReport, Station, StopFailure,
     Supervisor, Unregistered, Watchdog, Wire, bring_up, ignore_write_signals, in_reach, run,
     watched,
 };
@@ -1266,12 +1266,14 @@ fn started<C: CallerStage<TestPlatform>>(
     let lock = match mark {
         MarkKeeper::Start(lock) | MarkKeeper::Caller(lock) => lock,
     };
-    let held = (config.dma.allow_no_iommu).then(|| {
+    let observed = DmaObserved::of_host();
+    let held = observed.listed(config.dma).then(|| {
         let start = lock.held_start(config.hugepage_dir);
         Arc::new(start.expect("the state directory reads"))
     });
     let ended = bring_up(
         config,
+        observed,
         inventory,
         mark,
         held.clone(),
