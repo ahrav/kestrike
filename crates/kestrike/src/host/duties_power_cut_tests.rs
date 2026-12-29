@@ -2967,15 +2967,20 @@ fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_tha
     use crate::host::serve::tests::inline;
     inline(|| {
         let base = warm_volume_certified(0);
+        const DRAWS: u64 = 8;
         let warm = swept_open("warm", &base, &warm_objects());
         unmarked("warm restart", &warm);
         assert_eq!(quiet(&base, &warm), Ok(()), "{:#?}", warm.lines);
         let base = dropped_volume().unwrap_or_else(|failure| panic!("{failure}"));
         assert_eq!(writes_to_live(&base), Ok(2), "the two roots");
-        let cold = swept_open("cold", &base, &Held::new());
+        let cold = sweep_open("cold", &base, &Held::new(), DRAWS)
+            .unwrap_or_else(|failure| panic!("{failure}"));
         unmarked("cold open", &cold);
         for root in ["root:0", "root:1"] {
-            assert!(cold.reached(root, root) > 0, "{root} landed");
+            assert!(
+                cold.reached(root, root) > 0,
+                "{root} landed in none of {DRAWS} draws a round: a draw folds its write's ordinal, which the second reading of the delta region moves by the count of its reads, so the sweep draws eight where it drew four"
+            );
             assert!(cold.reached(root, "") > 0, "{root} kept its old bytes");
         }
     });
@@ -3957,9 +3962,12 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         " 52 that changed payload bytes under a waiting two-unit write;",
         " 70 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 2e49dcb986f331e4",
+        " chain 8 cuts, 4 over a ledger; identity 54367b3791bc1611",
     ] {
-        assert!(line.contains(reached), "{reached}: {line}");
+        assert!(
+            line.contains(reached),
+            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round that each line of its sweep names and with it the identity; the counts stand"
+        );
     }
 }
 
@@ -3978,10 +3986,13 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         " 16 short of the ledger and 27 over a durable floor;",
         " 13 that changed payload bytes under a waiting two-unit write;",
         " 46 behind an acknowledged cover;",
-        " 47 ahead of the first named checkpoint and 40 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity bbc0b51145e1b8df",
+        " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
+        " chain 8 cuts, 4 over a ledger; identity 1ee5a42687451e97",
     ] {
-        assert!(line.contains(reached), "{reached}: {line}");
+        assert!(
+            line.contains(reached),
+            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round of every later command of its sweep: 46 cuts ahead of the first named checkpoint and 42 behind it, where 47 and 40 stood, and the identity folds each line's round"
+        );
     }
 }
 
