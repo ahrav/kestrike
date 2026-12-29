@@ -114,7 +114,21 @@ impl Sources {
 
 /// `git_show` returns the bytes of the blob at `path` in `revision`'s tree, or `Ok(None)` when Git's lookup
 /// of `revision:path` exits other than 0 after the commit check. Both `rev-parse` calls pass `--end-of-options` so Git treats a leading `-` in
-/// `revision` as part of the revision name.
+/// `revision` as part of the revision name. Each of its up to five reads of Git runs through
+/// [`command_within`] with no deadline, so `git_show` waits for each Git with no bound and does not
+/// read the limit of `sources`. Until the call returns, the caller keeps the conditions of
+/// [`output_within`](super::child): the call is each Git's only waiter, and SIGCHLD stays at its
+/// default disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases.
+///
+/// # Errors
+///
+/// `git_show` refuses a `revision` that is empty or names no commit, and a path that is no
+/// readable blob, exceeds the blob limit of `sources` or cannot be read. It faults where the
+/// object id is not UTF-8, the size is no decimal number or the bytes read differ in count from
+/// that size. A read of Git faults with `git: <error>` for a variable name that holds `=` behind
+/// its first byte and for a Git that does not start, and with the runner's own sentence under a
+/// disposition of SIGCHLD that the runner refuses, ahead of the start, and for a failure of Git's
+/// pipes or of its end. `git_show` returns [`Refusal::unfit`] where Git's output finds no room.
 pub fn git_show(
     sources: &Sources,
     revision: &Text,
@@ -188,11 +202,14 @@ pub fn git_show(
 }
 
 /// `prior_log` returns `Ok(None)` where [`git_show`] gives `Ok(None)` for the log's path at `base`.
+/// It reads Git through [`git_show`], with no deadline, and its caller keeps the conditions that
+/// [`git_show`] states.
 ///
 /// # Errors
 ///
-/// `prior_log` propagates errors from [`git_show`] and [`hit_gate::parse`], and refuses a log that lacks
-/// a list for one of [`KINDS`].
+/// `prior_log` propagates errors from [`git_show`] and [`hit_gate::parse`], the faults of a read
+/// of Git and [`Refusal::unfit`] among them, and refuses a log that lacks a list for one of
+/// [`KINDS`].
 pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusal> {
     let Some(data) = git_show(sources, base, &text!(RECORDS_PATH, "/revisions.json"))? else {
         return Ok(None);

@@ -337,6 +337,15 @@ fn blocked(q: &Object, (workload, phase, _): &Cell) -> Result<Vec<Value>, Refusa
 }
 
 /// `document` and `campaign` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
+///
+/// # Errors
+///
+/// `judge` returns the refusal, of either kind, of the campaign's shape, of the manifest's
+/// qualification and of the manifest's check against `ids`. A refusal or a fault inside a cell's
+/// judgment is that cell's `inconclusive` entry and no error of `judge`, with two exceptions:
+/// `judge` returns [`Refusal::unfit`] where the entry for that fault finds no room, and the faults
+/// that a cell's judgment returns ahead of its catch, of the manifest's qualification and of its
+/// own lists.
 pub fn judge(
     document: &Value,
     digest: &Text,

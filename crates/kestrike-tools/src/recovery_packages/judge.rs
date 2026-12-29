@@ -394,9 +394,11 @@ fn unadmitted(entry: &mut Object, refusal: &Refusal) -> Result<(), Refusal> {
 ///
 /// # Errors
 ///
-/// `judge` returns the faults of the manifest's and the campaign's shape. A refusal or a fault of
-/// [`admit`] is that repeat's `missing`; for the fault of [`Refusal::unfit`], `judge` returns that
-/// fault where the `missing` member finds no room.
+/// `judge` returns the refusal, of either kind, that the manifest's or the campaign's shape
+/// gives, and the fault of [`campaign_id`]; none of them is caught. The catch stands around
+/// [`admit`] alone: a refusal or a fault of [`admit`] is that repeat's `missing`, and for the
+/// fault of [`Refusal::unfit`], `judge` returns that fault where the `missing` member finds no
+/// room.
 pub fn judge(
     document: &Value,
     digest: &Text,

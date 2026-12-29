@@ -166,7 +166,6 @@ pub fn rerun(
 /// - At code 2 the refusal runs from the first line starting with `gameday-judge: ` to the end of the
 ///   text, or is the last line if no line starts with that prefix. `ended` strips the prefix and the
 ///   suffix `; no record written` when the refusal has both, and gives `missing` with the rest.
-///   `ended` reads `said` in these two places alone.
 /// - For a record from [`judged_record`], `ended` admits the record if code 0 accompanies the verdict
 ///   `HELD` or code 1 accompanies another verdict. It refuses mismatched code and verdict pairs.
 /// - Every other code, and code 0 or 1 without such a record, gives `missing` with the code and the

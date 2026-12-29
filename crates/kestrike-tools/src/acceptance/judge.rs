@@ -40,7 +40,7 @@ const INPUTS: &str = "inputs file";
 /// The judges that derive each piece of evidence an inputs file names. [`judge`] writes a
 /// method's `Err` of either kind as that evidence's `missing` reason, with the refusal's sentence
 /// in the receipt, and goes on to the next call. The fault of [`Refusal::unfit`] is such a reason
-/// only where the reason finds room, and ends [`judge`] where it does not. It reads an `Ok` value
+/// only where the reason finds room, and ends [`judge`] where it does not. [`judge`] reads an `Ok` value
 /// as the judged entry. A
 /// lane, package or comparison entry that holds a `missing` member of any value reads as refused
 /// evidence in each citation of it, with that value as the one reason; [`identities`] names the
