@@ -7660,11 +7660,15 @@ findings print and never block.
 
 `attribute-lost` reads `#[test]` among the outer attributes of each function of
 a changed file, with comments and literals blanked, and takes blanks, comments
-and `r#` inside the attribute as the compiler does. No Rust file of the tree
-declares a case by another attribute. A case that changes to one, such as
-`#[tokio::test]` or the attribute's full path, is reported although it may
-still run, and a reason clears it. A case that a target with its own harness
-lists in a table, and a doctest, carry no attribute and are outside the class.
+and `r#` inside the attribute as the compiler does. The cases of the tree
+write `#[test]`. The root macros of the `kestrike` crate write
+`#[::core::prelude::v1::test]` ahead of `$($test)*`, the case they are given
+with its own attributes. The scan reads a function at its `fn` and name, and
+that line holds none, so a root macro that loses the attribute is no finding.
+A case that changes to another attribute, such as `#[tokio::test]` or the
+attribute's full path, is reported although it may still run, and a reason
+clears it. A case that a target with its own harness lists in a table, and a
+doctest, carry no attribute and are outside the class.
 
 The scan compares the merge base with the head by the function's name in its
 file. The name holds the inline modules around the function, and `{}` for each
@@ -7676,9 +7680,12 @@ without the attribute takes its old name in that file. The scan evaluates no
 `cfg` and does not read one that stands on an enclosing module. A function in a
 macro's input counts as declared. A macro template's function is compared under
 its written name, such as `$name`, in the file that holds the template, and no
-call of the macro is followed. `ignore-existing` and the report of a new
-ignored test read an ignore attribute ahead of a template's function under the
-same written name.
+call of the macro is followed. Between the attributes of a template's function
+and its `fn` the scan passes a fragment, such as `$vis`, and a repetition, such
+as `$(#[$meta])*`. It passes a repetition whole, with the attributes inside it,
+since a repetition can expand to nothing. `ignore-existing` and the report of
+a new ignored test read an ignore attribute ahead of a template's function
+under the same written name.
 
 A loss is seen only where the merge base that the scan compares holds the case.
 The hook compares with the old remote tip, or with the merge base with
