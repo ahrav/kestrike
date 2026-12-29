@@ -5035,8 +5035,9 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
   such member. Units that differ in `shape_selected` are not refused.
 - An owner's `queue` in the record holds the two counts `pairs_requested` and `pairs` of `io.queue` in its
   `cell-record`, and is null where `io` or its `queue` is null or absent, as in a record of a build from before the
-  member. The command refuses, as `queue`, an owner whose `io.queue.pairs` is not its `io.queue.pairs_requested`:
-  such an owner ran on another count of queue pairs than it asked. The record's `shape` states neither count.
+  member. An owner that its drive grants fewer pairs than it asked ends at its attach, and its record, with a cut and
+  an exit other than 0, is refused as `missing`. The word `queue` refuses any other record whose
+  `io.queue.pairs` is not its `io.queue.pairs_requested`. The record's `shape` states neither count.
 - For a whole run, an owner's `measures` and `notes` in the record are what this command's own judge gives for its
   samples file, over each whole phase, `restart` and `refill` among them. They are not the lines that the unit
   printed: no targets file selects them and none holds `warm_install_run`. `tools_sha256` names the units' tools.
@@ -5068,12 +5069,13 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
 - `settled` under a phase is its rate behind a drive's burst, the rate above the held one that a drive can serve
   to the first load that asks for more, with each owner's part under `owners`. It leaves out `--burst-s` seconds of
   the shared window, or for `load` the bytes that ended up to and in the microsecond that brought `--burst-bytes`
-  together. Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in
+  together, which is one sum over all owners. Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in
   the same seconds. A completion at `begin_us` itself counts where seconds are left out, and is left out where bytes
   are. For `saturation` it counts the hits alone, so a miss lowers it. It is null where under five seconds stand
   behind.
 - Compare two records only where `instance_type`, the drives, `workload_sha256`, `shape`, `compare`, `clock`,
-  `fills_in_flight` and `journal` agree and `instance_type` is not null. `edges` and `whole` do different work on the owner's thread.
+  `fills_in_flight` and `journal` agree and `instance_type` is not null, and two `settled` parts only where `burst_s`
+  and `burst_bytes` agree too. `edges` and `whole` do different work on the owner's thread.
   `unstated` agrees with no word, itself among them: read the build's source for what it did. The record states
   no condition of the drives, so the caller holds it alike.
 
