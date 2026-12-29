@@ -421,7 +421,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SFail",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.count() =>", "digest": "ed936ea4f8e851df650a529baaf101168b6a4af59f30d512c1f55a26adbcdaa8"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.count() =>", "digest": "b83c645314ad9142bfdc41186e1a05ea9f3a59af2b60cc603df8bbdd49c51a06"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "2b39fb2f01456ea5dff9386f87985ff144017399be966e1e3fec1e8138526391"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_run(&mut self, index: u32, ending: Ending)", "digest": "76222bff2aa944fb9bebb800d09bed8e7666575de58e7bc64cd501535e2ccc02"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_run(&mut self, index: u32, ending: Ending) -> bool", "digest": "2fe87e48c45f7216ac4c862be000edad41704ffe3f802240b8510f63ba1ac693"},
@@ -434,12 +434,12 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SPublish",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.count() =>", "digest": "ed936ea4f8e851df650a529baaf101168b6a4af59f30d512c1f55a26adbcdaa8"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.count() =>", "digest": "b83c645314ad9142bfdc41186e1a05ea9f3a59af2b60cc603df8bbdd49c51a06"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish<D: Disk>(", "digest": "abdb909777b91710ac34cae3cbfcf7d7259f5339fc970376fc593cc31890cfc5"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "1ca164c032293b21f6d37ad36c86f94738a256d4eb613df53b958cf5126ab4b8"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "7bc1fd02abc1476dee767cc4cc97edca93ada7ebab4a89fb5231b79f62dadefc"}
       ],
-      "note": "The progress pass's arm publishes the successor once its fill is ready, and `WritableFill::publish` replaces the incumbent object of the key through `install`, once `check` under the shard gate finds the successor's attempt current. The action reads no device loss: on a lost volume the code refuses the successor's publication `Lost` at the precheck or `Closed` inside the visibility bracket, which the model, with `Loss` and `Successor` both TRUE, would let publish."
+      "note": "The progress pass's arm publishes the successor once its fill is ready, and `WritableFill::publish` replaces the incumbent object of the key through `install`, once `check` under the shard gate finds the successor's attempt current. The action reads no device loss: on a lost volume the code refuses the successor's publication `Lost` at the precheck or `Closed` inside the visibility bracket, which the model, with `Loss` and `Successor` both TRUE, would let publish. The arm leaves a lending upload whose writes ended while a fragment's verdict is out to `PutCore::publish_ended` in the turn that counts that verdict; the model holds no verdict."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OLose",
