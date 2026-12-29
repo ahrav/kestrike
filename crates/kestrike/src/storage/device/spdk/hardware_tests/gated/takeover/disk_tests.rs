@@ -1528,6 +1528,14 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
             }
             let (exit, out) = ran(exercise);
             assert_eq!(exit, 0, "{out}");
+            // The record can be read behind its rename, ahead of the worker's own look at its name. The next look for an
+            // ask reaches the worker only behind the answer to the record.
+            let begun = std::time::Instant::now();
+            while reached.lock().unwrap().last() == Some(&RECORD)
+                && begun.elapsed() < Duration::from_secs(20)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             std::fs::remove_file(&record).unwrap();
             std::fs::create_dir(&record).unwrap();
             exit
