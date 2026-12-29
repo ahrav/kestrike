@@ -2693,7 +2693,7 @@ impl Fencing {
             });
         }
         let own = self.own;
-        let written = client.replace_within(
+        let written = client.fence_within(
             bytes,
             basis.iter().map(|(_, read)| {
                 let next = CoveragePage {

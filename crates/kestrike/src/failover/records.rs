@@ -82,7 +82,9 @@
 //!   after a Report shows that pair's key absent, under the fence the record holds ([`VolumeRecord::dropped`]), so
 //!   the record check judges the owner's drop by the ended entries and keeps every live attach's pair. A coverage
 //!   page keeps or raises its fence.
-//!   A successor coverage page must block every version its predecessor blocks.
+//!   A successor coverage page must block every version its predecessor blocks, and it names its predecessor's
+//!   format, which states where the keys of both lie; a tenure's fence write alone is held to the rule without
+//!   that clause ([`CoveragePage::fences`]).
 //!   The pair-identity rule compares consecutive records. Once a write drops a pair, a later write may add its
 //!   EXHID and key again under the same fence; [`VolumeRecord::enroll`] admits that key only on the attach it
 //!   derives from (KEY-PER-ATTACH).
@@ -1931,15 +1933,10 @@ impl Record for CoveragePage {
     }
 
     fn succeeds(&self, prior: &Self) -> Result<(), SuccessorRule> {
-        let blocks = self.saturated || blocks_all(&self.entries, &prior.entries);
-        first_change(&[
-            (self.fence < prior.fence, SuccessorRule::Fence),
-            (
-                prior.saturated && !self.saturated,
-                SuccessorRule::Saturation,
-            ),
-            (!blocks, SuccessorRule::Blocked),
-        ])
+        self.fences(prior)?;
+        // A format states the page of the shard a key lies on, so a page that names another format than the one it
+        // replaces blocks other keys, whatever its saturation and its entries read.
+        first_change(&[(self.format != prior.format, SuccessorRule::Blocked)])
     }
 }
 
@@ -2661,6 +2658,27 @@ impl CoveragePage {
     /// entry. It blocks no key under either placement.
     pub fn blank(&self) -> bool {
         self.fence == 0 && !self.saturated && self.entries.is_empty()
+    }
+
+    /// The successor rule of a tenure's fence write: [`Record::succeeds`] without its clause on the format. A
+    /// fence write is the one write that stores a page in another format than the one it replaces, and the store
+    /// client holds no other write to this rule (PAGE-WRITES there). Whether the page means the same under the
+    /// new format is the fence's to ask, of the table of the formats, ahead of the write.
+    ///
+    /// # Errors
+    ///
+    /// The first rule the page breaks over `prior`: a lower fence, a dropped saturation, or a version that
+    /// `prior` blocks and the page does not.
+    pub(crate) fn fences(&self, prior: &Self) -> Result<(), SuccessorRule> {
+        let blocks = self.saturated || blocks_all(&self.entries, &prior.entries);
+        first_change(&[
+            (self.fence < prior.fence, SuccessorRule::Fence),
+            (
+                prior.saturated && !self.saturated,
+                SuccessorRule::Saturation,
+            ),
+            (!blocks, SuccessorRule::Blocked),
+        ])
     }
 
     pub fn encoded_len(&self) -> usize {

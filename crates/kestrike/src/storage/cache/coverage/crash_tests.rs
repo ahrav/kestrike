@@ -15,7 +15,7 @@ use super::{
     Answer, Cover, Entry, Fencing, FencingRefusal, Interval, PageRequest, Progress, Withdraw,
     decode_entries, page_len, page_of,
 };
-use crate::failover::records::{CoveragePage, Record, ShardRecord};
+use crate::failover::records::{CoveragePage, PageFormat, Record, ShardRecord};
 use crate::net::ownership::{Shard, ShardGeneration, session_of};
 use crate::storage::{CacheVersion, Session, session_at};
 
@@ -1773,6 +1773,43 @@ fn a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed() {
     let planted = saturated_with_an_entry(earlier().get());
     let malformed = Withdraw::Malformed { page: 0 };
     reread_of_a_planted_page_withdraws("own fence", &record(), None, planted, malformed);
+}
+
+/// A re-read under the tenure's own fence that shows page 0 in format 1, behind the tenure's fence write of it in
+/// format 2. No build writes such a page, and the case plants it. Where the page reads saturated, which the table
+/// of the formats refuses in a shard of two pages, the tenure withdraws with the table's refusal, ahead of the
+/// page's form, as its fence would (row one). Where the page is empty, which the table takes, the page breaks the
+/// successor rule over the known value, whose format it does not name, and the tenure answers the regression of a
+/// page that fails to show its fence write (row two). So no re-read makes a page of format 1 the basis of a
+/// tenure's next write, the saturated page behind a size rejection among them. Each row runs both roads to a
+/// re-read and leaves the known value, the stored page and both pages' commit counts as they were. A re-read that
+/// asked the page's form alone would take row one's page as the page's saturation, and a successor rule that
+/// compared no format would take row two's page as the basis of the write that follows.
+#[test]
+fn a_reread_of_a_format_1_page_under_the_own_fence_is_refused_by_the_table_or_as_a_regression() {
+    let rows = [
+        (
+            "refused by the table",
+            true,
+            Withdraw::Placement { page: 0 },
+        ),
+        ("taken by the table", false, regressed()),
+    ];
+    for (row, saturated, answer) in rows {
+        for (road, limit) in [
+            ("failed condition", None),
+            ("size rejection", Some(page_len(0))),
+        ] {
+            let planted = CoveragePage {
+                fence: earlier().get(),
+                saturated,
+                entries: Vec::new(),
+                format: PageFormat::Prefix,
+            };
+            let row = format!("{row}, {road}");
+            reread_of_a_planted_page_withdraws(&row, &record(), limit, planted, answer);
+        }
+    }
 }
 
 /// One fence below the session of the tenure that fences in the re-read cases.
