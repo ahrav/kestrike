@@ -2507,6 +2507,11 @@ fn a_marked_first_restore_times_an_eviction_and_restores_nothing() {
 /// place, and the mark records no cut either: that history passes, as it
 /// does with nothing in that place. A cut record there that carries no
 /// tenure records a cut behind the drop, which the cold start replaced.
+///
+/// Where T1 alone activates from the cut, drops it and restores C, ahead of
+/// the drop or behind it, T1 used the cut, so its drop frees no cold start.
+/// The whole history fails at the cold start, and the history of A's key
+/// fails as it does: the mark in the restore's place is that use.
 #[test]
 fn a_marked_first_restore_ends_no_admission_of_a_cold_start() {
     use super::outcome::LoadCause;
@@ -2518,27 +2523,14 @@ fn a_marked_first_restore_ends_no_admission_of_a_cold_start() {
         s.cut_recorded(RECOVERED, CUT);
         s.in_tenure(None);
     };
-    let views: [(&str, bool, Step<'_>, Option<&str>); 4] = [
-        (
-            "the whole history",
-            true,
-            &|s| {
-                s.in_tenure(Some(T1));
-                restore_c(s);
-                s.in_tenure(None);
-            },
-            None,
-        ),
-        ("the mark", false, &|s| recorded(s, Some(T1)), None),
-        ("nothing", false, &|_| {}, None),
-        (
-            "a cut record with no tenure",
-            false,
-            &|s| recorded(s, None),
-            Some(replaced),
-        ),
-    ];
-    for (view, whole, behind_the_drop, due) in views {
+    let restored = |s: &mut Script| {
+        s.in_tenure(Some(T1));
+        restore_c(s);
+        s.in_tenure(None);
+    };
+    // The cold start's failure in a history whose last tenure to activate
+    // from the cut, `dropper`, drops it between `ahead` and `behind`.
+    let judged = |whole: bool, dropper: Tenure, ahead: Step<'_>, behind: Step<'_>| {
         let mut s = Script::new();
         s.untrusted_next(K);
         s.publish(K, A, BODY);
@@ -2549,16 +2541,49 @@ fn a_marked_first_restore_ends_no_admission_of_a_cold_start() {
         }
         s.cut_recorded(RECOVERED, CUT);
         s.activate(RECOVERED, Some(T1), Some(CUT));
-        s.activate(RECOVERED, Some(T2), Some(CUT));
-        s.dropped(RECOVERED, (T2, CUT), LoadCause::Saved);
-        behind_the_drop(&mut s);
+        if dropper != T1 {
+            s.activate(RECOVERED, Some(dropper), Some(CUT));
+        }
+        ahead(&mut s);
+        s.dropped(RECOVERED, (dropper, CUT), LoadCause::Saved);
+        behind(&mut s);
         let cold = s.activate(RECOVERED, Some(T3), None);
         let failed = match check(&s.finish()) {
             Verdict::Pass(_) => None,
             Verdict::Violation(failed) => Some((failed.rule.text(), failed.op)),
-            verdict @ Verdict::Inconclusive(_) => panic!("{view}: {verdict:?}"),
+            verdict @ Verdict::Inconclusive(_) => panic!("{verdict:?}"),
         };
+        (failed, cold)
+    };
+    let views: [(&str, bool, Step<'_>, Option<&str>); 4] = [
+        ("the whole history", true, &restored, None),
+        ("the mark", false, &|s| recorded(s, Some(T1)), None),
+        ("nothing", false, &|_| {}, None),
+        (
+            "a cut record with no tenure",
+            false,
+            &|s| recorded(s, None),
+            Some(replaced),
+        ),
+    ];
+    let nothing: Step<'_> = &|_| {};
+    for (view, whole, behind_the_drop, due) in views {
+        let (failed, cold) = judged(whole, T2, nothing, behind_the_drop);
         assert_eq!(failed, due.map(|rule| (rule, cold)), "{view}");
+    }
+    for (view, whole) in [("the whole history", true), ("the mark", false)] {
+        let uses: Step<'_> = if whole {
+            &restored
+        } else {
+            &|s| recorded(s, Some(T1))
+        };
+        for (order, ahead, behind) in [
+            ("behind its drop", nothing, uses),
+            ("ahead of its drop", uses, nothing),
+        ] {
+            let (failed, cold) = judged(whole, T1, ahead, behind);
+            assert_eq!(failed, Some((replaced, cold)), "T1 alone, {view} {order}");
+        }
     }
 }
 

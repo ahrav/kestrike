@@ -223,7 +223,7 @@
 //!   one legal order.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
-//! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
+//! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut or the mark in its first restore's place, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
 //! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
@@ -1309,12 +1309,16 @@ pub(super) fn refusals<'r>(
 }
 
 /// Whether `tenure` made use of `cut` or acted beside it: it restored an
-/// entry from the cut, answered a live lookup with an outcome that carries
-/// information, ended an entry's visibility, wrote, or acknowledged a live
-/// fill.
+/// entry from the cut, as a restore or the mark in its first restore's place
+/// shows ([`marks_first_restore`]), answered a live lookup with an outcome
+/// that carries information, ended an entry's visibility, wrote, or
+/// acknowledged a live fill.
 fn uses_cut(rows: &[&Row], log: &ActivationLog, tenure: Tenure, cut: CutId) -> bool {
+    let marked = |row: &Row| {
+        (log.activations().iter()).any(|by| by.tenure == tenure && marks_first_restore(row, by))
+    };
     rows.iter().any(|row| {
-        let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
+        let restored = (row.kind == ActionKind::Restore || marked(row)) && row.cut == Some(cut);
         let live = !row.evidence.is_recovery();
         let answered = live && row.kind == ActionKind::Lookup;
         let removed = live
