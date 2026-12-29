@@ -146,7 +146,13 @@ impl ReplaceCell {
     }
 
     pub(crate) fn down_rounds(self) -> u64 {
-        let served = if self.strands() { REPORT_ROUNDS } else { 0 };
+        let second_survey =
+            crate::failover::records::delta_blocks(&crate::storage::warm_sim::layout());
+        let served = if self.strands() {
+            REPORT_ROUNDS + second_survey
+        } else {
+            0
+        };
         RESTART_ROUNDS + served
     }
 }

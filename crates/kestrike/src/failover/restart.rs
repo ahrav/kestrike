@@ -83,7 +83,7 @@
 //!   preempt of the arm follows it: a takeover that commits after it supersedes this tenure as it supersedes any
 //!   serving tenure, through its own preempt of this host's registration.
 //! - NoPredecessorEffectAfterFB: the ready wait returns only after every request of the earlier incarnation ended at
-//!   the card, the self Preempt-and-Abort aborts what remains under the own registration, and Report #2 confirms
+//!   the card, and Report #2 confirms
 //!   the own pair still holds. A write of an earlier incarnation that lands, before FB or after it as a stale
 //!   attempt, carries that incarnation's session in the payload record, root or suffix block it writes. A cold
 //!   rerun's index starts empty and names only its own writes, so

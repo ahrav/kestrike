@@ -614,6 +614,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_POOL_PACKET_RECEIVE = 4, boundary::pool_kind(PoolKind::PacketReceive);
     KESTRIKE_POOL_PACKET_HEADER = 5, boundary::pool_kind(PoolKind::PacketHeader);
     KESTRIKE_POOL_RESERVATION = 6, boundary::pool_kind(PoolKind::Reservation);
+    KESTRIKE_POOL_RECEIVE_SMALL = 7, boundary::pool_kind(PoolKind::ReceiveSmall);
     KESTRIKE_PAGE_2M = 1, boundary::page(HugepageSize::TwoMiB);
     KESTRIKE_PAGE_1G = 2, boundary::page(HugepageSize::OneGiB);
     KESTRIKE_NO_IOMMU_REFUSED = 1, boundary::no_iommu(false);
