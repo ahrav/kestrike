@@ -2046,3 +2046,33 @@ fn outside_a_rollback_brings_back_an_owner_whose_report_shows_a_roll_for_good() 
 fn outside_a_rollback_brings_back_an_owner_whose_report_counts_no_read() {
     comes_back(Fault::NoneServed);
 }
+
+fn reached_behind_the_canary(fault: Fault, ends_us: u64) -> usize {
+    let case = Case {
+        times: Times { ends_us, ..TIMES },
+        fault,
+        from: 2,
+        ..EIGHT
+    };
+    let (_, told) = play(&case, 0, false, false, false);
+    println!(
+        "{:?} at tick {}, reached {}",
+        told.end, told.ticks, told.reached
+    );
+    told.reached
+}
+
+/// A canary that reads full evidence frees the wave, and each later restart frees its place on basic evidence. A
+/// build whose owners each end 30 s behind their open, from the second restart on, may still reach no more shards
+/// than the host cap.
+#[test]
+fn outside_owners_that_end_ahead_of_their_checkpoint_stop_the_wave_at_its_cap() {
+    let reached = reached_behind_the_canary(Fault::Ends, 30 * S);
+    assert!(reached <= TIMES.cap as usize, "{reached} shards");
+}
+
+#[test]
+fn outside_owners_that_never_serve_stop_the_wave_at_its_cap() {
+    let reached = reached_behind_the_canary(Fault::AtStart, 0);
+    assert!(reached <= TIMES.cap as usize, "{reached} shards");
+}
