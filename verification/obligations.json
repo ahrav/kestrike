@@ -27859,6 +27859,7 @@
         "storage::device::spdk::record_tests::a_preflight_refusal_reaches_no_native_call"
       ],
       "controls": [],
+      "no_control": "the failing form of every_read_and_write_carries_its_exact_byte_range_to_spdk is the stored plant i9-slice-base, a patch no crate compiles, which places a command without the base of the driver's slice and names that test as its proof: under it the test fails where it compares the logged lba with (base + start) / sector; a_preflight_refusal_reaches_no_native_call passes under it and has no stored failing form",
       "reference": "the Scripted fixture's submit argument log against the case's own requested-range ledger, checked by division and wide products; the I/O flags are the literal 0 the Spdk wrapper passes, outside what the Native trait carries"
     },
     {

@@ -169,7 +169,6 @@
   "soak-stop-proved-before-unregister-and-drain",
   "source-slot-construction-refuses-a-count-past-the-slot-index-width",
   "source-slots-free-after-retention-and-device-access-end",
-  "spdk-io-arguments-preserve-byte-range",
   "staging-certification-verified",
   "staging-record-refused-after-inline-callback-is-never-reused-before-stop",
   "standby-designation-names-one-enrolled-host",
