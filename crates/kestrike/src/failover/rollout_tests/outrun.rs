@@ -1,6 +1,7 @@
 use super::gate::{admitted_pairs, solo};
 use super::*;
 use crate::failover::report::Ended;
+use crate::storage::LoadRefusal;
 
 fn unattended(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
     world.later(20);
@@ -89,6 +90,64 @@ fn a_restart_whose_tenure_ended_by_itself_ends_and_the_release_takes_the_next_te
         world.complete(&next);
         let onward = unattended(&mut gate, &mut world, Vec::new());
         assert_eq!(admitted_pairs(&onward), [(1, 5)], "{name}");
+    }
+}
+
+#[test]
+fn an_unsent_restart_whose_owner_moved_on_keeps_its_place_until_that_owner_serves() {
+    type Change = fn(&mut VolumeEntry);
+    let unloaded: Change = |entry| {
+        *entry = VolumeEntry {
+            tenure: entry.tenure,
+            role: entry.role,
+            phase: Some(Phase::Recovering),
+            ended: Some(Ended::Held),
+            metadata: Some(Metadata::Unloadable),
+            load_refusal: Some(LoadRefusal::Limits),
+            served: Some(0),
+            ..VolumeEntry::unobserved(entry.volume, entry.shard)
+        };
+    };
+    let rows: [(&str, u32, Change, Option<Reason>); 5] = [
+        ("a load refused", 1, unloaded, Some(Reason::LoadDamage)),
+        (
+            "a load that met damage",
+            1,
+            |entry| entry.retention = damaged(),
+            Some(Reason::LoadDamage),
+        ),
+        (
+            "a takeover and the way back",
+            2,
+            |entry| entry.recovery.kind = Some(RecoveryKind::Takeover),
+            Some(Reason::Takeover),
+        ),
+        (
+            "a load under way",
+            1,
+            |entry| (entry.serving, entry.phase) = (None, Some(Phase::Recovering)),
+            None,
+        ),
+        ("service withheld", 1, |entry| entry.withheld = true, None),
+    ];
+    for (name, by, change, halt) in rows {
+        let (mut world, mut gate) = (World::new(), gate());
+        let first = unattended(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let action = first.admitted[0];
+        moves_on(&mut world, by, Some(Ended::Rerun));
+        change(world.entry(1));
+        for reading in 0..2 {
+            let read = unattended(&mut gate, &mut world, Vec::new());
+            assert_eq!(admitted_pairs(&read), [], "{name}: reading {reading}");
+            assert_eq!(gate.halt(), halt, "{name}: reading {reading}");
+            assert!(gate.unreleased().any(|row| row.id == action.id), "{name}");
+        }
+        moves_on(&mut world, 0, Some(Ended::Rerun));
+        let commands = halt.map(|_| resumption()).into_iter().collect();
+        let read = unattended(&mut gate, &mut world, commands);
+        assert_eq!(admitted_pairs(&read), [(1, 1)], "{name}");
+        assert_eq!(read.admitted[0].shard.2, action.shard.2 + by, "{name}");
+        assert!(gate.unreleased().all(|row| row.id != action.id), "{name}");
     }
 }
 
