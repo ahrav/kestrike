@@ -90,6 +90,8 @@ pub(super) struct Answer {
     pub(super) copied: bool,
     /// Whether the send's planned instant came while every place it could take in the owner was taken.
     pub(super) waited: bool,
+    /// The frames of a get, or the DATA fragments of a fill, that the peer handed over once more.
+    pub(super) again: u32,
     pub(super) end_kind: End,
 }
 
@@ -731,6 +733,8 @@ pub(super) struct Stated {
     /// The class that carries more than half of a flood's planned bytes, and the last planned instant.
     carries: Option<(usize, u64)>,
     pub(super) copied: u64,
+    /// The frames of gets, then the fragments of fills, that the peer handed over once more.
+    pub(super) again: [u64; 2],
     /// Fills whose whole body lay in the owner's posted buffers when the peer began them.
     pub(super) laid: u64,
     pub(super) unanswered: u64,
@@ -835,6 +839,7 @@ impl Stated {
             longest_ns: 0,
             bunch: None,
             copied: 0,
+            again: [0; 2],
             laid: 0,
             unanswered: 0,
             unlike: 0,
@@ -982,6 +987,7 @@ impl Stated {
             self.fills_offered += u64::from(fill);
             self.begun += u64::from(began);
             self.copied += u64::from(fill && answer.copied);
+            self.again[usize::from(fill)] += u64::from(answer.again);
             let ready = if paced { release.unwrap_or(from) } else { from };
             let behind_ns = match began {
                 true => answer.sent.saturating_sub(ready),
@@ -1157,6 +1163,7 @@ impl Stated {
             "late_ns": self.late_ns,
             "copied": self.copied,
             "laid_ahead": {"fills": self.laid},
+            "sent_again": {"gets": self.again[0], "puts": self.again[1]},
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,

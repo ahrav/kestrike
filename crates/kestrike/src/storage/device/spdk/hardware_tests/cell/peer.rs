@@ -477,6 +477,8 @@ struct Flight {
     first_data: u64,
     ready: u64,
     last_data: u64,
+    /// The GET frames of a get, or the DATA frames of a fill, that the client handed over.
+    frames: u32,
     acked: bool,
 }
 
@@ -672,6 +674,7 @@ const UNSENT: Answer = Answer {
     own: 0,
     copied: false,
     waited: false,
+    again: 0,
     end_kind: End::Unsent,
 };
 
@@ -956,6 +959,10 @@ impl Turn<'_, '_> {
                 let Some(flight) = slot.and_then(|&slot| self.flights[slot].as_mut()) else {
                     continue;
                 };
+                flight.frames += u32::from(match flight.op {
+                    Op::Fill => kind == Kind::PutData as u8,
+                    _ => kind == Kind::Get as u8,
+                });
                 if kind == Kind::PutData as u8 {
                     if flight.first_data == 0 {
                         flight.first_data = event.at;
@@ -1028,6 +1035,7 @@ impl Turn<'_, '_> {
                 first_data: 0,
                 ready: 0,
                 last_data: 0,
+                frames: 0,
                 acked: false,
             };
             let slot = self.free.pop().unwrap_or_else(|| {
@@ -1160,6 +1168,10 @@ impl Turn<'_, '_> {
                 own,
                 copied: flight.op == Op::Fill,
                 waited: false,
+                again: flight.frames.saturating_sub(match flight.op {
+                    Op::Fill => flight.supplied,
+                    _ => 1,
+                }),
                 end_kind,
             },
         );

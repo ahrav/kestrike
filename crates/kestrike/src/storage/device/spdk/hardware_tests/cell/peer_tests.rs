@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,12 +40,15 @@ struct Scene<'p, 's, 'a, 'm> {
     peer: Peer<'p>,
     rings: Arc<Rings>,
     seen: Rc<RefCell<Vec<(Header, u32)>>>,
+    loses: Rc<Cell<(u32, u32)>>,
 }
 
 /// The owner's end of the rings, which keeps the header and the body checksum of each frame the owner receives.
 struct Tapped<'a> {
     inner: Memory<'a>,
     seen: Rc<RefCell<Vec<(Header, u32)>>>,
+    /// The DATA fragment of this index is lost to the owner as often as the second number says.
+    loses: Rc<Cell<(u32, u32)>>,
 }
 
 impl<'a> Datagrams<'a> for Tapped<'a> {
@@ -62,6 +65,18 @@ impl<'a> Datagrams<'a> for Tapped<'a> {
             for frame in bytes.chunks(if packed { HEADER_LEN } else { bytes.len() }) {
                 let frame = parse(Crc32c::detect(), frame, false).expect("a canonical frame");
                 (self.seen.borrow_mut()).push((frame.header(), frame.body_crc()));
+            }
+        }
+        for lease in &mut into[..count] {
+            let (index, times) = self.loses.get();
+            let lost = lease.as_ref().is_some_and(|lease| {
+                let frame = parse(Crc32c::detect(), lease.bytes(), false);
+                let header = frame.ok().map(|frame| frame.header());
+                header.is_some_and(|header| header.kind == Kind::PutData && header.index == index)
+            });
+            if lost && times > 0 {
+                self.loses.set((index, times - 1));
+                *lease = None;
             }
         }
         Ok(count)
@@ -200,9 +215,11 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     };
     let rings = Rings::new(asked.rings.0, asked.rings.1);
     let seen = Rc::new(RefCell::new(Vec::new()));
+    let loses = Rc::new(Cell::new((0, 0)));
     let transport = Tapped {
         inner: Memory::over(Arc::clone(&rings)),
         seen: Rc::clone(&seen),
+        loses: Rc::clone(&loses),
     };
     let mut budget = EngineBudget::new(1 << 26);
     let mut owner = Owner::start(OWNER, bundle, keys, transport, &receive, &mut budget)
@@ -248,6 +265,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             peer: Peer::start(scope, setup).expect("the peer's thread starts"),
             rings,
             seen,
+            loses,
         })
     })
 }
@@ -655,6 +673,53 @@ fn a_get_is_asked_once_however_long_the_owner_stands_still() {
         let seen = scene.seen.borrow();
         let gets = seen.iter().filter(|(head, _)| head.kind == Kind::Get);
         assert_eq!(gets.count(), 1);
+    });
+}
+
+/// Fills whose fragment `index` the owner loses `times` times, one behind the other, until one gives what `wanted`
+/// takes. A slow host lets the peer's wait pass where the owner had lost nothing, which adds repeats and time.
+fn lost(
+    scene: &mut Scene<'_, '_, '_, '_>,
+    (index, times): (u32, u32),
+    wanted: impl Fn(&Answer) -> bool,
+) -> Answer {
+    for key in 1..=20 {
+        scene.loses.set((index, times));
+        let answer = scene.answered(&[send(Op::Fill, key, 0)])[0];
+        assert_eq!(answer.end_kind, End::Stored, "fragment {index}: {answer:?}");
+        assert_eq!(scene.loses.get(), (index, 0), "the owner lost it");
+        assert!(answer.again >= times, "fragment {index}: {answer:?}");
+        if wanted(&answer) {
+            return answer;
+        }
+    }
+    panic!("no fill of twenty went again as it should: fragment {index}, {times} times");
+}
+
+/// The fill has three fragments. A receipt behind the first or the second names a later one, so the peer hears of the
+/// loss; no receipt tells of the last one, and the peer's own wait finds it. Each form sends the lost fragment alone.
+#[test]
+fn a_fragment_that_the_owner_loses_goes_again_alone_and_the_fill_ends() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        for index in 0..3 {
+            lost(&mut scene, (index, 1), |answer| answer.again == 1);
+        }
+        assert_eq!(
+            scene.answered(&[send(Op::Fill, 1, 0)])[0].end_kind,
+            End::Stored
+        );
+    });
+}
+
+/// The product's upload waits 3 ms each time. Five waits that doubled up to 24 ms would take 69 ms.
+#[test]
+fn each_form_waits_three_milliseconds_ahead_of_each_repeat() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        let took = |answer: &Answer| answer.end - answer.first_data;
+        let answer = lost(&mut scene, (2, 5), |answer| took(answer) < 45_000_000);
+        assert!(took(&answer) >= 14_900_000, "{answer:?}");
     });
 }
 

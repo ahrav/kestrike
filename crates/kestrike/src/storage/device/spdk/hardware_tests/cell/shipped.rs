@@ -869,9 +869,10 @@ fn limited(page: &EbsStatistics) -> Limited {
     ]
 }
 
-/// An EBS volume holds a page that is asked for within 990 ms of the last one's end until those 990 ms are over (read on
-/// a gp3 volume). So the next page is asked for this long behind the last one's end at the earliest.
-const REST_US: u64 = 995_000;
+/// An EBS volume holds a page that is asked for too soon behind the last one's end: an `io2` volume within 990 ms and an
+/// `st1` volume within 1,000 ms, each read on one volume. So the next page is asked for this long behind the last one's
+/// end at the earliest.
+const REST_US: u64 = 1_005_000;
 
 /// The time that a turn gives the driver behind a page for its own read of the changed namespaces.
 const LIST_US: u64 = 2_000;
