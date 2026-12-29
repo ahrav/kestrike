@@ -37,10 +37,14 @@
 //!   seen in flight and the bound are lower bounds of one time, so a hit span stands where the time seen reads the share or
 //!   more, whatever its bound reads. Where a turn of the span, or a stretch with no pass seen, is longer than [`GAP_US`],
 //!   the bound's premise did not hold on it, and the bound can stand above the truth by an amount that no read shows. Such
-//!   a span states no bound. A span of fills has no witness and no proof of its gaps, so it states no bound and does not
-//!   stand.
+//!   a span states no bound.
+//! - MEASURED: a span of fills has no witness, and the ceiling of [`GAP_US`] is proven for no gap of it. So its bound takes
+//!   the time that [`Views`] counted of its gaps in the place of that ceiling, and the span stands where that bound reads
+//!   the share or more. The count takes in what a long turn or a stalled call adds, so the premise above says nothing of
+//!   such a span.
 
 use super::super::io2::tenure::SHARE_PERCENT;
+use super::gaps::{Idle, Views};
 use super::sizing::TIME_CEILING_NS;
 use super::tenure::{STORE_DEADLINE_US, Turn, VIEW_US};
 use super::witness::{Shown, Witness};
@@ -72,17 +76,23 @@ pub(super) struct Flight {
     pub(super) abandoned: u64,
     /// What the storage's answers showed of the span, and none where the span asked no question ([`Requests`]).
     pub(super) shown: Option<Shown>,
+    /// The time that a span of fills counts with no pass in flight, and none in a span of hits, whose gaps [`GAP_US`]
+    /// bounds.
+    pub(super) idle: Option<Idle>,
 }
 
 impl Flight {
     /// The gaps between two passes that can reach into the span.
     pub(super) fn gaps(&self) -> u64 {
-        self.adopted + 2
+        self.idle.map_or(self.adopted + 2, |idle| idle.gaps)
     }
 
-    /// The least time of the span for which a pass stood in flight, and none but where the span shows the bound's premise
-    /// kept.
+    /// The least time of the span for which a pass stood in flight. A span that measured no gap of its own has none but where
+    /// it shows the bound's premise kept.
     pub(super) fn in_flight_us(&self) -> Option<u64> {
+        if let Some(idle) = self.idle {
+            return Some(self.length_us.saturating_sub(idle.total_us));
+        }
         let idle = (self.gaps().saturating_mul(GAP_US)).saturating_add(self.late_us);
         (self.gaps_kept() == Some(true)).then(|| self.length_us.saturating_sub(idle))
     }
@@ -110,9 +120,12 @@ impl Flight {
     }
 
     /// Whether the bound's premise held on the span: false where a turn, or a stretch without a pass seen in flight, is
-    /// longer than the bound takes for a gap. None where no turn is and the span asked no question: no read of such a span
-    /// shows the premise.
+    /// longer than the bound takes for a gap. None where no turn is and the span asked no question, and none in a span whose
+    /// gaps are measured, whose bound takes no such premise.
     pub(super) fn gaps_kept(&self) -> Option<bool> {
+        if self.idle.is_some() {
+            return None;
+        }
         match self.longest_us <= GAP_US {
             true => self.shown.map(|shown| shown.unseen_us <= GAP_US),
             false => Some(false),
@@ -134,8 +147,7 @@ pub(super) enum Requests {
     Hits,
     /// Fills among them. The witness asks nothing in such a span: a suffix step that lost its try to the question can leave
     /// an end of the log where a fill meets it and is refused. The watch's reading of the owner's report tries the same
-    /// mutex in each serving turn of such a span as well. No proof here bounds a gap between two passes of such a span, so it
-    /// states no bound and prints no row.
+    /// mutex in each serving turn of such a span as well.
     Fills,
 }
 
@@ -152,6 +164,8 @@ struct Open {
     named: bool,
     /// The first reading that no bound holds over.
     broken: Option<String>,
+    /// Whether the span measures its gaps, as one of fills does.
+    measured: bool,
 }
 
 /// The reads of one watch, a turn at a time, over one span at a time.
@@ -167,6 +181,7 @@ pub(super) struct Passes {
     /// Whether the last reading was a naming.
     naming: bool,
     span: Option<Open>,
+    views: Views,
 }
 
 impl Passes {
@@ -186,6 +201,7 @@ impl Passes {
         if self.read(at_us, named, counts) {
             turn.owed.set(true);
         }
+        self.views.turn(at_us, turn.view_age_us, self.naming);
     }
 
     /// One reading: the capture that the report names, of the tenure's own session, and the duties' counts. Returns
@@ -261,7 +277,10 @@ impl Passes {
     /// Opens a span of `requests` at the last reading, in the place of the one before, and returns that instant. The
     /// caller asks [`opens`](Self::opens) or [`follows`](Self::follows) first.
     pub(super) fn open(&mut self, requests: Requests) -> u64 {
-        let unmet = self.opens() != Ok(true);
+        let unmet = match requests {
+            Requests::Hits => self.opens() != Ok(true),
+            Requests::Fills => !self.follows(),
+        };
         self.span = Some(Open {
             begin_us: self.at_us,
             end_us: None,
@@ -272,7 +291,9 @@ impl Passes {
             shown: None,
             named: false,
             broken: unmet.then(|| "the span opened at a reading that takes none".to_owned()),
+            measured: requests == Requests::Fills,
         });
+        self.views.open(self.at_us);
         self.at_us
     }
 
@@ -282,6 +303,7 @@ impl Passes {
         if let Some(span) = self.span.as_mut().filter(|span| span.end_us.is_none()) {
             span.end_us = Some(self.at_us);
             span.shown = (span.witness.as_ref()).map(|witness| witness.shown(self.at_us));
+            self.views.close(self.at_us);
         }
         self.at_us
     }
@@ -306,16 +328,18 @@ impl Passes {
         }
         let end_us = span.end_us.ok_or("the span did not close")?;
         let (refused, abandoned) = self.counts.unwrap_or_default();
+        let idle = self.views.idle().filter(|_| span.measured);
         match span.named {
             false => Err("no capture was named behind the span's close".to_owned()),
             true => Ok(Flight {
                 length_us: end_us.saturating_sub(span.begin_us),
-                adopted: span.adopted,
+                adopted: idle.map_or(span.adopted, |idle| idle.adopted),
                 late_us: span.late_us,
                 longest_us: span.longest_us,
                 refused,
                 abandoned,
                 shown: span.shown,
+                idle,
             }),
         }
     }

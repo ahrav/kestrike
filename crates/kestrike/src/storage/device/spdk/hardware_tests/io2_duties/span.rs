@@ -5,8 +5,9 @@
 //! - HITS-ALONE: the hit span plays the steady rows of the tape that name a loaded key, each at its own intended time, so
 //!   it asks for no key that the load did not fill.
 //! - SHOWN-OR-NO-LINE: a span prints its row only where it ran to its end, each request that it counts succeeded, its reads
-//!   hold one line of named passes, and the storage showed a pass in flight for the share of it or more. Under any other
-//!   end it prints no line, and `RECORD` states the word of why with the span's counts.
+//!   hold one line of named passes, and a pass stood in flight for the share of it or more: by the storage's answers in a
+//!   span of hits, and by the gaps that it counted in one of fills. Under any other end it prints no line, and `RECORD`
+//!   states the word of why with the span's counts.
 //! - OWN-PATH: each of a span's times holds the owner's datagram path both ways. So its row is judged against its own
 //!   baseline and ceiling, and no line sets it beside a row of a direct call into the storage.
 
@@ -65,7 +66,7 @@ impl Spanned {
     /// The word of why the span prints no line whatever the judge says: it was cut, one of its requests was refused or
     /// failed, the owner's report counts a fill refused for its class between the span's ends, its reads bound no share, or
     /// the time that the storage showed in flight falls under the share. The bound keeps no line of a hit span back. A span
-    /// of fills, for which no time is shown and no premise is proven, prints no line.
+    /// of fills, for which no time is shown, stands by its bound alone.
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let counts = &self.counts;
         let ends = [
@@ -79,10 +80,9 @@ impl Spanned {
             _ if self.reported_void() => Some("requests"),
             _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
             Err(_) => Some("passes"),
-            Ok(flight) => match flight.gaps_kept() {
-                None => Some("fills"),
-                Some(false) if flight.shown.is_none() => Some("premise"),
-                Some(_) => (!flight.witnessed()).then_some("witness"),
+            Ok(flight) => match flight.idle {
+                Some(_) => (!flight.held()).then_some("share"),
+                None => (!flight.witnessed()).then_some("witness"),
             },
         }
     }
@@ -170,12 +170,14 @@ impl Spanned {
                 "in_flight_percent": flight.percents().0.as_deref().and_then(number),
                 "premise": flight.gaps_kept().map(|kept| if kept { "kept" } else { "broke" }),
                 "gaps": flight.gaps(),
-                "gap_us": GAP_US,
+                "gap_us": flight.idle.is_none().then_some(GAP_US),
                 "late_us": flight.late_us,
                 "longest_turn_us": flight.longest_us,
                 "adopted": flight.adopted,
                 "captures_refused": flight.refused,
                 "captures_abandoned": flight.abandoned,
+                "idle_us": flight.idle.map(|idle| idle.total_us),
+                "longest_gap_us": flight.idle.map(|idle| idle.longest_us),
                 "seen_us": flight.shown.map(|shown| shown.flown_us),
                 "seen_percent": flight.percents().1.as_deref().and_then(number),
                 "longest_unseen_us": flight.shown.map(|shown| shown.unseen_us),

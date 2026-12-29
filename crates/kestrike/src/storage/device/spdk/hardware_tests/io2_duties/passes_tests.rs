@@ -141,6 +141,7 @@ fn flown(length_us: u64, adopted: u64, late_us: u64) -> Flight {
         refused: 0,
         abandoned: 0,
         shown: None,
+        idle: None,
     })
 }
 
@@ -279,6 +280,7 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
 /// A span opens at a naming that follows another by one capture with the counts unmoved, and at no other reading: at the
 /// first naming of a tenure, behind a move of a count and behind a skipped capture, the next naming is the first that
 /// takes a span. The last captures follow one another from such a naming on, until a count moves or a capture is skipped.
+/// A span of fills opens at each reading of that stretch, where one of hits is marked as opened at a reading that takes none.
 #[test]
 fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
     let mut readings = Vec::new();
@@ -304,6 +306,8 @@ fn a_span_opens_at_the_second_of_two_namings_that_follow_one_another() {
         assert_eq!(passes.follows(), follows, "at {at_ms} ms");
         passes.open(Requests::Hits);
         assert_eq!(passes.whole(), !opens, "opened at {at_ms} ms");
+        passes.open(Requests::Fills);
+        assert_eq!(passes.whole(), !follows, "fills opened at {at_ms} ms");
     }
 }
 
