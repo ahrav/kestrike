@@ -437,6 +437,7 @@ extern "C" {
 #define KESTRIKE_POOL_PACKET_RECEIVE 4
 #define KESTRIKE_POOL_PACKET_HEADER 5
 #define KESTRIKE_POOL_RESERVATION 6
+#define KESTRIKE_POOL_RECEIVE_SMALL 7
 
 /* The hugepage size that backs the arena: 2 MiB or 1 GiB. */
 #define KESTRIKE_PAGE_2M 1
