@@ -70,6 +70,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     peer_put_reserve: 0,
     maintain_work: 1 << 12,
     caller_maintains: false,
+    maintain_by_marks: false,
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
@@ -5078,6 +5079,7 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
         peer_put_reserve: 0,
         maintain_work: 1 << 12,
         caller_maintains: false,
+        maintain_by_marks: false,
         put: PutConfig {
             puts: 2,
             peer_puts: 1,

@@ -233,9 +233,13 @@ pub(crate) struct KindFacts {
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
     /// `DeviceAcceptance::read_share` for the kind.
     pub(crate) read_share: ReadShare,
-    /// The work of one turn's maintenance call on the kind, in multiples of the storage's least
+    /// The most work of one turn's maintenance call on the kind, in multiples of the storage's least
     /// ([`Shaped::maintain`]).
     pub(crate) maintain: u32,
+    /// Whether a call on the kind takes the storage's least while its volume has room and `maintain` times it
+    /// under need (`OwnerConfig::maintain_by_marks`). A kind that states false takes `maintain` times the least
+    /// in every call.
+    pub(crate) maintain_by_marks: bool,
     /// The most PUTs a result of the kind's row holds, at most [`PUTS_MAX`].
     pub(crate) puts: u32,
     pub(crate) reads: Option<u32>,
@@ -410,8 +414,9 @@ pub struct Shaped {
     /// count. A caller's [`HostGrant::open_writes`] holds either to its own. `Volume::bound_open_writes` holds
     /// a volume to it.
     pub open_writes: u32,
-    /// The work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
-    /// storage states once it is initialized. One funds the least.
+    /// The most work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
+    /// storage states once it is initialized. One funds the least. A kind whose row goes by the marks funds the
+    /// least while its volume has room (`KindFacts::maintain_by_marks`).
     pub maintain: u32,
 }
 
@@ -701,6 +706,7 @@ impl AttachShape {
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
                 maintain: 4,
+                maintain_by_marks: true,
                 puts: PUTS_MAX,
                 reads: None,
                 best_fit: true,
@@ -721,6 +727,7 @@ impl AttachShape {
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 4,
+                maintain_by_marks: true,
                 puts: 32,
                 reads: None,
                 best_fit: false,
@@ -741,6 +748,7 @@ impl AttachShape {
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 6,
+                maintain_by_marks: false,
                 puts: 32,
                 reads: Some(8),
                 best_fit: false,

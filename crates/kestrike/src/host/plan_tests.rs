@@ -182,6 +182,10 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let owner = owner.expect("the plan's caps over its own storage");
     assert!(storage.maintain_minimum() > 0);
     assert_eq!(plan.shaped().maintain, 4, "the row of `ebs`");
+    assert!(
+        owner.maintain_by_marks,
+        "the row of `ebs` goes by the marks: its caps fund a call of a volume with room with the least"
+    );
     assert_eq!(
         owner.maintain_work,
         4 * storage.maintain_minimum(),
@@ -12355,10 +12359,28 @@ fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_b
     }
 }
 
-#[test]
-fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put_s_wait() {
+/// What [`full_owner_turns`] met.
+#[derive(Debug)]
+struct Turned {
+    /// The most turns in a row in which a waiting fill found no room.
+    stopped: u64,
+    evicted: u64,
+    /// The calls funded with more than the storage's least.
+    over_least: u64,
+    /// The fewest free slots a call's domain report read, beside the free-slot mark.
+    free_slots: (usize, usize),
+}
+
+/// A full owner of 1,000,000 residents on `nvme`, through `TURNS` turns of 20 microseconds that each take 7
+/// fills in 4 turns, 87,500 a second, and make one maintenance call. With `read`, each resident was read once
+/// since the hand last passed it. `fund` states a call's steps from the storage's least and from whether the
+/// volume stands in need as the owner reads it: the last call that read the domain left it in need
+/// (`OwnerConfig::need`), which holds until the first such call, or a fill that waits for room.
+fn full_owner_turns(
+    read: bool,
+    fund: impl Fn(&crate::net::OwnerConfig, usize, bool) -> usize,
+) -> Turned {
     use crate::storage::{Maintained, WorkBudget};
-    const TURN_US: u64 = 20;
     const TURNS: u64 = 12_000;
     let sized = |volume_bytes| Config {
         keys_max: 1_000_000,
@@ -12375,8 +12397,12 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
     let storage = storage.expect("the storage initializes");
     set_clock(&storage, &[Some(1)]);
     let caps = plan.owner(&storage).expect("the plan's owner");
-    let wait_turns = caps.put.run_wait_us / TURN_US;
-    assert_eq!(wait_turns, 3_000, "premise: a put waits 60 ms for its room");
+    assert_eq!(
+        caps.put.run_wait_us / 20,
+        PUT_WAIT_TURNS,
+        "premise: a put waits 60 ms for its room"
+    );
+    let least = storage.maintain_minimum();
     let work = || WorkBudget::new(1 << 16);
     let laid = Cell::new(0_u64);
     let fill = || {
@@ -12396,20 +12422,27 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
         assert!(rested.is_ok(), "{rested:?}");
     }
     let mut reader = storage.register().expect("a reader registers");
-    let read = (0..laid.get())
-        .filter(|key| reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
+    let marked = (0..laid.get())
+        .filter(|key| read && reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
         .count();
     let floor = 1_000_064 / 256 + 87_700 * 80 / 1_000;
     assert_eq!(floor, 3_906 + 7_016);
     assert_eq!(
-        read,
-        1_000_064 + 7_016 - floor,
-        "premise: every slot above the free-slot floor of an nvme plan holds a resident, and each was read once \
-         since the hand last passed it. The floor is one slot in 256 and the removals of 80 ms at 87,700 a second"
+        marked,
+        if read { 1_000_064 + 7_016 - floor } else { 0 },
+        "premise: every slot above the free-slot floor of an nvme plan holds a resident, and with `read` each \
+         was read once since the hand last passed it. The floor is one slot in 256 and the removals of 80 ms \
+         at 87,700 a second"
     );
-    let (mut waiting, mut stop, mut longest, mut evicted) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let mut met = Turned {
+        stopped: 0,
+        evicted: 0,
+        over_least: 0,
+        free_slots: (usize::MAX, floor),
+    };
+    let (mut waiting, mut stop, mut under) = (0_u64, 0_u64, true);
     for turn in 0..TURNS {
-        waiting += (turn + 1) * 11 / 20 - turn * 11 / 20;
+        waiting += (turn + 1) * 7 / 4 - turn * 7 / 4;
         let before = waiting;
         while waiting > 0 && fill() {
             waiting -= 1;
@@ -12419,23 +12452,68 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
         } else {
             0
         };
-        longest = longest.max(stop);
-        match storage.maintain(&mut WorkBudget::new(caps.maintain_work)) {
-            Ok(Maintained::Open(report)) => evicted += report.evicted as u64,
+        met.stopped = met.stopped.max(stop);
+        let steps = fund(&caps, least, under || waiting > 0);
+        met.over_least += u64::from(steps > least);
+        match storage.maintain(&mut WorkBudget::new(steps)) {
+            Ok(Maintained::Open(report)) => {
+                met.evicted += report.evicted as u64;
+                if let Some(domain) = report.domain {
+                    under = crate::net::OwnerConfig::need(&report).unwrap_or(under);
+                    met.free_slots.0 = met.free_slots.0.min(domain.free_slots);
+                    assert_eq!(domain.min_free_slots, floor);
+                }
+            }
             other => panic!("an open report: {other:?}"),
         }
     }
+    met
+}
+
+/// The turns of 20 microseconds a put waits for its room.
+const PUT_WAIT_TURNS: u64 = 3_000;
+
+#[test]
+fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put_s_wait() {
+    let by_need = full_owner_turns(true, |caps, least, pressed| {
+        caps.maintain_steps(least, pressed)
+    });
     assert!(
-        evicted > 0,
-        "premise: the hand comes through the run of read residents within {TURNS} turns"
+        by_need.evicted > 0,
+        "premise: the hand comes through the run of read residents: {by_need:?}"
     );
     assert!(
-        longest < wait_turns,
-        "27,500 fills a second found no room for {longest} turns of {TURN_US} microseconds in a row, at {} \
-         steps a turn, while the hand passed residents that a read had marked; a put waits {wait_turns} \
-         turns. The wrong form funds a turn's maintenance with the storage's least, at which the hand \
-         needs more turns for the run than a put waits",
-        caps.maintain_work
+        by_need.stopped < PUT_WAIT_TURNS,
+        "87,500 fills a second found no room for {} turns of 20 microseconds in a row while the hand passed \
+         residents that a read had marked; a put waits {PUT_WAIT_TURNS} turns: {by_need:?}",
+        by_need.stopped
+    );
+    let least_alone = full_owner_turns(true, |_, least, _| least);
+    assert!(
+        least_alone.stopped >= PUT_WAIT_TURNS,
+        "premise: the scene tells the wrong form, which funds each call with the storage's least whatever \
+         the volume reads: at the least the hand needs more turns for the run than the free slots last and \
+         a put waits: {least_alone:?}"
+    );
+}
+
+#[test]
+fn a_full_owner_whose_hand_finds_a_victim_in_each_call_takes_the_storage_s_least_in_each() {
+    let by_need = full_owner_turns(false, |caps, least, pressed| {
+        caps.maintain_steps(least, pressed)
+    });
+    assert_eq!(
+        (by_need.over_least, by_need.stopped),
+        (1, 0),
+        "87,500 fills a second over residents no read had marked: the first call, ahead of any reading of \
+         the volume, takes the plan's most, and each later one the storage's least, and no fill waits. The \
+         wrong form holds the line at the marks themselves, where the eviction holds a full volume, and \
+         funds each call with the most: {by_need:?}"
+    );
+    assert!(
+        by_need.evicted + 8 >= 12_000 * 7 / 4 && 2 * by_need.free_slots.0 >= by_need.free_slots.1,
+        "the calls evicted a resident for each fill but the last turns', and the free slots stood at half \
+         their mark or over it: {by_need:?}"
     );
 }
 
@@ -12459,6 +12537,14 @@ fn a_full_hdd_owner_whose_1_000_000_residents_were_each_read_makes_room_for_34_f
     let storage = storage.expect("the storage initializes");
     set_clock(&storage, &[Some(1)]);
     let caps = plan.owner(&storage).expect("the plan's owner");
+    assert_eq!(
+        (
+            caps.maintain_by_marks,
+            caps.maintain_steps(storage.maintain_minimum(), false)
+        ),
+        (false, caps.maintain_work),
+        "the row of `hdd` takes its most in every call, also of a volume with room"
+    );
     let work = || WorkBudget::new(1 << 16);
     let laid = Cell::new(0_u64);
     let fill = || {

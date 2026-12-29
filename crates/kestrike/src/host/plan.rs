@@ -820,6 +820,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         peer_put_reserve: 0,
         maintain_work: 0,
         caller_maintains: false,
+        maintain_by_marks: false,
         put: PutConfig {
             puts: 0,
             peer_puts: 0,
@@ -1256,7 +1257,10 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
+        let caps = OwnerConfig {
+            maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
+            ..owner(config.endpoint, &requests, AttachShape::batch(kind))
+        };
         let spare = form.spare(config.keys_max);
         let layout =
             layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;
@@ -1723,7 +1727,7 @@ impl Plan {
     }
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
-    /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
+    /// and PUT shares, and a most maintenance work of that storage's minimum, which is the storage's own and is never
     /// zero, times the multiple the plan's shape states for its kind; the minimum reads
     /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
