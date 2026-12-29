@@ -3335,59 +3335,92 @@ fn a_waiting_run_goes_at_its_length_at_its_wait_at_a_cut_at_an_ask_at_half_the_q
     assert_eq!(log.due(), Some(0), "a wait of zero");
 }
 
-/// The log under the row of an instance NVMe drive: up to 16 sealed blocks a command, no wait, a queue of 128.
-fn nvme_log(first: u64, region: u64) -> SuffixLog {
-    use crate::bind::DeviceKind::Nvme;
+/// The log under the row of `kind`, a volume or an instance NVMe drive: up to 16 sealed blocks a command, no wait, and
+/// the kind's queue.
+fn unwaited_log(kind: crate::bind::DeviceKind, first: u64, region: u64) -> SuffixLog {
     use crate::storage::device::AttachShape;
     let limits = SuffixLimits {
-        queue_blocks: AttachShape::suffix_queue(Nvme),
+        queue_blocks: AttachShape::suffix_queue(kind),
         uncertified: 256,
         ..LIMITS
     };
     let mut log = opened((limits, region), (first, first + 256), first);
     log.runs(
-        AttachShape::suffix_run(Nvme) as usize,
-        AttachShape::suffix_wait_ns(Nvme),
+        AttachShape::suffix_run(kind) as usize,
+        AttachShape::suffix_wait_ns(kind),
     );
     log
 }
 
 #[test]
-fn on_nvme_a_command_goes_at_once_with_the_blocks_that_stand_sealed_16_at_the_most_and_one_is_outstanding()
+fn on_ebs_and_on_nvme_a_command_goes_at_once_with_the_blocks_that_stand_sealed_16_at_the_most_and_one_is_outstanding()
  {
-    let mut log = nvme_log(0, 1 << 10);
-    assert_eq!(log.due(), None, "no block is sealed");
-    sealed_blocks(&mut log, 1);
-    assert!(log.ready(0), "one sealed block goes with no wait for more");
-    let (lsn, units) = take_run(&mut log, 16).expect("the command of one block");
-    assert_eq!((lsn, units.len()), (0, 1));
-    sealed_blocks(&mut log, 20);
-    assert!(!log.ready(u64::MAX), "one command is outstanding");
+    use crate::bind::DeviceKind::{Ebs, Nvme};
+    for kind in [Ebs, Nvme] {
+        let mut log = unwaited_log(kind, 0, 1 << 10);
+        assert_eq!(log.due(), None, "no block is sealed");
+        sealed_blocks(&mut log, 1);
+        assert!(log.ready(0), "one sealed block goes with no wait for more");
+        let (lsn, units) = take_run(&mut log, 16).expect("the command of one block");
+        assert_eq!((lsn, units.len()), (0, 1));
+        sealed_blocks(&mut log, 20);
+        assert!(!log.ready(u64::MAX), "one command is outstanding");
+        assert_eq!(take_run(&mut log, 16), None, "one command is outstanding");
+        log.written(0);
+        assert!(log.ready(0));
+        let (lsn, units) = take_run(&mut log, 64).expect("the command of 16 blocks");
+        assert_eq!(
+            (lsn, units.len()),
+            (1, 16),
+            "16 of the 20 sealed blocks, in a buffer that holds 64"
+        );
+        let named: Vec<u64> = (1..)
+            .zip(&units)
+            .map(|(lsn, unit)| lsn - command(lsn, &unit[..]))
+            .collect();
+        assert_eq!(named, Vec::from_iter(0..16), "distances 0 to 15");
+        assert_eq!(log.durable(), 1, "no block of the command is durable yet");
+        log.written(1);
+        assert_eq!(
+            log.durable(),
+            17,
+            "its completion moves the end over all 16"
+        );
+        let (lsn, units) = take_run(&mut log, 64).expect("the four blocks left");
+        assert_eq!((lsn, units.len()), (17, 4));
+        log.written(17);
+        assert_eq!((log.durable(), log.idle()), (21, true));
+    }
+}
+
+/// The volume's row where 16 sealed blocks stand across the region's end. A writer that lets a command run past the
+/// last unit writes blocks behind the region, and one that sends the second range beside the first has two commands
+/// out.
+#[test]
+fn a_command_ends_at_the_region_s_last_unit() {
+    const REGION: u64 = 1 << 10;
+    let first = 3 * REGION - 6;
+    let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, first, REGION);
+    sealed_blocks(&mut log, 16);
+    let (lsn, units) = take_run(&mut log, 16).expect("the blocks up to the region's last unit");
+    assert_eq!((lsn, units.len()), (first, 6));
+    let last = crate::failover::records::FIRST_SLOT_UNIT + REGION - 1;
+    assert_eq!(log.unit(first + 5), Some(last), "the region's last unit");
     assert_eq!(take_run(&mut log, 16), None, "one command is outstanding");
-    log.written(0);
-    assert!(log.ready(0));
-    let (lsn, units) = take_run(&mut log, 64).expect("the command of 16 blocks");
-    assert_eq!(
-        (lsn, units.len()),
-        (1, 16),
-        "16 of the 20 sealed blocks, in a buffer that holds 64"
-    );
-    let named: Vec<u64> = (1..)
+    assert_eq!(log.durable(), first);
+    log.written(first);
+    assert_eq!(log.durable(), 3 * REGION);
+    let (lsn, units) = take_run(&mut log, 16).expect("the blocks from the region's first unit");
+    assert_eq!((lsn, units.len()), (3 * REGION, 10));
+    let named = (lsn..)
         .zip(&units)
-        .map(|(lsn, unit)| lsn - command(lsn, &unit[..]))
-        .collect();
-    assert_eq!(named, Vec::from_iter(0..16), "distances 0 to 15");
-    assert_eq!(log.durable(), 1, "no block of the command is durable yet");
-    log.written(1);
-    assert_eq!(
-        log.durable(),
-        17,
-        "its completion moves the end over all 16"
+        .map(|(lsn, unit)| command(lsn, &unit[..]));
+    assert!(
+        named.eq([3 * REGION; 10]),
+        "the second command names its own start"
     );
-    let (lsn, units) = take_run(&mut log, 64).expect("the four blocks left");
-    assert_eq!((lsn, units.len()), (17, 4));
-    log.written(17);
-    assert_eq!((log.durable(), log.idle()), (21, true));
+    log.written(lsn);
+    assert_eq!((log.durable(), log.idle()), (first + 16, true));
 }
 
 /// A command of 16 blocks is in flight when its owner ends, and a start reads the region behind the reset that
@@ -3407,7 +3440,7 @@ fn each_landing_of_a_command_of_16_blocks_in_flight_at_its_owner_s_end_reads_as_
         .map(|slot| wide(slot, 8 * slot as u64, 1))
         .collect();
     let sent = |first: u64| {
-        let mut log = nvme_log(first, REGION);
+        let mut log = unwaited_log(crate::bind::DeviceKind::Ebs, first, REGION);
         for entry in &base {
             log.append(5, &remove(entry, Cause::Evict)).unwrap();
             log.seal();
