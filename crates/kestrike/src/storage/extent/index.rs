@@ -141,7 +141,7 @@ impl RunNode {
 
 /// The index state the allocator's root record carries.
 ///
-/// Invariants, true after every call: tree `t` is empty exactly when `roots[t]` is [`NONE`] and its `mask` bit is clear; `heights[t]` counts its inner levels; `firsts[t]` is the leaf a descent through child 0 from `roots[t]` reaches; `count` keys are indexed, at most `capacity`; `spare` heads the chain of every node no tree holds; `longest` is the key [`longest_rank`] ranks highest of the indexed keys, or zero while the index holds none.
+/// Invariants, true after every call: tree `t` is empty exactly when `roots[t]` is [`NONE`] and its `mask` bit is clear; `heights[t]` counts its inner levels; `firsts[t]` is the leaf a descent through child 0 from `roots[t]` reaches; `count` keys are indexed, at most `capacity`, each a count below `2^32`, which the slot count bound of a storage keeps an index under; `spare` heads the chain of every node no tree holds; `longest` is the key [`longest_rank`] ranks highest of the indexed keys, or zero while the index holds none.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IndexHeads {
@@ -149,11 +149,13 @@ pub(crate) struct IndexHeads {
     firsts: [u32; TREES],
     heights: [u8; TREES],
     mask: [u64; MASK_WORDS],
-    count: u64,
-    pub(super) capacity: u64,
+    count: u32,
+    pub(super) capacity: u32,
     longest: u64,
     spare: u32,
 }
+
+const _: () = assert!(size_of::<IndexHeads>() == 2360);
 
 impl Default for IndexHeads {
     fn default() -> Self {
@@ -249,7 +251,7 @@ pub(super) struct Step {
 }
 
 impl ExtentAllocator<'_> {
-    /// Empties the index, sets its capacity to `capacity` keys, and chains every node of the nonempty table as spare.
+    /// Empties the index, sets its capacity to `capacity` keys, at most `2^32 - 1`, and chains every node of the nonempty table as spare.
     pub(super) fn index_init(&mut self, capacity: usize) {
         let last = self.nodes.len() - 1;
         for (index, node) in self.nodes.iter_mut().enumerate() {
@@ -261,7 +263,7 @@ impl ExtentAllocator<'_> {
             };
         }
         self.root.index = IndexHeads {
-            capacity: capacity as u64,
+            capacity: u32::try_from(capacity).unwrap_or(u32::MAX),
             spare: 0,
             ..IndexHeads::default()
         };
@@ -893,7 +895,8 @@ impl ExtentAllocator<'_> {
     /// Tree 0's keys rank highest; exact trees follow in descending tree order. Within an exact tree, keys increase with start, so a partially retained tree keeps its last runs in address order, and its kept keys fill consecutive leaves taken here.
     pub(super) fn fill_plan(&mut self, counts: &[u64; TREES]) -> Filling {
         debug_assert_eq!(self.root.index.count, 0, "the index starts empty");
-        let (total, capacity) = (counts.iter().sum::<u64>(), self.root.index.capacity);
+        let capacity = u64::from(self.root.index.capacity);
+        let total = counts.iter().sum::<u64>();
         let mut filling = Filling {
             skip: *counts,
             placing: [Placing::default(); TREES],
@@ -990,7 +993,7 @@ impl ExtentAllocator<'_> {
         heads.mask[tree / 64] |= 1 << (tree % 64);
         (heads.roots[tree], heads.firsts[tree], heads.heights[tree]) =
             (first, placing.base, height);
-        heads.count += placing.kept;
+        heads.count += placing.kept as u32;
     }
 
     /// The smallest key under `node`, `height` inner levels above its leaves.
@@ -1100,7 +1103,7 @@ impl ExtentAllocator<'_> {
             assert!(keys > 0, "tree {tree} holds a key");
             count += keys;
         }
-        assert_eq!(heads.count, count as u64, "key count");
+        assert_eq!(u64::from(heads.count), count as u64, "key count");
         assert_eq!(
             heads.longest,
             self.longest_walk(),

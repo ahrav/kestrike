@@ -44,7 +44,7 @@
     "crates/kestrike/src/storage/extent/plan.rs": "27f59651fe19a30b9e76a2f8d6d530f3132581c301267ed62f3a03e490209c97",
     "verification/verus/src/owners.rs": "6359b031ac4ebe964dd9fe829271d1f96cb60e5eef97c1933abcb5920baae044",
     "crates/kestrike/src/storage/extent/allocator.rs": "e7588393e68fb34c8cc1c85257e66e71ab5adb33ce7afcc6382a9979e2c235cb",
-    "crates/kestrike/src/storage/extent/index.rs": "655cea6fdf7c37c47e680ece5a89498f3f21db869e0fb5427160dea3001c8beb",
+    "crates/kestrike/src/storage/extent/index.rs": "9285fe97f775c469de57d7931b09093c4cf225ff33338845318fe4ea0ff09b16",
     "crates/kestrike/src/storage/reserve.rs": "1a8f8727a23c1c5fe8d100c3ce2cb466a652e2df436120c7e81c04eab98b4967",
     "crates/kestrike/src/storage/tables/lanes.rs": "55930f950df9ca567284dc22ca72fa3c7b909fe9e92fc71e1b73040e87442fcc",
     "crates/kestrike/src/storage/tables.rs": "2d817e0a4c81d44999a705d4dcbe18d0edc82581c773c5179688ffc34e77d439",
