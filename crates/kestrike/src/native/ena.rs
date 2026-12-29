@@ -1571,6 +1571,11 @@ impl<'e> EnaPort<'e> {
         self
     }
 
+    pub(crate) fn claiming(mut self, address: &str) -> Self {
+        self.address = PortClaim::take(address);
+        self
+    }
+
     pub(crate) fn reinitializing(
         mut self,
         attached: Llq,
@@ -1598,6 +1603,10 @@ impl Drop for EnaPort<'_> {
         ) && self.receive.is_some()
         {
             let _ = Port::stop(self);
+        }
+        // A lost port keeps its PCI address claimed for the life of the process.
+        if self.state == State::Lost {
+            std::mem::forget(self.address.take());
         }
     }
 }
