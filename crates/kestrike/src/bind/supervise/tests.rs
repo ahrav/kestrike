@@ -3989,9 +3989,9 @@ const UNSUPPORTED: MetadataOutcome = MetadataOutcome::Unsupported {
 };
 
 /// The final status of the run `incarnation` on a keyed stage's volume whose bring-up held short of `Live`
-/// under the authority state `state` over a root that read `metadata`, as that end's own builder makes it
-/// (`host::recover::unsupported_status`, through the early ends' fixture), and `None` where that builder
-/// builds no status.
+/// under the authority state and over the root's outcome that `risen` gives, as that end's own builder
+/// makes it (`host::recover::unsupported_status`, through the early ends' fixture), and `None` where that
+/// builder builds no status.
 fn short_rise(
     stage: &Stage,
     incarnation: Incarnation,
