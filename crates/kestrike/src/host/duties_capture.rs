@@ -493,7 +493,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         Some(capture.policy.due(nanos(now), false, false))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn passing(&self) -> bool {
         (self.capture.as_ref()).is_some_and(|capture| !matches!(capture.pass, Pass::Idle))
     }
@@ -1987,7 +1987,7 @@ impl Asked {
     }
 }
 
-fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
+pub(crate) fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
     let let_in = |(blocks, span_us): (u64, u64)| {
         let came = pass_us.saturating_mul(u128::from(blocks));
         u64::try_from(came.div_ceil(u128::from(span_us.max(1)))).unwrap_or(u64::MAX)

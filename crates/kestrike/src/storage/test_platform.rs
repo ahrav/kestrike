@@ -275,12 +275,6 @@ impl TestPlatform {
         Self::new(Backing::Heap { page_size, placed })
     }
 
-    /// A heap whose mappings lie on the nodes their holder binds them to. `page_size` is the host's.
-    pub(crate) fn placed_heap(page_size: usize) -> Self {
-        let placed = true;
-        Self::new(Backing::Heap { page_size, placed })
-    }
-
     fn new(backing: Backing) -> Self {
         Self {
             backing,

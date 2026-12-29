@@ -1,0 +1,434 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::loads::{self, Answer, End, Peer as _, Planned};
+use super::memory::{Far, Memory, Rings};
+use super::ops::{Class, Compare, Op};
+use super::peer::{Peer, Setup, Wire};
+use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
+use crate::net::put_tests::fenced_coverage;
+use crate::net::{
+    Bundle, DatagramError, Datagrams, DropReason, HEADER_LEN, Header, KIND_AT, Keys, Kind,
+    Outgoing, Owner, PacketLease, PacketPool, Received, parse,
+};
+use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, arena, storage};
+use crate::storage::store::Client as StoreClient;
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store_tests::seeded_under;
+use crate::storage::{Crc32c, EngineBudget, PoolKind};
+
+const PATIENCE: Duration = Duration::from_secs(30);
+const CLASSES: [Class; 2] = [
+    Class {
+        metadata: 10,
+        body: 20_000,
+    },
+    Class {
+        metadata: 0,
+        body: 900,
+    },
+];
+const LARGE: u32 = 20_010;
+const SMALL: u32 = 900;
+
+struct Scene<'p, 's, 'a, 'm> {
+    owner: Owner<'s, 'a, 'm, TestPlatform, SimDisk, Tapped<'a>>,
+    control: SimControl,
+    coverage: Option<StoreClient<Shared, MemLog>>,
+    peer: Peer<'p>,
+    rings: Arc<Rings>,
+    seen: Rc<RefCell<Vec<(Header, u32)>>>,
+}
+
+/// The owner's end of the rings, which keeps the header and the body checksum of each frame the owner receives.
+struct Tapped<'a> {
+    inner: Memory<'a>,
+    seen: Rc<RefCell<Vec<(Header, u32)>>>,
+}
+
+impl<'a> Datagrams<'a> for Tapped<'a> {
+    fn receive<'p>(
+        &mut self,
+        pool: &'p PacketPool<'a>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        let count = self.inner.receive(pool, into, meta)?;
+        for lease in into[..count].iter().flatten() {
+            let bytes = lease.bytes();
+            let packed = bytes[KIND_AT] == Kind::Get as u8;
+            for frame in bytes.chunks(if packed { HEADER_LEN } else { bytes.len() }) {
+                let frame = parse(Crc32c::detect(), frame, false).expect("a canonical frame");
+                (self.seen.borrow_mut()).push((frame.header(), frame.body_crc()));
+            }
+        }
+        Ok(count)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        self.inner.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.inner.rx_drawn()
+    }
+
+    fn reclaim(&mut self) {
+        self.inner.reclaim();
+    }
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.inner.send(batch)
+    }
+}
+
+impl Scene<'_, '_, '_, '_> {
+    fn turn(&mut self) {
+        let now_us = loads::clock().expect("the monotonic clock reads") / 1_000;
+        self.control.tick(64);
+        self.owner.poll(now_us);
+        if let Some(client) = &mut self.coverage {
+            (self.owner.cover_pending(client, &mut Vec::new(), now_us)).expect("the pages commit");
+        }
+    }
+
+    fn turn_until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+        let begun = Instant::now();
+        while !done(self) {
+            self.turn();
+            assert!(
+                begun.elapsed() < PATIENCE,
+                "the scene ends inside its patience: {:?}",
+                self.owner.report()
+            );
+        }
+    }
+
+    fn answered(&mut self, sends: &[Planned]) -> Vec<Answer> {
+        self.peer.offer(sends).expect("the peer takes the phase");
+        let mut answers = Vec::new();
+        self.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+        assert_eq!(answers.len(), sends.len(), "one answer a send");
+        answers
+    }
+}
+
+fn bodies() -> Vec<u8> {
+    (0..u64::from(LARGE + SMALL))
+        .map(|at| (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8)
+        .collect()
+}
+
+fn send(op: Op, key: u8, class: u8) -> Planned {
+    let mut bytes = [0; 32];
+    bytes[0] = key;
+    Planned {
+        at: 0,
+        class,
+        op,
+        key: bytes,
+        body: [(0, LARGE), (u64::from(LARGE), SMALL)][usize::from(class)],
+        compare: Compare::Whole,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Asked {
+    rings: (u32, u32),
+    fenced: bool,
+    stranger: bool,
+    ahead: bool,
+}
+
+const PLAIN: Asked = Asked {
+    rings: (16, 64),
+    fenced: true,
+    stranger: false,
+    ahead: false,
+};
+
+/// Runs `body` under the product's client, then under the sessions that lay bodies ahead.
+fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
+    for ahead in [false, true] {
+        scene(Asked { ahead, ..asked }, &body);
+    }
+}
+
+fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
+    let bodies = bodies();
+    let (storage, buffers) = (storage(8), arena(8));
+    let packets = packet_arena(64, 16384);
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 40).expect("a receive pool");
+    let Device { volume, control } = Device::new(&storage, &buffers);
+    let cache = storage.issue_cache().expect("the storage's cache");
+    let registration = cache.register().expect("a registration");
+    let bundle = Bundle {
+        cache,
+        registration,
+        volume,
+    };
+    let keyed = entries();
+    let keys = Keys {
+        principals: &PRINCIPALS,
+        entries: &keyed,
+        epoch: 1,
+        put: &PRINCIPALS,
+    };
+    let rings = Rings::new(asked.rings.0, asked.rings.1);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let transport = Tapped {
+        inner: Memory::over(Arc::clone(&rings)),
+        seen: Rc::clone(&seen),
+    };
+    let mut budget = EngineBudget::new(1 << 26);
+    let mut owner = Owner::start(OWNER, bundle, keys, transport, &receive, &mut budget)
+        .map_err(|refused| refused.error)
+        .expect("the owner starts over the rings");
+    let coverage = asked.fenced.then(|| {
+        let store = seeded_under(owner.tenure());
+        let (fencing, client) = fenced_coverage(&store, owner.tenure());
+        owner
+            .install_coverage(fencing)
+            .expect("the coverage installs");
+        client
+    });
+    let mut peers = [0, 1].map(|at| {
+        let key: [u8; 32] = keyed[at].key.try_into().expect("a key of 32 bytes");
+        (PRINCIPALS[at], key)
+    });
+    if asked.stranger {
+        peers[1].1[0] ^= 1;
+    }
+    std::thread::scope(|scope| {
+        let setup = Setup {
+            far: Far::over(Arc::clone(&rings)),
+            wire: Wire {
+                endpoint: OWNER.endpoint,
+                peers,
+                epoch: 1,
+                config: OWNER,
+            },
+            bodies: &bodies,
+            classes: &CLASSES,
+            cpus: Vec::new(),
+            ahead: asked.ahead,
+        };
+        body(Scene {
+            owner,
+            control,
+            coverage,
+            peer: Peer::start(scope, setup).expect("the peer's thread starts"),
+            rings,
+            seen,
+        })
+    })
+}
+
+fn ready(scene: &mut Scene<'_, '_, '_, '_>) {
+    scene.turn_until(|scene| scene.peer.ready().expect("the peer stands"));
+}
+
+#[test]
+fn a_fill_a_hit_and_an_invalidate_cross_the_rings() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        let fill = scene.answered(&[send(Op::Fill, 1, 0)])[0];
+        assert_eq!(fill.end_kind, End::Stored);
+        assert!(fill.sent > 0 && fill.first_data >= fill.sent && fill.end >= fill.first_data);
+        let hit = scene.answered(&[send(Op::Get, 1, 0)])[0];
+        assert_eq!(hit.end_kind, End::Hit);
+        assert!(hit.sent >= fill.end && hit.end >= hit.sent);
+        let gone = scene.answered(&[send(Op::Invalidate, 1, 0)])[0];
+        assert_eq!(gone.end_kind, End::Stored);
+        assert_eq!(
+            scene.answered(&[send(Op::Get, 1, 0)])[0].end_kind,
+            End::Miss
+        );
+        let report = scene.owner.report();
+        assert_eq!(report.dropped, 0);
+        assert_eq!(scene.rings.moved(), report.received + report.sent);
+    });
+}
+
+#[test]
+fn an_invalidate_the_owner_drops_is_unanswered_at_its_bound() {
+    let asked = Asked {
+        fenced: false,
+        ..PLAIN
+    };
+    each(asked, |mut scene| {
+        ready(&mut scene);
+        let answer = scene.answered(&[send(Op::Invalidate, 1, 0)])[0];
+        assert_eq!((answer.end_kind, answer.end), (End::Unanswered, 0));
+        let dropped = scene.owner.report().dropped_by[DropReason::Declined as usize];
+        assert_eq!(dropped, 1);
+    });
+}
+
+#[test]
+fn rings_of_one_buffer_and_one_datagram_hold_both_sides_back_and_lose_nothing() {
+    let asked = Asked {
+        rings: (2, 1),
+        ..PLAIN
+    };
+    each(asked, |mut scene| {
+        ready(&mut scene);
+        for op in [Op::Fill, Op::Get] {
+            let sends: Vec<_> = (1..=6).map(|key| send(op, key, key % 2)).collect();
+            let ends: Vec<_> = (scene.answered(&sends).iter())
+                .map(|answer| answer.end_kind)
+                .collect();
+            let end = if op == Op::Get { End::Hit } else { End::Stored };
+            assert_eq!(ends, [end; 6]);
+        }
+        let report = scene.owner.report();
+        assert_eq!((report.dropped, report.failed), (0, 0));
+    });
+}
+
+#[test]
+fn frames_under_another_key_are_refused_as_unauthenticated_and_open_no_session() {
+    let asked = Asked {
+        stranger: true,
+        ..PLAIN
+    };
+    each(asked, |mut scene| {
+        let refused = DropReason::Unauthenticated as usize;
+        scene.turn_until(|scene| {
+            assert_eq!(scene.peer.ready(), Ok(false));
+            scene.owner.report().dropped_by[refused] >= 2
+        });
+        let report = scene.owner.report();
+        assert_eq!(report.dropped, report.dropped_by[refused]);
+    });
+}
+
+#[test]
+fn an_owner_stopped_under_way_gets_its_buffers_back_and_each_send_an_answer() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        let sends: Vec<_> = (1..=40).map(|key| send(Op::Fill, key, key % 2)).collect();
+        scene.peer.offer(&sends).expect("the peer takes the phase");
+        let mut answers = Vec::new();
+        scene.turn_until(|scene| {
+            scene.peer.take(&mut answers).expect("the peer stands");
+            !answers.is_empty()
+        });
+        scene.owner.close(0);
+        scene.turn_until(|scene| scene.owner.blockers().is_none());
+        let Scene {
+            owner,
+            mut peer,
+            rings,
+            ..
+        } = scene;
+        let shutdown = owner
+            .shutdown()
+            .map_err(|_| "blockers")
+            .expect("a drained owner");
+        assert_eq!(shutdown.transport.inner.stop(), Ok(()));
+        let begun = Instant::now();
+        while !peer.take(&mut answers).expect("the peer stands") {
+            assert!(begun.elapsed() < PATIENCE, "every send is answered");
+        }
+        assert_eq!(answers.len(), sends.len());
+        let stored = answers.iter().filter(|a| a.end_kind == End::Stored).count();
+        assert!(stored > 0 && stored < sends.len(), "{stored} stored");
+        assert!(peer.offer(&sends).is_err());
+        assert_eq!(peer.stop(), Ok(()));
+        drop(rings);
+    });
+}
+
+/// Every header field and body checksum is equal but for those that name the session, the send's sequence, the request
+/// and the owner's fill serial. A frame that equals an earlier one counts once, a resend among them. An ACK ahead of the last fragment follows from how the fragments
+/// fell into the peer's turns, as an ACK's grant does, so the case compares the last ACK of a get without its grant.
+#[test]
+fn both_peers_send_the_same_frames_for_the_same_requests() {
+    let sent = [false, true].map(|ahead| {
+        scene(Asked { ahead, ..PLAIN }, |mut scene| {
+            ready(&mut scene);
+            scene.seen.borrow_mut().clear();
+            for (op, class) in [
+                (Op::Fill, 0),
+                (Op::Get, 0),
+                (Op::Invalidate, 0),
+                (Op::Get, 0),
+                (Op::Fill, 1),
+                (Op::Get, 1),
+            ] {
+                scene.answered(&[send(op, 1 + class, class)]);
+            }
+            scene.turn_until(|scene| {
+                let seen = scene.seen.borrow();
+                seen.last().is_some_and(|(last, _)| last.kind == Kind::Ack)
+            });
+            let mut frames: Vec<(Header, u32)> = Vec::new();
+            for (header, crc) in scene.seen.borrow().iter() {
+                let ack = header.kind == Kind::Ack;
+                let frame = (
+                    Header {
+                        grant: if ack { 0 } else { header.grant },
+                        owner_nonce: [0; 16],
+                        client_nonce: [0; 16],
+                        sequence: 0,
+                        request: 0,
+                        allocation: 0,
+                        epoch: 0,
+                        tag: [0; 16],
+                        ..*header
+                    },
+                    *crc,
+                );
+                if !(ack && header.index < header.count) && !frames.contains(&frame) {
+                    frames.push(frame);
+                }
+            }
+            frames
+        })
+    });
+    let order: Vec<_> = sent[0].iter().map(|(header, _)| header.kind).collect();
+    let fill = |count| {
+        [Kind::PutBegin, Kind::PutPrepare]
+            .into_iter()
+            .chain(std::iter::repeat_n(Kind::PutData, count))
+    };
+    let read = [Kind::Get, Kind::Ack];
+    let expected: Vec<_> = fill(3)
+        .chain(read)
+        .chain([Kind::Invalidate])
+        .chain(fill(1))
+        .chain(read)
+        .collect();
+    assert_eq!(order, expected);
+    assert_eq!(sent[1], sent[0]);
+}
+
+/// The load judges such a fill's lateness from the miss's answer, so its BEGIN leaves behind that answer.
+#[test]
+fn a_fill_behind_a_get_of_its_own_key_waits_for_the_miss() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        for paced in [false, true] {
+            let sends: Vec<_> = (0..8)
+                .map(|at| Planned {
+                    at: if paced { 1 + at / 2 * 100_000 } else { 0 },
+                    ..send(
+                        if at % 2 == 0 { Op::Get } else { Op::Fill },
+                        10 * (1 + u8::from(paced)) + at as u8 / 2,
+                        1,
+                    )
+                })
+                .collect();
+            for pair in scene.answered(&sends).chunks(2) {
+                assert_eq!(
+                    (pair[0].end_kind, pair[1].end_kind),
+                    (End::Miss, End::Stored)
+                );
+                assert!(pair[1].sent >= pair[0].end, "{pair:?}");
+            }
+        }
+    });
+}

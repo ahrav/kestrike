@@ -601,6 +601,8 @@ pub use frame::{
     parse, seal,
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use frame::{KEY_AT, encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
 pub use geometry::{
@@ -617,12 +619,16 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
+#[cfg(test)]
+pub(crate) use owner::MAINTAIN_REST_US;
 pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,
     TurnSources,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner::{MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US};
 pub use pace::Pacer;
 pub use packet::{
     PacketExhausted, PacketLease, PacketPool, PacketPoolError, PacketPoolReport, PacketUse,
@@ -634,6 +640,8 @@ pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
     RequestTable,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use serve::header as frame_header;
 pub use serve::{
     Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,
     Serve, ServeConfig, ServeCore, ServeReport,

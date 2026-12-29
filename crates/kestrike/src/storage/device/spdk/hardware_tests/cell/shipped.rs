@@ -1,0 +1,1539 @@
+use std::cell::{Cell, RefCell};
+use std::num::{NonZeroU16, NonZeroU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use super::super::super::disk::SpdkDisk;
+use super::super::{PATIENCE, Unreachable};
+use super::binding::detached;
+use super::cap::{Capped, commands};
+use super::clocked::Provider;
+use super::device::{no_iommu_allowed, noted};
+use super::loads::Flags;
+use super::memory::{Far, Memory, Rings, TX_RING};
+use super::owner::Cut;
+use super::peer::Wire;
+use crate::bind::{FreshRecords, Metadata, NvmeBinding, identity_reach};
+use crate::failover::admission::AdmissionError;
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
+use crate::failover::fresh::Refusals;
+use crate::failover::identity::Key as AttachKey;
+use crate::failover::poll::Holder;
+use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
+use crate::failover::record::LocalRecord;
+use crate::failover::records::{
+    Ancestry, ERA, EXECUTION, Execution, Host, Namespace, Reach, ShardRecord, VolumeId,
+    VolumeRecord,
+};
+use crate::failover::report::RecoveryStatus;
+use crate::failover::restart::LocalSource;
+pub(super) use crate::host::config::ENGINE_BYTES;
+use crate::host::config::{Client as Peer, Config};
+use crate::host::duties::{Open, Periods, STATUS_US};
+use crate::host::fencer::{Admit, Admitted, Kept};
+use crate::host::incarnation::{
+    Announce, Composition, Device as Fenced, Ending, Held, Opening, Serving, Single, Stopped,
+};
+use crate::host::lane::Plane;
+use crate::host::link::{Incarnation, Link};
+use crate::host::plan::{Hosted, INTERVALS, Plan as Product};
+use crate::host::recover::Role;
+use crate::host::serve::{Attachment, Endpoint};
+use crate::host::time_namespace::Source;
+use crate::host::{Duties, Exit, HostGate, Lane, incarnate};
+use crate::native::{ArenaRegistration, DmaPolicy, DmaReport, Environment, Watchdog};
+use crate::net::ownership::{Shard, ShardGeneration};
+use crate::net::{Datagrams, KeyEntry, Keys, Owner, PacketPool};
+use crate::storage::device::connect::{
+    ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
+    connect_single_restart,
+};
+use crate::storage::page_coverage::page_len;
+use crate::storage::store::sim::SimStore;
+use crate::storage::store::{
+    Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
+};
+use crate::storage::{
+    AttachShape, BootClock, BufferArena, CpuSet, Disk, EngineBudget, LinuxPlatform, PhysicalClock,
+    Platform, PoolKind, QuiesceStatus, ReservationLimits, ServingClock, Shaped, SpdkAttachError,
+    SpdkConfig, Storage,
+};
+
+pub(super) const OWNER_CODE: &str = "of the product";
+pub(super) const LEFT_OUT: &str = "left out";
+pub(super) const STORE_MS: u64 = 20;
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or a pass is under way";
+const SHARD: u32 = 1;
+const HOST: u64 = 1;
+const PATIENCE_US: u64 = 30_000_000;
+const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
+const PORTS: (u16, u16) = (4000, 4100);
+const LINES: usize = 64;
+const TIMES: usize = 1 << 16;
+const TAKEN: Duration = Duration::from_secs(1);
+const LOOK_US: u64 = 1_000;
+pub(super) const KILLED: &str = "the cell ends this life with a fault";
+
+#[derive(Clone)]
+pub(super) struct Behind {
+    store: Arc<Mutex<SimStore>>,
+    times: Arc<Mutex<Vec<u32>>>,
+    ms: u64,
+}
+
+impl Behind {
+    pub(super) fn new(ms: u64) -> Self {
+        Self {
+            store: Arc::new(Mutex::new(SimStore::new())),
+            times: Arc::default(),
+            ms,
+        }
+    }
+
+    fn answered<T>(&self, call: impl FnOnce(&mut SimStore) -> T) -> T {
+        let began = std::time::Instant::now();
+        std::thread::sleep(Duration::from_millis(self.ms));
+        let answer = call(&mut self.store.lock().unwrap_or_else(PoisonError::into_inner));
+        let us = u32::try_from(began.elapsed().as_micros()).unwrap_or(u32::MAX);
+        let mut times = self.times.lock().unwrap_or_else(PoisonError::into_inner);
+        if times.len() < TIMES {
+            times.push(us);
+        }
+        answer
+    }
+
+    pub(super) fn timed(&self) -> Option<(usize, u32, u32)> {
+        let mut times = (self.times.lock().unwrap_or_else(PoisonError::into_inner)).clone();
+        times.sort_unstable();
+        let least = *times.first()?;
+        Some((times.len(), times[times.len() / 2], least))
+    }
+}
+
+impl Store for Behind {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.answered(|store| store.read(key))
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.answered(|store| keys.iter().map(|key| store.read(key)).collect())
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.answered(|store| store.write(key, write))
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.answered(|store| {
+            (writes.iter())
+                .map(|(key, write)| store.write(key, write))
+                .collect()
+        })
+    }
+
+    fn namespace(&self) -> Namespace {
+        (self.store.lock().unwrap_or_else(PoisonError::into_inner)).namespace()
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Marks(std::path::PathBuf);
+
+impl Marks {
+    pub(super) const NAME: &'static str = "shipped-watermark";
+
+    pub(super) fn laid(state: &std::path::Path) -> std::io::Result<Self> {
+        let marks = Self(state.join(Self::NAME));
+        marks.log()?.record(&Watermark::default())?;
+        Ok(marks)
+    }
+
+    fn log(&self) -> std::io::Result<FileLog> {
+        FileLog::new(self.0.clone())
+    }
+}
+
+pub(super) struct Listing {
+    volume: VolumeId,
+    attachment: InstanceId,
+}
+
+impl ControlPlane for Listing {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        if *volume != self.volume {
+            return Err(Unlisted);
+        }
+        Ok(vec![self.attachment.as_str().to_owned()])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Sizes {
+    pub volume_bytes: u64,
+    pub keys_max: u64,
+    pub object_bytes: u64,
+    pub engine_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Seats {
+    pub owner: Option<u32>,
+    pub recovery: CpuSet,
+    pub node: Option<u32>,
+    pub peers: Vec<usize>,
+    pub ahead: bool,
+}
+
+impl Seats {
+    #[cfg(test)]
+    pub(super) fn unplaced() -> Self {
+        Self {
+            owner: None,
+            recovery: CpuSet::empty(),
+            node: None,
+            peers: Vec::new(),
+            ahead: true,
+        }
+    }
+}
+
+pub(super) const PRINCIPALS: [u32; 2] = [1, 2];
+
+fn peer_key(principal: u32) -> [u8; 32] {
+    std::array::from_fn(|at| (at as u8).wrapping_mul(31) ^ (principal as u8) ^ 0xa5)
+}
+
+pub(super) struct Plan {
+    product: Product,
+    config: Config,
+    mapped: NvmeBinding,
+    seats: Seats,
+    store_ms: u64,
+}
+
+impl Plan {
+    pub(super) fn of(
+        sizes: &Sizes,
+        mapped: &NvmeBinding,
+        (state, instance): (&std::path::Path, InstanceId),
+        seats: Seats,
+        store_ms: u64,
+    ) -> Result<Self, String> {
+        use crate::failover::bounds::Bounds;
+        use crate::host::config::RESERVATION_COMMANDS;
+        use crate::storage::ReservationLimits;
+        let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
+            .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
+        let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000)
+            .map_err(|refusal| format!("bounds: {refusal:?}"))?;
+        let call = store_ms.saturating_mul(1_000).saturating_add(5_000);
+        let periods = Periods::new(&bounds, 150_000, 1_000_000, (call, call))
+            .map_err(|refusal| format!("periods: {refusal:?}"))?;
+        let address = |last: u8| {
+            std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(10, 0, 0, last), PORTS.1)
+        };
+        let config = Config {
+            state: state.to_owned(),
+            keys: state.join("cell.keys"),
+            endpoint: 0,
+            port: PORTS.0,
+            clients: vec![
+                Peer {
+                    principal: PRINCIPALS[0],
+                    address: address(2),
+                },
+                Peer {
+                    principal: PRINCIPALS[1],
+                    address: address(3),
+                },
+            ],
+            put: PRINCIPALS.to_vec(),
+            hugepages: std::path::PathBuf::from("/dev/hugepages"),
+            no_iommu: super::device::no_iommu_allowed(),
+            limits,
+            bounds,
+            clock_error_us: 1_000,
+            periods,
+            volume_bytes: sizes.volume_bytes,
+            keys_max: sizes.keys_max,
+            object_bytes: sizes.object_bytes,
+            engine_bytes: sizes.engine_bytes,
+            volume_iops: None,
+            volume_bytes_per_sec: None,
+            attachment: instance,
+        };
+        let product = Product::starting(&config, seats.recovery, Some(mapped))
+            .map_err(|refused| format!("the product's plan: {refused}"))?;
+        let product = match seats.owner {
+            Some(_) => product.seated(seats.recovery, seats.node)?,
+            None => product,
+        };
+        let mut seats = seats;
+        if seats.owner.is_some() {
+            for &cpu in product.body_check_cpus() {
+                seats.recovery.remove(cpu);
+            }
+        }
+        Ok(Self {
+            product,
+            config,
+            mapped: mapped.clone(),
+            seats,
+            store_ms,
+        })
+    }
+
+    pub(super) fn product(&self) -> &Product {
+        &self.product
+    }
+
+    pub(super) fn mapped(&self) -> &NvmeBinding {
+        &self.mapped
+    }
+
+    pub(super) fn seats(&self) -> &Seats {
+        &self.seats
+    }
+
+    pub(super) fn limits(&self) -> crate::storage::ReservationLimits {
+        self.config.limits
+    }
+
+    pub(super) fn reach(&self) -> Reach {
+        identity_reach(self.mapped.kind, self.mapped.pci)
+    }
+
+    pub(super) fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
+        self.product.storage(platform)
+    }
+
+    pub(super) fn budget(&self) -> EngineBudget {
+        EngineBudget::new(self.product.allowance())
+    }
+
+    pub(super) fn arena<P: Platform>(
+        &self,
+        platform: P,
+        budget: &mut EngineBudget,
+    ) -> Result<BufferArena<P>, String> {
+        let dataplane = self.product.dataplane();
+        let arena = (dataplane.arena.validate()).map_err(|error| format!("arena: {error:?}"))?;
+        BufferArena::initialize(&arena, platform, budget)
+            .map_err(|failure| format!("arena: {:?}", failure.error))
+    }
+
+    pub(super) fn view<'a, P: Platform>(
+        &self,
+        arena: &'a BufferArena<P>,
+    ) -> Result<PacketPool<'a>, String> {
+        let reserve = self.product.dataplane().reserve;
+        PacketPool::new(arena, PoolKind::PacketReceive, reserve)
+            .map_err(|error| format!("receive view: {error:?}"))
+    }
+
+    pub(super) fn rx_ring(&self) -> u32 {
+        let dataplane = self.product.dataplane();
+        let batch = u32::try_from(dataplane.batch).unwrap_or(u32::MAX);
+        dataplane.reserve.saturating_sub(batch)
+    }
+
+    pub(super) fn wire<P: Platform>(&self, storage: &Storage<P>) -> Result<Wire, String> {
+        Ok(Wire {
+            endpoint: self.config.endpoint,
+            peers: PRINCIPALS.map(|principal| (principal, peer_key(principal))),
+            epoch: 1,
+            config: self.product.owner(storage)?,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Control {
+    pub live: AtomicBool,
+    pub stop: AtomicBool,
+    /// While set, the stop ends the life with a fault.
+    pub kill: AtomicBool,
+    pub phase: AtomicU32,
+    pub taken: AtomicU32,
+    pub journal: AtomicBool,
+}
+
+impl Flags for Control {
+    fn live(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
+
+    /// Returns once the owner's hook has closed the phase before `index` and opened `index`.
+    fn phase(&self, index: u32) {
+        self.phase.store(index, Ordering::Release);
+        let asked = std::time::Instant::now();
+        while self.taken.load(Ordering::Acquire) != index && asked.elapsed() < TAKEN {
+            std::thread::yield_now();
+        }
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+pub(super) trait Device<'a, P: Platform> {
+    type Disk: Disk;
+
+    fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError>;
+
+    fn connect(&mut self, kept: Kept, arena: &'a BufferArena<P>) -> SingleConnected<Self::Disk>;
+
+    fn turn(&mut self, _ticks_ns: u64) {}
+
+    fn stop(&mut self, disk: Self::Disk) -> Result<(), Cut>;
+
+    fn contain<T>(&mut self, held: T) {
+        std::mem::forget(held);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(super) struct Work {
+    pub turns: u64,
+    pub worked: u64,
+    pub busy_ns: u64,
+    pub own_ns: u64,
+    pub wall_ns: u64,
+}
+
+impl Work {
+    pub(super) fn generator_ppm(&self) -> u64 {
+        let whole = self.busy_ns.saturating_add(self.own_ns).max(1);
+        (u128::from(self.own_ns) * 1_000_000 / u128::from(whole)) as u64
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(super) struct Report {
+    pub owner_code: &'static str,
+    pub card: &'static str,
+    pub network: &'static str,
+    pub store_ms: u64,
+    pub store: serde_json::Value,
+    pub clock: &'static str,
+    pub start: &'static str,
+    pub live_us: Option<u64>,
+    pub closed_cleanly: bool,
+    pub ended_by: String,
+    pub stopped: Result<(), String>,
+    pub plan: serde_json::Value,
+    pub ran: serde_json::Value,
+    pub selected: bool,
+    pub sessions: serde_json::Value,
+    pub seats: serde_json::Value,
+    pub work: Work,
+    pub work_sign: &'static str,
+    pub generator_ppm: u64,
+    pub totals: serde_json::Value,
+    pub owner_refused: Vec<serde_json::Value>,
+    pub phase_work: Vec<serde_json::Value>,
+    pub hits_hashed: Vec<serde_json::Value>,
+    pub arena_bytes: u64,
+    pub engine_bytes: u64,
+    pub keys_max: u64,
+    pub drive_seconds: Vec<serde_json::Value>,
+    pub journal_from: &'static str,
+    pub journal: Vec<serde_json::Value>,
+    pub duties: String,
+    pub lines: Vec<String>,
+}
+
+pub(super) struct Life<T> {
+    pub report: Report,
+    pub transport: Option<T>,
+}
+
+#[derive(Default)]
+struct Lines(Vec<String>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        if self.0.len() >= LINES {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        let line = String::from_utf8_lossy(line);
+        self.0.push(line.trim_end().to_owned());
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn stated(shaped: &Shaped, queue_pairs: u32, body_checkers: usize) -> serde_json::Value {
+    let get_bytes = match shaped.get_bytes {
+        Some(bytes) => serde_json::json!(bytes),
+        None => serde_json::json!("unbounded"),
+    };
+    serde_json::json!({
+        "gets": shaped.gets,
+        "get_bytes": get_bytes,
+        "puts": shaped.puts,
+        "small_puts": shaped.small_puts,
+        "open_writes": shaped.open_writes,
+        "write_commands": shaped.write_commands,
+        "read_buffers": shaped.read_buffers,
+        "write_buffers": shaped.write_buffers,
+        "maintain": shaped.maintain,
+        "read_ops": shaped.shape.read_ops,
+        "read_commands": shaped.shape.read_commands,
+        "read_ahead": shaped.shape.read_ahead,
+        "buffer_bytes": shaped.shape.buffer_bytes,
+        "table_depth": shaped.shape.table_depth,
+        "metadata_commands": shaped.shape.metadata_commands,
+        "write_join": shaped.shape.write_join,
+        "queue_pairs": queue_pairs,
+        "body_checkers": body_checkers,
+    })
+}
+
+const REFUSALS: [&str; 32] = [
+    "dropped",
+    "maintenance_refused",
+    "serve_refused_busy",
+    "serve_refused_peer",
+    "serve_refused_table",
+    "serve_refused_reads",
+    "serve_refused_draining",
+    "serve_refused_deadline",
+    "serve_errors",
+    "serve_dropped_replies",
+    "put_refused_live",
+    "put_refused_global_cap",
+    "put_refused_peer_share",
+    "put_refused_get_backlog",
+    "put_refused_lane_guard",
+    "put_refused_namespace",
+    "put_refused_fill_slots",
+    "put_refused_class",
+    "put_refused_journal",
+    "put_run_wait_refused",
+    "put_refused_in_progress",
+    "put_refused_other",
+    "put_reserve_refused",
+    "put_failed_receive",
+    "put_failed_publish",
+    "put_failed_timed_out",
+    "put_cancelled",
+    "put_failed_other",
+    "reads_refused",
+    "writes_refused",
+    "reads_failed",
+    "writes_failed",
+];
+
+fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> [u64; REFUSALS.len()] {
+    let (base, serve) = (owner.report(), owner.serve_report());
+    let (put, volume) = (owner.put_report(), owner.volume_report());
+    [
+        base.dropped,
+        base.maintenance_refused,
+        serve.refused_pressure.busy,
+        serve.refused_pressure.peer,
+        serve.refused_pressure.table,
+        serve.refused_pressure.reads,
+        serve.refused_draining,
+        serve.refused_deadline,
+        serve.errors,
+        serve.dropped_replies,
+        put.refused_live,
+        put.refused_global_cap,
+        put.refused_peer_share,
+        put.refused_get_backlog,
+        put.refused_lane_guard,
+        put.refused_namespace,
+        put.refused_fill_slots,
+        put.refused_class,
+        put.refused_journal,
+        put.run_wait_refused,
+        put.refused_in_progress,
+        put.refused_other,
+        put.reserve_refused,
+        put.failed_receive,
+        put.failed_publish,
+        put.failed_timed_out,
+        put.cancelled,
+        put.failed_other,
+        volume.reads_refused,
+        volume.writes_refused,
+        volume.reads_failed,
+        volume.writes_failed,
+    ]
+}
+
+fn since(before: &[u64; REFUSALS.len()], after: &[u64; REFUSALS.len()]) -> serde_json::Value {
+    let named = REFUSALS.iter().zip(before.iter().zip(after));
+    named
+        .map(|(name, (before, after))| ((*name).to_owned(), after.saturating_sub(*before).into()))
+        .collect::<serde_json::Map<String, serde_json::Value>>()
+        .into()
+}
+
+fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    duties: Open,
+) -> (bool, serde_json::Value) {
+    let read = (owner.storage()).with_suffix(|log| (log.is_open(), log.head(), log.durable()));
+    match read {
+        Ok((open, head, durable)) => {
+            let stated = serde_json::json!({
+                "open": open,
+                "blocks_sealed": head,
+                "blocks_durable": durable,
+                "duties": format!("{duties:?}"),
+            });
+            (open && duties == Open::Opened, stated)
+        }
+        Err(error) => (false, serde_json::json!({"unread": format!("{error:?}")})),
+    }
+}
+
+fn placed(at: usize, entry: serde_json::Value, into: &mut Vec<serde_json::Value>) {
+    if into.len() <= at {
+        into.resize(at + 1, serde_json::Value::Array(Vec::new()));
+    }
+    into[at] = entry;
+}
+
+pub(super) struct Parts<'p, 's, 'a, 'm, 'l, P: Platform, V, T> {
+    pub plan: &'p Plan,
+    pub storage: &'s Storage<P>,
+    pub arena: &'a BufferArena<P>,
+    pub view: &'m PacketPool<'a>,
+    pub fencing: &'a dyn ServingClock,
+    pub budget: &'p mut EngineBudget,
+    pub device: &'a RefCell<V>,
+    pub transport: T,
+    pub moved: &'p dyn Fn() -> u64,
+    pub store: Behind,
+    pub marks: Marks,
+    pub local: FreshRecords<'l>,
+    pub clocks: &'p mut dyn FnMut() -> Result<Box<dyn PhysicalClock>, String>,
+    pub platform: P,
+    pub control: &'p Control,
+    pub incarnation: u64,
+}
+
+fn monotonic_ns() -> u64 {
+    crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).unwrap_or(0)
+}
+
+fn reading_ns() -> u64 {
+    let from = monotonic_ns();
+    let last = (0..1_024).fold(from, |_, _| monotonic_ns());
+    last.saturating_sub(from) / 1_024
+}
+
+#[cfg(test)]
+struct Polled(bool);
+
+#[cfg(test)]
+impl Polled {
+    fn set() -> Self {
+        Self(crate::storage::volume::WAIT_RECOVERY.replace(false))
+    }
+}
+
+#[cfg(test)]
+impl Drop for Polled {
+    fn drop(&mut self) {
+        crate::storage::volume::WAIT_RECOVERY.set(self.0);
+    }
+}
+
+/// The build that made a record: its executable, the commit its operator states and its two switches.
+pub(super) fn build(commit: Option<&str>) -> serde_json::Value {
+    let executable = match (cfg!(test), cfg!(debug_assertions)) {
+        (true, _) => "test",
+        (false, true) => "debug",
+        (false, false) => "release",
+    };
+    serde_json::json!({
+        "executable": executable,
+        "commit": commit,
+        "measure": cfg!(feature = "measure"),
+        "kestrike_lab": cfg!(kestrike_lab),
+    })
+}
+
+#[cfg(test)]
+fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
+    Ok((HostGate::serving(), StandbyGate::qualified()))
+}
+
+#[cfg(all(kestrike_lab, not(test)))]
+fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
+    let admitted = local.lock.admitted_binding(local.host, local.metadata);
+    let (assignment, _) = admitted.map_err(|error| format!("the assignment: {error:?}"))?;
+    if assignment.fields().content != crate::failover::assignment::Content::Format {
+        return Err("the assignment gives no permission to format".to_owned());
+    }
+    let qualification = crate::host::LabQualification::new(&assignment);
+    Ok((
+        HostGate::lab(&qualification),
+        StandbyGate::lab(&qualification),
+    ))
+}
+
+#[cfg(not(any(test, kestrike_lab)))]
+fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
+    Err("the product's owner starts in a lab build of this program alone".to_owned())
+}
+
+fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Result<(), String> {
+    let shard = Shard::new(SHARD).ok_or("the shard")?;
+    let unopened = |error: std::io::Error| format!("the store's client: {error}");
+    let log = marks.log().map_err(unopened)?;
+    let mut client = Client::open(store.clone(), log).map_err(unopened)?;
+    match client.read::<ShardRecord>(Key::Shard(shard)) {
+        Ok(_) => return Ok(()),
+        Err(crate::storage::store::StoreError::Absent) => {}
+        Err(error) => return Err(format!("the shard record: {error:?}")),
+    }
+    let page_cap = u32::try_from(page_len(INTERVALS)).ok();
+    let reach = plan.reach();
+    let record = ShardRecord {
+        shard,
+        generation: ShardGeneration::new(1).ok_or("generation 1")?,
+        active: holder.volume,
+        owner: holder.host,
+        attempts: 0,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: NonZeroU16::MIN,
+        page_cap: page_cap.and_then(NonZeroU32::new).ok_or("the page's cap")?,
+        namespace: store.namespace(),
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach,
+        label: None,
+        binding: None,
+    };
+    let named = (reach != Reach::Shared).then_some(holder.instance);
+    let created = Reconciler::new(client).create_first(record, plan.product.layout(), ERA, named);
+    match created {
+        Ok(_) => Ok(()),
+        Err(ReconcileError::Store(error)) => Err(format!("the seed: {error:?}")),
+        Err(_) => Err("the seed: the reconciler refused the first records".to_owned()),
+    }
+}
+
+pub(super) fn life<'s, 'a, 'm, 'l, P, V, T>(
+    parts: Parts<'_, 's, 'a, 'm, 'l, P, V, T>,
+) -> Result<Life<T>, String>
+where
+    P: Platform + 'static,
+    V: Device<'a, P> + 'a,
+    T: Datagrams<'a>,
+{
+    let Parts {
+        plan,
+        storage,
+        arena,
+        view,
+        fencing,
+        budget,
+        device,
+        transport,
+        moved,
+        store,
+        marks,
+        mut local,
+        clocks,
+        platform,
+        control,
+        incarnation,
+    } = parts;
+    let (gate, standby) = gates(&local)?;
+    let (product, mapped) = (plan.product(), plan.mapped());
+    let volume = VolumeId::new(&mapped.volume).ok_or("the volume's ID names no record")?;
+    let holder = Holder {
+        volume,
+        host: Host::new(HOST).ok_or("the host")?,
+        instance: plan.config.attachment,
+    };
+    seeded(plan, (&store, &marks), &holder)?;
+    let shard = Shard::new(SHARD).ok_or("the shard")?;
+    let inputs = product
+        .inputs(shard, holder, (storage, Some(mapped)))
+        .ok_or("the reservation limits and the bounds disagree")?;
+    let caps = product.owner(storage)?;
+    let unopened = |error: std::io::Error| format!("the store's client: {error}");
+    let log = marks.log().map_err(unopened)?;
+    let client = Client::open(store.clone(), log).map_err(unopened)?;
+    let keyed = PRINCIPALS.map(peer_key);
+    let entries: Vec<KeyEntry<'_>> = (PRINCIPALS.iter().zip(&keyed))
+        .map(|(&principal, key)| KeyEntry { principal, key })
+        .collect();
+    let link = Link::default();
+    let unbound = |_: Host| None::<InstanceId>;
+    let listed = || Listing {
+        volume,
+        attachment: holder.instance,
+    };
+    let (mut listing, mut refusals_of_fresh) = (listed(), Refusals::default());
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    let mut boot = BootClock::default();
+    let last = Cell::new(0_u64);
+    let now_us = || {
+        let read = boot.now_us().or_else(|| {
+            boot.clear_suspend();
+            boot.now_us()
+        });
+        let now = match read {
+            Some(now) => now.max(last.get()),
+            None => {
+                control.stop.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(1));
+                last.get().saturating_add(1_000)
+            }
+        };
+        last.set(now);
+        device.borrow_mut().turn(now.saturating_mul(1_000));
+        super::seconds::turn(now);
+        now
+    };
+    let role = Cell::new(None::<Role>);
+    let vet = |client: &mut Client<Behind, FileLog>,
+               named: Role,
+               volume: &VolumeRecord,
+               shard: &ShardRecord| {
+        role.set(Some(named));
+        crate::host::ranges::vet(product, client, named, volume, shard)
+    };
+    let asked = (product.spdk().queue_pairs, product.body_check_cpus().len());
+    let planned = stated(&product.shaped(), asked.0, asked.1);
+    let ran_shape = Cell::new(None::<(Shaped, u32)>);
+    let shaped = &ran_shape;
+    let (depth, grant) = (product.depth(), product.grant());
+    let admit: Admit<'a> = Box::new(move |reach| device.borrow_mut().admit(reach));
+    let connect = Admitted(move |kept: Kept| {
+        let connected = device.borrow_mut().connect(kept, arena);
+        if let Ok((disk, ..)) = &connected {
+            let ran = AttachShape::admit_serving(storage, arena, disk, depth, &grant).ok();
+            let pairs = super::device::granted(disk.attach_facts()).map(|(_, queue)| queue.pairs);
+            shaped.set(ran.zip(pairs));
+        }
+        connected
+    });
+    let mut witness_us = || last.get();
+    let mut persist = |_: AttachKey| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
+    let mut attached = || false;
+    let (mut opens, mut record, mut sink) = (Lines::default(), Lines::default(), Lines::default());
+    let time = Source::host();
+    let hosted = Hosted::read_at_once(clocks()?, platform, Box::new(BootClock::default()), *budget);
+    let sessions = serde_json::json!({
+        "request_slots": caps.request_slots,
+        "peer_requests": caps.peer_requests,
+        "peer_put_reserve": caps.peer_put_reserve,
+        "puts": caps.put.puts,
+        "peer_puts": caps.put.peer_puts,
+        "peer_small_puts": caps.put.peer_small_puts,
+        "window": caps.caps.window,
+        "batch": caps.batch,
+        "maintain_work": caps.maintain_work,
+    });
+    let composition = Composition {
+        announce: Announce {
+            link: &link,
+            run: (
+                std::process::id(),
+                Incarnation::new(incarnation).ok_or("the incarnation")?,
+            ),
+            ended: None,
+            unsettled: false,
+            tries: TRIES,
+            taken_us: 0,
+        },
+        inputs: &inputs,
+        instance: &unbound,
+        execution: Execution::new([0; EXECUTION]),
+        client,
+        local: &mut local,
+        plane: &mut listing,
+        refusals: &mut refusals_of_fresh,
+        device: Fenced {
+            connect,
+            arena,
+            clock: fencing,
+            single: Some(Single {
+                mapped: mapped.clone(),
+                admit,
+            }),
+        },
+        clock: Box::new(BootClock::default()),
+        recovery: &mut recovery,
+        attachment: Attachment {
+            storage,
+            clock: clocks()?,
+            depth,
+            grant,
+            tick: product.tick(),
+        },
+        endpoint: Endpoint {
+            config: caps,
+            keys: Keys {
+                principals: &PRINCIPALS,
+                entries: &entries,
+                epoch: 1,
+                put: &PRINCIPALS,
+            },
+            transport,
+            receive: view,
+            body_check_cpus: product.body_check_cpus().to_vec(),
+        },
+        budget,
+        serving: Serving {
+            status_us: Some(STATUS_US),
+            ..product.serving(Plane(Box::new(listed())), plan.config.periods, hosted)
+        },
+        stop: &control.stop,
+        witness_us: &mut witness_us,
+        window_us: 0,
+        persist: &mut persist,
+        attached: &mut attached,
+        record: &mut record,
+        sink: &mut sink,
+        opens: &mut opens,
+        patience_us: PATIENCE_US,
+        time: &time,
+    };
+    #[cfg(test)]
+    let _polled = Polled::set();
+    let began = monotonic_ns();
+    let work = Cell::new(Work::default());
+    let heavy = Cell::new(0_u64);
+    let spans = RefCell::new(Vec::<[u64; 5]>::new());
+    let mut span = [0_u64; 5];
+    let hashed = RefCell::new(Vec::new());
+    let mut hashed_before = (0_u64, 0_u64);
+    let live_us = Cell::new(None::<u64>);
+    let opening = Cell::new("refused");
+    let checkers = Cell::new(0_usize);
+    let totals = RefCell::new(serde_json::Value::Null);
+    let dutied = RefCell::new(String::new());
+    let refused = RefCell::new(Vec::new());
+    let seconds = RefCell::new(Vec::new());
+    let journals = RefCell::new(Vec::new());
+    let mut journal_began = serde_json::Value::Null;
+    let (mut mark, mut seen, mut told, mut looked) = (began, (moved(), commands()), 0_u64, 0_u64);
+    let (mut phase, mut before) = (0_u32, [0_u64; REFUSALS.len()]);
+    let stopped = Cell::new(None::<Result<(), String>>);
+    let returned = RefCell::new(None::<T>);
+    let ending = std::thread::scope(|threads| {
+        let lane = |client: &mut Option<Client<Behind, FileLog>>| {
+            Lane::start(&gate, threads, client, storage, plan.seats.recovery)
+        };
+        let opened = |open: &Opening| {
+            opening.set(match open {
+                Opening::Warm(..) => "warm",
+                Opening::Cold(..) => "cold",
+                Opening::Fresh(..) => "fresh",
+                Opening::Refused(_) => "refused",
+            });
+        };
+        incarnate(
+            (&gate, standby),
+            composition,
+            now_us,
+            (vet, lane, opened),
+            |owner: &mut Owner<'_, '_, '_, P, V::Disk, T>,
+             duties: &Duties<'_, Behind, FileLog, P>,
+             now: u64| {
+                let done = monotonic_ns();
+                let mut counted = work.get();
+                if counted.turns == 0 {
+                    live_us.set(Some(done.saturating_sub(began) / 1_000));
+                    checkers.set(owner.body_check_threads());
+                    control.live.store(true, Ordering::Release);
+                }
+                let at = (moved(), commands());
+                let works = at != seen || duties.passing();
+                seen = at;
+                counted.turns += 1;
+                if works {
+                    counted.worked += 1;
+                    counted.busy_ns += done.saturating_sub(mark);
+                }
+                let asked = control.phase.load(Ordering::Acquire);
+                if asked != phase {
+                    let from = monotonic_ns();
+                    let spent = [
+                        counted.busy_ns,
+                        heavy.get(),
+                        counted.worked,
+                        done,
+                        counted.turns,
+                    ];
+                    let after = refusals(owner);
+                    let (open, logged) = journal(owner, duties.open());
+                    control.journal.store(open, Ordering::Release);
+                    if phase != 0 {
+                        let at = phase as usize - 1;
+                        let ends = serde_json::json!({"begin": journal_began.take(), "end": logged.clone()});
+                        placed(at, ends, &mut journals.borrow_mut());
+                        let ended = super::seconds::end();
+                        let stated = ended.iter().map(|second| second.stated());
+                        placed(at, stated.collect(), &mut seconds.borrow_mut());
+                        placed(at, since(&before, &after), &mut refused.borrow_mut());
+                        let mut spans = spans.borrow_mut();
+                        spans.resize(at, [0; 5]);
+                        spans.push(std::array::from_fn(|at| spent[at].saturating_sub(span[at])));
+                    }
+                    span = spent;
+                    let (tag, crc) = owner.hits_hashed();
+                    if phase != 0 {
+                        let share = serde_json::json!({
+                            "tag": tag.saturating_sub(hashed_before.0),
+                            "crc": crc.saturating_sub(hashed_before.1),
+                        });
+                        placed(phase as usize - 1, share, &mut hashed.borrow_mut());
+                    }
+                    hashed_before = (tag, crc);
+                    if asked != 0 {
+                        super::seconds::begin();
+                    }
+                    (phase, before, journal_began) = (asked, after, logged);
+                    control.taken.store(asked, Ordering::Release);
+                    heavy.set(heavy.get() + monotonic_ns().saturating_sub(from));
+                }
+                if !control.journal.load(Ordering::Relaxed) && now.saturating_sub(looked) >= LOOK_US
+                {
+                    looked = now;
+                    let (open, _) = journal(owner, duties.open());
+                    control.journal.store(open, Ordering::Release);
+                }
+                let stopping = control.stop.load(Ordering::Acquire);
+                if stopping || now.saturating_sub(told) >= 1_000_000 {
+                    told = now;
+                    let (base, serve) = (owner.report(), owner.serve_report());
+                    let (volume, put) = (owner.volume_report(), owner.put_report());
+                    *totals.borrow_mut() = serde_json::json!({
+                        "received": base.received,
+                        "sent": base.sent,
+                        "requests": serve.requests,
+                        "completed": serve.completed,
+                        "published": put.published,
+                        "reads_submitted": volume.reads_submitted,
+                        "writes_submitted": volume.writes_submitted,
+                        "writes_done": volume.writes_done,
+                        "maintained": base.maintained,
+                    });
+                    let (open, logged) = journal(owner, duties.open());
+                    control.journal.store(open, Ordering::Release);
+                    *dutied.borrow_mut() = logged.to_string();
+                    heavy.set(heavy.get() + monotonic_ns().saturating_sub(done));
+                }
+                let killed = stopping && control.kill.load(Ordering::Relaxed);
+                let exit = killed.then(|| Exit::Fault(KILLED.to_owned()));
+                counted.wall_ns = done.saturating_sub(began);
+                work.set(counted);
+                mark = done;
+                exit
+            },
+            |held: Held<'_, '_, '_, P, V::Disk, T>| {
+                control.stop.store(true, Ordering::Release);
+                let mut device = device.borrow_mut();
+                let (ended, transport) = match held {
+                    Held::Driver { disk, transport } => (device.stop(disk), Some(transport)),
+                    Held::Table { table, transport } => {
+                        device.contain(table);
+                        (Err(Cut::unproven("the fencer's table")), Some(transport))
+                    }
+                    Held::Volume { kept, transport } => {
+                        device.contain(kept);
+                        (Err(Cut::unproven("the volume")), Some(transport))
+                    }
+                    Held::Owner(owner) => {
+                        device.contain(owner);
+                        (Err(Cut::unproven("the owner")), None)
+                    }
+                    Held::Transport(transport) => (Ok(()), Some(transport)),
+                    Held::Unwound(transport) => {
+                        (Err(Cut::unproven("a release that unwound")), transport)
+                    }
+                };
+                *returned.borrow_mut() = transport;
+                let ended = ended.map_err(|cut| cut.what);
+                stopped.set(Some(ended.clone()));
+                ended
+            },
+            |_: u64| {
+                control.stop.store(true, Ordering::Release);
+                true
+            },
+        )
+    });
+    let Ending {
+        exit,
+        stopped: custody,
+        ..
+    } = ending;
+    let transport = match custody {
+        Stopped::Nothing(transport) => Some(transport),
+        Stopped::Custody(_) => returned.borrow_mut().take(),
+    };
+    if phase != 0 {
+        let ended = super::seconds::end();
+        let stated = ended.iter().map(|second| second.stated());
+        placed(
+            phase as usize - 1,
+            stated.collect(),
+            &mut seconds.borrow_mut(),
+        );
+    }
+    let stopped = stopped.take().unwrap_or(Ok(()));
+    let mut work = work.get();
+    let reading = reading_ns();
+    let phase_work = (spans.take().into_iter()).map(|[busy, heavy, worked, wall, turns]| {
+        let made = heavy + worked.saturating_mul(reading);
+        serde_json::json!({
+            "busy_ns": busy.saturating_sub(made),
+            "own_ns": made,
+            "wall_ns": wall,
+            "turns": turns,
+            "worked": worked,
+        })
+    });
+    let phase_work = phase_work.collect();
+    work.own_ns = heavy.get() + work.worked.saturating_mul(reading);
+    work.busy_ns = work.busy_ns.saturating_sub(work.own_ns);
+    let timed = store.timed();
+    let ran = shaped
+        .get()
+        .map(|(ran, pairs)| stated(&ran, pairs, checkers.get()));
+    let mut lines = opens.0;
+    lines.extend(record.0);
+    lines.extend(sink.0);
+    let seats = &plan.seats;
+    let report = Report {
+        owner_code: OWNER_CODE,
+        card: LEFT_OUT,
+        network: LEFT_OUT,
+        store_ms: timed.map_or(plan.store_ms, |(_, p50, _)| u64::from(p50 + 500) / 1_000),
+        store: serde_json::json!({
+            "asked_ms": plan.store_ms,
+            "calls": timed.map_or(0, |(calls, ..)| calls),
+            "p50_us": timed.map_or(0, |(_, p50, _)| p50),
+            "least_us": timed.map_or(0, |(.., least)| least),
+        }),
+        clock: "the caller's",
+        start: opening.get(),
+        live_us: live_us.get(),
+        closed_cleanly: matches!(exit, Exit::Stopped) && stopped.is_ok(),
+        ended_by: format!("{exit:?}"),
+        stopped,
+        selected: ran.as_ref() == Some(&planned),
+        plan: planned,
+        ran: ran.unwrap_or_else(|| serde_json::json!({})),
+        sessions,
+        seats: serde_json::json!({
+            "owner": seats.owner,
+            "checks": product.body_check_cpus(),
+            "lane_and_recovery": seats.recovery.cpus().collect::<Vec<_>>(),
+            "peers": seats.peers,
+            "peers_run": match seats.ahead {
+                true => "frames laid ahead",
+                false => "the product's client",
+            },
+            "node": seats.node,
+        }),
+        work,
+        work_sign: WORK_SIGN,
+        generator_ppm: work.generator_ppm(),
+        totals: totals.take(),
+        owner_refused: refused.take(),
+        phase_work,
+        hits_hashed: hashed.take(),
+        arena_bytes: product.backing()?,
+        engine_bytes: plan.config.engine_bytes,
+        keys_max: plan.config.keys_max,
+        drive_seconds: seconds.take(),
+        journal_from: "the owner",
+        journal: journals.take(),
+        duties: dutied.take(),
+        lines,
+    };
+    Ok(Life { report, transport })
+}
+
+pub(super) struct Card {
+    rings: Arc<Rings>,
+    wires: SyncSender<Wire>,
+}
+
+impl Card {
+    /// The card's stand-in, the peer's end of its rings, and the wire that the owner's start sends once.
+    pub(super) fn laid(plan: &Plan) -> (Self, Far, Receiver<Wire>) {
+        let rings = Rings::new(plan.rx_ring(), TX_RING);
+        let (wires, wired) = sync_channel(1);
+        let far = Far::over(Arc::clone(&rings));
+        (Self { rings, wires }, far, wired)
+    }
+
+    pub(super) fn open<'a>(&self, wire: Wire) -> Result<Memory<'a>, String> {
+        let sent = self.wires.try_send(wire);
+        sent.map_err(|_| "the peer took no wire".to_owned())?;
+        Ok(Memory::over(Arc::clone(&self.rings)))
+    }
+
+    pub(super) fn moved(&self) -> u64 {
+        self.rings.moved()
+    }
+
+    pub(super) fn close(transport: Option<Memory<'_>>) -> Result<(), String> {
+        transport.map_or_else(
+            || Err("the owner kept its transport".to_owned()),
+            Memory::stop,
+        )
+    }
+}
+
+pub(super) struct Custody<'e, 'l> {
+    pub env: &'e Environment,
+    pub lock: &'l crate::bind::OwnerLock,
+    pub host: &'e crate::bind::Host,
+    pub metadata: &'e dyn Metadata,
+    pub bytes: u64,
+    pub clock: Provider,
+}
+
+pub(super) struct Driven {
+    pub report: Result<Report, String>,
+    pub started: Vec<DmaReport>,
+    pub unstopped: bool,
+}
+
+const TEARDOWN: Duration = Duration::from_secs(30);
+
+struct Drive<'r, 'e, 'l> {
+    host: &'r crate::bind::Host,
+    lock: &'l crate::bind::OwnerLock,
+    metadata: &'r dyn Metadata,
+    registration: Option<ArenaRegistration<'e>>,
+    config: SpdkConfig,
+    limits: ReservationLimits,
+    bytes: u64,
+    started: Vec<DmaReport>,
+    refused: Option<String>,
+    unstopped: bool,
+}
+
+impl<'l> Drive<'_, '_, 'l> {
+    fn halt(&mut self, mut disk: SpdkDisk<'l>) -> Result<(), Cut> {
+        let halted = (|| {
+            let start = std::time::Instant::now();
+            while disk.quiesce() != QuiesceStatus::Stopped {
+                if start.elapsed() >= PATIENCE {
+                    return Err(Cut::new("driver-stop"));
+                }
+            }
+            let taken = self.registration.take();
+            let mut registration = taken.ok_or_else(|| Cut::new("registration"))?;
+            let stopped = disk.stop_proof().ok_or_else(|| Cut::new("stop-proof"))?;
+            registration
+                .device_stopped(stopped)
+                .inspect_err(|error| noted("device-stopped", error))
+                .map_err(|_| Cut::new("device-stopped"))?;
+            let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable));
+            let watchdog = watchdog.map_err(|_| Cut::new("watchdog"))?;
+            let undone = registration
+                .unregister(&watchdog)
+                .inspect_err(|retained| noted("unregister", &retained.error))
+                .map_err(|_| Cut::new("unregister"))?;
+            detached(disk, &undone)
+                .then_some(())
+                .ok_or_else(|| Cut::new("detach"))
+        })();
+        self.unstopped |= halted.is_err();
+        halted
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        if self.unstopped {
+            return Err("a driver's stop is unproven".to_owned());
+        }
+        let Some(registration) = self.registration.take() else {
+            return Ok(());
+        };
+        let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable));
+        let watchdog = watchdog.map_err(|error| format!("watchdog {:?}", error.kind()))?;
+        let undone = registration.unregister(&watchdog);
+        undone.map(drop).map_err(|retained| {
+            noted("unregister", &retained.error);
+            self.unstopped = true;
+            "the arena's registration stayed".to_owned()
+        })
+    }
+}
+
+impl<'a, 'l> Device<'a, LinuxPlatform> for Drive<'_, '_, 'l> {
+    type Disk = Capped<SpdkDisk<'l>>;
+
+    fn admit(&mut self, reach: Reach) -> Result<FreshAdmission, SpdkAttachError> {
+        admit_fresh(self.host, self.lock, self.metadata, self.config, reach)
+            .inspect_err(|refusal| noted("admission", refusal))
+    }
+
+    fn connect(
+        &mut self,
+        kept: Kept,
+        _: &'a BufferArena<LinuxPlatform>,
+    ) -> SingleConnected<Capped<SpdkDisk<'l>>> {
+        let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
+        let Some(registration) = self.registration.as_mut() else {
+            return unconnected(AdmissionError::Binding);
+        };
+        let (host, lock, limits) = (self.host, self.lock, self.limits);
+        let connected: SingleConnected<SpdkDisk<'l>> = match kept {
+            Kept::Admission(admitted) => {
+                let entry = admitted.entry();
+                let reach = identity_reach(entry.kind, entry.pci);
+                let metadata = self.metadata;
+                connect_single_fresh(host, lock, metadata, registration, admitted, reach, limits)
+            }
+            Kept::Built(entry) => {
+                let reach = identity_reach(entry.kind, entry.pci);
+                let Ok(record) = LocalSource::local(lock) else {
+                    return unconnected(AdmissionError::Record);
+                };
+                let held = (record, reach, &entry);
+                connect_single_restart(host, lock, registration, self.config, held, limits)
+            }
+        };
+        let (disk, pair, compared) = match connected {
+            Ok(connected) => connected,
+            Err(ConnectError::Attach(error)) => {
+                noted("attach", &error);
+                self.refused = Some(format!("attach: {error:?}"));
+                return Err(ConnectError::Attach(error));
+            }
+            Err(ConnectError::Controller(disk)) => {
+                self.refused = Some("the controller's readiness sample failed".to_owned());
+                let _ = self.halt(*disk);
+                return Err(ConnectError::Attach(SpdkAttachError::Connect));
+            }
+            Err(ConnectError::Unready(disk, unready)) => {
+                noted("ready", &unready);
+                self.refused = Some(format!("ready: {unready:?}"));
+                let _ = self.halt(*disk);
+                return Err(ConnectError::Attach(SpdkAttachError::Connect));
+            }
+        };
+        if let Some(registration) = &self.registration {
+            self.started.push(registration.report());
+        }
+        match Capped::new(disk, self.bytes) {
+            Ok(capped) => Ok((capped, pair, compared)),
+            Err((error, disk)) => {
+                self.refused = Some(format!("cap: {error:?}"));
+                let _ = self.halt(disk);
+                Err(ConnectError::Attach(SpdkAttachError::Connect))
+            }
+        }
+    }
+
+    fn stop(&mut self, disk: Capped<SpdkDisk<'l>>) -> Result<(), Cut> {
+        self.halt(disk.into_inner())
+    }
+
+    fn contain<T>(&mut self, held: T) {
+        self.unstopped = true;
+        std::mem::forget(held);
+    }
+}
+
+fn apart(seats: &Seats, checks: &[usize]) -> Result<usize, String> {
+    let owner = seats.owner.ok_or("seats: the owner has no processor")? as usize;
+    let shared = |cpu: usize| checks.contains(&cpu) || seats.recovery.contains(cpu);
+    if let Some(cpu) = checks.iter().find(|cpu| seats.recovery.contains(**cpu)) {
+        return Err(format!(
+            "seats: processor {cpu} is a check's and the lane's"
+        ));
+    }
+    if seats.recovery.is_empty() || seats.peers.is_empty() {
+        return Err("seats: no processor is left for the lane or the peer".to_owned());
+    }
+    if shared(owner) || seats.peers.contains(&owner) {
+        return Err(format!(
+            "seats: processor {owner} is the owner's and another thread's"
+        ));
+    }
+    match seats.peers.iter().find(|cpu| shared(**cpu)) {
+        Some(cpu) => Err(format!(
+            "seats: processor {cpu} is a peer's and another thread's"
+        )),
+        None => Ok(owner),
+    }
+}
+
+fn released(arena: BufferArena<LinuxPlatform>) -> Result<(), String> {
+    match arena.release() {
+        Ok(crate::storage::Released::Complete) => Ok(()),
+        Ok(partial) => {
+            noted("arena", &partial);
+            Err("the product's arena stayed held".to_owned())
+        }
+        Err(blocked) => {
+            noted("arena", &blocked);
+            Err("the product's arena stayed held".to_owned())
+        }
+    }
+}
+
+pub(super) fn drive(
+    custody: &Custody<'_, '_>,
+    plan: &Plan,
+    (store, marks): (&Behind, &Marks),
+    card: &Card,
+    control: &Control,
+    incarnation: u64,
+) -> Driven {
+    let (mut started, mut unstopped) = (Vec::new(), false);
+    let report = driven(
+        custody,
+        plan,
+        (store, marks),
+        card,
+        (control, incarnation),
+        (&mut started, &mut unstopped),
+    );
+    Driven {
+        report,
+        started,
+        unstopped,
+    }
+}
+
+fn driven(
+    custody: &Custody<'_, '_>,
+    plan: &Plan,
+    (store, marks): (&Behind, &Marks),
+    card: &Card,
+    (control, incarnation): (&Control, u64),
+    (started, unstopped): (&mut Vec<DmaReport>, &mut bool),
+) -> Result<Report, String> {
+    let owner = apart(plan.seats(), plan.product().body_check_cpus())?;
+    let seat =
+        CpuSet::from_cpus(&[owner]).ok_or("seats: the owner's processor is beyond the mask")?;
+    match seat.seat_current() {
+        Ok(None) => {}
+        Ok(Some(error)) | Err(error) => return Err(format!("seats: the owner's seat: {error}")),
+    }
+    let (lock, host, metadata) = (custody.lock, custody.host, custody.metadata);
+    let record = LocalSource::local(lock).map_err(|error| {
+        format!(
+            "the host-local record: {error:?}: lay it with the gated prepare of the device's kind"
+        )
+    })?;
+    let storage = plan.storage(LinuxPlatform)?;
+    let mut budget = plan.budget();
+    let arena = plan.arena(LinuxPlatform, &mut budget)?;
+    let policy = DmaPolicy {
+        allow_no_iommu: no_iommu_allowed(),
+    };
+    let registered = ArenaRegistration::register(custody.env, &arena, policy);
+    let registration = match registered {
+        Ok(registration) => registration,
+        Err(error) => {
+            noted("register", &error);
+            if error.retained {
+                *unstopped = true;
+                std::mem::forget(arena);
+            }
+            return Err("registration".to_owned());
+        }
+    };
+    let (lived, mut drive) = {
+        let view = plan.view(&arena);
+        let fencing = BootClock::default();
+        let device = RefCell::new(Drive {
+            host,
+            lock,
+            metadata,
+            registration: Some(registration),
+            config: plan.product().spdk(),
+            limits: plan.limits(),
+            bytes: custody.bytes,
+            started: Vec::new(),
+            refused: None,
+            unstopped: false,
+        });
+        let opened = plan.wire(&storage).and_then(|wire| card.open(wire));
+        let unstopped = || false;
+        let mut clocks = || -> Result<Box<dyn PhysicalClock>, String> {
+            match custody.clock {
+                Provider::Segment => super::binding::segment(&unstopped),
+                Provider::Scripted => {
+                    Ok(crate::storage::portable::scripted::ScriptedClock::trusted())
+                }
+            }
+        };
+        let lived = view.and_then(|view| {
+            let transport = opened?;
+            let moved = || card.moved();
+            life(Parts {
+                plan,
+                storage: &storage,
+                arena: &arena,
+                view: &view,
+                fencing: &fencing,
+                budget: &mut budget,
+                device: &device,
+                transport,
+                moved: &moved,
+                store: store.clone(),
+                marks: marks.clone(),
+                local: FreshRecords {
+                    lock,
+                    host,
+                    metadata,
+                    binding: record.binding().clone(),
+                    key: record.pair().key,
+                },
+                clocks: &mut clocks,
+                platform: LinuxPlatform,
+                control,
+                incarnation,
+            })
+        });
+        let lived =
+            lived.and_then(|lived: Life<_>| Card::close(lived.transport).map(|()| lived.report));
+        (lived, device.into_inner())
+    };
+    started.append(&mut drive.started);
+    let finished = drive.finish();
+    let refused = drive.refused.take();
+    if drive.unstopped {
+        *unstopped = true;
+        std::mem::forget((arena, storage));
+        let why = finished.err().unwrap_or_default();
+        return Err(format!("the driver's stop is unproven: {why}"));
+    }
+    released(arena)?;
+    finished?;
+    let mut report = lived.map_err(|why| match &refused {
+        Some(refused) => format!("{why}; the connect: {refused}"),
+        None => why,
+    })?;
+    if let Some(refused) = refused {
+        report.lines.push(format!("the connect: {refused}"));
+    }
+    report.clock = match custody.clock {
+        Provider::Segment => "segment",
+        Provider::Scripted => "scripted",
+    };
+    Ok(report)
+}

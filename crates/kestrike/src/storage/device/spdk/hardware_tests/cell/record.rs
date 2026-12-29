@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 
 use super::clocked::Note;
 use super::inputs::{Base, Inputs};
+use super::journal::{Journaled, Opening, Word};
 use super::ops::{Drained, Written};
-use super::owner::{Cpus, Cut, FORM};
+use super::owner::{Cpus, Cut, FORM, Opened};
 use super::phases::{Busy, End, PHASES, Ran};
+use super::seconds::Second;
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -137,9 +139,13 @@ pub(crate) struct Attached {
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
     pub(crate) fills_in_flight: Option<u32>,
+    pub(crate) gets_in_flight: Option<u32>,
+    pub(crate) journal: Word,
+    /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
+    pub(crate) bodies: (super::arrival::Word, Option<(Value, Value)>),
+    /// The record includes the plan's recovery I/O share when the share exists and at least one entry in `ran.opens` has `open != Opened::Refused`.
+    pub(crate) recovery_share: Option<crate::storage::HostShare>,
 }
-
-pub(crate) const JOURNAL: &str = "closed";
 
 impl Attached {
     #[cfg(test)]
@@ -156,6 +162,10 @@ impl Attached {
             pool_bytes: None,
             concurrency: None,
             fills_in_flight: None,
+            gets_in_flight: None,
+            journal: Word::Closed,
+            bodies: (super::arrival::Word::Whole, None),
+            recovery_share: None,
         }
     }
 
@@ -365,6 +375,13 @@ fn ended_with(
             (phase.to_owned(), counts)
         })
         .collect();
+    let mut seconds: serde_json::Map<String, Value> = (attached.listed().iter())
+        .map(|&phase| (phase.to_owned(), json!([])))
+        .collect();
+    for (phase, phased) in ran.map_or(&[][..], |ran| &ran.drive_seconds) {
+        let stated = phased.iter().map(Second::stated).collect();
+        seconds.insert((*phase).to_owned(), Value::Array(stated));
+    }
     let judged: Option<Unjudged> = verdict.and_then(Result::err);
     let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
     let record = json!({
@@ -417,6 +434,7 @@ fn ended_with(
         "exit": exit,
     });
     let mut record = record;
+    record["drive_seconds"] = json!(seconds);
     record["clock"] = json!(attached.clock);
     record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);
@@ -434,7 +452,27 @@ fn ended_with(
     record["concurrency"] = json!(slots);
     let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
     record["fills_in_flight"] = json!(fills);
-    record["journal"] = json!(JOURNAL);
+    let attach = |ran: &Ran| ran.opens.iter().any(|open| open.open != Opened::Refused);
+    if let Some(share) = attached.recovery_share.filter(|_| ran.is_some_and(attach)) {
+        record["recovery_share"] = super::shape::share_json(share);
+    }
+    if let Some(gets) = attached.gets_in_flight {
+        record["bounds"] = json!({"gets": gets, "fills": fills});
+        record["in_flight"] = json!(ran.map_or_else(Default::default, placed));
+    }
+    record["journal"] = json!(attached.journal.word());
+    if attached.journal == Word::Plan {
+        let read = ran.map(|ran| &ran.journal);
+        record["store"] = json!("memory");
+        record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
+        record["journal_phases"] = json!(read.map_or_else(Default::default, Journaled::phased));
+    }
+    let (word, laid) = &attached.bodies;
+    let (bodies, fragments) = laid.clone().unzip();
+    record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
+    if let Some(fragments) = fragments {
+        record["fragments"] = fragments;
+    }
     if let Some(serving) = attached.serving {
         record["serving"] = serving;
     }
@@ -442,9 +480,43 @@ fn ended_with(
         ran.busy.iter().map(|(phase, _)| *phase).collect()
     });
     record["phases"] = json!(closed);
+    // A run states the member only where a phase grew the samples' store inside its span, behind the room it was given.
+    let grown = ran.map_or(Vec::new(), |ran| ran.samples.grown());
+    if !grown.is_empty() {
+        let grown: serde_json::Map<String, Value> = (grown.into_iter())
+            .map(|(phase, times)| (phase.to_owned(), json!(times)))
+            .collect();
+        record["samples_grown"] = json!(grown);
+    }
     Ended {
         exit,
         measures,
         record,
     }
+}
+
+fn placed(ran: &Ran) -> serde_json::Map<String, Value> {
+    let kind = |places: &super::timed::Places| {
+        json!({
+            "most": places.most,
+            "waited": places.waited,
+            "wait_p99_us": places.wait_p99_us,
+        })
+    };
+    let phased = |(phase, busy): &(&str, Busy)| {
+        let [gets, fills] = busy.turns.apart.as_ref()?;
+        let places = json!({"gets": kind(gets), "fills": kind(fills)});
+        Some(((*phase).to_owned(), places))
+    };
+    ran.busy.iter().filter_map(phased).collect()
+}
+
+fn opening(opening: Opening) -> Value {
+    json!({
+        "region_blocks": opening.region,
+        "share_bytes": opening.share_bytes,
+        "share_interval_us": opening.share_interval,
+        "pass_unit_ns": opening.pass_unit_ns,
+        "pass_run_units": opening.pass_run_units,
+    })
 }

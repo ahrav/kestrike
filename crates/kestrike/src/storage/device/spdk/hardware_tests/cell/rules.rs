@@ -374,6 +374,17 @@ impl Answer {
             at_us,
         })
     }
+
+    /// The owner's error verdict overrides the byte check and sets `intact` to `false`.
+    pub(crate) fn judged(self, error: bool) -> Self {
+        match self {
+            Self::Hit(hit) if error => Self::Hit(Hit {
+                intact: false,
+                ..hit
+            }),
+            answer => answer,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
