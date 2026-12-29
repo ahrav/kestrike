@@ -20,8 +20,12 @@
 //!
 //! The recorder writes through a pending buffer of fixed capacity and keeps
 //! diagnostics in a fixed ring that drops its oldest entry, so it is lossy
-//! by declaration. Pushing a record while an action runs is a harness
-//! defect. The record maximum counts every record: the recorder keeps room
+//! by declaration. It builds each record in its place in that buffer, and
+//! the digest and the chain segment take the pending records together:
+//! before a checkpoint, before a record outside the digest, before the
+//! buffer goes to the sink and where the digest is read. Pushing a record
+//! while an action runs is a harness defect. The record maximum counts
+//! every record: the recorder keeps room
 //! below it for the ring, the terminal and their checkpoints, and once a
 //! record would reach into that room it takes no more and closes with a
 //! `Cap` terminal. A failed write or flush closes it with a `Sink`
@@ -104,21 +108,31 @@ pub(crate) enum Tag {
 }
 
 impl Tag {
+    /// Every tag, at the place its code names: the codes count from 1.
+    const LISTED: [Self; 10] = [
+        Self::Begin,
+        Self::Field,
+        Self::Choice,
+        Self::Turn,
+        Self::Clock,
+        Self::Event,
+        Self::Violation,
+        Self::Terminal,
+        Self::Checkpoint,
+        Self::Diagnostic,
+    ];
+
+    /// The tag of `code`. A load asks this of every record, so the answer
+    /// is one read of the list.
     pub(crate) fn from_code(code: u8) -> Option<Self> {
-        [
-            Self::Begin,
-            Self::Field,
-            Self::Choice,
-            Self::Turn,
-            Self::Clock,
-            Self::Event,
-            Self::Violation,
-            Self::Terminal,
-            Self::Checkpoint,
-            Self::Diagnostic,
-        ]
-        .into_iter()
-        .find(|tag| *tag as u8 == code)
+        const {
+            let mut at = 0;
+            while at < Tag::LISTED.len() {
+                assert!(Tag::LISTED[at] as usize == at + 1);
+                at += 1;
+            }
+        }
+        Self::LISTED.get(usize::from(code).checked_sub(1)?).copied()
     }
 
     /// Whether the record enters the digest and the checkpoint chain.
@@ -379,11 +393,17 @@ type Record = [u8; RECORD];
 
 fn record(tag: Tag, sub: u8, chunk: u16, payload: &[u8]) -> Record {
     let mut out = [0; RECORD];
+    built(&mut out, tag, sub, chunk, payload);
+    out
+}
+
+/// Writes the record of `tag`, `sub`, `chunk` and `payload` into `out`,
+/// which holds zeros.
+fn built(out: &mut Record, tag: Tag, sub: u8, chunk: u16, payload: &[u8]) {
     out[0] = tag as u8;
     out[1] = sub;
     out[2..4].copy_from_slice(&chunk.to_le_bytes());
     out[4..4 + payload.len()].copy_from_slice(payload);
-    out
 }
 
 /// `chunk`, at most 43 bytes, after its length byte, zero-padded.
@@ -392,6 +412,22 @@ fn sized(chunk: &[u8]) -> [u8; PAYLOAD] {
     out[0] = chunk.len() as u8;
     out[1..1 + chunk.len()].copy_from_slice(chunk);
     out
+}
+
+/// Takes `records` into the digest and the chain segment, a block of the
+/// digest at a time and the two in turn; the digest took `behind` bytes
+/// before them. The two hash the same bytes, and a processor works on the
+/// two blocks side by side, which it cannot do on one hash's blocks, since
+/// each waits for the one before it.
+fn twinned(digest: &mut Sha256, segment: &mut Sha256, records: &[u8], behind: u64) {
+    const BLOCK: usize = 64;
+    let open = (behind % BLOCK as u64) as usize;
+    let head = ((BLOCK - open) % BLOCK).min(records.len());
+    let (head, blocks) = records.split_at(head);
+    for piece in std::iter::once(head).chain(blocks.chunks(BLOCK)) {
+        digest.update(piece);
+        segment.update(piece);
+    }
 }
 
 /// The chain value after `previous` over a segment hashing to `segment`.
@@ -423,6 +459,9 @@ pub(crate) struct Recorder<W: Write> {
     sink: Option<W>,
     capacity: Capacity,
     pending: Vec<u8>,
+    /// Where in `pending` the records begin that the digest and the chain
+    /// segment have not taken. Every record from there on is semantic.
+    unhashed: usize,
     digest: Sha256,
     segment: Sha256,
     chain: [u8; 32],
@@ -447,6 +486,7 @@ impl<W: Write> Recorder<W> {
             sink: Some(sink),
             capacity,
             pending: Vec::with_capacity(capacity.pending * RECORD),
+            unhashed: 0,
             digest: Sha256::new(),
             segment: Sha256::new(),
             chain: seed(),
@@ -488,14 +528,14 @@ impl<W: Write> Recorder<W> {
                 self.state = State::Closed(Infrastructure::Cap);
                 return;
             };
-            self.push(record(Tag::Field, field as u8, at, &sized(chunk)));
+            self.push(Tag::Field, field as u8, at, &sized(chunk));
         }
     }
 
     /// Records each choice record of `tape`.
     pub(crate) fn choices(&mut self, tape: &[u8]) {
         for choice in tape.chunks(CHOICE_LEN) {
-            self.push(record(Tag::Choice, 0, 0, choice));
+            self.push(Tag::Choice, 0, 0, choice);
         }
     }
 
@@ -513,16 +553,16 @@ impl<W: Write> Recorder<W> {
         payload[8..24].copy_from_slice(event);
         payload[24..32].copy_from_slice(&outcome.to_le_bytes());
         payload[32..].copy_from_slice(observation);
-        self.push(record(Tag::Turn, 0, 0, &payload));
+        self.push(Tag::Turn, 0, 0, &payload);
     }
 
     /// Records a clock move to `now`.
     pub(crate) fn clock(&mut self, now: u64) {
-        self.push(record(Tag::Clock, 0, 0, &now.to_le_bytes()));
+        self.push(Tag::Clock, 0, 0, &now.to_le_bytes());
     }
 
     pub(crate) fn event(&mut self, event: &Event) {
-        self.push(record(Tag::Event, event.kind, 0, &event.payload));
+        self.push(Tag::Event, event.kind, 0, &event.payload);
     }
 
     /// Records the run's first violation, then a checkpoint, and writes
@@ -533,7 +573,7 @@ impl<W: Write> Recorder<W> {
             return;
         }
         self.violated = true;
-        self.push(record(Tag::Violation, 0, 0, payload));
+        self.push(Tag::Violation, 0, 0, payload);
         if self.state == State::Open {
             if self.since > 0 {
                 self.checkpoint();
@@ -549,7 +589,7 @@ impl<W: Write> Recorder<W> {
         if entry[0] == Tag::Violation as u8 {
             self.violation(entry[4..].try_into().expect("a record's payload"));
         } else {
-            self.push(*entry);
+            self.take(|place| *place = *entry);
         }
     }
 
@@ -583,7 +623,9 @@ impl<W: Write> Recorder<W> {
     /// stream order, which equals the SHA-256 over the first that many
     /// semantic records of every bundle that continues this stream.
     pub(crate) fn prefix(&self) -> (u64, [u8; 32]) {
-        (self.semantic, self.digest.clone().finalize().into())
+        let mut digest = self.digest.clone();
+        digest.update(&self.pending[self.unhashed..]);
+        (self.semantic, digest.finalize().into())
     }
 
     /// Ends the bundle: writes the diagnostic ring, a terminal record of
@@ -604,7 +646,7 @@ impl<W: Write> Recorder<W> {
                 0
             };
             for at in 0..ring.len() {
-                self.write(&ring[(start + at) % ring.len()]);
+                self.outside(&ring[(start + at) % ring.len()]);
             }
             self.seal(record(
                 Tag::Terminal,
@@ -621,6 +663,8 @@ impl<W: Write> Recorder<W> {
         if self.state == State::Closed(Infrastructure::Sink) {
             terminal = Terminal::Infrastructure(Infrastructure::Sink);
         }
+        // A recorder whose sink failed still holds the record that met the failure.
+        self.absorb();
         Closed {
             terminal,
             digest: std::mem::take(&mut self.digest).finalize().into(),
@@ -632,7 +676,13 @@ impl<W: Write> Recorder<W> {
         }
     }
 
-    fn push(&mut self, entry: Record) {
+    fn push(&mut self, tag: Tag, sub: u8, chunk: u16, payload: &[u8]) {
+        self.take(|place| built(place, tag, sub, chunk, payload));
+    }
+
+    /// Takes one semantic record, which `build` writes into its zeroed place
+    /// in the stream, and the cadence checkpoint it may bring.
+    fn take(&mut self, build: impl FnOnce(&mut Record)) {
         if self.state != State::Open {
             return;
         }
@@ -647,35 +697,61 @@ impl<W: Write> Recorder<W> {
             self.state = State::Closed(Infrastructure::Cap);
             return;
         }
-        self.seal(entry);
+        self.since += 1;
+        self.semantic += 1;
+        build(self.place());
         if self.since == self.capacity.every {
             self.checkpoint();
         }
     }
 
-    /// Takes a semantic record into the digest, the chain segment and the
-    /// stream.
+    /// Takes a semantic record into the stream. The digest and the chain
+    /// segment take it with the pending records, in
+    /// [`absorb`](Self::absorb).
     fn seal(&mut self, entry: Record) {
-        self.digest.update(entry);
-        self.segment.update(entry);
         self.since += 1;
         self.semantic += 1;
-        self.write(&entry);
+        *self.place() = entry;
+    }
+
+    /// Takes into the digest and the chain segment the pending records that
+    /// neither holds yet, in stream order: before a checkpoint closes the
+    /// segment, before a record outside the digest, before the pending
+    /// buffer goes to the sink and where the digest is read.
+    fn absorb(&mut self) {
+        let records = &self.pending[self.unhashed..];
+        let behind = self.semantic * RECORD as u64 - records.len() as u64;
+        twinned(&mut self.digest, &mut self.segment, records, behind);
+        self.unhashed = self.pending.len();
     }
 
     fn checkpoint(&mut self) {
+        self.absorb();
         let segment = std::mem::take(&mut self.segment).finalize().into();
         self.chain = chain(&self.chain, segment);
         self.since = 0;
-        self.write(&checkpoint_record(&self.chain, self.semantic));
+        self.outside(&checkpoint_record(&self.chain, self.semantic));
     }
 
-    fn write(&mut self, entry: &Record) {
+    /// Writes a record that stays outside the digest, a checkpoint or a
+    /// diagnostic, behind the semantic records before it.
+    fn outside(&mut self, entry: &Record) {
+        self.absorb();
+        *self.place() = *entry;
+        self.unhashed = self.pending.len();
+    }
+
+    /// The next record's place in the pending buffer, which holds zeros. A
+    /// full buffer goes to the sink first.
+    fn place(&mut self) -> &mut Record {
         self.records += 1;
         if self.pending.len() + RECORD > self.pending.capacity() {
             self.flush();
         }
-        self.pending.extend_from_slice(entry);
+        let at = self.pending.len();
+        self.pending.resize(at + RECORD, 0);
+        let place = self.pending[at..].first_chunk_mut();
+        place.expect("the buffer grew by a record")
     }
 
     fn sink(&mut self) -> &mut W {
@@ -687,6 +763,7 @@ impl<W: Write> Recorder<W> {
     /// Writes the pending buffer to the sink; a failed write closes the
     /// recorder with a `Sink` terminal.
     pub(crate) fn flush(&mut self) {
+        self.absorb();
         if self.state != State::Closed(Infrastructure::Sink)
             && self
                 .sink
@@ -696,6 +773,7 @@ impl<W: Write> Recorder<W> {
             self.state = State::Closed(Infrastructure::Sink);
         }
         self.pending.clear();
+        self.unhashed = 0;
     }
 }
 
