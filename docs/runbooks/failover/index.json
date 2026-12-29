@@ -305,6 +305,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/supervise.rs",
      "symbol": "pub struct Core",
      "sha256": null
@@ -571,6 +576,11 @@
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
      "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
      "sha256": null
     },
     {
@@ -1408,6 +1418,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -1642,6 +1657,11 @@
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
      "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
      "sha256": null
     },
     {
@@ -3252,6 +3272,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3489,6 +3514,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3723,6 +3753,11 @@
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
      "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh_resume.rs",
+     "symbol": "pub(crate) fn resume",
      "sha256": null
     },
     {
