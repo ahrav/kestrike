@@ -104,6 +104,7 @@ pub(super) enum Answer {
 #[derive(Default)]
 pub(super) struct Script {
     calls: Vec<Call>,
+    pub(super) segments: Option<u16>,
     /// The handle address each native call named, by position in the call log; zero for a call that names none.
     pub(super) handles: Vec<usize>,
     pub(super) answers: Vec<(usize, Answer)>,
@@ -1087,6 +1088,10 @@ unsafe impl Native for Scripted {
             (callback, arg),
             None,
         )
+    }
+
+    unsafe fn list_segments(_: *mut sys::spdk_nvme_ctrlr) -> u16 {
+        SCRIPT.with_borrow(|script| script.segments.unwrap_or(250))
     }
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {

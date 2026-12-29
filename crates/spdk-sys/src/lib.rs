@@ -345,6 +345,9 @@ pub type spdk_nvme_req_next_sge_cb = Option<
     ) -> core::ffi::c_int,
 >;
 
+/// `spdk/nvme.h` defines the corresponding C enumerator of `spdk_nvme_ctrlr_flags`.
+pub const SPDK_NVME_CTRLR_SGL_SUPPORTED: u64 = 1 << 0;
+
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
@@ -367,6 +370,17 @@ unsafe extern "C" {
         reset_sgl_fn: spdk_nvme_req_reset_sgl_cb,
         next_sge_fn: spdk_nvme_req_next_sge_cb,
     ) -> core::ffi::c_int;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_flags`.
+    pub fn spdk_nvme_ctrlr_get_flags(ctrlr: *mut spdk_nvme_ctrlr) -> u64;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_max_sges`.
+    pub fn spdk_nvme_ctrlr_get_max_sges(ctrlr: *const spdk_nvme_ctrlr) -> u16;
+
     pub fn spdk_sys_page_hold_set(
         hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,
         release: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize)>,

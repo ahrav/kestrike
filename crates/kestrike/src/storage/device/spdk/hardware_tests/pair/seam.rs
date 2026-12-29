@@ -314,6 +314,11 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::writev(ns, qpair, lba, count, callback, arg, list) }
     }
 
+    unsafe fn list_segments(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u16 {
+        // SAFETY: The caller must satisfy the safety requirements of `N::list_segments` for `ctrlr`.
+        unsafe { N::list_segments(ctrlr) }
+    }
+
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
         passed();
         // SAFETY: the caller's contract.

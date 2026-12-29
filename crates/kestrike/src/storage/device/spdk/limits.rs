@@ -50,7 +50,6 @@ pub(crate) struct Limits {
     pub(crate) commands: u32,
     pub(crate) io_queue_size: u32,
     pub(crate) io_queue_requests: u32,
-    pub(crate) boundary: u32,
 }
 
 /// Why a namespace or qpair cannot back the driver.
@@ -202,7 +201,6 @@ impl NamespaceFacts {
             commands,
             io_queue_size: self.max_queue_size,
             io_queue_requests: depth.saturating_mul(requests_per),
-            boundary: self.boundary,
         })
     }
 }

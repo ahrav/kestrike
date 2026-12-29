@@ -391,6 +391,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     rung: Box<[u32]>,
     turn: usize,
     lane: Option<(u32, u64)>,
+    segments: u16,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
     /// The picks with room in their sink that remain before the next removal-flag read.
@@ -1656,6 +1657,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // SAFETY: On success, `configure` has completed any Get Features command it submitted with `request`.
         drop(unsafe { Box::from_raw(request.as_ptr()) });
         let ready = registration.readiness();
+        // SAFETY: `ctrlr` is the attached controller, which stays valid until this driver detaches it.
+        let segments = unsafe { N::list_segments(ctrlr.as_ptr()) };
         Ok(Self {
             authority: None,
             ctrlr,
@@ -1664,6 +1667,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             pairs: configured.pairs,
             turn: 0,
             lane: None,
+            segments,
             pci: configured.pci,
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(configured.slots),
@@ -2092,6 +2096,8 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                 .collect(),
             turn: 0,
             lane: None,
+            segments: super::disk_tests::SCRIPT
+                .with_borrow(|script| script.segments.unwrap_or(250)),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(slots),
@@ -3351,10 +3357,10 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
             at >> limits.sector_shift,
             device.byte_len() >> limits.sector_shift,
         );
-        let crosses = limits.boundary != 0
-            && (lba & u64::from(limits.boundary - 1)) + u64::from(count)
-                > u64::from(limits.boundary);
-        if crosses {
+        let boundary = self.facts.identify.transfer().boundary;
+        let crosses = boundary != 0
+            && (lba & u64::from(boundary - 1)) + u64::from(count) > u64::from(boundary);
+        if crosses || pieces.len() >= usize::from(self.segments) {
             return Err(refusal(RefusalReason::Unsupported, None));
         }
         let lane = self.lane;

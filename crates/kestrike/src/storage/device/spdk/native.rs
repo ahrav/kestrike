@@ -252,6 +252,14 @@ pub unsafe trait Native {
         ),
     ) -> i32;
 
+    /// `list_segments` returns `spdk_nvme_ctrlr_get_max_sges` for a controller whose `spdk_nvme_ctrlr_get_flags` hold
+    /// `SPDK_NVME_CTRLR_SGL_SUPPORTED`, and zero for every other controller.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the requirements of both named SPDK functions.
+    unsafe fn list_segments(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u16;
+
     /// `spdk_nvme_qpair_process_completions`.
     ///
     /// # Safety
@@ -588,6 +596,17 @@ unsafe impl Native for Spdk {
         // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
         unsafe {
             sys::spdk_nvme_ns_cmd_writev(ns, qpair, lba, count, callback, arg, 0, reset, next)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn list_segments(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u16 {
+        // SAFETY: The caller meets the requirements of `spdk_nvme_ctrlr_get_flags` and `spdk_nvme_ctrlr_get_max_sges`.
+        unsafe {
+            match sys::spdk_nvme_ctrlr_get_flags(ctrlr) & sys::SPDK_NVME_CTRLR_SGL_SUPPORTED {
+                0 => 0,
+                _ => sys::spdk_nvme_ctrlr_get_max_sges(ctrlr),
+            }
         }
     }
 

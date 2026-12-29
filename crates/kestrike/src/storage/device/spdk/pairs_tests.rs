@@ -4,6 +4,7 @@ use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
 };
 use super::super::geometry::DeviceRange;
+use super::super::identify::{IdentifySnapshot, TransferLimits};
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, configure_with, script, stop};
 use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
@@ -11,7 +12,7 @@ use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, regis
 use super::limits::{Limits, NamespaceFacts};
 use crate::bind::DeviceKind;
 use crate::native::{Environment, registration_tests};
-use crate::storage::{ControllerEvent, QueueGrant, ReservationLimits};
+use crate::storage::{AttachFacts, ControllerEvent, QueueGrant, ReservationLimits};
 
 const PAGE: usize = 4096;
 
@@ -1015,14 +1016,15 @@ fn a_write_list_that_crosses_the_namespace_s_optimal_boundary_is_refused_ahead_o
     let mut memory = vec![0u8; 6 * PAGE];
     let skew = memory.as_ptr().align_offset(PAGE);
     let pages = &mut memory[skew..skew + 4 * PAGE];
-    let bounded = NamespaceFacts {
-        max_queue_size: 8,
-        boundary: 256,
-        ..facts()
-    };
-    let limits = bounded.limits(10).unwrap().over(10, 1);
-    assert_eq!(limits.boundary, 256, "premise: a boundary of 32 units");
+    let limits = limits_of(8, 10, 1);
     let mut disk = driver("scripted:pairs-list-boundary", limits, 1, pages);
+    let facts = crate::storage::volume_fixture::facts_for(limits.capacity, limits.transfer);
+    let transfer = TransferLimits {
+        boundary: 256,
+        ..facts.identify.transfer()
+    };
+    let identify = IdentifySnapshot::new(facts.identify.raw().clone(), transfer);
+    disk.set_facts(AttachFacts { identify, ..facts });
     let first = NonNull::new(pages.as_mut_ptr()).unwrap();
     // SAFETY: `at + len` lies inside the four pages for each piece the test builds.
     let piece = |at: usize, len: usize| DmaRange::new(unsafe { first.add(at) }, at, len as u32);
@@ -1055,6 +1057,58 @@ fn a_write_list_that_crosses_the_namespace_s_optimal_boundary_is_refused_ahead_o
         );
     });
     assert_eq!(pick(&mut disk, 4), [2]);
+}
+
+#[test]
+fn a_write_list_is_refused_where_the_controller_has_no_sgl_or_takes_no_more_segments_than_the_list_holds()
+ {
+    for (segments, taken) in [
+        (0_u16, [false, false]),
+        (2, [true, false]),
+        (3, [true, true]),
+    ] {
+        let mut memory = vec![0u8; 6 * PAGE];
+        let skew = memory.as_ptr().align_offset(PAGE);
+        let pages = &mut memory[skew..skew + 4 * PAGE];
+        SCRIPT.take();
+        SCRIPT.with_borrow_mut(|script| script.segments = Some(segments));
+        let address = format!("scripted:pairs-list-sgl-{segments}");
+        let mut disk = SpdkDisk::<Scripted>::scripted_pairs(&address, limits_of(8, 10, 1), 1);
+        let len = u32::try_from(pages.len()).unwrap();
+        disk.mark_verified(DmaRange::new(NonNull::from(&mut *pages).cast(), 0, len));
+        let first = NonNull::new(pages.as_mut_ptr()).unwrap();
+        // SAFETY: `at + len` lies inside the four pages for each piece the test builds.
+        let piece = |at: usize, len: usize| DmaRange::new(unsafe { first.add(at) }, at, len as u32);
+        let device = |unit: usize, units: usize| {
+            DeviceRange::new((unit * PAGE) as u64, (units * PAGE) as u32).unwrap()
+        };
+        let lists = [
+            vec![piece(0, PAGE)],
+            vec![piece(0, PAGE), piece(2 * PAGE, PAGE)],
+        ];
+        for (at, (list, taken)) in lists.iter().zip(taken).enumerate() {
+            let token = CommandToken::from_raw(at as u64 + 1);
+            // SAFETY: `memory` keeps the pages mapped, and the test leaves them unchanged through completion.
+            let answer = unsafe { disk.submit_write_list(token, device(4 * at, list.len()), list) };
+            let expected = match taken {
+                true => Ok(()),
+                false => Err(RefusalReason::Unsupported),
+            };
+            assert_eq!(
+                answer.map_err(|refusal| refusal.reason),
+                expected,
+                "a controller of {segments} segments and a list of {}",
+                list.len()
+            );
+        }
+        let sent = taken.iter().filter(|taken| **taken).count();
+        assert_eq!(
+            SCRIPT.with_borrow(|script| script.submits.len()),
+            sent,
+            "{segments} segments: a refused list reaches no native call, so the library forms no child of it"
+        );
+        assert_eq!(pick(&mut disk, 4).len(), sent, "{segments} segments");
+    }
 }
 
 #[test]
