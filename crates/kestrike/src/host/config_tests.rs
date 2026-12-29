@@ -1058,6 +1058,54 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     assert_eq!(load(&link), refused(FileError::Link));
     assert_eq!(load(&scratch.path("absent.conf")), refused(FileError::Open));
     assert_eq!(load(&scratch.path(".")), refused(FileError::Kind));
+    // A path that goes on behind its last name, or ends in `..`, asks for a directory there, as the kernel
+    // resolves it: a directory is no regular file, and a file, or a link to one, is no directory. The loader
+    // takes both answers from the kernel's lookup of the path as spelled: `Open` where the lookup fails, and
+    // `Kind` where it resolves a path of such a form, which then names a directory.
+    let beside = scratch.path("beside");
+    std::os::unix::fs::symlink(scratch.path("."), &beside).unwrap();
+    for (path, error) in [
+        ("owner.conf/", FileError::Open),
+        ("owner.conf/.", FileError::Open),
+        ("owner.conf/..", FileError::Open),
+        ("owner.conf/below.conf", FileError::Open),
+        ("link.conf/", FileError::Open),
+        ("absent.conf/", FileError::Open),
+        ("beside/", FileError::Kind),
+        ("beside/.", FileError::Kind),
+        ("beside/..", FileError::Kind),
+        ("..", FileError::Kind),
+    ] {
+        assert_eq!(load(&scratch.path(path)), refused(error), "{path}");
+    }
+    assert_eq!(load(&beside), refused(FileError::Link));
+    // A final link is refused as a link whatever it leads to: the loader's lookup of the path follows none.
+    let dangling = scratch.path("dangling.conf");
+    std::os::unix::fs::symlink(scratch.path("absent.conf"), &dangling).unwrap();
+    assert_eq!(load(&dangling), refused(FileError::Link));
+    // A path through a directory closed to search is one the kernel does not resolve for a caller that is not
+    // root, so the loader refuses it as `Open`; each expected value is the kernel's own answer for the path.
+    let closed = scratch.path("closed");
+    fs::DirBuilder::new().mode(0o600).create(&closed).unwrap();
+    for tail in ["closed/.", "closed/.."] {
+        let path = scratch.path(tail);
+        let resolved = match fs::metadata(&path) {
+            Ok(_) => FileError::Kind,
+            Err(_) => FileError::Open,
+        };
+        assert_eq!(load(&path), refused(resolved), "{tail}");
+    }
+    // A spelling of the valid file's path that is as long as the kernel's bound on a path is one the kernel
+    // does not resolve, though each name of it stands: the same spelling with eight of its `./` loads.
+    let spelled = |repeats: usize| {
+        let base = scratch.path("");
+        format!("{}{}/owner.conf", base.display(), "./".repeat(repeats))
+    };
+    assert_eq!(load(Path::new(&spelled(8))), Ok(()));
+    let long = spelled(2048);
+    let unresolved = fs::symlink_metadata(&long).map_err(|error| error.raw_os_error());
+    assert_eq!(unresolved.map(drop), Err(Some(libc::ENAMETOOLONG)));
+    assert_eq!(load(Path::new(&long)), refused(FileError::Open));
     let fifo = scratch.path("fifo.conf");
     let named = |path: &Path| std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let name = named(&fifo);
@@ -1410,42 +1458,62 @@ fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_sour
     assert_eq!(held(&waiting), ((1, 0), (0, 1)));
 }
 
-/// The reader names its path in one open, the open that opens nothing of the file, and reads through the
-/// entry of the descriptor that open gave it. A case that told that read from a second open of the path
-/// would need a step between the two that puts another file under the name, so the rule is held in the
-/// reader's source: one open of `path`, one entry built from the held descriptor, one open of that entry.
-/// Each control is the same source with the read taken by the path: at the open, and at the entry.
+/// The reader names its file once, as one entry of the directory that its walk of the file's parent judged and
+/// holds, in the open that opens nothing of the file, and reads through the entry of the descriptor that open
+/// gave it. It opens `path` nowhere: its one lookup of the path, for the kernel's refusal alone, opens nothing.
+/// The binder's case on the loader puts another directory under the parent's name between the walk and the
+/// read; the rule is also held in the reader's source: one read of the name in the judged parent, through the
+/// file's one pin of a name in a held directory, no open of `path` by the bind module's `opened_path` and none
+/// by the standard library's options, one entry built from the held descriptor, one open of that entry. Each
+/// control is the same source with the read taken by the path: at the read of the name, through the bind
+/// module's open and through the standard library's options, at the open that reads, and at the entry.
 #[test]
 fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
-    const NAMED: &str = "opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0)";
+    const CALLED: &str = "read_in(&above, name)";
+    const PINNED: &str =
+        "let named = directory\n        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)";
+    const BY_BIND: &str = "opened_path(path";
     const BY_OPTIONS: &str = ".open(path)";
     const ENTRY: &str =
         r#"let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));"#;
     const HELD: &str = ".open(held)";
     let opens = |source: &str| {
         let lines = |text: &str| code_lines(source, text);
-        (lines(NAMED), lines(BY_OPTIONS), lines(ENTRY), lines(HELD))
+        let pins = source.matches(PINNED).count();
+        (
+            (lines(CALLED), pins),
+            lines(BY_BIND),
+            lines(BY_OPTIONS),
+            lines(ENTRY),
+            lines(HELD),
+        )
     };
     let source = include_str!("config.rs");
     assert_eq!(
         opens(source),
-        (1, 0, 1, 1),
-        "(the bind module's open of `path` with `O_PATH | O_NOFOLLOW`, an open of `path` by the standard \
-         library's options, the entry of the held descriptor, the open of that entry)"
+        ((1, 1), 0, 0, 1, 1),
+        "((the read of the name in the judged parent, the pin of a name in a held directory), an open of \
+         `path` by the bind module, an open of `path` by the standard library's options, the entry of the \
+         held descriptor, the open of that entry)"
     );
-    let named_twice = source.replace(HELD, BY_OPTIONS);
-    assert_eq!(opens(&named_twice), (1, 1, 1, 0));
-    let entry_of_the_name = source.replace(ENTRY, "let held = PathBuf::from(path);");
-    assert_eq!(opens(&entry_of_the_name), (1, 0, 0, 1));
+    let pinned_by_the_bind_module = source.replace(
+        CALLED,
+        "read_named(&opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0)?, user)",
+    );
+    assert_eq!(opens(&pinned_by_the_bind_module), ((0, 1), 1, 0, 1, 1));
     let options =
         "OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(path)";
-    let named_by_options = source.replace(NAMED, options);
+    let pinned_by_options = source.replace(CALLED, &format!("read_named(&{options}?, user)"));
     assert_eq!(
-        opens(&named_by_options),
-        (0, 1, 1, 1),
+        opens(&pinned_by_options),
+        ((0, 1), 0, 1, 1, 1),
         "control: the name held through the standard library's options, which clear `O_PATH` where the C \
          library's access mask holds it"
     );
+    let read_by_path = source.replace(HELD, BY_OPTIONS);
+    assert_eq!(opens(&read_by_path), ((1, 1), 0, 1, 1, 0));
+    let entry_of_the_name = source.replace(ENTRY, "let held = PathBuf::from(path);");
+    assert_eq!(opens(&entry_of_the_name), ((1, 1), 0, 0, 0, 1));
 }
 
 /// The file rules run on the look ahead of the open that reads. The lease's case of them holds that only
