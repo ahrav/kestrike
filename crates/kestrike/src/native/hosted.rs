@@ -230,7 +230,12 @@
 //!   mark is: it refuses the start the same way unless it is stale, and
 //!   a stale one stays where it stands. A listing of the mappings'
 //!   directory that fails behind the lock refuses the start as well, by
-//!   a line that names the listing and no reboot. No word of the
+//!   a line that names the listing and no reboot, and so does an entry
+//!   at the mark's name or at a process's name that is no regular file,
+//!   does not read or is not held by the directory's mount (it stands on
+//!   another mount, the kernel gives no mount ID for it, or its mount
+//!   does not read), by a line that names the entry's read and no
+//!   reboot. No word of the
 //!   program lifts a mark of the running boot: the reboot is the
 //!   operator's act. The start's
 //!   polling thread reads the mark again and lays the start's own ahead
@@ -464,7 +469,7 @@ use crate::host::config::FileError;
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, GET_WINDOW, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -592,10 +597,6 @@ const LOCK_TURN: Duration = Duration::from_millis(10);
 /// The record value of an arena's backing where the words give the arena no
 /// valid configuration.
 const UNBACKED: &str = "none";
-/// The window of the program's client: the fragments one request holds, in
-/// its session's caps and in its fetch core, whose boxes are the words'
-/// slots times this.
-const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
@@ -801,7 +802,7 @@ impl Start {
     /// runtime and for its one client, the words' endpoint and slots for
     /// that client, one slot that holds that client's endpoint under the
     /// words' shard number, and the program's own values for what the words
-    /// do not give. Those are a window of [`WINDOW`] fragments with as many fetch
+    /// do not give. Those are a window of [`GET_WINDOW`] fragments with as many fetch
     /// boxes for each slot, the engine's two defaults by name for the fetch
     /// ladder, the program's retry times, a batch of the dataplane's, held
     /// under the words' reserve, above which the engine's client refuses a
@@ -818,13 +819,13 @@ impl Start {
             principal: self.principal,
             caps: Caps {
                 slots: self.slots,
-                window: WINDOW,
+                window: GET_WINDOW,
             },
             fetch: FetchConfig {
                 retry_us: FetchConfig::DEFAULT_RETRY_US,
                 attempts: FetchConfig::DEFAULT_ATTEMPTS,
-                window: WINDOW,
-                boxes: self.slots.saturating_mul(WINDOW),
+                window: GET_WINDOW,
+                boxes: self.slots.saturating_mul(GET_WINDOW),
             },
             upload: UploadConfig {
                 retry_us: UPLOAD_RETRY_US,

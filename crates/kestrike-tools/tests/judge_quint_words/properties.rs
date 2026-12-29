@@ -612,6 +612,7 @@ const MODELS: [(&str, &[&str]); 58] = [
     (
         "tail.qnt",
         &[
+            "CoveredIsNotServed",
             "EndedFillIsUnlisted",
             "FailedPageIsKept",
             "HandedOutIsUnnamed",
@@ -621,6 +622,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "LostPageLosesItsOwnersAlone",
             "OtherOwnersStand",
             "PageWaitsOneTurnAtMost",
+            "PoolIsFree",
             "TailIsWrittenOnce",
             "UnitWaitsForItsWrites",
             "progress",

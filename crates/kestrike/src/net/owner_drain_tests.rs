@@ -47,7 +47,8 @@ pub(crate) enum Plant {
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
-    pub(crate) static COVER_SORTS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static COVER_SCANS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static ROWS_ENDED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the running test planted `plant`.

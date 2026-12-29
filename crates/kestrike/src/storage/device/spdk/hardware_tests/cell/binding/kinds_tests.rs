@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::super::binding_tests::{
-    BDF, EBS, HELD_DISCARD, on_driver, planted, rebooted, standing_record, stated,
+    BDF, EBS, HELD_DISCARD, Settled, on_driver, planted, rebooted, standing_record, stated,
 };
 use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
 use super::super::super::commands_tests::euid;
@@ -2302,12 +2302,22 @@ impl crate::bind::Kernel for Moved<'_> {
         SysfsKernel.start(program, args)
     }
 
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> std::io::Result<Box<dyn crate::bind::Started + 'k>> {
+        SysfsKernel.start_listing(program, args, stdout)
+    }
+
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<crate::bind::Census<'k>>>,
     ) -> std::io::Result<Box<dyn crate::bind::Started + 'k>> {
-        SysfsKernel.start_settled_listing(program, args)
+        SysfsKernel.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> std::io::Result<()> {
@@ -2431,6 +2441,44 @@ const ONE_SECOND: super::Left<'static> = &|| Duration::from_secs(1);
 const UNFIT: &str = "the override does not fit the driver link of the recorded address";
 const UNSHOWN: &str = "the recorded address does not show the recorded device";
 const UNSHOWN_BOUND: &str = "the recorded address does not show the recorded device inside the 0 ms its caller had left behind the release's own bind, in 0 ms of waiting: the last read answered NotFound";
+
+/// A listing asked of a release guard reaches the system kernel as a listing run through each of the cell's four kernels: through the other kinds' guard over `Moved`, and through the guard of `cell/binding.rs` over the binding cases' kernel `Settled`. Through each chain, a tool that exits 0 behind a line on its standard error fails as `InvalidData`, as a listing run of the system kernel does beside such a line, and a tool that prints on its standard output alone returns that output, so the refusal is the line's. A kernel of either chain that left its forward of `start_listing` out would start the tool through `start`, as the trait's provided body does, and return the first tool's empty output.
+#[test]
+fn a_listing_through_each_release_guard_over_its_case_kernel_is_a_listing_run_of_the_system_kernel()
+{
+    use crate::bind::Kernel;
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let moved = super::Restoring::of(
+        &handed.local,
+        &handed.recorded,
+        handed.kernel(true),
+        NO_WAIT,
+    );
+    let settled = Settled::new(&|_| {}, &NO_READ_TIME);
+    let host = &handed.cell.host;
+    let bound = super::super::Restoring::through(host, &handed.recorded, &settled, NO_WAIT);
+    let chains: [(&str, &dyn Kernel); 2] = [
+        ("the other kinds' guard over `Moved`", &moved),
+        ("the binding's guard over `Settled`", &bound),
+    ];
+    for (chain, guard) in chains {
+        let listed = |script: &str| {
+            let listing = guard.list("sh", &["-c", script], "");
+            listing.map_err(|error| error.kind())
+        };
+        assert_eq!(
+            listed("echo warning >&2"),
+            Err(std::io::ErrorKind::InvalidData),
+            "{chain}: a tool that exits 0 behind a line on its standard error"
+        );
+        assert_eq!(
+            listed("printf ok"),
+            Ok("ok".to_owned()),
+            "{chain}: a tool that prints on its standard output alone"
+        );
+    }
+}
 
 /// A release that starts on `vfio-pci` moves the function to the kernel driver through the guard. Behind that bind, the guard refuses every override but the admitted record's saved one, and writes the saved one ahead of the refusal while the stated serial resolves to the recorded device. Where it does not, the override keeps the kernel driver's name. The rows run over a record with no saved override and over one whose saved override is a text.
 #[test]

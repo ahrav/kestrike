@@ -21,6 +21,7 @@ impl Rounds {
             kept: 63,
             taken: 0,
             free: 0,
+            loose: 0,
             waiting: 0,
             most: 100,
             now_us: 1_000_000,
@@ -137,6 +138,39 @@ fn a_named_run_counts_until_the_block_of_its_removal_is_certified() {
 }
 
 #[test]
+fn the_log_is_asked_once_for_the_block_of_the_run_that_the_last_waiting_upload_waits_for() {
+    let mut rounds = Rounds::start();
+    rounds.at.waiting = 5;
+    rounds.at.tail = position(9);
+    rounds.ahead.read(&rounds.at);
+    assert_eq!(rounds.ahead.awaited(1), None, "no eviction made a run");
+    for block in [7, 7, 9] {
+        rounds.ahead.made(position(block));
+        rounds.ahead.named(position(block));
+    }
+    rounds.ahead.made(position(12));
+    let blocks = [0, 1, 2, 3, 4, 5].map(|waiting| rounds.ahead.awaited(waiting));
+    assert_eq!(
+        blocks,
+        [None, Some(7), Some(7), Some(9), Some(12), Some(12)],
+        "two runs' removals end in block 7 and one's in block 9, and the last eviction's record in block 12"
+    );
+    rounds.at.free = 2;
+    rounds.ahead.read(&rounds.at);
+    let blocks = [2, 3, 5].map(|waiting| rounds.ahead.awaited(waiting));
+    assert_eq!(
+        blocks,
+        [None, Some(7), Some(9)],
+        "two uploads take the two free runs"
+    );
+    rounds.ahead.hastened(7);
+    assert_eq!(
+        [3, 5].map(|waiting| rounds.ahead.awaited(waiting)),
+        [None, Some(9)]
+    );
+}
+
+#[test]
 fn a_run_named_past_the_ring_counts_until_the_ring_s_last_block_and_leaves_no_count_behind() {
     let mut flying = Flying {
         blocks: [0; BLOCKS],
@@ -150,4 +184,26 @@ fn a_run_named_past_the_ring_counts_until_the_ring_s_last_block_and_leaves_no_co
     flying.land(5 + BLOCKS as u64);
     assert_eq!(flying.runs, 0);
     assert!(flying.blocks.iter().all(|count| *count == 0));
+}
+
+#[test]
+fn a_quiet_of_3_500_microseconds_behind_rounds_of_100_halves_the_wanted_runs_once_for_each_whole_millisecond()
+ {
+    let mut rounds = Rounds::start();
+    let mut wanted = 0;
+    for _ in 0..7 {
+        rounds.block += 1;
+        (rounds.at.waiting, rounds.at.free) = (1, 0);
+        rounds.at.tail = position(rounds.block);
+        rounds.ahead.read(&rounds.at);
+        rounds.at.taken += 1;
+        rounds.at.now_us += 100;
+        rounds.at.under = rounds.block + 1;
+        wanted = rounds.ahead.read(&rounds.at).1;
+    }
+    assert_eq!(wanted, 64, "premise");
+    (rounds.at.waiting, rounds.at.free) = (0, 1);
+    rounds.ahead.read(&rounds.at);
+    rounds.at.now_us += 3_500;
+    assert_eq!(rounds.ahead.read(&rounds.at), (0, 8));
 }

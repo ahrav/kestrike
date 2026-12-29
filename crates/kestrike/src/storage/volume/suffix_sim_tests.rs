@@ -2041,6 +2041,7 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
 #[test]
 fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_call_tries_the_mutex()
 {
+    let _kind = of_nvme();
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -2119,6 +2120,10 @@ fn open_flushing(storage: &Storage<TestPlatform>) {
         flush_ns: 10,
         ..SUFFIX_LIMITS
     };
+    open_under(storage, limits);
+}
+
+fn open_under(storage: &Storage<TestPlatform>, limits: SuffixLimits) {
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
@@ -5061,6 +5066,44 @@ fn a_headroom_eviction_the_suffix_refuses_ends_the_stage_with_no_more_work() {
     );
 }
 
+/// A maintenance call times the records of its evictions by the sample its expiry stage took. The clock moves a millisecond at each later reading. By hand: the block that the call's first eviction opens counts from `CALL`, so 10 ms past `CALL` it is 10 ms old, and it is due no later than one that counts from its record's own time. A removal that reads the clock for its record opens the block at `CALL` and 1 ms, and the block reads 9 ms.
+#[test]
+fn an_eviction_s_block_counts_its_age_from_its_call_s_sample() {
+    const CALL: u64 = 1_000_000_000;
+    const MILLISECOND: u64 = 1_000_000;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 63,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    for n in 1..=3 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let blocks = |storage: &Storage<TestPlatform>| storage.suffix_backlog().unwrap().blocks;
+    assert_eq!(blocks(&storage), 0, "premise: no record waits");
+    let readings: Vec<Option<u64>> = (0..8).map(|n| Some(CALL + n * MILLISECOND)).collect();
+    storage.platform.ticks(&readings);
+    let maintained = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    let super::super::super::Maintained::Open(report) = maintained else {
+        panic!("{maintained:?}")
+    };
+    assert_eq!(report.evicted, 2, "premise: {report:?}");
+    storage.platform.ticks(&[Some(CALL + 10 * MILLISECOND)]);
+    let backlog = storage.suffix_backlog().unwrap();
+    assert_eq!(
+        (backlog.blocks, backlog.age_ns),
+        (1, Some(10 * MILLISECOND))
+    );
+}
+
 /// After warm takeover, reads miss for every evicted key and return the published bytes for the surviving key.
 #[test]
 fn a_crash_behind_three_calls_that_evicted_five_members_revives_none_of_them() {
@@ -7873,8 +7916,9 @@ fn an_evicted_slot_a_reader_holds_leaves_flight_once_its_block_is_durable() {
 }
 
 /// Drives the delta writer to a sealed block it cannot stage for want of a buffer: one try at 40, then a
-/// try at 55 whose second sample is `second`. Returns the writer's capture-mutex tries at a third stage at 56.
-fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
+/// try at 55, behind which the clock reads `behind`. Returns the writer's capture-mutex tries at a third stage at `third`.
+fn tries_after_a_stage_at_55(behind: u64, third: u64) -> usize {
+    let _kind = of_nvme();
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -7909,27 +7953,28 @@ fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
     storage.platform.ticks(&[Some(45)]);
     dev.volume.stage_delta();
     assert_eq!(tries() - before, 1, "45 lies inside the flush interval");
-    storage.platform.ticks(&[Some(55), second]);
+    storage.platform.ticks(&[Some(55), Some(behind)]);
     dev.volume.stage_delta();
     assert_eq!(tries() - before, 2, "the second try at 55");
-    storage.platform.ticks(&[Some(56)]);
-    let at_56 = tries();
+    storage.platform.ticks(&[Some(third)]);
+    let earlier = tries();
     dev.volume.stage_delta();
     drop(taken);
-    tries() - at_56
+    tries() - earlier
 }
 
 /// With every clock sample served, the try at 55 sets the next try one flush interval later, so a stage at 56 returns ahead of the capture mutex's try.
 #[test]
 fn a_served_clock_keeps_the_flush_interval_between_unstaged_tries() {
-    assert_eq!(tries_after_a_stage_whose_clock_sample_was(Some(55)), 0);
+    assert_eq!(tries_after_a_stage_at_55(55, 56), 0);
 }
 
-/// When the try at 55 reads no second clock sample (`now_ticks` is `None`), stage_delta paces from the wake's sample,
-/// 55, so the stage at 56 still lies inside the flush interval and takes no capture-mutex try.
+/// The sample that woke the try at 55 also sets the next one. By hand: the flush interval is 10, so the block is due
+/// again at 65, whatever the clock reads behind the wake. A stage that reads the clock again, at 64, asks at 74.
 #[test]
-fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
-    assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
+fn a_try_paces_the_next_one_from_the_sample_that_woke_it() {
+    assert_eq!(tries_after_a_stage_at_55(64, 64), 0);
+    assert_eq!(tries_after_a_stage_at_55(64, 65), 1);
 }
 
 /// Each of the 12 ticks records one change and offers one write for unit 0. The journal cell writes one block per
@@ -7937,7 +7982,7 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
 #[test]
 fn a_block_sealed_in_each_tick_is_written_in_its_tick_beside_the_unit_cell_s_commands() {
     let storage = storage(1);
-    let buffers = two_maintenance_buffers();
+    let buffers = maintenance_buffers(2);
     let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     storage.start_capture(1024, true, 1024).unwrap();
@@ -7982,16 +8027,16 @@ fn a_block_sealed_in_each_tick_is_written_in_its_tick_beside_the_unit_cell_s_com
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
 
-/// The arena of [`arena_with`]`(4, 9)` with two maintenance buffers, one for the journal cell's command and one for
-/// the unit cell's.
-fn two_maintenance_buffers() -> crate::storage::BufferArena<TestPlatform> {
+/// The arena of [`arena_with`]`(4, 9)` with `count` maintenance buffers: one for the journal cell and one for each unit
+/// command.
+fn maintenance_buffers(count: u32) -> crate::storage::BufferArena<TestPlatform> {
     use super::super::super::volume_fixture::{BUFFER, maintenance_len, pools_maintained};
     let platform = TestPlatform::heap(4096);
     pools_maintained(
         platform,
         (4, BUFFER),
         (9, BUFFER),
-        (2, maintenance_len()),
+        (count, maintenance_len()),
         0,
     )
 }
@@ -8033,13 +8078,103 @@ fn three_sealed_blocks<'s, 'a>(
     (dev, possible, stage, first)
 }
 
+/// Each row charges the share until it holds one unit and 16 journal blocks, and then a block less. A pass whose
+/// command asks for its own room alone goes ahead of the journal's blocks there. A pressed pass pays for one unit in four, and
+/// a volume that adds the journal's blocks ahead of that price asks for 5 units where 17 stand here.
+#[test]
+fn a_checkpoint_unit_asks_for_a_journal_command_s_room_beside_its_own_on_ebs_alone() {
+    use super::super::super::recovery::IoClass;
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    let rows = [(Ebs, false), (Nvme, true), (Hdd, true)];
+    let prices = [(1, None), (4, Some((1, 4)))];
+    for ((kind, goes), (units, price)) in rows
+        .into_iter()
+        .flat_map(|row| prices.map(|price| (row, price)))
+    {
+        let _kind = of_kind(kind);
+        let storage = storage(1);
+        let buffers = run_arena();
+        let mut dev = tenure(&storage, &buffers, 16);
+        settle(&storage, &mut dev.volume, &dev.control);
+        dev.volume.price_units(price, false);
+        let (now, unit) = (dev.volume.recovery.now(), IO_UNIT as u64);
+        let share = &mut dev.volume.recovery_io;
+        let taken = share
+            .bulk_room()
+            .checked_sub(17 * unit)
+            .expect("premise: an empty share holds 17 units");
+        assert!(share.admit(now, taken, IoClass::Bulk));
+        assert!(
+            dev.volume.unit_share_holds(units),
+            "{kind} {price:?}: room for 17"
+        );
+        assert!(dev.volume.recovery_io.admit(now, unit, IoClass::Bulk));
+        assert_eq!(
+            dev.volume.unit_share_holds(units),
+            goes,
+            "{kind} {price:?}: room for 16"
+        );
+        dev.volume.bound_journal_run(false);
+        assert!(
+            dev.volume.unit_share_holds(units),
+            "{kind} {price:?}: a volume that states no rate sends one block a command, or the kind keeps no such room"
+        );
+    }
+}
+
+#[test]
+fn a_sealed_block_that_found_no_buffer_on_ebs_goes_at_the_next_poll_and_waits_for_no_second_interval()
+ {
+    use crate::bind::DeviceKind::Ebs;
+    use crate::storage::device::{AttachShape, PoolKind};
+    const POLL_NS: u64 = 10_000;
+    let _kind = of_kind(Ebs);
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let limits = SuffixLimits {
+        flush_ns: AttachShape::suffix_flush_ns(Ebs),
+        rest_ns: AttachShape::suffix_rest_ns(Ebs),
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = super::super::super::recovery::suffix::SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    let taken: Vec<_> =
+        std::iter::from_fn(|| buffers.acquire(PoolKind::Maintenance).ok()).collect();
+    let aged = 1 + u64::from(limits.flush_ns);
+    storage.platform.ticks(&[Some(aged)]);
+    tick(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (log_ends(&storage), delta_units(&dev.control)),
+        ((1, 0), vec![]),
+        "premise: the block is sealed at its interval and finds no buffer"
+    );
+    drop(taken);
+    storage.platform.ticks(&[Some(aged + POLL_NS)]);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        (log_ends(&storage), delta_units(&dev.control)),
+        ((1, 1), vec![DELTA]),
+        "a writer that waits one flush interval between tries sends it 2 ms later"
+    );
+}
+
 fn unit_write_charge(price: Option<(u64, u64)>) -> u64 {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let (mut dev, possible, mut stage, _) = three_sealed_blocks(&storage, &buffers);
     settle(&storage, &mut dev.volume, &dev.control);
     let before = dev.volume.recovery_io_peak().0;
-    dev.volume.price_units(price);
+    dev.volume.price_units(price, false);
     assert!(dev.volume.unit_share_holds(1));
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
@@ -8074,7 +8209,7 @@ fn a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes(
 #[test]
 fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_answer() {
     let storage = storage(1);
-    let buffers = two_maintenance_buffers();
+    let buffers = maintenance_buffers(2);
     let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
     settle(&storage, &mut dev.volume, &dev.control);
     assert_eq!(log_ends(&storage), (first + 3, first + 3), "premise");
@@ -8117,16 +8252,132 @@ fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_
     );
 }
 
+/// UNIT-BESIDE-JOURNAL under a pass that pairs its commands: the device holds a read-back and the write of the next
+/// unit, each of which takes one place of the fills' writes, and three blocks sealed beside them persist. A pass that
+/// does not pair its commands is refused the second, and a second read-back is refused while the first one's bytes
+/// wait to be compared.
+#[test]
+fn a_journal_block_persists_beside_the_read_back_and_the_write_that_a_paired_pass_has_out() {
+    let storage = storage(1);
+    let buffers = maintenance_buffers(3);
+    let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
+    settle(&storage, &mut dev.volume, &dev.control);
+    let slot = stage.slot();
+    let done = |dev: &mut Device<'_, '_>, stage: &mut StagedCheckpoint, unit: u32| {
+        (0..64).find_map(|_| {
+            tick(&mut dev.volume, &dev.control);
+            dev.volume.take_unit_at(stage, unit)
+        })
+    };
+    (dev.volume.stage_unit_write(&possible, &mut stage, 0)).unwrap();
+    assert!(matches!(
+        done(&mut dev, &mut stage, 0),
+        Some(UnitDone::Written { unit: 0, .. })
+    ));
+    let idle = dev.volume.write_room();
+    dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+    let alone = dev.volume.write_room();
+    assert_eq!(
+        dev.volume.stage_unit_write(&possible, &mut stage, 1),
+        Err(UnitRefused::Busy),
+        "one command at a time"
+    );
+    dev.volume.price_units(None, true);
+    (dev.volume.stage_unit_write(&possible, &mut stage, 1)).unwrap();
+    let paired = dev.volume.write_room();
+    assert!(
+        idle >= alone && alone == paired + 1,
+        "the write takes a place of the fills' writes: {idle}, {alone}, {paired}"
+    );
+    tick(&mut dev.volume, &dev.control);
+    let (read_back, _) = *submitted(&dev.control, Operation::Read).last().unwrap();
+    let (write, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    dev.control.hold(read_back);
+    dev.control.hold(write);
+    for now in 1..=3 {
+        assert!(matches!(storage.probe_append(now), Some(Ok(_))), "{now}");
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    }
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        (log_ends(&storage), dev.volume.take_unit()),
+        ((first + 6, first + 6), None),
+        "(the log's head and durable end, a unit's result) while the device holds both commands"
+    );
+    dev.control.release(write);
+    assert!(matches!(
+        done(&mut dev, &mut stage, 1),
+        Some(UnitDone::Written { unit: 1, .. })
+    ));
+    let second = (slot, 1);
+    assert_eq!(
+        dev.volume.stage_unit_read(&possible, second),
+        Err(UnitRefused::Busy),
+        "the first read-back is out"
+    );
+    dev.control.release(read_back);
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.stage_unit_read(&possible, second),
+        Err(UnitRefused::Busy),
+        "the first read-back's bytes wait"
+    );
+    assert!(done(&mut dev, &mut stage, 0).is_some() && stage.unit_verified(0));
+    dev.volume.stage_unit_read(&possible, second).unwrap();
+    assert!(done(&mut dev, &mut stage, 1).is_some() && stage.unit_verified(1));
+}
+
 #[path = "admitted_layout_tests.rs"]
 mod admitted_layout;
 
 #[path = "suffix_lost_try_tests.rs"]
 mod lost_tries;
 
+#[path = "suffix_run_resend_tests.rs"]
+mod run_resends;
+
+#[path = "suffix_run_share_tests.rs"]
+mod run_share;
+
 fn of_hdd() -> super::super::super::volume_fixture::OfKind {
     super::super::super::volume_fixture::OfKind::hold(|facts| {
         facts.kind = crate::bind::DeviceKind::Hdd;
     })
+}
+
+/// Holds this thread's logs to fewer blocks a command, until it drops.
+struct HeldRun;
+
+impl HeldRun {
+    fn of(blocks: usize) -> Self {
+        SuffixLog::hold_runs(blocks);
+        Self
+    }
+}
+
+impl Drop for HeldRun {
+    fn drop(&mut self) {
+        SuffixLog::hold_runs(0);
+    }
+}
+
+fn of_ebs() -> super::super::super::volume_fixture::OfKind {
+    super::super::super::volume_fixture::OfKind::hold(|facts| {
+        facts.kind = crate::bind::DeviceKind::Ebs;
+    })
+}
+
+fn of_kind(kind: crate::bind::DeviceKind) -> super::super::super::volume_fixture::OfKind {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    match kind {
+        Hdd => of_hdd(),
+        Nvme => of_nvme(),
+        Ebs => of_ebs(),
+    }
 }
 
 fn of_nvme() -> super::super::super::volume_fixture::OfKind {
@@ -8171,16 +8422,10 @@ fn log_ends(storage: &Storage<TestPlatform>) -> (u64, u64) {
 }
 
 #[test]
-fn on_hdd_and_on_nvme_the_sealed_blocks_go_in_one_command_and_on_ebs_each_block_takes_its_own() {
+fn on_every_kind_the_sealed_blocks_go_in_one_command() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    let one = vec![(DELTA, 3)];
-    let each = vec![(DELTA, 1), (DELTA + 1, 1), (DELTA + 2, 1)];
-    for (kind, commands) in [(Hdd, one.clone()), (Nvme, one), (Ebs, each)] {
-        let _kind = match kind {
-            Hdd => Some(of_hdd()),
-            Nvme => Some(of_nvme()),
-            Ebs => None,
-        };
+    for kind in [Ebs, Nvme, Hdd] {
+        let _kind = of_kind(kind);
         let storage = storage(1);
         let buffers = run_arena();
         let mut dev = tenure(&storage, &buffers, 16);
@@ -8191,7 +8436,7 @@ fn on_hdd_and_on_nvme_the_sealed_blocks_go_in_one_command_and_on_ebs_each_block_
         }
         assert_eq!(log_ends(&storage), (3, 0));
         settle(&storage, &mut dev.volume, &dev.control);
-        assert_eq!(delta_commands(&dev.control), commands, "{kind}");
+        assert_eq!(delta_commands(&dev.control), [(DELTA, 3)], "{kind}");
         assert_eq!(log_ends(&storage), (3, 3), "{kind}");
         for lsn in 0..3 {
             assert_eq!(
@@ -8204,15 +8449,15 @@ fn on_hdd_and_on_nvme_the_sealed_blocks_go_in_one_command_and_on_ebs_each_block_
 }
 
 #[test]
-fn a_failed_or_short_journal_command_on_hdd_and_on_nvme_is_outstanding_until_its_terminal_and_its_blocks_go_again()
+fn a_failed_or_short_journal_command_on_every_kind_is_outstanding_until_its_terminal_and_its_blocks_go_again()
  {
     let failed = Fault::Status(DeviceStatus::Kernel(-5));
-    let kinds: [fn() -> super::super::super::volume_fixture::OfKind; 2] = [of_hdd, of_nvme];
-    for (fault, of_kind) in [failed, Fault::Short { units: 1 }]
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    for (fault, kind) in [failed, Fault::Short { units: 1 }]
         .into_iter()
-        .flat_map(|fault| kinds.map(|of_kind| (fault, of_kind)))
+        .flat_map(|fault| [Ebs, Nvme, Hdd].map(|kind| (fault, kind)))
     {
-        let _kind = of_kind();
+        let _kind = of_kind(kind);
         let storage = storage(1);
         let buffers = run_arena();
         let mut dev = tenure(&storage, &buffers, 16);
@@ -8648,13 +8893,7 @@ fn completed_commands_row(
     use super::super::super::publish_tests::{TRIES, budget};
     use super::super::super::store::Key;
     const BYSTANDER: u8 = 2;
-    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    let runs = kind != Ebs;
-    let _kind = match kind {
-        Hdd => Some(of_hdd()),
-        Nvme => Some(of_nvme()),
-        Ebs => None,
-    };
+    let _kind = of_kind(kind);
     let storage = storage(1);
     let buffers = run_arena();
     let mut dev = tenure(&storage, &buffers, 16);
@@ -8731,10 +8970,7 @@ fn completed_commands_row(
         let commands = delta_commands(&dev.control);
         let ends = log_ends(&storage);
         sent.push(commands.last().copied());
-        let want = match runs {
-            true => Some(&(DELTA + lsn, blocks as u32)),
-            false => Some(&(DELTA + lsn + blocks - 1, 1)),
-        };
+        let want = Some(&(DELTA + lsn, blocks as u32));
         if commands.last() != want || ends != (lsn + blocks, lsn + blocks) {
             return Err(format!(
                 "the blocks went as {commands:?} and the log's ends read {ends:?}, from {lsn} over {blocks}"
@@ -8752,7 +8988,7 @@ fn completed_commands_row(
             let unit = &media.borrow()[at..at + IO_UNIT];
             assert_eq!(
                 super::super::super::recovery::delta::command(lsn, unit),
-                if runs { from } else { lsn },
+                from,
                 "{kind}: the volume's writer names in the block of LSN {lsn} the first LSN of its command"
             );
         }
@@ -8807,22 +9043,14 @@ fn a_block_lost_in_a_completed_command_is_damage_under_a_later_command_and_the_t
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     let mut classes = [[0_u32; 3]; 3];
     for (at, kind) in [Ebs, Nvme, Hdd].into_iter().enumerate() {
-        let runs = kind != Ebs;
         for first in 2..=4_usize {
             for lost in 1..=first {
                 for second in 0..=4_usize {
                     let named = format!("{kind} first={first} lost={lost} second={second}");
                     let row = completed_commands_row((first, second), lost, kind)
                         .unwrap_or_else(|premise| panic!("premise, {named}: {premise}"));
-                    let behind = match runs {
-                        true => first - lost,
-                        false => 0,
-                    };
-                    let later = match runs {
-                        true => second > 0,
-                        false => second > 0 || lost < first,
-                    };
-                    if later {
+                    let behind = first - lost;
+                    if second > 0 {
                         classes[at][0] += 1;
                         assert_eq!((row.report.0, row.report.1), (1, 0), "{named}: {row:?}");
                         assert!(
@@ -8846,7 +9074,7 @@ fn a_block_lost_in_a_completed_command_is_damage_under_a_later_command_and_the_t
     }
     assert_eq!(
         classes,
-        [[42, 3, 0], [36, 3, 6], [36, 3, 6]],
+        [[36, 3, 6]; 3],
         "ebs, nvme, then hdd: damage, the tail at the last written block, the tail under blocks of the lost \
          block's own command"
     );
@@ -8868,25 +9096,33 @@ struct InFlightRow {
 /// the command in flight. The device's reset ends the command with the blocks of `landed` on the medium, bit `n`
 /// for the command's block `n`. Then the owner restarts on its own record (`restart`), or a successor takes the
 /// shard over, and loads warm.
+///
+/// With `invalidated` the writer sends two blocks a command, so the first two of the four are durable. The fourth fill's
+/// block stands open when they leave, and the command behind them takes it along with the third block. An INVALIDATE of
+/// the fourth fill is acknowledged by its coverage page while that command is out, and the block of its REMOVE is lost.
 fn in_flight_row(
     kind: crate::bind::DeviceKind,
     landed: u8,
     restart: bool,
+    invalidated: bool,
 ) -> Result<InFlightRow, String> {
     use super::super::super::publication_tests::{DEADLINE, filled};
     use super::super::super::publish_tests::{TRIES, budget};
     use super::super::super::store::Key;
-    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     const BYSTANDER: u8 = 2;
     const BLOCKS: usize = 4;
-    let _kind = match kind {
-        Hdd => Some(of_hdd()),
-        Nvme => Some(of_nvme()),
-        Ebs => None,
-    };
+    let _kind = of_kind(kind);
     let storage = storage(1);
     let buffers = run_arena();
     let mut dev = tenure(&storage, &buffers, 16);
+    if invalidated {
+        // The log of a volume rests no block.
+        let limits = SuffixLimits {
+            rest_ns: 0,
+            ..SUFFIX_LIMITS
+        };
+        open_under(&storage, limits);
+    }
     let media = dev.control.shared_media();
     let session = predecessor_session().get();
     let own = Suffix {
@@ -8934,20 +9170,23 @@ fn in_flight_row(
         storage: &'s Storage<TestPlatform>,
         dev: &mut Device<'s, '_>,
         fills: &[u8],
+        open: Option<u8>,
     ) -> Result<(), String> {
         let written: Vec<_> = (fills.iter())
             .map(|&n| filled(storage, dev, &key(n), &[n; 40]))
             .collect();
-        for fill in written {
+        for (fill, &n) in written.into_iter().zip(fills) {
             fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
                 .map_err(|refused| format!("a fill is refused: {refused:?}"))?;
-            storage
-                .with_suffix(|log| log.seal())
-                .expect("the capture mutex");
+            if open != Some(n) {
+                storage
+                    .with_suffix(|log| log.seal())
+                    .expect("the capture mutex");
+            }
         }
         Ok(())
     }
-    seal_fills(&storage, &mut dev, &picked[..1])?;
+    seal_fills(&storage, &mut dev, &picked[..1], None)?;
     settle(&storage, &mut dev.volume, &dev.control);
     if log_ends(&storage) != (cut + 1, cut + 1) {
         return Err("the first fill's block is not durable".to_owned());
@@ -8956,8 +9195,15 @@ fn in_flight_row(
     let span =
         (DELTA + first) as usize * IO_UNIT..(DELTA + first) as usize * IO_UNIT + BLOCKS * IO_UNIT;
     let before = media.borrow()[span.clone()].to_vec();
-    seal_fills(&storage, &mut dev, &picked[1..])?;
-    let Some(token) = first_write(&mut dev, first) else {
+    let open = invalidated.then_some(picked[BLOCKS]);
+    seal_fills(&storage, &mut dev, &picked[1..], open)?;
+    let ahead = if invalidated { 2 } else { 0 };
+    let _run = invalidated.then(|| HeldRun::of(2));
+    if ahead > 0 && first_write(&mut dev, first).is_none() {
+        return Err("the first two blocks were not staged".to_owned());
+    }
+    let out = first + ahead as u64;
+    let Some(token) = first_write(&mut dev, out) else {
         return Err("no command from the durable end was staged".to_owned());
     };
     dev.control.fault(token, Fault::DropCompletion);
@@ -8966,23 +9212,31 @@ fn in_flight_row(
     }
     let commands = delta_commands(&dev.control);
     let ends = log_ends(&storage);
-    if commands.last() != Some(&(DELTA + first, BLOCKS as u32)) || ends != (first + 4, first) {
+    if commands.last() != Some(&(DELTA + out, (BLOCKS - ahead) as u32)) || ends != (first + 4, out)
+    {
         return Err(format!(
             "the blocks went as {commands:?} and the log's ends read {ends:?}"
         ));
     }
+    if let Some(n) = open {
+        let removed = storage.invalidate(&key(n), 4, &mut WorkBudget::new(1 << 20));
+        if removed.map(|end| end.removed.is_some()) != Ok(true) {
+            return Err("the INVALIDATE found no member".to_owned());
+        }
+        super::sim_tests::acknowledged_invalidation(&records, key(n));
+    }
     {
         let mut media = media.borrow_mut();
-        for at in 0..BLOCKS {
+        for at in ahead..BLOCKS {
             let unit = span.start + at * IO_UNIT..span.start + (at + 1) * IO_UNIT;
             let named = super::super::super::recovery::delta::command(
                 first + at as u64,
                 &media[unit.clone()],
             );
-            if named != first {
+            if named != out {
                 return Err(format!("block {at} names the command at LSN {named}"));
             }
-            if landed >> at & 1 == 0 {
+            if landed >> (at - ahead) & 1 == 0 {
                 let old = at * IO_UNIT..(at + 1) * IO_UNIT;
                 media[unit].copy_from_slice(&before[old]);
             }
@@ -9062,12 +9316,12 @@ fn in_flight_row(
 #[test]
 fn a_journal_command_in_flight_at_its_owner_s_end_reads_as_the_tail_at_its_first_hole_to_the_restarted_owner_and_to_a_successor_for_each_set_of_its_blocks_that_landed()
  {
-    use crate::bind::DeviceKind::{Hdd, Nvme};
-    for kind in [Nvme, Hdd] {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    for kind in [Ebs, Nvme, Hdd] {
         for restart in [true, false] {
             for landed in 0..16_u8 {
                 let named = format!("{kind}, restart {restart}, landed {landed:#06b}");
-                let row = in_flight_row(kind, landed, restart)
+                let row = in_flight_row(kind, landed, restart, false)
                     .unwrap_or_else(|premise| panic!("premise, {named}: {premise}"));
                 let hole = landed.trailing_ones() as usize;
                 let behind = u64::from((landed >> hole).count_ones());
@@ -9081,6 +9335,31 @@ fn a_journal_command_in_flight_at_its_owner_s_end_reads_as_the_tail_at_its_first
                      from the hole on miss, {named}: {row:?}"
                 );
             }
+        }
+    }
+}
+
+/// The volume's command carries a sealed block and the open block that waited behind the command ahead of it. Where both
+/// blocks landed, the start's replay reads the fourth fill's INSERT and no REMOVE of it, and the coverage page alone keeps
+/// the version out.
+#[test]
+fn no_landing_of_a_command_that_took_the_open_block_along_brings_back_the_fill_an_acknowledged_invalidate_named_to_the_owner_or_to_a_successor()
+ {
+    use crate::bind::DeviceKind::Ebs;
+    for restart in [true, false] {
+        for landed in 0..4_u8 {
+            let named = format!("restart {restart}, landed {landed:#04b}");
+            let row = in_flight_row(Ebs, landed, restart, true)
+                .unwrap_or_else(|premise| panic!("premise, {named}: {premise}"));
+            assert_eq!(row.outcome, MetadataOutcome::Open, "{named}: {row:?}");
+            let behind = u64::from(landed == 0b10);
+            assert_eq!(row.report, (0, 1, behind), "{named}: {row:?}");
+            let third = usize::from(landed & 1);
+            assert_eq!(
+                row.answered,
+                Some((1, vec![1, 1, third, 0], 1)),
+                "{named}: {row:?}"
+            );
         }
     }
 }

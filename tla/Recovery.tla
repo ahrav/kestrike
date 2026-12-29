@@ -396,14 +396,21 @@ Ids == {"a", "b"}
 NoName == "unnamed"
 Names == {NoName, "verifies", "droppable", "held"}
 Writes == {"enroll", "bump", "confirm", "pending", "commit", "drop", "name"}
-NoLate == [op |-> "none", id |-> "a", valid |-> FALSE]
+Asks == {"first", "again", "last", "third"}
+Copies == 2
+NoLate == [op |-> "none", id |-> "a", valid |-> FALSE, n |-> 0]
 ColdPCs == {"survey", "clear", "verify", "first", "second", "opened", "commit"}
 LivePCs == {"warm-live", "cold-live", "name", "release-after"}
 PCs == Writes \cup ColdPCs \cup LivePCs \cup
     {"down", "hold", "recheck", "release", "inspect", "warm", "fallback",
      "park-shard", "park-volume", "clear-held", "clear-refused"}
 
-Idle == [pc |-> "down", fresh |-> FALSE, current |-> TRUE, id |-> "a", first |-> 1]
+\* sent: the bytes, an id for each, that this attempt's uncertain asks of its
+\* basis carried; ask: the ask the caller waits on, "last" behind a silent
+\* one; own: one of those asks committed; late: one of them can settle later;
+\* moved: the caller was told that the record moved.
+Idle == [pc |-> "down", fresh |-> FALSE, current |-> TRUE, id |-> "a", first |-> 1,
+         sent |-> {}, ask |-> "first", own |-> FALSE, late |-> FALSE, moved |-> FALSE]
 EmptyIO == [reads |-> <<0, 0>>, marked |-> {}, span |-> {}, clean |-> FALSE, order |-> <<>>]
 Blank == <<"blank", "blank">>
 
@@ -427,8 +434,9 @@ ReopenInit ==
 ReopenTypeOK ==
     /\ r \in [e: 0..EpochCap, enrolled: BOOLEAN, label: {"none", "pending", "committed"}, id: Ids, named: Names]
     /\ hold \in BOOLEAN /\ roots \in [Slots -> Ids \cup {"blank", "torn"}] /\ newest \in 0..2
-    /\ p \in [pc: PCs, fresh: BOOLEAN, current: BOOLEAN, id: Ids, first: Slots]
-    /\ owed \in [op: Writes \cup {"none", "spent"}, id: Ids, valid: BOOLEAN]
+    /\ p \in [pc: PCs, fresh: BOOLEAN, current: BOOLEAN, id: Ids, first: Slots, sent: SUBSET Ids,
+            ask: Asks, own: BOOLEAN, late: BOOLEAN, moved: BOOLEAN]
+    /\ owed \in [op: Writes \cup {"none", "spent"}, id: Ids, valid: BOOLEAN, n: 0..Copies]
     /\ cuts \in 0..Stops /\ lossy \in BOOLEAN
     /\ journal \subseteq Medium
     /\ io \in [reads: [Cells -> 0..3], marked: SUBSET Journal, span: SUBSET Medium,
@@ -436,12 +444,18 @@ ReopenTypeOK ==
     /\ readFault \in BOOLEAN /\ clearFault \in BOOLEAN
 
 Live == p.pc \in LivePCs
-At(pc) == p' = [p EXCEPT !.pc = pc]
+\* p behind its write: the asks of the basis are forgotten.
+Left(pc) == [p EXCEPT !.pc = pc, !.sent = {}, !.ask = "first", !.own = FALSE, !.late = FALSE]
+At(pc) == p' = Left(pc)
 DelayRelease == FALSE
 TornIsForeign == FALSE
 CanDrop == TRUE
 ParkUnread == FALSE
 SkipCommit == FALSE
+GoesOnByRead == FALSE
+RefusalIsFinal == p.sent = {}
+AsksOn == p.ask # "last"
+Further(id) == id
 FirstSlot == IF newest = 1 THEN 2 ELSE 1
 Other(i) == 3 - i
 NextId == IF r.id = "a" THEN "b" ELSE "a"
@@ -490,11 +504,18 @@ AckWrite ==
 
 Unanswered == IF p.pc = "confirm" THEN "recheck" ELSE "down"
 
+\* The store refuses the condition. The caller of a first ask is told that the
+\* record moved; behind an uncertain ask the outcome is unknown.
 StaleWrite ==
     /\ ReopenRun
     /\ p.pc \in Writes /\ ~p.current
-    /\ At(Unanswered)
+    /\ p' = IF GoesOnByRead /\ p.sent # {} THEN Left(After(p.pc))
+            ELSE [Left(Unanswered) EXCEPT !.moved = RefusalIsFinal]
     /\ UNCHANGED <<r, hold, roots, newest, owed, cuts, lossy, journal, io, readFault, clearFault>>
+
+\* Every copy that can settle later is of one basis.
+CanOwe == Late /\ (owed.op = "none" \/ (p.late /\ owed.n < Copies))
+Owe == owed' = [op |-> p.pc, id |-> p.id, valid |-> TRUE, n |-> owed.n + 1]
 
 LoseReply ==
     /\ ReopenRun
@@ -503,10 +524,27 @@ LoseReply ==
     /\ \/ UNCHANGED <<r, owed>>
        \/ /\ r' = Write(p.pc, p.id)
           /\ owed' = [owed EXCEPT !.valid = FALSE]
-       \/ /\ Late /\ owed.op = "none"
-          /\ owed' = [op |-> p.pc, id |-> p.id, valid |-> TRUE]
-          /\ UNCHANGED r
+       \/ CanOwe /\ Owe /\ UNCHANGED r
     /\ UNCHANGED <<hold, roots, newest, cuts, lossy, journal, io, readFault, clearFault>>
+
+\* An ask ends in doubt and the attempt sends the write again on its basis.
+\* The ask left the old value, committed, or can settle later.
+AskAgain(ask) ==
+    /\ ReopenRun
+    /\ p.pc \in Writes /\ lossy
+    /\ LET next == [p EXCEPT !.sent = @ \cup {p.id}, !.id = Further(p.id), !.ask = ask]
+       IN \/ p' = next /\ UNCHANGED <<r, owed>>
+          \/ /\ p.current
+             /\ p' = [next EXCEPT !.current = FALSE, !.own = TRUE]
+             /\ r' = Write(p.pc, p.id)
+             /\ owed' = [owed EXCEPT !.valid = FALSE]
+          \/ /\ p.current /\ CanOwe
+             /\ p' = [next EXCEPT !.late = TRUE]
+             /\ Owe /\ UNCHANGED r
+    /\ UNCHANGED <<hold, roots, newest, cuts, lossy, journal, io, readFault, clearFault>>
+
+ThrottleWrite == AsksOn /\ AskAgain(IF p.ask = "last" THEN "third" ELSE "again")
+SilentWrite == p.ask = "first" /\ AskAgain("last")
 
 HealStore ==
     /\ ReopenRun
@@ -517,8 +555,9 @@ LandLate ==
     /\ ReopenRun
     /\ owed.op \in Writes
     /\ r' = IF owed.valid THEN Write(owed.op, owed.id) ELSE r
-    /\ p' = IF owed.valid THEN [p EXCEPT !.current = FALSE] ELSE p
-    /\ owed' = [NoLate EXCEPT !.op = "spent"]
+    /\ p' = IF owed.valid THEN [p EXCEPT !.current = FALSE, !.own = p.late] ELSE p
+    /\ owed' = IF owed.n > 1 THEN [owed EXCEPT !.valid = FALSE, !.n = @ - 1]
+               ELSE [NoLate EXCEPT !.op = "spent"]
     /\ UNCHANGED <<hold, roots, newest, cuts, lossy, journal, io, readFault, clearFault>>
 
 ReadConfirm ==
@@ -682,9 +721,7 @@ CutWrite ==
     /\ cuts' = cuts - 1 /\ At("down")
     /\ \/ /\ r' = Write(p.pc, p.id)
           /\ owed' = [owed EXCEPT !.valid = FALSE]
-       \/ /\ Late /\ owed.op = "none"
-          /\ owed' = [op |-> p.pc, id |-> p.id, valid |-> TRUE]
-          /\ UNCHANGED r
+       \/ CanOwe /\ Owe /\ UNCHANGED r
     /\ UNCHANGED <<hold, roots, newest, lossy, journal, io, readFault, clearFault>>
 
 CutRoot ==
@@ -730,6 +767,7 @@ Next ==
     \/ Hold \/ AckWrite \/ StaleWrite \/ ReadConfirm \/ Release \/ Inspect
     \/ Warm \/ Fallback \/ OpenCold \/ FinishSurvey \/ EndClear
     \/ Stop \/ CutWrite \/ CutRoot \/ LoseReply \/ HealStore \/ LandLate
+    \/ ThrottleWrite \/ SilentWrite
     \/ ReadUnknown \/ RereadRefused
     \/ IssueClear \/ CompleteClear \/ RootWritten \/ FailClear \/ LoseClear
     \/ \E i \in Cells : IssueRead(i) \/ CompleteRead(i) \/ FailRead(i)
@@ -749,6 +787,16 @@ ResetAfterSurvey == p.pc \in {"first", "second", "opened", "commit"} => io.clean
 OrderedReset ==
     /\ (p.pc = "second" => io.order = <<p.first>>)
     /\ (p.pc \in {"opened", "commit"} => io.order = <<p.first, Other(p.first)>>)
+
+\* Every ask of one basis carries the first ask's bytes.
+AsksHoldOneWrite == p.sent \subseteq {p.id}
+\* One ask at most follows a silent one.
+OneAskBehindSilence == p.ask # "third"
+\* A caller told that the record moved has no commit of its own on that basis.
+MovedByAnother == [][(p.pc \in Writes /\ p'.moved) => ~p.own]_vars
+\* An attempt goes past a write by the step that commits it on its basis.
+GoesOnByOwnWrite == [][(p.pc \in Writes \ {"drop"} /\ p'.pc = After(p.pc)) =>
+    p.current /\ r' = Write(p.pc, p.id)]_vars
 
 AdmissionPath == [][(~Live /\ Live') =>
     (p'.pc = "warm-live" /\ r.named = "verifies") \/
@@ -770,4 +818,5 @@ Safety ==
     /\ LiveAckIsNotExclusion /\ LiveBindingFresh /\ ExhaustionIsTyped /\ ProtectedUntilObserved
     /\ ReplayHonored
     /\ NamedBehindRelease /\ ClearWithinJournal /\ ResetAfterSurvey /\ OrderedReset
+    /\ AsksHoldOneWrite /\ OneAskBehindSilence
 =============================================================================

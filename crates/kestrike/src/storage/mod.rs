@@ -1188,8 +1188,6 @@ pub use device::CanaryError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::Native;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use device::WALK_SLOTS_MOST;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1235,9 +1233,13 @@ pub use device::{
     StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::{KindFacts, WALK_SLOTS_MOST};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use evict::READ_ROW;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use extent::{
     ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError, RawPartition,
@@ -1267,6 +1269,8 @@ pub(crate) use lease::{HandoffError, Resident};
 pub use lookup::LookupError;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use lookup::{INTERPOSE, Pause};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use maintain::OWED_PART;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use maintain::{
     CertifyStall, DomainReport, MaintainDue, MaintainError, MaintainReport, MaintainStage,
