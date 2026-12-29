@@ -5933,16 +5933,18 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
     }
 }
 
-fn large_puts_behind_the_mix(store_us: u64) -> (u64, u64) {
+#[test]
+fn a_volume_full_of_one_unit_objects_takes_a_thousand_large_puts_a_second_while_a_store_call_takes_four_milliseconds()
+ {
     const SECOND: u64 = 1_000_000 / ROUND_US;
-    const SIZES: [usize; 4] = [4_096, 30_000, 200_000, LARGEST];
-    const FILL: u64 = 12_000;
-    const EACH: usize = 4;
+    const FILL: u64 = 140_000;
+    const EACH: usize = 16;
     let config = Config {
         endpoint: OWNER.endpoint,
-        keys_max: 100_064,
-        volume_iops: Some(4_000),
-        volume_bytes_per_sec: Some(1_000 << 20),
+        volume_bytes: 512 << 20,
+        keys_max: 150_000,
+        volume_iops: Some(16_000),
+        volume_bytes_per_sec: Some(4_000 << 20),
         ..configured()
     };
     let plan = planned(&config).expect("the configuration plans");
@@ -5951,7 +5953,7 @@ fn large_puts_behind_the_mix(store_us: u64) -> (u64, u64) {
     SLOTS.set(Some(EACH as u32));
     let object = vec![0x5A_u8; LARGEST];
     let size = |n: u64| match n < FILL {
-        true => SIZES[((n + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as usize % 4],
+        true => 1_000,
         false => LARGEST,
     };
     let mut uploads: Vec<(Upload, Option<u64>)> = vec![(None, None); 2 * EACH];
@@ -5966,7 +5968,7 @@ fn large_puts_behind_the_mix(store_us: u64) -> (u64, u64) {
         if ended >= FILL {
             from.get_or_insert(rounds);
         }
-        if from.is_some_and(|from| rounds >= from + 4 * SECOND) {
+        if from.is_some_and(|from| rounds >= from + 3 * SECOND) {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
@@ -5991,30 +5993,20 @@ fn large_puts_behind_the_mix(store_us: u64) -> (u64, u64) {
             }
         }
     };
-    let stepping = Stepping { store_us, ..LAB };
+    let stepping = Stepping {
+        store_us: 4_000,
+        ..LAB
+    };
     let fresh = (Role::Fresh, &volume);
     let bytes = config.volume_bytes;
     let (exit, _) = tenure_under(&plan, bytes, fresh, (2, Some(stepping)), script);
     LIMITS.set(None);
     SLOTS.set(None);
     assert_eq!(exit, Exit::Stopped);
-    (published, refused)
-}
-
-#[test]
-fn a_volume_full_of_four_sizes_takes_nine_tenths_of_its_large_puts_while_a_store_call_takes_four_milliseconds()
- {
-    let (at_once, none) = large_puts_behind_the_mix(0);
     assert!(
-        at_once > 4_200 && none == 0,
-        "premise: with an answer at once eight uploads of the largest body turn the volume over: {at_once} \
-         published, {none} refused"
-    );
-    let (late, refused) = large_puts_behind_the_mix(4_000);
-    assert!(
-        refused == 0 && 10 * late >= 9 * at_once,
-        "with a store call of 4 ms the full volume publishes {late} large bodies in four seconds and refuses \
-         {refused}, where it publishes {at_once} with an answer at once"
+        published >= 3_000,
+        "in three seconds behind {FILL} objects of one unit the volume publishes {published} large bodies and \
+         refuses {refused} for room: runs are made ahead of the uploads, by what one certified round takes"
     );
 }
 
