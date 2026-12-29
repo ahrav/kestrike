@@ -41,8 +41,9 @@ mod verification {
         kani::cover!(uncut.end > total);
     }
 
-    /// A constructor whose unit is 2048 bytes, the production one given
-    /// twice the chunk length, admits a chunk length off the 4096 multiple.
+    /// A constructor whose unit is 2048 bytes admits a chunk length off the
+    /// 4096 multiple. The control doubles the input ahead of the production
+    /// check, which then sees 4096 bytes; no check of 2048 bytes runs.
     #[kani::proof]
     fn a_planted_unit_of_2048_bytes_admits_a_chunk_length_the_proof_refuses() {
         let given = inputs(UNIT / 2);
