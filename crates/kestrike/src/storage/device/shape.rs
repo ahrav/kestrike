@@ -747,7 +747,18 @@ impl AttachShape {
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
             DeviceKind::Hdd => 64,
-            DeviceKind::Nvme | DeviceKind::Ebs => 1,
+            DeviceKind::Nvme => 16,
+            DeviceKind::Ebs => 1,
+        }
+    }
+
+    /// The blocks that a tenure's sealed blocks wait to gather for one write command on a device of `kind`: the
+    /// kind's run where a sealed block waits [`suffix_wait_ns`](Self::suffix_wait_ns) for more blocks, and one
+    /// block where a command goes at once with the blocks that are sealed then.
+    pub(crate) const fn suffix_gathered(kind: DeviceKind) -> u64 {
+        match Self::suffix_wait_ns(kind) {
+            0 => 1,
+            _ => Self::suffix_run(kind),
         }
     }
 

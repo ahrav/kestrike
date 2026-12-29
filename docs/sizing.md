@@ -1065,7 +1065,10 @@ every reach:
   block waits up to 215 milliseconds for more and goes at once when 64
   blocks wait, at a pass's cut, at a planned exit, when half the queue's
   blocks wait, when the Headroom stage waits for a retired extent and when
-  it finds no free slot while an evicted slot awaits its block. A
+  it finds no free slot while an evicted slot awaits its block. On an NVMe
+  device one write command carries up to 16 sealed blocks, and a sealed
+  block waits for no further block: a command goes when the one before it
+  ends, with the blocks that are sealed then. A
   plan on a rotating disk whose delta region holds 1,024 blocks or more
   lets 144 sealed blocks await their write, where a plan on an EBS
   volume lets 8. On the plan's
