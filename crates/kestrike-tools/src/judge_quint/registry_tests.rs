@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 243] = [
+const CITED: [(&str, &str, &str); 283] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1795,6 +1795,206 @@ const CITED: [(&str, &str, &str); 243] = [
         "displaced-owner-late-write-model",
         "displaced-mutant-publication-below-an-inherited-end",
         "violation PublicationDropsEarlier",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-source-read-in-part",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-buffer-back-ahead-of-the-terminal",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-takes-an-identity-of-its-own",
+        "violation RewriteNamesNothingAnew",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-journals-its-record-anew",
+        "violation RewriteNamesNothingAnew",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-freed-at-an-INVALIDATE",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-freed-at-an-eviction",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-freed-at-a-loss-of-the-authority",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-record-stays-listed",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-record-leaves-the-index-alone",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-short-end-taken-for-a-success",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-place-given-out-again",
+        "violation FailedPlaceStaysHeld",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-failed-rewrite-lands-over-a-successor",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-late-completion-removes-the-successor",
+        "violation SuccessorIsUntouched",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-deadline-taken-for-an-end",
+        "violation DeadlineIsNoEnd",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-buffer-back-at-the-deadline",
+        "violation DeadlineIsNoEnd",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-decided-ahead-of-the-slot",
+        "violation NoHitWaitsForASlot",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-give-up-keeps-its-slot",
+        "violation SlotGoesBack",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-given-up-behind-the-submit",
+        "violation RewriteIsAlone",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-decided-again-while-a-hit-waits",
+        "violation HitWaitsForOneRewrite",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-hits-wait-from-the-submit-on",
+        "violation NoReadStartsBehindTheDecision",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-ahead-of-an-open-read-s-end",
+        "violation RewriteIsAlone",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-hit-reads-beside-the-rewrite",
+        "violation RewriteIsAlone",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-asks-no-close",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-asks-no-grant",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-submit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-lands-over-a-successor",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-held-hit-asks-no-close",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-held-hit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-held-hit-asks-no-grant",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-held-hit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrites-past-their-limit",
+        "violation RewritesAreFew",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-rewrite-ahead-of-a-waiting-fill",
+        "violation RewriteYieldsToFills",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-record-s-identity-unasked",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-block-s-checksum-unasked",
+        "violation RestartServesWholeOrMisses",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-writes-outlive-the-next-connect",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-drive-tears-a-block",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-drive-updates-two-places-as-one",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-most-read-object-is-never-written-again",
+        "violation progress",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-no-count-ends-the-hold",
+        "violation holdEnds",
     ),
 ];
 

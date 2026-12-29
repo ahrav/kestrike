@@ -26394,6 +26394,209 @@
       "reference": "the contracts of reusable and position in crates/kestrike/src/storage/recovery/durable.rs; the call in Walk::visit before both return paths stays with the workspace reuse tests"
     },
     {
+      "id": "rewrite-of-a-much-read-object-in-place-model",
+      "property": "I1; I4; HitReturnsItsOwnBytes; RewriteChangesNoByte; RewriteNamesNothingAnew; OpenPlaceGoesToNobody; FailedRecordLeaves; FailedPlaceStaysHeld; SuccessorIsUntouched; DeadlineIsNoEnd; RestartServesWholeOrMisses; ListedObjectLiesWhole; NoHitWaitsForASlot; SlotGoesBack; HitWaitsForOneRewrite; NoReadStartsBehindTheDecision; AuthorityIsReadAgain; RewriteIsAlone; RewritesAreFew; RewriteYieldsToFills; progress; holdEnds",
+      "transition": "the steps of quint/rewrite.qnt over two keys, two places with one copy of each, records of two blocks, and two or three tenures that follow one another on one host: a hit that reads its record block by block, the decision to write the record again at its own place from the buffer of a hit that read and verified it whole, with a slot of the drive's queue in hand, the wait for the open reads of the place, the give-up at any step of that wait, the submit behind a second reading of the owner's state and the record's listing, the landing of each block by itself, a terminal with success, with an error or short, a deadline with no terminal, hits that wait from the decision on and go on or end by their own deadline, an eviction, an INVALIDATE, a fill of either key into a free place, a journal block's durable write, the return of a place, a close, a loss of the authority or of the grant, a reset of the controller or a kill of the process at any step, bytes that another hand puts into a buffer that went back, and a warm or a cold open whose connect ends the open writes",
+      "invariant": "class: a finite check of the model alone, of the whole state graph of each of its instances and not up to a depth. I1, a hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers, in its part on verified bytes: every block that a hit hands out is of the object it asked for, whatever part of a rewrite landed (HitReturnsItsOwnBytes), and a hit that was held reads the owner's state and the listing again (AuthorityIsReadAgain). I4, recovery exposes an object only when its bytes and the metadata that identifies them agree, whatever an interrupted write leaves: what a warm open lists is served whole or missed, and no barred version is listed (RestartServesWholeOrMisses). The rewrite: until its terminal or its deadline each block still to land holds the record's own bytes (RewriteChangesNoByte); its submit and its success change no entry of the index, the journal, the checkpoint or the store, and issue no identity (RewriteNamesNothingAnew); with no terminal its place is neither free nor another object's, behind an INVALIDATE, an eviction and a loss of the authority as well (OpenPlaceGoesToNobody); behind an error, a short end or a deadline the exact record is in no index and its removal is in the journal (FailedRecordLeaves), the place stays held for the attach behind the terminal (FailedPlaceStaysHeld), and behind a deadline with no terminal the place and the buffer are both held (DeadlineIsNoEnd); its end and its deadline take no other object out (SuccessorIsUntouched); each listed object lies whole on its place, a neighbour of a cut rewrite and the object of a rewrite that a reset cut among them, but for an object whose own rewrite lost its buffer with a block still to land (ListedObjectLiesWhole). The hits: a rewrite is decided with its slot in hand (NoHitWaitsForASlot) and holds none behind a give-up or a terminal (SlotGoesBack); a hit waits for one rewrite (HitWaitsForOneRewrite), and no read starts on the place between the decision and the give-up or the terminal (NoReadStartsBehindTheDecision), so a hit waits for the longest open read or the give-up, whichever ends first, and for one terminal; no read of the place is open beside the write (RewriteIsAlone); the rewrites stay within their limit (RewritesAreFew) and none is decided while a fill waits for a slot (RewriteYieldsToFills). Two temporal properties: under fair reads and submits a decided rewrite goes out or its conditions went, with no help from the count that gives it up (progress), and under a fair give-up, a fair deadline and a fair release no hit waits for ever, also beside a read that never ends (holdEnds). WHAT A CUT LEAVES: on a drive that keeps each block whole, a reset between the landings of two blocks leaves the record whole, since each block holds the old bytes or the same bytes written again, and the next hit serves it. A kill gives the buffer's memory to others while the drive still reads it, so a block that lands behind the kill can hold other bytes; the header's checksum or the comparison of its identity refuses the first block, the block's own checksum a later one, the hit misses and the record leaves. A block that lands behind an error, with the removal lost in a cut, is refused by the same checks. On a drive that leaves other bytes in the cut block (torn-any-drive), or in a unit that spans two places (wide-any-drive), every rule but ListedObjectLiesWhole holds, the same checks refuse the blocks, and the wide unit costs the neighbour. Each control changes one place of the model or one premise and ends in the property it names; the control on the most read object is a loop in which overlapping hits keep the place read where new hits wait from the submit on alone. ASSUMPTIONS, which no search establishes: COMPLETED-LANDS-NO-LATER, a write that ended with success lands no later; STOPPED-ENDS-LANDING, the next open's connect ends every open write of the ended tenure, which the control writes-outlive-the-next-connect drops; OPEN-COMMAND-MEMORY, a kill gives an open write's memory to others and a reset does not; DURABLE; a checksum tells two blocks apart; each block of a write lands whole and leaves its neighbours alone, which the two controls on the drive drop. LIMITS: the model is written by hand from the rule and ahead of its code, and no trace ties a step to a function; two objects, two places, at most two hits, one rewrite and one fill at a time; no count of blocks read, no choice of the objects by what a hit reads, no draw that spreads the starts and no figure of wear; a hit's command and its answer are one step, so a hit that ends at its deadline while its read is still at the drive is absent, and the wait for the open reads has to be the wait for their terminals; the ticks of the give-up and the time of a hold are numbers of the code; one variable stands for a close, a loss of the authority and a loss of the grant, one of which goes at a time; a second host, a range of a drive that ends with no reset, a loss of the host's power and a read beside the write are absent; a fill ends well or with its tenure; the journal, the checkpoint and the coverage pages are three sets with no damage of their own; the padding behind a record's last piece has no checksum in the code, so a changed byte there is found by no check and served to nobody",
+      "job": "quint",
+      "tests": [
+        "rewrite-typecheck",
+        "rewrite-safety",
+        "rewrite-third-tenure-safety",
+        "rewrite-fill-safety",
+        "rewrite-both-keys-safety",
+        "rewrite-torn-any-drive",
+        "rewrite-wide-any-drive",
+        "rewrite-broad-safety",
+        "rewrite-broad-third-tenure-safety",
+        "rewrite-broad-both-keys-safety",
+        "rewrite-progress",
+        "rewrite-hold-ends",
+        "rewrite-reach-ends-well",
+        "rewrite-reach-open-read-ends-first",
+        "rewrite-reach-given-up-beside-an-open-read-then-the-held-hit-reads",
+        "rewrite-reach-decided-again-behind-a-give-up",
+        "rewrite-reach-held-hit-goes-on",
+        "rewrite-reach-reset-between-two-blocks-then-warm",
+        "rewrite-reach-reset-between-two-blocks-then-cold",
+        "rewrite-reach-object-of-an-earlier-tenure",
+        "rewrite-reach-kill-puts-other-bytes-on-the-second-block",
+        "rewrite-reach-kill-puts-another-record-on-the-place",
+        "rewrite-reach-error-lands-late-and-its-removal-is-lost",
+        "rewrite-reach-short-end-then-the-place-used-behind-the-next-start",
+        "rewrite-reach-INVALIDATE-meanwhile-then-the-place-used-again",
+        "rewrite-reach-eviction-meanwhile-then-an-error",
+        "rewrite-reach-authority-lost-meanwhile",
+        "rewrite-reach-success-behind-the-deadline-beside-a-successor",
+        "rewrite-reach-torn-first-block-is-missed",
+        "rewrite-reach-torn-second-block-is-missed",
+        "rewrite-reach-unit-across-two-places-costs-the-neighbour"
+      ],
+      "controls": [
+        {
+          "test": "rewrite-control-source-read-in-part",
+          "violation": "violation RewriteChangesNoByte"
+        },
+        {
+          "test": "rewrite-control-buffer-back-ahead-of-the-terminal",
+          "violation": "violation RewriteChangesNoByte"
+        },
+        {
+          "test": "rewrite-control-rewrite-takes-an-identity-of-its-own",
+          "violation": "violation RewriteNamesNothingAnew"
+        },
+        {
+          "test": "rewrite-control-rewrite-journals-its-record-anew",
+          "violation": "violation RewriteNamesNothingAnew"
+        },
+        {
+          "test": "rewrite-control-place-freed-at-an-INVALIDATE",
+          "violation": "violation OpenPlaceGoesToNobody"
+        },
+        {
+          "test": "rewrite-control-place-freed-at-an-eviction",
+          "violation": "violation OpenPlaceGoesToNobody"
+        },
+        {
+          "test": "rewrite-control-place-freed-at-a-loss-of-the-authority",
+          "violation": "violation OpenPlaceGoesToNobody"
+        },
+        {
+          "test": "rewrite-control-failed-record-stays-listed",
+          "violation": "violation FailedRecordLeaves"
+        },
+        {
+          "test": "rewrite-control-failed-record-leaves-the-index-alone",
+          "violation": "violation FailedRecordLeaves"
+        },
+        {
+          "test": "rewrite-control-short-end-taken-for-a-success",
+          "violation": "violation FailedRecordLeaves"
+        },
+        {
+          "test": "rewrite-control-failed-place-given-out-again",
+          "violation": "violation FailedPlaceStaysHeld"
+        },
+        {
+          "test": "rewrite-control-failed-rewrite-lands-over-a-successor",
+          "violation": "violation ListedObjectLiesWhole"
+        },
+        {
+          "test": "rewrite-control-late-completion-removes-the-successor",
+          "violation": "violation SuccessorIsUntouched"
+        },
+        {
+          "test": "rewrite-control-deadline-taken-for-an-end",
+          "violation": "violation DeadlineIsNoEnd"
+        },
+        {
+          "test": "rewrite-control-buffer-back-at-the-deadline",
+          "violation": "violation DeadlineIsNoEnd"
+        },
+        {
+          "test": "rewrite-control-decided-ahead-of-the-slot",
+          "violation": "violation NoHitWaitsForASlot"
+        },
+        {
+          "test": "rewrite-control-give-up-keeps-its-slot",
+          "violation": "violation SlotGoesBack"
+        },
+        {
+          "test": "rewrite-control-given-up-behind-the-submit",
+          "violation": "violation RewriteIsAlone"
+        },
+        {
+          "test": "rewrite-control-decided-again-while-a-hit-waits",
+          "violation": "violation HitWaitsForOneRewrite"
+        },
+        {
+          "test": "rewrite-control-hits-wait-from-the-submit-on",
+          "violation": "violation NoReadStartsBehindTheDecision"
+        },
+        {
+          "test": "rewrite-control-submit-ahead-of-an-open-read-s-end",
+          "violation": "violation RewriteIsAlone"
+        },
+        {
+          "test": "rewrite-control-hit-reads-beside-the-rewrite",
+          "violation": "violation RewriteIsAlone"
+        },
+        {
+          "test": "rewrite-control-submit-asks-no-close",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-submit-asks-no-authority",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-submit-asks-no-grant",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-submit-asks-no-revocation",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-rewrite-lands-over-a-successor",
+          "violation": "violation ListedObjectLiesWhole"
+        },
+        {
+          "test": "rewrite-control-held-hit-asks-no-close",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-held-hit-asks-no-authority",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-held-hit-asks-no-grant",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-held-hit-asks-no-revocation",
+          "violation": "violation AuthorityIsReadAgain"
+        },
+        {
+          "test": "rewrite-control-rewrites-past-their-limit",
+          "violation": "violation RewritesAreFew"
+        },
+        {
+          "test": "rewrite-control-rewrite-ahead-of-a-waiting-fill",
+          "violation": "violation RewriteYieldsToFills"
+        },
+        {
+          "test": "rewrite-control-record-s-identity-unasked",
+          "violation": "violation HitReturnsItsOwnBytes"
+        },
+        {
+          "test": "rewrite-control-block-s-checksum-unasked",
+          "violation": "violation RestartServesWholeOrMisses"
+        },
+        {
+          "test": "rewrite-control-writes-outlive-the-next-connect",
+          "violation": "violation ListedObjectLiesWhole"
+        },
+        {
+          "test": "rewrite-control-drive-tears-a-block",
+          "violation": "violation ListedObjectLiesWhole"
+        },
+        {
+          "test": "rewrite-control-drive-updates-two-places-as-one",
+          "violation": "violation ListedObjectLiesWhole"
+        },
+        {
+          "test": "rewrite-control-most-read-object-is-never-written-again",
+          "violation": "violation progress"
+        },
+        {
+          "test": "rewrite-control-no-count-ends-the-hold",
+          "violation": "violation holdEnds"
+        }
+      ],
+      "reference": "quint/rewrite.qnt with the cases that crates/kestrike-tools/src/quint_check/rewrite.rs declares; a case with no recipe binds BOUND to 0, where the model counts no step, and each directed run and control binds it to its recipe's length and ends at the recipe's last action; the section on the rewrite-in-place model of quint/README.md holds the tables of the steps, the properties and the controls, the function at each step, and what the model leaves out"
+    },
+    {
       "id": "roll-cycles-restart-at-e-plus-one-with-every-acknowledged-mutation",
       "property": "fp-hand-09-d22-r8-barrier-gated-reuse-host-loss-keeps-volume",
       "transition": "the long-run case: seeds 1 to 16, each 8 tenures through recover, bring_up, serve and Duties that each roll on a bound the seed draws (the suffix bound, no free checkpoint slot, or a planted placement refusal after or before the tenure's first Publish), then one restart, over one store double and one simulated volume, one process, serial, recovery helpers inline",

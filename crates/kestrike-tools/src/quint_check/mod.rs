@@ -47,6 +47,7 @@ pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
+mod rewrite;
 #[cfg(target_os = "linux")]
 mod run;
 mod run_table;
