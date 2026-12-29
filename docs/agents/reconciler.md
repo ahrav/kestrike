@@ -736,8 +736,11 @@ in `crates/kestrike/src/failover/zone_loop/sources.rs`). The loop takes
 the answers in that order, each at its host's place, and reads a host
 behind the end of a shorter answer as `Unreachable`. It checks the bytes
 at a place under the report key the directory holds for the host of that
-place, so it refuses an answer that stands at another host's place
-([Refused reports](#refused-reports)).
+place, so it refuses the report of another host that stands there
+([Refused reports](#refused-reports)). An absence or an `Unreachable`
+names no host, so nothing shows one that stands at another host's place:
+an absence there counts as an answer of a host that gave none, and the
+loop can then read that host lost.
 
 The service of this tree holds no source that reads a host's report: its
 source answers `Unreachable` for every host
@@ -767,7 +770,8 @@ how it meets each:
   store reads ([A tick that runs over](#a-tick-that-runs-over)). 16 is the
   most a source keeps in flight, and the figures here take it as the size
   of each group. At the default `tick_us` of 10 s, with listings that take
-  no time and no room for a step, a group may take this long at the most:
+  no time, no room for a step and groups that all take the same time, a
+  group may take this long; what is bounded is their sum:
 
   | The zone's store reads | 48 hosts, 3 groups | 4,096 hosts, 256 groups |
   | --- | --- | --- |
