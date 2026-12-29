@@ -6923,7 +6923,6 @@ fn behind_an_open_journal_each_of_224_small_puts_held_at_once_on_hdd_finds_the_j
 #[test]
 fn a_power_cut_on_hdd_behind_more_than_256_blocks_above_the_certified_end_loses_no_fill_published_217_ms_ahead_of_it()
  {
-    let _pace = AskedTwice::held();
     const WAIT_ROUNDS: u64 = 215_000 / ROUND_US;
     const COMMANDS_ROUNDS: u64 = 20;
     let classed = classed_hdd();
@@ -13240,7 +13239,6 @@ fn placed_writes(supply: u32) -> Placed {
 
 #[test]
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
-    let _pace = AskedTwice::held();
     let _turn = one_of_two_at_400_mib();
     for supply in [1, 4] {
         let placed = placed_writes(supply);

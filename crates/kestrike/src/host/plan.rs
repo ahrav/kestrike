@@ -891,7 +891,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             copy_bytes: ((batch + 1) * FRAGMENT_LEN) as usize,
             publish_tries: 4,
             publish_work: 1 << 12,
-            ahead: 1,
+            ahead: 0,
         },
         follow: FollowConfig {
             followers: 0,
@@ -1329,10 +1329,11 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let caps = OwnerConfig {
+        let mut caps = OwnerConfig {
             maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
             ..owner(config.endpoint, &requests, AttachShape::batch(kind))
         };
+        caps.put.ahead = AttachShape::facts(kind).put_ahead;
         let spare = form.spare(config.keys_max);
         let layout =
             layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;

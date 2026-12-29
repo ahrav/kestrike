@@ -290,6 +290,9 @@ pub(crate) struct KindFacts {
     /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
     pub(crate) bodies_out: Option<u64>,
     pub(crate) read_count: bool,
+    /// The fragments of an upload that an owner takes ahead of its READY (`PutConfig::ahead`): none on a rotating
+    /// drive, where one costs its writes their order by place.
+    pub(crate) put_ahead: u32,
 }
 
 /// Where a kind's shape follows its grants.
@@ -793,6 +796,7 @@ impl AttachShape {
                 kept_tails: false,
                 bodies_out: None,
                 read_count: false,
+                put_ahead: 1,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -816,6 +820,7 @@ impl AttachShape {
                 kept_tails: true,
                 bodies_out: Some(7_300_000),
                 read_count: true,
+                put_ahead: 1,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -839,6 +844,7 @@ impl AttachShape {
                 kept_tails: false,
                 bodies_out: None,
                 read_count: false,
+                put_ahead: 0,
             },
         }
     }
