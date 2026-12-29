@@ -15,7 +15,7 @@
 //! 6. Per backing page, in address order: population of that page, a
 //!    residency probe of its first base page with one status byte, and the
 //!    strict placement check against the bound mask.
-//! 7. The backing carved into the three pools, every buffer free.
+//! 7. The backing carved into the configured pools, every buffer free.
 //!
 //! Nothing before step 3 maps memory, and the caller's budget is written only
 //! when initialization succeeds or when a rollback leaves the mapping
