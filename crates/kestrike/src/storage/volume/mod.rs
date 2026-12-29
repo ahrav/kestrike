@@ -269,6 +269,8 @@ mod tick_room_tests;
 #[cfg(test)]
 mod tick_tests;
 #[cfg(test)]
+mod turn_clock_tests;
+#[cfg(test)]
 mod unit_command_failure_tests;
 #[cfg(test)]
 mod unit_staging_tests;

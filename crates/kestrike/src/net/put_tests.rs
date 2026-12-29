@@ -2736,8 +2736,8 @@ fn the_progress_scan_visits_only_waiting_puts() {
         scene.polls(5);
         assert_eq!(
             take_progress_visits(),
-            5,
-            "each turn visits the waiting PUT and skips the primed one"
+            0,
+            "no turn visits the PUT whose write is at the device, nor the primed one"
         );
         scene.turns(2);
         let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
@@ -2795,7 +2795,11 @@ fn renumbering_the_admission_order_keeps_a_waiting_upload_first() {
         assert_eq!(error(&scene.one(0, &header)), Some(Status::Cancelled));
         take_progress_visits();
         scene.polls(1);
-        assert_eq!(take_progress_visits(), 1, "the upload still waits");
+        assert_eq!(
+            (take_progress_visits(), scene.live()),
+            (0, 1),
+            "the upload still waits, and no write of its own ended"
+        );
         scene
             .control
             .release(crate::storage::CommandToken::from_raw(held[0].token));
@@ -2806,7 +2810,50 @@ fn renumbering_the_admission_order_keeps_a_waiting_upload_first() {
     });
 }
 
-/// Once a progress visit has read the fill of an upload whose every unit is at the device, the later turns visit the upload and read no fill until one of its commands ends. The turn that applies the terminal reads the fill, and the upload publishes once and fails nothing. The history runs under the owner's own serving clock and under a serving clock fixture left inside the serving window, the clock the next test moves.
+#[test]
+fn a_turn_visits_the_one_upload_whose_write_ended_and_no_other_that_waits_for_the_device() {
+    scene(&PRINCIPALS, |mut scene| {
+        let object = payload(FRAGMENT_LEN as usize, 31);
+        let mut held = Vec::new();
+        for (peer, name) in [(0, 61_u8), (1, 62)] {
+            let at = request(1, 1);
+            let serial = ready_upload_from(&mut scene, peer, at, name, &object);
+            let (header, body) = scene.fragment_from(peer, at, serial, name, &object, 0);
+            scene.inject_edited(peer, &header, &body, |_| {});
+            scene.polls(3);
+            let commands = super::adapters::written_commands(
+                scene.owner.volume_bound(),
+                &scene.control.capture(),
+                serial,
+            );
+            assert_eq!(commands.len(), 1, "the upload's one write is at the device");
+            let token = crate::storage::CommandToken::from_raw(commands[0].token);
+            if held.is_empty() {
+                scene.control.hold(token);
+            }
+            held.push(token);
+        }
+        take_progress_visits();
+        scene.polls(5);
+        assert_eq!(
+            (take_progress_visits(), scene.live()),
+            (0, 2),
+            "no write ended, so five turns visit neither upload"
+        );
+        scene.turns(2);
+        assert_eq!(
+            (take_progress_visits(), scene.live()),
+            (1, 1),
+            "the turn behind the second upload's terminal visits it alone and publishes it"
+        );
+        scene.control.release(held[0]);
+        scene.turns(2);
+        assert_eq!((take_progress_visits(), scene.live()), (1, 0));
+        let published = scene.owner.put_report().published;
+        assert_eq!(published, 2);
+    });
+}
+
 #[test]
 fn a_fully_submitted_fill_is_read_again_only_after_one_of_its_commands_ends() {
     for fixture_clock in [false, true] {
@@ -2828,7 +2875,11 @@ fn a_fully_submitted_fill_is_read_again_only_after_one_of_its_commands_ends() {
             take_progress_visits();
             take_fill_reads();
             scene.polls(5);
-            assert_eq!(take_progress_visits(), 5, "each turn visits the upload");
+            assert_eq!(
+                take_progress_visits(),
+                0,
+                "no command ended, so no turn visits the upload"
+            );
             assert_eq!(
                 take_fill_reads(),
                 0,
@@ -2853,7 +2904,6 @@ fn a_fully_submitted_fill_is_read_again_only_after_one_of_its_commands_ends() {
     }
 }
 
-/// An upload whose every unit is at the device fails in the first turn whose deadline sample lies past the serving window, while the machine still serves under the same tenure and none of the upload's commands ended. Until that turn each poll visits the upload and reads no fill; that turn reads the fill again, and the failed upload publishes nothing.
 #[test]
 fn a_fully_submitted_upload_fails_in_the_turn_its_token_stops_admitting_fills() {
     scene(&PRINCIPALS, |mut scene| {
@@ -2875,8 +2925,8 @@ fn a_fully_submitted_upload_fails_in_the_turn_its_token_stops_admitting_fills() 
         scene.polls(5);
         assert_eq!(
             (take_progress_visits(), take_fill_reads(), scene.live()),
-            (5, 0, 1),
-            "under an admitting token each poll visits the live upload and reads no fill"
+            (0, 0, 1),
+            "under an admitting token no poll visits the live upload or reads its fill"
         );
         let serving = scene.owner.authority_report();
         assert_eq!(serving.state, crate::failover::serving::State::Serving);
@@ -9795,8 +9845,8 @@ fn a_waiter_counts_one_run_wait_per_poll_beside_other_progress_and_alone() {
                 scene.owner.put_report().run_waits - before,
                 take_proven_run_waits()
             ),
-            (10, 5, 5),
-            "each poll visits both PUTs and counts the waiter's proven run wait"
+            (6, 5, 5),
+            "the first poll visits both PUTs and each later one the waiter alone, and each counts its proven run wait"
         );
         for _ in 0..10 {
             scene.turns(1);

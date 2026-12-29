@@ -388,7 +388,8 @@ fn an_accepted_buffer_stays_storage_owned_even_when_the_table_drops() {
             (PoolKind::Maintenance, 1),
             (PoolKind::PacketReceive, 0),
             (PoolKind::PacketHeader, 0),
-            (PoolKind::Reservation, 0)
+            (PoolKind::Reservation, 0),
+            (PoolKind::ReceiveSmall, 0)
         ]
     );
     assert!(log.calls(Op::Unmap).is_empty());

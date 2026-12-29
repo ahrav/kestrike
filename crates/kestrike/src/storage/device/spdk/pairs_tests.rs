@@ -711,6 +711,52 @@ fn a_failed_poll_of_the_pair_polled_first_leaves_the_other_pair_unpolled() {
     assert!(!disk.drained(), "a pair with a command out went unpolled");
 }
 
+/// If a poll runs another qpair's callback, the driver enters the lost state and retains both terminals.
+#[test]
+fn a_completion_inside_another_pair_s_poll_turns_the_driver_gone_and_delivers_nothing() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-crossed", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..2 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1]);
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
+    let mark = calls().len();
+    assert!(pick(&mut disk, 8).is_empty(), "the device finished neither");
+    assert_eq!(
+        polled_from(mark),
+        [0, 1],
+        "the next pick starts at the second pair"
+    );
+    SCRIPT.with_borrow_mut(|script| {
+        script.queued.retain(|&submission| submission != 0);
+        script.replay.push_back((0, Some(0)));
+    });
+    let mark = calls().len();
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the second pair's poll ran the first pair's callback, so neither terminal is delivered"
+    );
+    assert_eq!(
+        polled_from(mark),
+        [1],
+        "the first pair's command has ended, so its pair is not polled"
+    );
+    assert!(disk.lost());
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    assert!(!disk.drained());
+    let mark = calls().len();
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the held terminals stay with the driver"
+    );
+    assert!(polled_from(mark).is_empty(), "a gone driver polls no pair");
+    assert_eq!(
+        submit(&mut disk, Kind::Read, 2, &mut pages),
+        Err(RefusalReason::DeviceGone)
+    );
+}
+
 #[test]
 fn a_proven_stop_frees_every_pair_and_ends_the_commands_of_each() {
     let mut pages = vec![0u8; 4 * PAGE];
@@ -910,6 +956,57 @@ fn a_write_list_is_one_native_command_that_names_its_pieces_in_order_and_a_seam_
     let mut picked = pick(&mut disk, 4);
     picked.sort_unstable();
     assert_eq!(picked, [1, 3], "each list is one command with one terminal");
+}
+
+#[test]
+fn a_write_list_of_a_driver_whose_range_begins_above_zero_leaves_at_the_range_s_base_plus_its_start()
+ {
+    use super::limits::Slice;
+    use crate::storage::volume_fixture::facts_for;
+    let mut memory = vec![0u8; 6 * PAGE];
+    let skew = memory.as_ptr().align_offset(PAGE);
+    let pages = &mut memory[skew..skew + 4 * PAGE];
+    let limits = limits_of(8, 10, 1);
+    let (capacity, transfer) = (limits.capacity, limits.transfer);
+    let mut disk = driver("scripted:pairs-list-range", limits, 1, pages);
+    let (base, length) = (16 * PAGE as u64, 8 * PAGE as u64);
+    assert!(
+        base + length <= capacity,
+        "premise: the range lies in {capacity} bytes"
+    );
+    disk.set_facts(facts_for(capacity, transfer));
+    disk.serve(Slice { base, length }).unwrap();
+    let first = NonNull::new(pages.as_mut_ptr()).unwrap();
+    // SAFETY: `at + len` lies inside the four pages for each piece the test builds.
+    let piece = |at: usize, len: usize| DmaRange::new(unsafe { first.add(at) }, at, len as u32);
+    let device = |unit: usize, units: usize| {
+        DeviceRange::new((unit * PAGE) as u64, (units * PAGE) as u32).unwrap()
+    };
+    let listed = [piece(0, PAGE), piece(2 * PAGE, PAGE)];
+    // SAFETY: `memory` keeps the pages mapped, and the test leaves them unchanged through completion.
+    let taken = unsafe { disk.submit_write_list(CommandToken::from_raw(1), device(3, 2), &listed) };
+    assert_eq!(taken.map_err(|refusal| refusal.reason), Ok(()));
+    // SAFETY: `memory` keeps the pages mapped, and `submit_write_list` refuses this range before a native call.
+    let past = unsafe { disk.submit_write_list(CommandToken::from_raw(2), device(7, 2), &listed) };
+    assert_eq!(
+        past.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::InvalidRange),
+        "a list that ends one unit past the range's end"
+    );
+    let sectors = (PAGE / 512) as u64;
+    SCRIPT.with_borrow(|script| {
+        let commands: Vec<_> = (script.submits.iter())
+            .map(|submitted| (submitted.write, submitted.lba, submitted.count))
+            .collect();
+        assert_eq!(
+            commands,
+            [(true, (16 + 3) * sectors, 2 * sectors as u32)],
+            "the list's native command names the range's base plus the list's start, and the refused list \
+             reaches no native call. The wrong form sends the list at its start alone, inside the range \
+             below"
+        );
+    });
+    assert_eq!(pick(&mut disk, 4), [1]);
 }
 
 #[test]

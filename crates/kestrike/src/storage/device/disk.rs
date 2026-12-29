@@ -160,8 +160,9 @@ pub enum QuiesceStatus {
 
 /// Read-only access to a driver's loss flag. When the driver latches a device loss it stores `true` with release, and the flag then stays `true` for the driver's life.
 /// A load reads `true` if the latch happens-before the load. A load concurrent with the latch can read either value.
+/// For a word with a controller flag, `is_lost` reports loss when either flag reads `true`.
 #[derive(Debug, Clone)]
-pub struct LossWord(Arc<AtomicBool>);
+pub struct LossWord(Arc<AtomicBool>, Option<Arc<AtomicBool>>);
 
 /// [`latch`](Self::latch) stores `true` with release, and the flag then stays `true` for the latch's life.
 #[derive(Debug, Default)]
@@ -173,13 +174,18 @@ impl LossLatch {
     }
 
     pub fn word(&self) -> LossWord {
-        LossWord(Arc::clone(&self.0))
+        LossWord(Arc::clone(&self.0), None)
     }
 }
 
 impl LossWord {
+    pub(crate) fn beside(self, controller: Arc<AtomicBool>) -> Self {
+        Self(self.0, Some(controller))
+    }
+
     pub fn is_lost(&self) -> bool {
         self.0.load(Ordering::Acquire)
+            || (self.1.as_ref()).is_some_and(|controller| controller.load(Ordering::Acquire))
     }
 }
 

@@ -1126,26 +1126,27 @@ module tenure {
   /// `Fresh::settle`). Where the record still names the start's generation, volume and owner at `E = 0`, the start
   /// sends a second bump over the record as read and goes on as attempt `nextId`, which holds the record checks of `p`
   /// and activates on the acknowledged commit of that second bump. Attempt `p` ends `refused`, and its request stays
-  /// outstanding until the store decides it. `timeout` stands for a settling read that shows another record, a store
-  /// silent past the code's bound and the end of the process.
+  /// outstanding until the store decides it. Where the record names attempt 1 of that tenure, `p` ends `refused` and
+  /// `restartRecords` can start the host's restart. `timeout` stands for a settling read that shows another record, a
+  /// store silent past the code's bound and the end of the process.
   action settle(p: int): bool = {
     val q = procs.get(p)
     val same = rec.g == q.g and rec.active == q.vol and rec.owner == q.host
     val adopts = false
-    val adopt = adopts and same and rec.e == 1
+    val bumpedOnce = same and rec.e == 1
     val anew = same and rec.e == 0 and nextId <= REQUESTS
     all {
-      procs.keys().contains(p), q.phase == "sent", not(q.restart), not(q.takeover), q.n == 0, anew or adopt,
+      procs.keys().contains(p), q.phase == "sent", not(q.restart), not(q.takeover), q.n == 0, anew or bumpedOnce,
       tick("settle", p),
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb,
       deviceActs' = deviceActs, fencing' = fencing, writes' = writes,
-      recordsRead' = if (adopt) recordsRead else recordsRead.union(Set((nextId, recordsRead.contains((p, true))))),
-      procs' = if (adopt) procs.set(p, { ...q, phase: "active" })
+      recordsRead' = if (bumpedOnce) recordsRead else recordsRead.union(Set((nextId, recordsRead.contains((p, true))))),
+      procs' = if (bumpedOnce) procs.set(p, { ...q, phase: if (adopts) "active" else "refused" })
         else procs.set(p, { ...q, phase: "refused" }).put(nextId, q),
-      activations' = if (adopt) activations.union(Set((rec.g, rec.e - 1, p))) else activations,
-      pending' = if (adopt) pending else pending.union(Set({ id: nextId, kind: "bump", g: rec.g, active: rec.active,
+      activations' = if (bumpedOnce and adopts) activations.union(Set((rec.g, rec.e - 1, p))) else activations,
+      pending' = if (bumpedOnce) pending else pending.union(Set({ id: nextId, kind: "bump", g: rec.g, active: rec.active,
         owner: rec.owner, e: rec.e, spare: "", spareHost: "", to: "" })),
-      nextId' = if (adopt) nextId else nextId + 1,
+      nextId' = if (bumpedOnce) nextId else nextId + 1,
       rec' = rec, decided' = decided, history' = history, bumps' = bumps, free' = free,
       flipWins' = flipWins, replaced' = replaced, unchangedTakeovers, unchangedAttachments,
     }
@@ -1789,7 +1790,7 @@ module tenure {
   /// reconciler's flip, mid-tenure events, landings and the restart sequence of the owner, with the resume of a
   /// first acquisition where its Report #1 shows nobody holding, and with the store deciding
   /// its requests in any order. `step` holds the cross-host schedules, whose attempts never restart. The settling
-  /// read of a first bump (`settle`) steps here alone: it needs a record at `E = 0`.
+  /// read of a first bump (`settle`) steps here alone.
   action restartStep = any {
     all { rec.e == 0, start("h1") },
     requestFlip,

@@ -73,6 +73,8 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
+        small_puts: 0,
+        peer_small_puts: 0,
         run_waiters: 2,
         run_wait_us: 30_000_000,
         get_backlog: u32::MAX,
@@ -4799,6 +4801,8 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
         put: PutConfig {
             puts: 2,
             peer_puts: 1,
+            small_puts: 0,
+            peer_small_puts: 0,
             run_waiters: 2,
             run_wait_us: 30_000_000,
             get_backlog: u32::MAX,

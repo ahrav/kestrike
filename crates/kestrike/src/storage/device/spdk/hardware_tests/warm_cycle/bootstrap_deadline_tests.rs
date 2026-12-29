@@ -116,17 +116,17 @@ fn counted(layout: (DeviceKind, u32), facts: Option<Facts>, counts: [u64; 4]) {
 
 #[test]
 fn the_opens_over_a_sealed_area_time_every_counted_command() {
-    counted((DeviceKind::Nvme, 4096), None, [15, 28, 69, 18]);
+    counted((DeviceKind::Nvme, 4096), None, [17, 28, 69, 20]);
 }
 
 #[test]
 fn the_opens_over_an_atomic_area_time_every_counted_command() {
-    counted((DeviceKind::Hdd, 16_384), None, [8, 15, 28, 5]);
+    counted((DeviceKind::Hdd, 16_384), None, [9, 15, 28, 6]);
 }
 
 #[test]
 fn the_opens_over_an_atomic_area_of_smaller_blocks_time_the_scan_s_reads_too() {
-    counted((DeviceKind::Hdd, 4096), None, [20, 27, 40, 17]);
+    counted((DeviceKind::Hdd, 4096), None, [21, 27, 40, 18]);
 }
 
 #[test]
@@ -143,13 +143,13 @@ fn an_atomic_unit_of_four_4096_byte_sectors_counts_as_one_of_16384_bytes() {
         };
         Some(facts_sized(fields, capacity / 512))
     };
-    counted((DeviceKind::Hdd, 4096), Some(facts), [8, 15, 28, 5]);
+    counted((DeviceKind::Hdd, 4096), Some(facts), [9, 15, 28, 6]);
 }
 
 #[test]
 fn the_opens_of_a_shared_volume_time_every_counted_command() {
     for unit in [4096, 16_384] {
-        counted((DeviceKind::Ebs, unit), None, [8, 15, 28, 5]);
+        counted((DeviceKind::Ebs, unit), None, [9, 15, 28, 6]);
     }
 }
 
@@ -651,7 +651,7 @@ fn a_short_queue_and_an_atomic_nvme_area_are_refused_ahead_of_the_first_write() 
             .collect();
         assert_eq!(loads, [(96, Some(88)); 4]);
         let counts: Vec<u64> = spans.iter().map(|span| span.commands).collect();
-        assert_eq!(counts, [15, 28, 69, 18]);
+        assert_eq!(counts, [17, 28, 69, 20]);
     });
 }
 
@@ -663,7 +663,7 @@ fn a_run_that_fails_part_way_keeps_the_spans_it_timed() {
         let (spans, verdict) = run(rig, DeviceKind::Hdd, (held, shape));
         assert_eq!(verdict, Err("stop-driver".to_owned()));
         let commands: Vec<u64> = spans.iter().map(|span| span.commands).collect();
-        assert_eq!((commands, rig.rig.contained), (vec![8, 15], 0));
+        assert_eq!((commands, rig.rig.contained), (vec![9, 15], 0));
     });
 }
 
@@ -968,7 +968,7 @@ fn an_unwind_of_the_timed_run_parks_in_place_of_ending_the_process() {
 const CLEAR: (u64, u32) = (3 << 17, 1 << 18);
 
 fn passing() -> [Span; 4] {
-    [15, 28, 69, 18].map(|commands| Span {
+    [17, 28, 69, 20].map(|commands| Span {
         commands,
         returned: commands,
         submitted: commands,

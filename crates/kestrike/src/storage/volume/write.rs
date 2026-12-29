@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::super::allocation::AllocationId;
 use super::super::device::{
     Buffer, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, NicHold, PoolExhausted, PoolKind,
-    ReadShare, Refusal, RefusalReason, Rejected, SubmitRefusal, Terminal,
+    PutClass, ReadShare, Refusal, RefusalReason, Rejected, SMALL_EXTENT, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
@@ -35,8 +35,40 @@ use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
+use super::metadata::{Command, Target};
+use crate::failover::planned::Writes;
 
 pub(super) const HOLD_WRITES: u32 = 2;
+
+pub(crate) const ENDED_SETS: usize = 256;
+
+const UNTAGGED: u16 = u16::MAX;
+
+pub(super) struct EndedSets {
+    tags: [u16; ENDED_SETS],
+    len: u16,
+    over: bool,
+}
+
+impl EndedSets {
+    pub(super) const fn new() -> Self {
+        Self {
+            tags: [0; ENDED_SETS],
+            len: 0,
+            over: false,
+        }
+    }
+
+    fn push(&mut self, tag: u16) {
+        match self.tags.get_mut(usize::from(self.len)) {
+            Some(entry) => {
+                *entry = tag;
+                self.len += 1;
+            }
+            None => self.over = true,
+        }
+    }
+}
 
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -180,6 +212,7 @@ pub(super) struct WriteRecord<'s> {
     /// The fill's attempt record and serial: once the record departed or carries another serial, the fill has ended.
     pub(super) attempt: &'s AtomicU64,
     pub(super) serial: FillSerial,
+    pub(super) tag: u16,
 }
 
 impl WriteRecord<'_> {
@@ -522,6 +555,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_ends
     }
 
+    pub(crate) fn tenure_writes(&self) -> Writes {
+        let writes = |command: &Command<'_>| match command.target {
+            Target::Root | Target::Clear | Target::UnitWrite { .. } => true,
+            Target::Delta(_)
+            | Target::Probe { .. }
+            | Target::Survey
+            | Target::Slot
+            | Target::UnitRead { .. } => false,
+        };
+        if self.write_strayed || self.journal_words.strayed() {
+            Writes::Strayed
+        } else if self.write_held > 0 || self.metadata.commands.iter().flatten().any(writes) {
+            Writes::Open
+        } else {
+            Writes::Ended
+        }
+    }
+
     /// Bytes one write command carries at most: `min(receive-write buffer length, max_transfer)`.
     pub(crate) fn segment_len(&self) -> usize {
         self.write_max as usize
@@ -530,6 +581,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A receive-write buffer for a fill to copy into.
     pub(crate) fn acquire_write_buffer(&self) -> Result<Buffer<'a>, PoolExhausted> {
         self.table.pools().acquire_unclaimed(PoolKind::ReceiveWrite)
+    }
+
+    /// Acquires a buffer for the first fill segment. `units` counts the entire extent.
+    pub(crate) fn acquire_fill_buffer(&self, units: u32) -> Result<Buffer<'a>, PoolExhausted> {
+        let pools = self.table.pools();
+        let small = pools.report(PoolKind::ReceiveSmall).buffer_len >= SMALL_EXTENT;
+        let kind = match PutClass::of(u64::from(units) * IO_UNIT as u64) {
+            PutClass::Small if small => PoolKind::ReceiveSmall,
+            PutClass::Small | PutClass::Large => PoolKind::ReceiveWrite,
+        };
+        pools.acquire_unclaimed(kind)
     }
 
     /// Begins the write set of the fill that owns `id`'s object of `units` units, whose first extent is `locator` and whose attempt record is `attempt` under `serial`.
@@ -563,6 +625,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             id,
             attempt,
             serial,
+            tag: UNTAGGED,
         };
         let record = match self.writes.insert(record) {
             Ok((slot, generation)) => return Some(WriteSet { slot, generation }),
@@ -1004,6 +1067,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(index) = self.idle_runs.pop() else {
             unreachable!("the check above found a free run record")
         };
+        if buffer.kind() == PoolKind::ReceiveSmall
+            && buffer.capacity() < join as usize
+            && let Ok(mut held) = self.table.pools().acquire_unclaimed(PoolKind::ReceiveWrite)
+        {
+            let len = member.units as usize * IO_UNIT;
+            held.bytes_mut()[..len].copy_from_slice(&buffer.bytes()[..len]);
+            buffer = held;
+        }
         let run = &mut self.runs[index as usize];
         debug_assert_eq!(run.state, RunState::Idle);
         *run = Run {
@@ -1286,6 +1357,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    pub(crate) fn refuse_open_runs(&mut self) {
+        while let Some(index) = self.open_runs.pop_front() {
+            self.refuse_members(index, Refusal::Closed);
+            self.end_run(index, Ending::Refused);
+        }
+    }
+
     /// Applies a joined command's terminal to every member of run `index`, and counts the command done when every member completed its units and failed otherwise.
     /// A `Written` terminal completes units only on a device the driver reads live behind the deadline sample: on a lost device every member ends as a device failure, whatever its token reads.
     /// The run stands charged as a submit whose driver call unwound while the driver answers, so a loss query that unwinds leaves the run for the proven stop to end.
@@ -1298,6 +1376,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             lost
         };
         let ending = if lost { Ending::Failed } else { ending };
+        self.write_strayed |= ending != Ending::Written;
         if self.end_run(index, ending) {
             self.report.writes_done += 1;
         } else {
@@ -1368,6 +1447,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.progress.outstanding_commands -= 1;
         record.progress.outstanding_units -= units;
         self.write_ends += 1;
+        if record.tag != UNTAGGED {
+            self.ended.push(record.tag);
+        }
         let last = record.progress.outstanding_commands == 0;
         if failed != 0 || last {
             end_write(self.storage, record.id, failed, last);
@@ -1442,6 +1524,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// completes after its incarnation ended fails the set.
     pub(super) fn apply_write(&mut self, slot: u32, ending: Ending, span: ExtentLocator) {
         let segment = (span.start_unit(), span.len_units());
+        self.write_strayed |= ending != Ending::Written;
         let Some(written) = self.end_member(slot, None, ending, segment) else {
             return;
         };
@@ -1460,6 +1543,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         }
         self.unwound_writes = 0;
+        self.write_strayed = true;
         for index in 0..self.runs.len() as u32 {
             if self.runs[index as usize].state == RunState::Submitting {
                 self.end_run(index, Ending::Failed);
@@ -1476,6 +1560,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if record.progress.outstanding_commands > 0 {
                 self.write_held -= record.progress.outstanding_commands;
                 self.write_ends += u64::from(record.progress.outstanding_commands);
+                self.ended.over = true;
                 record.progress.outstanding_commands = 0;
                 record.progress.outstanding_units = 0;
                 record.progress.failed = true;
@@ -1486,6 +1571,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
         }
+    }
+
+    pub(crate) fn tag_write(&mut self, set: WriteSet, tag: u16) -> bool {
+        let record = self.writes.get_mut(set.slot, set.generation);
+        record.map(|record| record.tag = tag).is_some()
+    }
+
+    pub(crate) fn take_ended(&mut self, mut each: impl FnMut(u16)) -> bool {
+        let ended = &mut self.ended;
+        for tag in &ended.tags[..usize::from(ended.len)] {
+            each(*tag);
+        }
+        ended.len = 0;
+        std::mem::take(&mut ended.over)
     }
 
     /// Write sets the array holds.

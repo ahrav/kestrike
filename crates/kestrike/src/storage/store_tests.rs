@@ -205,16 +205,66 @@ pub(crate) fn seeded_under(session: &crate::storage::Session) -> Shared {
     store
 }
 
-pub(crate) fn naming_store(session: &crate::storage::Session) -> Shared {
+fn naming_record(session: &crate::storage::Session) -> ShardRecord {
     let target = session.target();
-    planted(&instance_reach(ShardRecord {
+    instance_reach(ShardRecord {
         shard: session.shard(),
         generation: target.generation,
         owner: target.owner,
         attempts: target.attempts,
         active: session.active(),
         ..record()
-    }))
+    })
+}
+
+pub(crate) fn naming_store(session: &crate::storage::Session) -> Shared {
+    planted(&naming_record(session))
+}
+
+pub(crate) fn labeled_read(
+    session: &crate::storage::Session,
+    label: Option<crate::failover::records::Label>,
+) -> Read<ShardRecord> {
+    let store = planted(&ShardRecord {
+        label,
+        ..naming_record(session)
+    });
+    client(&store)
+        .read(Key::Shard(session.shard()))
+        .expect("the planted record reads")
+}
+
+pub(crate) fn format_fixture<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> Result<(), crate::storage::MetadataOutcome> {
+    use crate::failover::records::{Label, LabelState};
+    if volume.label() == crate::storage::Labeled::Shared {
+        return volume.format_from(crate::storage::volume_fixture::fixture_format);
+    }
+    let id = crate::entropy::nonce_from(crate::storage::volume_fixture::fixture_format)
+        .expect("the fixture's ID is nonzero");
+    let label = Label {
+        state: LabelState::Pending,
+        id: crate::storage::FormatId(id),
+    };
+    let read = labeled_read(volume.tenure(), Some(label));
+    volume.format_under(&read)
+}
+
+pub(crate) fn replay_fixture<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> Result<crate::storage::Readiness, crate::storage::ReadinessError> {
+    use crate::failover::records::{Label, LabelState};
+    let feed = volume.storage().feed_contract();
+    if volume.label() == crate::storage::Labeled::Shared {
+        return volume.begin_replay(feed, 0);
+    }
+    let label = volume.format_id().map(|id| Label {
+        state: LabelState::Committed,
+        id,
+    });
+    let read = labeled_read(volume.tenure(), label);
+    volume.begin_replay_under(&read, feed, 0)
 }
 
 /// One attempt: read the shard record, refuse unless `host` owns it, and bump `E`.

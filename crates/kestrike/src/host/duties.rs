@@ -204,7 +204,7 @@ use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -722,7 +722,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// view and no listing. The turn then submits, in order: the view when due and no view, shard-record or page job
     /// is outstanding; the open's next job when the lane is idle and the owner admits the job; the listing when due
     /// and no view, shard-record, page or drop job is outstanding; the drop of the pairs the adopted View's reclaim
-    /// step returned when no drop job is outstanding; and a page job when the lane is idle and the turn adopted no
+    /// step returned when no drop job is outstanding; a suffix step that [`Duties::step_first`] selects; and a page
+    /// job when the lane is idle and the turn adopted no
     /// page completion. The planned exit's step runs last, and it can withdraw the authority, close the owner and
     /// submit the transfer job in that turn. It publishes the owner's status last; a turn that returns an exit, or
     /// that leaves the owner in a state for which [`super::serve::ended`] names one, publishes it whatever the status
@@ -805,6 +806,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if let Some((read, pairs)) = self.reclaimed.take() {
             self.drop_pairs(owner, read, pairs);
         }
+        // A step selected by `step_first` precedes the page job and the pass.
+        if !stepped && self.open == Open::Opened && !self.roll_sealed() && self.step_first(now) {
+            self.step(owner, now);
+        }
         // With no follow-up request saved, no page to move on from and nothing waiting at the owner, the coverage
         // step would start no write and change nothing.
         let covers = !self.page_next.is_empty() || self.page_after.is_some() || owner.cover_waits();
@@ -819,11 +824,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         {
             self.publish(owner, now, true);
             return Some(exit);
-        }
-        // A step by need goes ahead of the pass, whose Publish holds the lane for its store call. Adopting a step
-        // leaves the set and the lane available to the pass for that turn.
-        if !stepped && self.open == Open::Opened && self.suffix_moved(now) && !self.roll_sealed() {
-            self.step(owner, now);
         }
         // The pass takes the set before the step of the period on a turn both need it, so a step period at or below
         // a lane round trip still leaves the pass its turns. A pass that ends the tenure ends the turn.
@@ -1514,8 +1514,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let session = owner.tenure().get();
             let named = record.checkpoint;
             let tenure = (owner.tenure().shard(), session);
-            let alone = record.reach != Reach::Shared;
-            let set = PossiblyNamed::new(tenure, layout, named).drained(alone);
+            let set = PossiblyNamed::new(tenure, layout, named).drained(true);
             self.possible = Set::Here(set);
         }
         self.read = Some(shard);
@@ -1786,6 +1785,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .expect("the duties hold one shard-record job outstanding");
     }
 
+    /// `step_first` selects steps that precede the page job and the pass.
+    fn step_first(&mut self, now: u64) -> bool {
+        #[cfg(test)]
+        if self.period_only {
+            return false;
+        }
+        self.suffix_moved(now)
+            || (now >= self.step_at && self.lane.outstanding() == 0 && self.needed())
+    }
+
     /// `suffix_moved` gates early calls to [`Duties::needed`].
     fn suffix_moved(&self, now: u64) -> bool {
         #[cfg(test)]
@@ -1973,9 +1982,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// Whether the tenure stands at a bound that asks for a planned same-host restart: latched by a due handoff, a
-    /// capture start refused with no free checkpoint slot, a stage refused for placement, or, for duties with no
-    /// capture policy, a due publication. The tenure keeps serving hits; the log refuses a mutation only at its own
+    /// Whether the tenure stands at a bound that asks for a planned same-host restart. The tenure keeps serving hits; the log refuses a mutation only at its own
     /// bound. The flag stays set for the rest of the tenure. Duties built through [`Duties::capturing`] and
     /// [`Duties::rolling`] start the roll that ends the tenure; duties of any other build serve at the bound until
     /// the tenure ends another way.

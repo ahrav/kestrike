@@ -1336,6 +1336,7 @@ fn the_serving_gate_holds_a_start_to_the_shape_it_asked_and_returns_the_counts_i
         clients: 2,
         extents: 1,
         open_writes: None,
+        free_slots: None,
     };
     let shape = |reads, table_depth| AttachShape {
         read_ops: reads,
