@@ -32,8 +32,8 @@ use kestrike::bind::{
     DeviceRequest, ESCALATE, EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError,
     EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
     MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
-    PathFault, Rebound, Released, SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel,
-    Unmoved, Unruled, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir,
+    PathFault, Rebound, Released, RootRule, SESSION_SPAN, StateDirFault, StateDirRefusal,
+    SysfsKernel, Unmoved, Unruled, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir,
     escaped_path, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir,
     mappings_path, move_kept, one_station, serial_of, shell_word,
 };
@@ -1375,6 +1375,7 @@ fn bind_slip(
         }
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
         BindError::Marked(refusal) => marked_slip(refusal, arguments),
+        BindError::Root { state_dir, rule } => root_slip(state_dir, *rule),
         BindError::EarlierKept { error: full, .. } | BindError::Lock(full)
             if arguments.earlier_boot && unwritable(full) =>
         {
@@ -1517,6 +1518,47 @@ fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip>
     }
 }
 
+fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
+    let dir = escaped_path(state_dir);
+    let kept = "this command took no device lock and wrote no driver file and no record";
+    match rule {
+        RootRule::DriveAlone => Slip::of(
+            format!(
+                "{dir} is the directory of a drive that several owners share, and a network interface \
+                 stands beside the drive's controller in its record or in this command: that record \
+                 names the controller alone, and each owner's interface stands in the record of its \
+                 own directory owner.<k> below it; {kept}"
+            ),
+            format!(
+                "bind the drive with --volume and no --eni in {dir}, and each owner's interface with \
+                 --eni and no --volume in {dir}/owner.<k>; where the record of {dir} names an \
+                 interface, stop its owner and release that record first"
+            ),
+        ),
+        RootRule::FunctionAlone => Slip::of(
+            format!(
+                "{dir} is an owner's directory below the directory of a shared drive, and its record \
+                 or this command names a volume: an owner's record names one network interface \
+                 alone; {kept}"
+            ),
+            format!(
+                "give {dir} one --eni with its --peer addresses and no --volume; where its record names \
+                 a volume, the directory above it serves no shared drive: give the drive another \
+                 --state-dir"
+            ),
+        ),
+        RootRule::Inside => Slip::of(
+            format!(
+                "the state directory lies inside {dir}, which holds a mappings record of its own; {kept}"
+            ),
+            format!(
+                "give a --state-dir outside {dir}; an owner of a drive bound there takes {dir}/owner.0 \
+                 to {dir}/owner.3"
+            ),
+        ),
+    }
+}
+
 fn left_in_place(record: &str) -> String {
     kestrike::bind::left_in_place(record, GIVE)
 }
@@ -1527,11 +1569,11 @@ fn other_owner_slip(
     record: &OtherRecord,
     arguments: &Arguments,
 ) -> Option<Slip> {
-    let other = format!(
-        "the record {}/mappings, of the state directory of another owner that this command \
-         names as --other-state-dir,",
-        escaped_path(state_dir)
-    );
+    let of = match arguments.others.iter().any(|given| given == state_dir) {
+        true => "the state directory of another owner that this command names as --other-state-dir",
+        false => "another owner of the same drive",
+    };
+    let other = format!("the record {}/mappings, of {of},", escaped_path(state_dir));
     let rules = "that owner's operator rules on that record, by a bind with --earlier-boot or a \
                  release in that directory";
     let kept = "keep every --other-state-dir of this command, and where that owner cannot be \
@@ -7185,7 +7227,55 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 55] = [
+    #[test]
+    fn a_broken_rule_of_a_shared_drive_s_root_names_the_directory_and_the_bind_that_keeps_the_rule()
+    {
+        let root = |state_dir: &str, rule| BindError::Root {
+            state_dir: state_dir.into(),
+            rule,
+        };
+        let kept = "this command took no device lock and wrote no driver file and no record";
+        let bind = bind_request(&[]);
+        assert_slip(
+            &bind_lines(&root("/run/kb", RootRule::DriveAlone), &bind, None),
+            "kestrike-bind: Root(DriveAlone) { state_dir: \"/run/kb\" }",
+            &["that record names the controller alone", kept],
+            &[
+                "bind the drive with --volume and no --eni in /run/kb, and each owner's interface \
+                 with --eni and no --volume in /run/kb/owner.<k>",
+            ],
+        );
+        assert_slip(
+            &bind_lines(
+                &root("/run/kb/owner.1", RootRule::FunctionAlone),
+                &bind,
+                None,
+            ),
+            "kestrike-bind: Root(FunctionAlone) { state_dir: \"/run/kb/owner.1\" }",
+            &["an owner's record names one network interface alone", kept],
+            &["give /run/kb/owner.1 one --eni with its --peer addresses and no --volume"],
+        );
+        assert_slip(
+            &bind_lines(&root("/run/kb", RootRule::Inside), &bind, None),
+            "kestrike-bind: Root(Inside) { state_dir: \"/run/kb\" }",
+            &["the state directory lies inside /run/kb", kept],
+            &[
+                "give a --state-dir outside /run/kb",
+                "/run/kb/owner.0 to /run/kb/owner.3",
+            ],
+        );
+        let sibling = BindError::OtherOwner {
+            bdf: "0000:00:06.0".into(),
+            state_dir: "/run/kb/owner.0".into(),
+            record: OtherRecord::Running,
+        };
+        let lines = bind_lines(&sibling, &bind, None);
+        let named =
+            "the record /run/kb/owner.0/mappings, of another owner of the same drive, is of";
+        assert!(lines[1].contains(named), "{lines:#?}");
+    }
+
+    const NAMED: [(&str, &str); 56] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -7262,6 +7352,7 @@ mod tests {
         ("`Unmarked {", "Unmarked { bdf: "),
         ("`Exchanged {", "Exchanged { bdf: "),
         ("`Marked: <refusal>`", "Marked: "),
+        ("`Root(<rule>) {", "Root("),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -7334,6 +7425,7 @@ mod tests {
             BindError::Unmarked { .. } => Ok(52),
             BindError::Exchanged { .. } => Ok(53),
             BindError::Marked(_) => Ok(54),
+            BindError::Root { .. } => Ok(55),
         }
     }
 
@@ -7489,6 +7581,10 @@ mod tests {
                 bdf: "0000:00:1f.0".into(),
             },
             BindError::Marked(BootMarkRefusal::Current),
+            BindError::Root {
+                state_dir: "/run/kb".into(),
+                rule: RootRule::DriveAlone,
+            },
         ]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;
