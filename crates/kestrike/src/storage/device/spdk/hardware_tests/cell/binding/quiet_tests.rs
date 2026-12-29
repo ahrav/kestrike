@@ -38,6 +38,9 @@ const BOUND: &str = "4711\n";
 
 const OTHER_INSTANCE: &str = "the function at the recorded address: the host shows another instance than the one the record's bind bound";
 
+/// A place's host lists this guest IOMMU unit, so a start's posture is admitted with `early` set and clear.
+const IOMMU_UNIT: &str = "class/iommu/dmar0";
+
 /// One start's place: a state directory with its record, a host rooted in the scratch with every hugepage count at 0, and the directory of the address locks.
 struct Place {
     _scratch: Scratch,
@@ -73,6 +76,7 @@ impl Place {
         fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
         fs::write(function.join("device"), "0x8061\n").unwrap();
         fs::write(function.join(bind::INSTANCE_MARK), BOUND).unwrap();
+        fs::create_dir_all(host.sys().join(IOMMU_UNIT)).unwrap();
         Self {
             _scratch: scratch,
             state,
@@ -528,14 +532,18 @@ fn a_start_with_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_ca
     const HEAD: &str = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: ";
     const AREA: &str = "CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host";
     const SWITCH: &str = "vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    const NO_IOMMU: &str = "registration: Mode: DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }";
     let _quiet = spawn_quiet();
     let place = Place::new();
     let table = "/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
     place.host.mounts(table);
     let (proc, sys) = (place.host.proc(), place.host.sys());
+    let unit = sys.join(IOMMU_UNIT);
+    fs::remove_dir(&unit).unwrap();
     let mode = sys.join("module/vfio/parameters");
     fs::create_dir_all(&mode).unwrap();
-    fs::write(mode.join("enable_unsafe_noiommu_mode"), "Y\n").unwrap();
+    let mode = mode.join("enable_unsafe_noiommu_mode");
+    fs::write(&mode, "Y\n").unwrap();
     fs::write(proc.join("sys/vm/memory_failure_recovery"), "1\n").unwrap();
     let set = |area: &str, switch: &str| {
         let meminfo = format!(
@@ -554,25 +562,29 @@ fn a_start_with_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_ca
     for (area, switch, why) in rows {
         set(area, switch);
         let early = place.begin(&double, true);
-        seen.push((why, early, !place.marker().exists()));
+        let late = place.begin(&double, false);
+        seen.push((why, early, late, !place.marker().exists()));
     }
-    let late = place.begin(&double, false);
-    let unit = sys.join("class/iommu/dmar0");
     fs::create_dir_all(&unit).unwrap();
-    let pinned = place.begin(&double, true);
+    fs::write(&mode, "N\n").unwrap();
+    let pinned = [true, false].map(|early| place.begin(&double, early));
     fs::remove_dir(&unit).unwrap();
+    fs::write(&mode, "Y\n").unwrap();
     set("0", "0\n");
     let closed = place.begin(&double, true);
+    let forbidden = place.begin(&double, false);
     drop((double, place));
-    for (why, early, clear) in seen {
+    let posture = || (Err(Untenured::refused(NO_IOMMU.to_owned())), 0, None);
+    for (why, early, late, clear) in seen {
         let refused = Err(Untenured::refused(why.clone()));
-        assert_eq!(early, (refused, 0, None), "with no IOMMU");
+        assert_eq!(early, (refused, 0, None), "with no IOMMU and `early` set");
+        assert_eq!(late, posture(), "`early` clear: {why}");
         assert!(clear, "a mark behind {why}");
     }
-    let started = (Ok(()), 1, Some(0));
-    assert_eq!(late, started, "both roads open and `early` clear");
-    assert_eq!(pinned, started, "both roads open under a guest IOMMU");
-    assert_eq!(closed, started, "both roads closed with no IOMMU");
+    let started = || (Ok(()), 1, Some(0));
+    assert_eq!(pinned, [started(), started()], "under a guest IOMMU");
+    assert_eq!(closed, started(), "both roads closed with no IOMMU");
+    assert_eq!(forbidden, posture(), "both roads closed, `early` clear");
 }
 
 /// STANDING-READS: the read of the mark ahead of an environment is the standing read for every mark but this boot's. No mark and another boot's mark pass and leave the mark as it stood, and a malformed mark, or a mark that equals a malformed boot id, refuses with its standing line and stands, each with no call of the controller. A mark of this boot goes to the proof, and the start's own read, [`quiet`], makes it over the host's own function, which the rooted host does not have: the proof is refused at its first step and the mark stands.

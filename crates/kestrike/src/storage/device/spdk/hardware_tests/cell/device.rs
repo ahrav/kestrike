@@ -369,7 +369,7 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// The closure holds the claim from `binding::claimed` through `start`. When `early` is set, it also requires [`hugepages_pooled`] to succeed and `DmaObserved::read(&host.0).movable` to be `None`. A claim or hugepage refusal preserves its diagnostic and leaves the environment and stop mark unchanged.
+/// The closure holds the binding claim through `start`. With `early` set, it also requires [`hugepages_pooled`] to succeed and allows no-IOMMU mode during DMA admission. A failed admission reports `Frames` with the open roads when `early` is set and `observed.movable` is `Some`; otherwise it reports `Mode` with `movable` set to `None`. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
@@ -379,9 +379,20 @@ pub(crate) fn pooled<E>(
         let _claim = super::binding::claimed(host, nvme)?;
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
-            if let Some(roads) = DmaObserved::read(&host.0).movable {
-                return Err(Refused::new(format!("registration: Frames: {roads}")));
-            }
+        }
+        let observed = DmaObserved::read(&host.0);
+        let policy = DmaPolicy {
+            allow_no_iommu: early,
+        };
+        if !DmaObserved::admitted(observed, policy) {
+            let posture = DmaObserved {
+                movable: None,
+                ..observed
+            };
+            return Err(Refused::new(match observed.movable.filter(|_| early) {
+                Some(roads) => format!("registration: Frames: {roads}"),
+                None => format!("registration: Mode: {posture:?}"),
+            }));
         }
         start(nvme)
     }

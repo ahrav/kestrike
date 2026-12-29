@@ -1979,6 +1979,7 @@ fn the_attach_s_admission_refuses_a_record_that_is_not_the_whole_admitted_one() 
     let handed = Handed::new();
     let state = &handed.cell.state;
     let before = handed.device();
+    std::fs::create_dir_all(handed.cell.host.sys().join("class/iommu/dmar0")).unwrap();
     let bound_with = |whole: &Recorded, cpus| {
         let tenure = handed
             .local
