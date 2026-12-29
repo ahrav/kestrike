@@ -856,8 +856,9 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
 The suffix model that holds the closed end, the three roads of a planned transfer, the steps of a tenure
-whose ring turns and a journal command of up to two blocks whose blocks name it was laid this way under
-four recordings, with the `quint/joins.qnt` that carries its fifteen further variables and also holds the
+whose ring turns, a journal command of up to two blocks whose blocks name it and the record at the stop of all
+mutations was laid this way under
+four recordings, with the `quint/joins.qnt` that carries its sixteen further variables and also holds the
 module `coverageReplacement`. In `suffix_recorded.json`: the 119 input rows and the refusal rows that
 render the model; the fields of twelve case rows, of which three runs with their reach twins and two mutants
 take other recipes or outcomes, three further mutants replace other text and `suffix-safety` takes another bound; the whole row of one mutant
