@@ -1620,32 +1620,62 @@ fn a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop() {
 /// as a function bound to another driver does. A first
 /// Report that is accepted and never completes stays the fencer's: its table goes to the caller's stop once,
 /// with the transport. Each ends `Rerun(Takeover)` with no park and no status to hand over, and the record
-/// names C owner under each.
+/// names C owner under each. The last row's takeover starts inside an unnamed role's wait, which designates
+/// and nominates the host in its first view period: it runs through the same arm and the same end, so its
+/// refused connect hands the stop the same custody.
 #[test]
 fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released() {
     use crate::failover::takeover::Check;
+    let failed = || Cause::Open(OpenReason::Driver(SpdkAttachError::Connect));
     let rows = [
         (
             "a first Report that never completes",
+            false,
             None,
             Cause::Takeover(Check::FirstReport(restart::Failed(None))),
         ),
         (
             "a failed connect",
+            false,
             Some(SpdkAttachError::Connect),
-            Cause::Open(OpenReason::Driver(SpdkAttachError::Connect)),
+            failed(),
         ),
         (
             "a function bound to another driver",
+            false,
             Some(SpdkAttachError::KernelBinding),
             Cause::Takeover(Check::Driver(restart::Driver::KernelBinding)),
         ),
+        (
+            "an unnamed role's failed connect",
+            true,
+            Some(SpdkAttachError::Connect),
+            failed(),
+        ),
     ];
-    for (row, refused, cause) in rows {
+    for (row, unnamed, refused, cause) in rows {
         let kept = refused.is_none();
-        let (world, link) = (World::fenced(), Link::default());
-        let witness = witness_of(&world.store);
+        let link = Link::default();
+        let world = if unnamed {
+            World::standby()
+        } else {
+            World::fenced()
+        };
+        if unnamed {
+            designate(&world.store, None);
+        }
+        let witness = (!unnamed).then(|| witness_of(&world.store));
+        let first = Cell::new(true);
         let mut deliver = || {
+            let witness = match witness {
+                Some(witness) => witness,
+                None if first.replace(false) => {
+                    designate(&world.store, Some(c_host()));
+                    fence_owner(&world.store);
+                    witness_of(&world.store)
+                }
+                None => return,
+            };
             let _ = link.inbox.deliver(Inbound::Nominate(witness));
         };
         if kept {
@@ -1661,6 +1691,11 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
             (ending.exit.clone(), ending.left),
             (Exit::Rerun(Rerun::Takeover), None),
             "{row}"
+        );
+        assert_eq!(
+            ending.role == Some(Role::Unnamed),
+            unnamed,
+            "{row}: the role the incarnation read"
         );
         assert_eq!(
             shard_now(&world.store).owner,
