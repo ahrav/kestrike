@@ -193,6 +193,8 @@ mod verification {
             put: PutConfig {
                 puts,
                 peer_puts,
+                small_puts: 0,
+                peer_small_puts: 0,
                 run_waiters: puts,
                 run_wait_us: 1,
                 get_backlog: u32::MAX,
@@ -1587,7 +1589,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && let Some(terms) = storage.floor_terms()
             && let Some(marks) = terms.marks
         {
-            let floor = terms.floor(puts);
+            let small = config.put.small_puts.min(puts);
+            let floor = terms.floor_classed(puts - small, small);
             if !floor.is_ok_and(|floor| marks.low_units >= floor) {
                 let low_units = marks.low_units;
                 return refuse(

@@ -225,13 +225,13 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,948,545 at 1,000,000
-and 1,713,291,212 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,948,660 at 1,000,000
+and 1,713,291,328 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 99,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,385,788,188 bytes more for their starts
-than under that charge, and 219 such owners 73,410,271,899.
+28 owners of 1,000,000 keys ask 9,385,791,408 bytes more for their starts
+than under that charge, and 219 such owners 73,410,297,084.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
@@ -377,8 +377,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,713,091,393 bytes and the three
-  budgets hold 3,055,268,673 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,713,091,508 bytes and the three
+  budgets hold 3,055,268,788 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -625,13 +625,20 @@ writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 82,465,388 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 82,465,516 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,759,892;
+stages and the capture's side list, where one on `ebs` charges 58,760,020;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
 a fill record.
+
+From 67,520 keys on an owner on `hdd` also holds small puts, each of a
+record of at most 16,384 bytes: one for each two object slots that its
+maintenance keeps free past 64, and 224 of them from 524,224 keys on, 112
+for each of two clients. Its arena then holds a small buffer of 16,384
+bytes for each small put and 1,560 receive buffers in all, and its low-unit
+mark is 8,738 units.
 
 On `hdd` the low-unit mark is 6,050 units, so up to 60 fewer objects of
 253,888 bytes rest on its volume than the table above gives, and the
@@ -1607,7 +1614,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,684,920 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,554,686,080 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

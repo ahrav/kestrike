@@ -42,7 +42,7 @@ use super::read::{
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
-use super::write::WriteRecord;
+use super::write::{EndedSets, WriteRecord};
 use crate::index::Key;
 use crate::records::Records;
 
@@ -395,6 +395,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) open_writes: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
+    pub(super) ended: EndedSets,
     /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
     pub(super) refusal_saved: bool,
     /// The ready set contains read slots whose operations have tick work.
@@ -707,6 +708,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_held: 0,
             open_writes: u32::MAX,
             write_ends: 0,
+            ended: EndedSets::new(),
             refusal_saved: false,
             ready: SlotSet::new(read_ops),
             waiting: WaitingSet::new(read_ops),
@@ -936,8 +938,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         // A retired buffer never returns to the free stack, so no fill takes it.
         let receive = pooled.pool(PoolKind::ReceiveWrite);
+        let small = pooled.pool(PoolKind::ReceiveSmall);
         let (buffers, needed) = (
-            receive.count - receive.retired,
+            (receive.count - receive.retired) + (small.count - small.retired),
             composed.fill_records.saturating_add(1),
         );
         if (buffers as usize) < needed {
