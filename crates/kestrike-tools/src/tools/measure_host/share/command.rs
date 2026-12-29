@@ -50,8 +50,9 @@ owner ran a shape that the product did not select. counted_s is the least count 
                                  Over several drives met is read against the quickest drive's raw figure
                                  and missed against the slowest's
 limit names what bounds the saturation: drive where bound is 0.95 or more; in-flight where the workload holds
-fewer requests than the ceiling needed; owner-thread where the busy turns fill nine tenths of the phase and its burst;
-unstated where an owner printed no such line; else unknown, as it reads with no sign looked at where the call
+fewer requests than the ceiling needed, or for fills where the owners' records state fewer fills in flight;
+owner-thread where the busy turns fill nine tenths of the phase and its burst; unstated where an owner printed
+no such line or, for fills, no record states their count in flight; else unknown, as it reads with no sign looked at where the call
 holds no judged saturation of the build. A mix never reads owner-thread. Paced rows repeat it from the same call.
 one_queue_bytes_per_s is the best rate of the slowest drive's climb on one queue. On nvme the cache writes a
 large object's second piece ahead of its first and the raw side writes in order, so a p99 of hits can differ
@@ -72,10 +73,11 @@ A refusal prints one word and the reason, for unlike with both sides' settings:
              warm-up, or a point that was paced, late, too short or left a drive idle
   condition  a condition other than fresh and preconditioned
   count      under ten pairs, or another count than was set ahead of the first run
-  order      instants against the stated order, or whole pairs of one order alone
+  order      instants against the stated order, or ten or more whole pairs of one order alone
   volatile   fills or mixed on a drive that does not report write through
   doubled    two series of one load and build, more than two builds, or one record named by two sides
-A figure is one line SHARE. Exit 0: the record and every line are written whole, whatever the states.
+A figure is one line SHARE. Exit 0: the record and every line are written whole, whatever the states; with
+standard output closed the command writes the record, prints no line and exits 0.
 Exit 1: a refusal, with its record and no line. Exit 2: a usage fault or an entry at --record. Exit 3:
 a write failed, and the record may stand.
 ";

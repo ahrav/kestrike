@@ -1,13 +1,16 @@
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::measure::reader::{Value, parse};
 use kestrike_tools::measure::sha256;
 
 use super::{BINARY, package};
+use crate::model_links::runs::{UNREAD_WITHIN, unread};
 use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
@@ -292,7 +295,7 @@ impl Made {
              \"seed\": 6, \"bytes\": {SPAN}, \"commit\": \"{}\", \"executable_sha256\": \"{}\", \
              \"workload_sha256\": \"{digest}\", \"shape\": {{\"read_ops\": 64}}, \
              \"compare\": \"edges\", \"clock\": \"trusted\", \"journal\": \"closed\", \
-             \"fills_in_flight\": 8, \
+             \"fills_in_flight\": 64, \
              \"run_phases\": [\"load\", \"steady\", \"saturation\"], \
              \"owners\": [{}], \"phases\": [{}], \"latency\": {{\"count\": {}}}, \
              \"extent\": {{\"begin_us\": {}, \"end_us\": {}}}, \"refusal\": null, \"exit\": 0}}",
@@ -423,10 +426,15 @@ impl Case {
     }
 }
 
-fn called(words: &[&OsStr]) -> (Option<i32>, String, String) {
+fn started(words: &[&OsStr]) -> Command {
     let mut command = Command::new(BINARY);
     command.arg(package().join("../.."));
     command.args(["measure-host", "share"]).args(words);
+    command
+}
+
+fn called(words: &[&OsStr]) -> (Option<i32>, String, String) {
+    let command = started(words);
     let output = crate::restart::bounded(command, Duration::from_secs(120));
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
     (
@@ -976,7 +984,7 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
             _ => text,
         }),
         ("fills in flight", |name, text| match name {
-            "cache-3" => swapped(text, "\"fills_in_flight\": 8", "\"fills_in_flight\": 4"),
+            "cache-3" => swapped(text, "\"fills_in_flight\": 64", "\"fills_in_flight\": 4"),
             _ => text,
         }),
         ("phases", |name, text| match name {
@@ -1344,7 +1352,7 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
         ("series.0.shape", "(read_ops 64)"),
         ("series.0.compare", "edges"),
         ("series.0.journal", "closed"),
-        ("series.0.fills_in_flight", "8"),
+        ("series.0.fills_in_flight", "64"),
         ("series.0.queue_pairs", "2"),
         ("series.0.shape_selected", "true"),
         ("series.0.run_phases", "[load, steady, saturation]"),
@@ -1354,7 +1362,7 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
     }
     let unstated: Edit = |_, text| {
         text.replace(
-            "\"fills_in_flight\": 8",
+            "\"fills_in_flight\": 64",
             "\"fills_in_flight\": \"unstated\"",
         )
     };
@@ -1918,10 +1926,31 @@ fn two_pairs_at_the_cache_s_own_fault_give_no_verdict_and_two_at_another_s_do() 
     stated(
         &record,
         &[
-            ("series.0.voids.0.word", "cut"),
+            ("series.0.voids.0.word", "judge"),
             ("series.0.voids.0.cache", "true"),
         ],
     );
+    let absent: Edit = |name, text| match name {
+        "cache-3" => refusal(text, "judge"),
+        "series" => {
+            let (ahead, side) = text
+                .rsplit_once("\"raw\": {\"record\": {\"file\": \"raw-3\"")
+                .expect("raw-3");
+            let (_, behind) = side.split_once("}, \"cache\"").expect("its end");
+            format!("{ahead}\"raw\": null, \"cache\"{behind}")
+        }
+        _ => text,
+    };
+    let (_, record) = judged(&edited("hit", "half", absent));
+    stated(
+        &record,
+        &[
+            ("series.0.voids.0.word", "judge"),
+            ("series.0.voids.0.cache", "true"),
+        ],
+    );
+    let reason = said(&record, "series.0.voids.0.reason");
+    assert!(reason.contains("cache-3 ended with exit 1"), "{reason}");
     let most: Edit = |name, text| match name {
         "cache-3" => swapped(text, "\"failed\": 0", "\"failed\": 100"),
         _ => text,
@@ -1961,6 +1990,121 @@ fn whole_pairs_of_one_order_are_refused_and_the_row_counts_the_raw_first_ones() 
     stated(&record, &[("rows.0.builds.0.raw_first", "1")]);
     let (_, record) = judged(&[made("hit", "half")]);
     stated(&record, &[("rows.0.builds.0.raw_first", "5")]);
+}
+
+#[test]
+fn nine_void_pairs_leave_one_whole_pair_of_one_order_and_the_row_names_the_first_void() {
+    let failed: Edit = |name, text| match name {
+        "cache-0" => text,
+        _ if name.starts_with("cache-") && !name.contains("state") => {
+            swapped(text, "\"failed\": 0", "\"failed\": 101")
+        }
+        _ => text,
+    };
+    let (_, record) = judged(&edited("hit", "half", failed));
+    assert_eq!(states(&record, 0, 0), ["no verdict", "no verdict"]);
+    stated(&record, &[("rows.0.builds.0.pairs", "1")]);
+    let why = said(&record, "rows.0.builds.0.unjudged");
+    let first = "1 whole pairs, under 10; pair 2 is void first, as failed: ";
+    assert!(why.starts_with(first), "{why}");
+}
+
+#[test]
+fn a_fill_s_limit_reads_the_fills_in_flight_and_not_the_workload_s_concurrency() {
+    let slow = |edit| {
+        [Made {
+            rates: vec![0.9; 10],
+            edit,
+            ..made("fill", "saturation")
+        }]
+    };
+    let few: Edit = |name, text| match name {
+        "sweep-0" => swapped(text, "\"least_in_flight\": 64", "\"least_in_flight\": 32"),
+        _ => text.replace("\"fills_in_flight\": 64", "\"fills_in_flight\": 8"),
+    };
+    let enough: Edit = |name, text| match name {
+        "workload" => swapped(text, "\"concurrency\": 64", "\"concurrency\": 63"),
+        _ => text,
+    };
+    let none: Edit = |_, text| {
+        text.replace(
+            "\"fills_in_flight\": 64",
+            "\"fills_in_flight\": \"unstated\"",
+        )
+    };
+    for (edit, limit) in [
+        (few, "in-flight"),
+        (enough, "owner-thread"),
+        (none, "unstated"),
+    ] {
+        let (_, record) = judged(&slow(edit));
+        stated(&record, &[("rows.0.builds.0.limit", limit)]);
+    }
+}
+
+#[test]
+fn a_mix_at_saturation_below_its_ceiling_reads_unknown_beside_a_busy_owner() {
+    let slow = Made {
+        rates: vec![0.9; 10],
+        ..made("mixed", "saturation")
+    };
+    let (_, record) = judged(&[slow]);
+    stated(
+        &record,
+        &[
+            ("rows.0.row", "mixed.saturation.rate"),
+            ("rows.0.builds.0.limit", "unknown"),
+        ],
+    );
+}
+
+#[test]
+fn a_share_whose_lines_are_not_taken_exits_3_beside_its_record_and_one_with_none_to_take_exits_0() {
+    let case = Case::new(&[made("hit", "saturation")]);
+    let unwritten = |why: &str| format!("measure-host: the lines are not written whole: {why}\n");
+    let full = File::options().write(true).open("/dev/full");
+    let full = Stdio::from(full.expect("/dev/full opens"));
+    let pipe = unread(io::pipe().expect("a pipe"), "measure-host", UNREAD_WITHIN);
+    for (name, sink, said) in [
+        (
+            "full",
+            full,
+            unwritten("No space left on device (os error 28)"),
+        ),
+        (
+            "unread",
+            Stdio::from(pipe),
+            unwritten("Broken pipe (os error 32)"),
+        ),
+        ("closed", Stdio::null(), String::new()),
+    ] {
+        let status = if said.is_empty() { 0 } else { 3 };
+        let record = case.scratch.0.join(name);
+        let words = [
+            OsStr::new("--series"),
+            case.named[0].as_os_str(),
+            OsStr::new("--record"),
+            record.as_os_str(),
+        ];
+        let mut tool = started(&words);
+        if status == 0 {
+            let whole = tool;
+            tool = Command::new("/bin/bash");
+            tool.args(["-c", "exec \"$@\" >&-", "bash"]);
+            tool.arg(whole.get_program()).args(whole.get_args());
+        }
+        tool.stdout(sink).stderr(Stdio::piped());
+        let tool = tool.process_group(0).spawn().expect("the tool starts");
+        let output = crate::restart::bounded_started(tool, Duration::from_secs(120));
+        let err = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!((output.status.code(), err), (Some(status), said), "{name}");
+        let written = fs::read(record).expect("the record stands");
+        let written = parse(&written).expect("whole");
+        stated(
+            &written,
+            &[("exit", "0"), ("rows.0.row", "hit.saturation.rate")],
+        );
+    }
 }
 
 #[test]
@@ -2566,7 +2710,28 @@ fn a_void_pair_is_the_cache_s_own_fault_where_its_side_alone_failed() {
             }
         };
     }
-    let rows: [(&str, &str, bool, Edit); 9] = [
+    let rows: [(&str, &str, bool, Edit); 11] = [
+        ("segment-untrusted", "half", true, |name, text| match name {
+            "cache-3" | "cache-4" => {
+                let text = swapped(text, "\"failed\": 0", "\"failed\": 101");
+                let own = "\"clock\": \"segment-untrusted\"";
+                swapped(text, "\"clock\": \"trusted\"", own)
+            }
+            "series" => {
+                let text = swapped(text, "\"first_us\": 1261000900", "\"first_us\": 1271000001");
+                swapped(text, "\"first_us\": 1861000900", "\"first_us\": 1871000001")
+            }
+            _ => text,
+        }),
+        ("short", "saturation", false, |name, text| match name {
+            "raw-3" | "raw-4" => raw_settled_null(text),
+            "cache-3" | "cache-4" => {
+                let text = settled_null(text, "\"saturation\", \"begin");
+                let own = "\"clock\": \"segment-untrusted\"";
+                swapped(text, "\"clock\": \"trusted\"", own)
+            }
+            _ => text,
+        }),
         (
             "queue",
             "half",
@@ -2883,4 +3048,14 @@ fn a_side_of_another_condition_than_the_series_states_is_refused_with_both_print
         "condition: sustained",
     ];
     refused("unlike", &reasons, &edited("hit", "half", pair));
+    let cache: Edit = |name, text| match name {
+        "cache-state-3" => swapped(text, "fresh", "sustained"),
+        _ => text,
+    };
+    let reasons = [
+        "the settings differ in condition: the series has condition: fresh",
+        "the cache side of pair 4 has",
+        "condition: sustained",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", cache));
 }
