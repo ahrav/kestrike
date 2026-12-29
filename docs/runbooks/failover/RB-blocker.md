@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 213 |
+| Revision | 214 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
 | Entry conditions | One of the entry points below, or a shard that a step or a section of this runbook or of another guide sent to step 1. |
 | Global abort | A step would release a hold, retire a volume, create one or format one: the first three are steps of [RB-correlated-hold](RB-correlated-hold.md) and [RB-retirement](RB-retirement.md), under their approvals, and no procedure formats a volume. |
-| Required access | `{report_viewer}`; read access to `{state_dir}` on `{reconciler_host}`; `{store_read_role}` for the records of `{store_table}`; `{ec2_read_role}` for the volume reads of step 1's deviation and the instance and volume reads of step I1, and `{instance_control}` for the end of an instance by the first way on of [a single-reach device](#a-single-reach-device-that-is-not-the-recorded-one); `{config}` (the zone's `replacements_inflight_max`, for the bound of step M3). For the clock probe of [a planned restart held on the next start's composition](#a-planned-restart-held-on-the-next-starts-composition): a shell on the owner's host as the user the serving owner's process runs under, the `kestrike-inspect` file of the serving build, and the two clock paths, the scale, the read attempts, the suspend-bracket limit and the maximum uncertainty that the serving owner runs under; that shell and the read of those values from a running owner are `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{report_viewer}`; read access to `{state_dir}` on `{reconciler_host}`; `{store_read_role}` for the records of `{store_table}`; `{ec2_read_role}` for the volume reads of step 1's deviation and the instance and volume reads of step I1, and `{instance_control}` for the end of an instance by the first way on of [a single-reach device](#a-single-reach-device-that-is-not-the-recorded-one); `{config}` (the zone's `replacements_inflight_max`, for the bound of step M3). For the clock probe of [a planned restart held on the next start's composition](#a-planned-restart-held-on-the-next-starts-composition): a shell on the owner's host as the user the serving owner's process runs under, the `kestrike-inspect` file of the serving build, and the two clock paths, the scale, the read attempts, the suspend-bracket limit and the maximum uncertainty that the serving owner runs under; that shell and the read of those values from a running owner are `TBD - BLOCKS EXECUTION`. For the open line that step K1, [the line check](#a-record-read-failed-or-a-host-local-refusal) and the `window` park of [a single-reach sequence](#a-single-reach-sequence-that-refused) read: on a lab build, a shell on the owner's host as the user its supervisor runs under; on every other build that read is `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` for the read-only steps; `{oncall}` and `{approver}` for the stop of an owner process, for the retirement of a refused volume (step M3) and for the exit from an unheld reservation (step U2), which [RB-retirement](RB-retirement.md#step-6-exit-b-declare-the-loss) carries under its own approvals; `{escalation_owner}` and `{approver}` for either way on of [a single-reach device](#a-single-reach-device-that-is-not-the-recorded-one), of which the second reads `TBD - BLOCKS EXECUTION`, and the first as well in a build whose gate is closed. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED among the classified steps (the stop of an owner process, steps T2 and V2, can move the process's shard and each other shard its host owns that names a standby on another host and that the host's unhealthy heartbeat leaves out, and no step returns a committed takeover; the retirement of a refused volume, step M3, and the exit from an unheld reservation, step U2, discard the volume's cached objects for good) and for the two ways on of [a single-reach device](#a-single-reach-device-that-is-not-the-recorded-one), which end an instance or zero a disk's root area; the effects of steps X2 and N2 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes the stop steps (T2 and V2), agrees to either way on of [a single-reach device](#a-single-reach-device-that-is-not-the-recorded-one) on the same proofs, and accepts the loss of steps M3 and U2. |
@@ -1843,7 +1843,9 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   serving loop also ends the start's progress statuses (`PROGRESS_US` in `host/agent.rs`): a unit whose read is due
   or under way then stays unread, and the start holds with its checkpoint named once its remaining ordinary reads
   end, which can be past the agent's silence grace of 60 s. A device on which the reads alone do not fit in that
-  deadline holds each start, and the report does not tell this end from a failed read. The load installs the other
+  deadline holds each start, and the report does not tell this end from a failed read. The held incarnation's open
+  line reads `first_unit_read=Late` where the lowest unread unit is one that this deadline left unread with no failed
+  read of it alone. The load installs the other
   entries. The owner's entry reads `serving`, `entries.retention` counts the unit in `unread_units`, in units and not in the rows lost with it (`omitted` counts none of those rows), and names an
   unread unit as its first damage, also where another unit of the slot failed a check, and the row `retention-damage` fires. A GET of a restored entry answers
   `Contended` until the tenure's Publish names another slot, and a FILL is refused meanwhile, with the status
@@ -1905,13 +1907,17 @@ back short. A count of 65,534 reads that many or more, and a count that reads nu
 ([RB-route-device](RB-route-device.md)). The open line of
 the held incarnation prints the same two counts beside what the report does not carry: behind the
 refusal's code it prints `unread_units`, `first_unread_unit`, `unread_blocks`, `first_unread_lsn`,
-`disputed_units`, `disputed_blocks` and `second_reads` (the type `Unread` of the storage's open reason). The line
-carries these fields only where the load counted a unit or a block unread, or a failed command whose units each then
+`disputed_units`, `disputed_blocks`, `second_reads`, `first_unit_read` and `first_lsn_read` (the type `Unread` of
+the storage's open reason). The line
+carries these fields only where the load is refused, and it counted a unit or a block unread, or a failed command whose units each then
 read alone. Such a command adds `failed_reads`, the count of them, and `failed_read_units`, the first unit of each. They are no damage: the host report carries no field for them and
 no row fires on them. The recovery line of an owner that served a hit prints the count under `failed-reads` and the
 first unit of each such command under `failed-read-units`, with `-` where there is none. The open line of a start that
 a command past its 30 s bound ended prints `failed_reads` and `failed_read_units` alone, behind
-`MetadataOutcome::Bootstrapping`, where such a command came first. `unread_blocks` counts the blocks a
+`MetadataOutcome::Bootstrapping`, where such a command came first. A load that lost
+a unit it can install around opens warm, and its line carries none of these fields. Neither does the line of a load
+that a suffix past its region alone refuses. Where a unit or block went unread beside such a suffix the line carries
+them behind `cause=Saved`, and the read they name need not have caused the refusal. `unread_blocks` counts the blocks a
 read left unread, where `suffix_unread` also counts the region end of each suffix recorded past its region and
 the first LSN of a replay that refused its limits. `unread_units` counts a lost data unit of the item above as
 well, where another unit or block holds the load beside it. `first_unread_unit`
@@ -1921,6 +1927,35 @@ counts without the account's limit of 65,534.
 `second_reads` counts the second reads the load's decode asked for, one a slot window or suffix read. Of the reads
 of one unit alone behind an unrecovered read error the first reads and the retries are none of them, and the
 confirming reads of one window's units count once.
+`first_unit_read` says what left `first_unread_unit` unread, and `first_lsn_read` the same for `first_unread_lsn`.
+Each is one word: how the read ended that left the place unread, or for a unit one of the two words `Late` and
+`Unconfirmed`. Where the load read the unit alone and that read failed, it is the unit's own read. Otherwise
+the read can span other units or blocks as well, and the place that failed can be one of those. The words:
+
+- `Nvme(<n>)`: the device failed the read with the NVMe status `<n>`, as the driver returned it: bits 31:16 of
+  the completion's dword 3, printed in decimal. Its status code is `(n >> 1) & 255` and its status code type
+  `(n >> 9) & 7`; bit 15 is do-not-retry. Bit 0 is the completion queue's phase bit and no part of the answer,
+  so one bad sector can read 1282 at one start and 1283 at the next. The Unrecovered Read Error is type 2 with
+  code 129 (`0x81`): 1282 or 1283 with no other bit set, and 34050 or 34051 with do-not-retry.
+- `Kernel(<r>)`: a kernel driver's result that is no whole transfer, a negated `errno` such as `-5` or a byte
+  count above the request.
+- `Short(<bytes>)`: the read came back short, with that many bytes moved.
+- `Stopped`: a proven stop of the device or a cancel ended the read, or the read's submission met a command
+  table that was closed or stopped.
+- `Refused(<reason>)`: the read's submission was refused for good, so the read reached no device. `<reason>`
+  is the driver's reason by its name, such as `InvalidRange`, or `Table` where the command table's own check
+  of the request refused it.
+- `Late`: the first command over the unit's window ended in the Unrecovered Read Error, the load read the window's
+  units one by one, and the deadline of those reads passed ahead of the end of this unit's own, its first or its
+  confirming one. No read of the unit alone had failed by then.
+- `Unconfirmed`: the first command over the unit's window ended in the Unrecovered Read Error, and the unit's read
+  alone returned it whole and failed its check. The load already held on another unit or on that deadline, so it
+  read the unit no second time.
+- `-`: no unit, or no block, is unread; or the two completed reads of the lowest one returned other bytes, which
+  `disputed_units` or `disputed_blocks` counts, also where a wider read over it failed on another unit.
+
+The line names one read for the lowest unit and one for the lowest LSN. How the reads of the other unread units
+and blocks ended stands in no line and in no report.
 
 ### Step K1: Read the hold and escalate
 
@@ -1951,14 +1986,28 @@ confirming reads of one window's units count once.
   `disputed_blocks` count those of them whose two completed reads returned other bytes. A disputed count above
   zero is a device that returned two answers to one read; an unread unit or block beyond the disputed count had
   a read that failed or came back short. The account names neither the unit nor the LSN; the open
-  line of the held incarnation names the lowest of each,
-  though where one unit or block failed its read and another differs it does not say which of the two the lowest
-  is, and
-  the command that shows an incarnation's open line reads `TBD - BLOCKS EXECUTION`: a kept `open` line that
-  passes the line check of
-  [a record read failed or a host-local refusal](#a-record-read-failed-or-a-host-local-refusal) gives the
-  lowest unit and LSN, and with no such line they are unread. The read of the device's error for a
-  warm load's read reads `TBD - BLOCKS EXECUTION`: no report field carries it. A disputed count above zero fires
+  line of the held incarnation names the lowest of each and, in `first_unit_read` and `first_lsn_read`, what
+  the device answered for the read that left each one unread, as the list ahead of this step reads them. Where
+  one unit or block failed its read and another differs, the line does not say by its counts alone which of the
+  two the lowest is: a field that reads `-` beside a unit or an LSN is a unit or block whose two completed reads
+  returned other bytes. The command that shows the line is a lab build's alone, for an owner under
+  `kestrike-owner supervise` over a mappings record of format 5: over one of format 4 it has no line to show
+  ([the line check](#a-record-read-failed-or-a-host-local-refusal) states why). On
+  the owner's host, as the owner's user, run `kestrike-owner status --config <file>`, `cat <state>/open`, the
+  same `status` again and `cat /proc/uptime`,
+  with `<file>` the volume's configuration file and `<state>` the directory its `state` line names. The open file
+  holds one line, `open volume=<id> incarnation=<n> refused LoadRefusal::Unreadable` with the fields. It is the
+  held incarnation's line where each of these stands: `<id>` is the volume of the entry and of the `end` line that
+  `status` prints; `<n>` is that line's `incarnation=`; the refusal reads `LoadRefusal::Unreadable`; the second
+  `status` prints the same `end` line; and the line check reads that `end` as a held one and finds it of no
+  earlier boot. Record the line whole, with both readings of `status`, the uptime and, where that check leaves it
+  so, that the line's boot is unknown. Where one of them fails, the line is another run's and says nothing of this
+  hold; an empty or an absent file is no
+  reading. The entry names no incarnation, so the match does not show that the line is of the run the entry
+  reports: a later start that held matches as well. Say so in the escalation. With
+  no such line the lowest unit, the lowest LSN and the device's answer are unread. On every other build the
+  command that shows an incarnation's open line reads `TBD - BLOCKS EXECUTION`, and so does the read of the
+  device's error for a warm load's read: no report field carries it. A disputed count above zero fires
   `unit-disputed` or `block-disputed`, and [RB-route-device](RB-route-device.md) takes it with the volume's
   status. Where a suffix's
   `end - start` is above the delta region's `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`), the
@@ -1989,7 +2038,24 @@ confirming reads of one window's units count once.
   suffix past the delta region, and the owner's next entry within the timeout still reads `unreadable` with the
   checkpoint named: a unit or block stayed unread, or the fallback held on another condition
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) names each); escalate from this step
-  with the entries and the record items as read.
+  with the entries and the record items as read. The open file's line names the incarnation of the `start`
+  line that `status` prints, a later one than the held end's: the held incarnation's line is gone, and this
+  line is that start's own. That `start` is the last one on record and no proof that it runs, and the line check
+  reads its boot as it reads an end's. Where the line reads `refused LoadRefusal::Unreadable`, record it as that
+  incarnation's reading of the hold, with its `incarnation=`. Compare its two read fields with an earlier recorded
+  line only where the shard record's `checkpoint:`, `cut:` and `suffix:` lines, read beside each, are the same: a
+  unit's number counts from the named slot, and a Publish takes another slot. Of two `Nvme(<n>)` words compare
+  `(n >> 1) & 2047`, the status code with its type, and no other bit. The same unit or LSN with the same `Nvme`,
+  `Kernel` or `Short` answer says that a read from this place failed at each start. The line names the lowest place
+  that read left unread, and another sector of the read can be the bad one. A difference says nothing. Neither
+  proves a bad medium or is a ground to replace or to keep the volume: this step stays a read and an escalation.
+  `Refused` at two starts shows no failure
+  of the device, since neither read reached it, and `Stopped` shows none either. `Late` or `Unconfirmed` at two
+  starts says that a command over the unit's window failed at each, and of the unit's own reads only that none failed. Where it reads `opened warm` or
+  `opened cold`, that start opened; go on with this
+  Deviation's first sentences. The open file is absent, is empty, or names any other incarnation or volume, or
+  the owner runs under no lab supervisor: the line is unread; escalate with the entries and the record items
+  and say that the lowest unit, the lowest LSN and the device's answer are unread.
 - **Retry or reconcile:** none. Each restart reads every unit and block again.
 - **Rollback or roll-forward:** none. The retirement of a volume is
   [RB-retirement](RB-retirement.md#step-6-exit-b-declare-the-loss)'s, under its approvals.
@@ -3756,11 +3822,54 @@ precondition reads `TBD - BLOCKS EXECUTION`.
 
 On a shared-reach restart, `Local::Unreadable` is a failure of the host-local read, not of a store read.
 Of the eight `restart::Local` variants, this is the one that ends `Rerun::Records`. The command that shows an
-incarnation's `open` line reads `TBD - BLOCKS EXECUTION`. Use a kept
+incarnation's `open` line is a lab build's alone. Where the owner runs under `kestrike-owner supervise`, as the
+unit `kestrike-owner@.service` starts it, run `cat <state>/open` on the owner's host as the owner's user, with
+`<state>` the directory that the `state` line of the volume's configuration file names, and
+`kestrike-owner status --config <file>` on that file beside it. Over a mappings record of format 4 the file stays absent:
+a lab `run` ends at its claim of the mapped device, ahead of every open, since that record holds no mark of the
+function that the bind moved. A bind of this build writes format 5, which holds it
+([RB-bind-volume](RB-bind-volume.md)); the `format=` line of the state
+directory's `mappings` file names the format. The supervisor writes each open line that a
+child of that state directory prints into the open file, whole, in place of the line before it, and into no
+other place: its record, which `status` prints, takes a child's other lines, and the unit's journal takes the
+child's standard error. So the file holds one line, the newest, and an incarnation's line stands there until
+the next start's child prints its own. Read `status`, the file, and `status` again. `status` prints the newest start
+and the newest end, each with its volume, its `incarnation=` and its `at_us=`. The newest start is the last one on
+record and no proof that it runs. The file's line is the ended incarnation's where its volume and its `incarnation=`
+are the `end` line's and the second `status` prints that same `end` line, and the newest start's own where they are
+the `start` line's. The match
+ties the line to an incarnation of the supervisor's record and to no report entry, which names no incarnation.
+
+The match shows no boot. The record and the file outlive a reboot, and an incarnation number is a reading of its own
+boot's clock, so behind a reboot the last end and its line still match while the new child has printed nothing. No
+program of this tree prints the boot of a line of either file. Hold the times against the host's uptime, which
+`cat /proc/uptime` prints first, in seconds: `at_us=` counts microseconds of the same clock. A `start` or an `end`
+line whose `at_us=` is above the uptime is of an earlier boot. So is an `end` line whose `at_us=` is above that of a
+`start` line of another incarnation, since the record takes that start behind that end. With neither, the line's boot
+is unknown and the line can be an earlier run's: say so wherever you use it. A line of an earlier boot is an earlier
+run's and says nothing of the present hold.
+
+An `end` line is a held end's where it reads `exit=4`. `label=` proves none: behind `exit=1`, `exit=2` and `exit=10` it
+repeats the label of the end before. Behind `exit=2` and `exit=10` no incarnation ran. Behind three others a held
+incarnation can have printed its line first: `exit=1`, where the host may run without an IOMMU and the start's files
+under its hugepage pool could not be removed; `exit=8`, where a line of the run was not written whole; and `exit=9`,
+where the run's store cycle ended. Behind these three a whole refused line whose `incarnation=`, volume and boot are
+those of that `end` is read as a held end's line is. The status by itself proves no hold.
+
+Every other reading leaves the line of the incarnation
+under check unread: a line of another incarnation or volume, which a later child printed over it, or an earlier
+child where the incarnation under check printed none;
+`No such file or directory`, where no child of that state directory has printed an open line; and a file with
+no line, which a `reset` of the state directory leaves. For an owner under any other starter, and for the line
+of an incarnation behind which a later child printed its own, the command reads `TBD - BLOCKS EXECUTION`: no
+build keeps those lines. The supervisor takes a child's line through its line feed and cuts it at 4,096 bytes,
+so the open file is a capture of one whole write where it holds exactly one line with its line feed, shorter
+than that, in the form below from its first byte. Use a kept
 `open volume=<id> incarnation=<n> refused <cause>` line only if the capture shows one whole write by the incarnation
 driver through its final line feed, not a fragment joined to another write. Match the source of the capture to the
-owner host and the boot of this restart. Match `<id>` and `<n>` to this restart's volume and incarnation. The number
-orders that volume's runs only within that host boot. If no line passes all these checks, treat the line as unread.
+owner host and the boot of this restart; an unknown boot is no match. Match `<id>` and `<n>` to this restart's
+volume and incarnation. The number orders that volume's runs only within that host boot. If no line passes all these
+checks, treat the line as unread.
 Escalate that case to `{escalation_owner}` with the evidence already read, without the line. On a matching line,
 `refused restart::Check::Local local=Unreadable` identifies the host-local read failure. On that match, retain the
 volume and escalate to `{escalation_owner}` with the line and the other evidence listed below. With the owner lock as
@@ -3975,8 +4084,9 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   microseconds (`SingleReachCheck::Window`, `WINDOW_MAX_US` in `failover/single_reach.rs`). The refusal comes ahead of
   every store write, the host-local record and the connect, so the shard record and the device are as they were, and
   each start with that setting parks again. Its entry reads the check `window` and states no value: the owner's
-  configuration file holds it, and so does the incarnation's `open` line (`window_us=`), whose reading on the host is
-  `TBD - BLOCKS EXECUTION`. Set `window_us` to 10,000,000 or below. The file loads only where that
+  configuration file holds it, and so does the incarnation's `open` line (`window_us=`), which
+  [the line check](#a-record-read-failed-or-a-host-local-refusal) states how to read on the host. Set `window_us`
+  to 10,000,000 or below. The file loads only where that
   window is above `report_period_us` + `report_deadline_us` + `clock_error_us` (`Bounds::new`), and above
   `report_deadline_us` + `view_us` + twice `store_deadline_us` + the longer of `listing_deadline_us` and twice
   `store_deadline_us` (`Periods::within`), and where `view_us` is above twice `store_deadline_us` + the longer of

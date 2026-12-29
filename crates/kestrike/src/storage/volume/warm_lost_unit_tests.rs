@@ -663,7 +663,101 @@ fn a_load_with_a_lost_unit_and_an_untrusted_clock_holds_and_its_line_prints_the_
     assert_eq!(
         line,
         "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot unread_units=1 \
-         first_unread_unit=3 unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0"
+         first_unread_unit=3 unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0 \
+         first_unit_read=Nvme(1282) first_lsn_read=-"
+    );
+    assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
+}
+
+/// The open line of a refused load with at least one unit or block unread carries `first_unit_read` and
+/// `first_lsn_read`: what left the lowest unread unit, and the lowest unread LSN, unread. A device status prints as
+/// the driver returned it, a short transfer as `Short` with its byte count, and a unit that failed its check and was
+/// read no second time as `Unconfirmed`. A field reads `-` where no unit or no block is unread. A line that carries
+/// the counts alone prints neither field, and a carry that took one read's end for both fields would print the unit's
+/// status for the block.
+#[test]
+fn a_held_load_s_open_line_names_how_the_read_of_its_lowest_unread_unit_and_of_its_lowest_unread_lsn_ended()
+ {
+    let (store, named, suffix, _) = wide_tenure();
+    let before = store.borrow().clone();
+    let at = slot_start(named, &WIDE_LAYOUT) + 3 * UNIT;
+    let block = block_start(&WIDE_LAYOUT, suffix.start) as u64;
+    let mut line = String::new();
+    let failed = attached(
+        wide(|_| {}),
+        (&store, named, WIDE_LAYOUT),
+        (4096, false, &[suffix]),
+        |start, len| covering(at, UNREADABLE)(start, len).or(covering(block, FAILED)(start, len)),
+        |_, volume, _| line = volume.open_reason().to_string(),
+    );
+    held(&failed, "a unit and a block whose reads the device failed");
+    assert_eq!(
+        line,
+        format!(
+            "LoadRefusal::Unreadable unread_units=1 first_unread_unit=3 unread_blocks=1 first_unread_lsn={} \
+             disputed_units=0 disputed_blocks=0 second_reads={} first_unit_read=Nvme(1282) \
+             first_lsn_read=Kernel(-5)",
+            suffix.start, failed.warm.second_reads
+        ),
+        "the unit's read ended in the NVMe status word 0x0502 and the block's in the kernel result -5"
+    );
+    let short = attached(
+        wide(|_| {}),
+        (&store, named, WIDE_LAYOUT),
+        (16_384, false, &[suffix]),
+        covering(at, Fault::Short { units: 1 }),
+        |_, volume, _| line = volume.open_reason().to_string(),
+    );
+    let covers = |&&(start, len): &&(u64, u32)| (start..start + u64::from(len)).contains(&at);
+    let &(start, len) = short.reads.iter().find(covers).expect("a read of the unit");
+    assert!(
+        u64::from(len) > UNIT,
+        "premise: the read spans more than the unit it returned"
+    );
+    let first = (start - slot_start(named, &WIDE_LAYOUT)) / UNIT;
+    assert_eq!(
+        (short.outcome, short.warm.unread_units),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            len / UNIT as u32
+        ),
+        "each unit of a read that came back short is unread"
+    );
+    assert_eq!(
+        line,
+        format!(
+            "LoadRefusal::Unreadable unread_units={} first_unread_unit={first} unread_blocks=0 \
+             first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads={} first_unit_read=Short(4096) \
+             first_lsn_read=-",
+            short.warm.unread_units, short.warm.second_reads
+        ),
+        "the read returned one unit of 4,096 bytes, and no block of the suffix went unread"
+    );
+    let (checked, twice) = (at + 2 * UNIT, at + 3 * UNIT);
+    let (mut failures, mut wrong) = (2, misread_alone(checked, 1));
+    let unconfirmed = attached(
+        wide(|_| {}),
+        (&store, named, WIDE_LAYOUT),
+        (16_384, true, &[suffix]),
+        |start, len| {
+            let failed = covering(twice, UNREADABLE)(start, len).filter(|_| failures > 0);
+            failures -= usize::from(failed.is_some());
+            failed.or_else(|| wrong(start, len))
+        },
+        |_, volume, _| line = volume.open_reason().to_string(),
+    );
+    let both = |&&(start, len): &&(u64, u32)| start <= checked && twice < start + u64::from(len);
+    assert_eq!(
+        unconfirmed.reads.iter().filter(both).count(),
+        1,
+        "premise: one read window holds both units"
+    );
+    assert_eq!(unconfirmed.reads_of(checked), 2);
+    assert_eq!(
+        line,
+        "LoadRefusal::Unreadable unread_units=2 first_unread_unit=5 unread_blocks=0 first_unread_lsn=- \
+         disputed_units=0 disputed_blocks=0 second_reads=1 first_unit_read=Unconfirmed first_lsn_read=-",
+        "unit 6 failed in the window's command and once alone, and unit 5 failed its check in its one read alone"
     );
     assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }

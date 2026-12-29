@@ -22,11 +22,12 @@ use std::sync::atomic::Ordering;
 use super::super::cache::coverage::Coverage;
 use super::super::checkpoint::READ_DEPTH;
 use super::super::device::{
-    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, ReadDone, Rejected,
-    Terminal,
+    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, ReadDone, Refusal,
+    Rejected, Terminal,
 };
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
+use super::super::recovery::checkpoint::ReadEnd;
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, HeldBack, IoClass, Labeled, LoadRefusal, Looked,
     MetadataOutcome, Pattern, Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot,
@@ -1274,7 +1275,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 if target == Target::Slot {
                     // A read the device refused for good counts as unread; the reader decides the load.
-                    self.slot_read(range, super::warm::SlotEnd::Failed);
+                    let end = match refusal {
+                        Refusal::Closed | Refusal::Stopped => ReadEnd::Stopped,
+                        Refusal::Device(refused) => ReadEnd::Refused(Some(refused.reason)),
+                        _ => ReadEnd::Refused(None),
+                    };
+                    self.slot_read(range, super::warm::SlotEnd::Failed(end));
                     return 0;
                 }
                 if let Target::Probe { slot, .. } = target {
@@ -1702,11 +1708,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     Terminal::Failed { failure: Failure::Device, status, .. }
                         if status.unrecovered_read()
                 );
+                // The load's report names this end for the lowest unit or block the read left unread.
+                let read = match &ended {
+                    Terminal::Failed {
+                        failure: Failure::Short { transferred },
+                        ..
+                    } => ReadEnd::Short {
+                        transferred: *transferred,
+                    },
+                    Terminal::Failed { status, .. } => ReadEnd::Status(*status),
+                    _ => ReadEnd::Stopped,
+                };
                 drop(ended);
                 self.report.metadata_unreadable += u64::from(unreadable);
                 let end = match unreadable {
-                    true => super::warm::SlotEnd::Unreadable,
-                    false => super::warm::SlotEnd::Failed,
+                    true => super::warm::SlotEnd::Unreadable(read),
+                    false => super::warm::SlotEnd::Failed(read),
                 };
                 self.slot_read(recorded.range, end);
             }

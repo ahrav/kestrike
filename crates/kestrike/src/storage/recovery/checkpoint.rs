@@ -76,7 +76,7 @@ use std::sync::Arc;
 
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
-use super::super::device::BlockWrite;
+use super::super::device::{BlockWrite, DeviceStatus, RefusalReason};
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
 use super::super::portable::recovery::absent;
@@ -1423,6 +1423,46 @@ impl Chunk {
     }
 }
 
+/// What left a slot unit or a suffix block unread: how a read ended without its bytes, or for a slot unit that the
+/// reader reads alone, why the reader takes no bytes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadEnd {
+    /// The device failed the read: the status as the driver returned it.
+    Status(DeviceStatus),
+    /// The read moved `transferred` bytes, fewer than it asked for.
+    Short { transferred: u32 },
+    /// A proven stop ended the read ahead of its completion, the volume cancelled it, or its submission met a
+    /// command table that reads closed or stopped.
+    Stopped,
+    /// The read's submission was refused for good, so the read reached no device: by the driver for its reason,
+    /// or with `None` by the command table's own check of the request.
+    Refused(Option<RefusalReason>),
+    /// The deadline of a load's reads of one unit alone passed ahead of the end of the unit's read alone, and no
+    /// earlier read of it alone had failed.
+    Late,
+    /// The unit's one whole read alone failed its check, and the load, which held already, issued no second read of
+    /// it.
+    Unconfirmed,
+}
+
+impl std::fmt::Display for ReadEnd {
+    /// `Status` prints its status in the `Debug` form, the spelling of a failed device step in an open reason's
+    /// code, `Short` prints `Short(transferred)`, `Refused` prints `Refused(reason)` with the driver's reason by its
+    /// name, or `Refused(Table)` for the command table's own refusal, and each other end prints its name. Each end is
+    /// one word of its line.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status(status) => write!(f, "{status:?}"),
+            Self::Short { transferred } => write!(f, "Short({transferred})"),
+            Self::Stopped => f.write_str("Stopped"),
+            Self::Refused(Some(reason)) => write!(f, "Refused({reason:?})"),
+            Self::Refused(None) => f.write_str("Refused(Table)"),
+            Self::Late => f.write_str("Late"),
+            Self::Unconfirmed => f.write_str("Unconfirmed"),
+        }
+    }
+}
+
 /// One bit per entry of a chunk, in its entries' order; a missing word holds no bit.
 type Mask = Vec<u64>;
 
@@ -1460,6 +1500,12 @@ pub struct SlotLoad {
     pub(crate) hand: Option<u32>,
     /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
     pub second_reads: u32,
+    /// What left [`first_unread_unit`](Self::first_unread_unit) unread, the end of the unit's own read where one
+    /// failed, and how the read that left the suffix's `first_missed` LSN unread ended. Each is `None` where the
+    /// place's two completed reads returned other bytes, where nothing is unread, and in a load that no reader
+    /// finished.
+    pub first_unit_read: Option<ReadEnd>,
+    pub first_lsn_read: Option<ReadEnd>,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
@@ -1484,8 +1530,16 @@ impl SlotLoad {
             pair: None,
             hand: None,
             second_reads: 0,
+            first_unit_read: None,
+            first_lsn_read: None,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
         }
+    }
+
+    /// The lowest unit of a damaged slot that the load left unread, a lost one among them.
+    pub fn first_unread_unit(&self) -> Option<u32> {
+        let damage = self.damage.as_ref()?;
+        damage.unread.iter().chain(&self.lost).copied().min()
     }
 
     /// Unread units and blocks may yield entries on a later read, so a caller rereads the slot before it installs a
@@ -3776,6 +3830,8 @@ impl SlotDecode {
                 .filter(|hand| hand.session == self.context.checkpoint.session)
                 .map(|hand| hand.slot),
             second_reads: self.reissued,
+            first_unit_read: None,
+            first_lsn_read: None,
             patch,
         })
     }

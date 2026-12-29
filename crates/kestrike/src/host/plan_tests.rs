@@ -7391,6 +7391,7 @@ struct WarmOpen {
     installed: u64,
     unread: (u32, Option<u32>),
     micros: u64,
+    line: String,
 }
 
 fn warm_open(
@@ -7566,6 +7567,7 @@ fn warm_open_failing(
             installed: report.warm.installed,
             unread: (report.warm.unread_units, report.warm.first_unread_unit),
             micros: read_end,
+            line: volume.open_reason().to_string(),
         }
     })
 }
@@ -7716,6 +7718,11 @@ fn a_slot_whose_every_command_of_64_units_fails_reads_at_most_four_windows_unit_
     assert!(
         (UNTIL..=UNTIL + 2_000).contains(&slow.micros),
         "the reads under way at the deadline are the last the load waits for: {slow:?}"
+    );
+    assert!(
+        slow.line
+            .contains(" first_unit_read=Late first_lsn_read=- "),
+        "the line tells the deadline from the status of the failed commands: {slow:?}"
     );
     let above = every(131_072, 3_198, u64::MAX);
     assert_eq!(
