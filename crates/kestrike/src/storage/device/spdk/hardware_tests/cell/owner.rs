@@ -184,6 +184,11 @@ impl Cpus {
 /// The thread that runs the owner's loop calls `cpus` before the environment's start pins it to `owner`. `cpus` samples the thread's permitted set and then its current CPU, once each. An affinity change between the two samples can place the CPU outside the set.
 pub(crate) fn cpus() -> Result<Cpus, String> {
     let set = CpuSet::current();
+    let policy = set.as_ref().map(CpuSet::seat_current);
+    if let Ok(Err(error)) = policy {
+        let kind = error.kind();
+        return Err(format!("recovery-cpus: the thread's seat: {kind:?}"));
+    }
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let cpu = unsafe { libc::sched_getcpu() };
     let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());

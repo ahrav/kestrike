@@ -13695,3 +13695,26 @@ fn one_seed_chooses_the_same_gets_for_the_whole_compare_twice_and_another_seed_o
     let share = chosen(&first).len();
     assert!((800..1200).contains(&share), "{share} of 64000");
 }
+
+/// A start that reads the thread's CPUs and leaves its memory policy as it found it reads `MPOL_DEFAULT` behind the call.
+#[test]
+fn the_cell_s_start_puts_its_thread_under_the_local_memory_policy_and_keeps_its_cpus() {
+    use crate::storage::volume::cpus_tests::policy;
+    let seen = std::thread::spawn(|| {
+        let ahead = (policy(), crate::storage::CpuSet::current().ok());
+        let read = super::owner::cpus().map(|_| ());
+        (
+            ahead,
+            read,
+            (policy(), crate::storage::CpuSet::current().ok()),
+        )
+    });
+    let ((fresh, allowed), read, (seated, kept)) = seen.join().expect("the case's thread");
+    assert_eq!(fresh, Ok(libc::MPOL_DEFAULT), "premise: a fresh thread");
+    assert_eq!(read, Ok(()), "premise: the thread may use two CPUs or more");
+    assert_eq!(seated, Ok(libc::MPOL_LOCAL));
+    assert!(
+        allowed.is_some() && kept == allowed,
+        "the thread's CPUs stand"
+    );
+}
