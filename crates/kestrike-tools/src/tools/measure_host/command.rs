@@ -58,7 +58,7 @@ A refusal prints one word, the unit's serial and the reason:
                  pool_bytes, concurrency, fills_in_flight or journal
   serving        for the kind ebs alone, a record whose serving is absent or null: its owner served under a
                  clock that stood still and sent no Report behind its attach gate
-  queue          an owner that held another count of queue pairs than it asked
+  queue          an owner whose io.queue states another count of queue pairs than it asked
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
                  another saturation than the samples'; for a compare other than edges, compared bytes below
                  the hit bytes or beside none; under edges, compared bytes under 128 a hit or over 1 GiB a

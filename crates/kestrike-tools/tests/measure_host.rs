@@ -31,6 +31,8 @@ const RECORD: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
+const DEVICE: &str =
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/device.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GENERATOR: &str = "{\"pattern_bytes\":67108864,\"pattern_us\":2660739,\"hit_bytes\":6303744,\"compared_bytes\":6305472,\"span_us\":1000000,\"share_ppm\":249999}";
 const FIVE: &str = "[\"load\",\"steady\",\"saturation\",\"restart\",\"refill\"]";
@@ -2186,21 +2188,68 @@ fn a_faulty_call_exits_2_by_its_reason_and_writes_no_record() {
     assert!(err.starts_with(stale), "{err}");
 }
 
+fn io(asked: u32, held: u32) -> String {
+    format!(
+        "{{\"table_depth\":24,\"queue\":{{\"pairs_requested\":{asked},\"pairs\":{held},\
+         \"entries\":256,\"commands\":1024}}}}"
+    )
+}
+
+#[test]
+fn the_made_queue_stands_where_the_cell_writes_it_and_states_its_members() {
+    let (_, behind) = DEVICE
+        .split_once("io[\"queue\"] = serde_json::json!({")
+        .expect("the member");
+    let (written, _) = behind.split_once("});").expect("its end");
+    let written = written.split('"').skip(1).step_by(2);
+    let made = io(2, 2);
+    let (_, made) = made.split_once("\"queue\":").expect("the made member");
+    let made = made.split('"').skip(1).step_by(2);
+    assert_eq!(made.collect::<Vec<_>>(), written.collect::<Vec<_>>());
+    assert!(RECORD.contains("\"io\": provenance.io,"));
+}
+
 #[test]
 fn an_owner_s_queue_pairs_are_carried_and_another_count_than_was_asked_is_refused() {
     let mut case = Case::new();
-    let queue = "{\"pairs_requested\":2,\"pairs\":2}".to_owned();
-    case.units[1].record.push(("queue", queue));
+    case.units[1].record.push(("io", io(2, 2)));
     case.write();
     let (code, _, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    numbers(&record, &[("owners.1.queue.pairs", 2)]);
+    let counts = ["pairs_requested", "pairs"].map(|name| (name.to_owned(), Value::Integer(2)));
+    assert_eq!(*at(&record, "owners.1.queue"), Value::Object(counts.into()));
     assert_eq!(*at(&record, "owners.0.queue"), Value::Null);
-    let why = "states 1 queue pairs where 2 were asked";
+    let why = "cell-record io queue states 1 queue pairs where 2 were asked";
     refused("queue", SECOND, why, |case| {
-        let queue = "{\"pairs_requested\":2,\"pairs\":1}".to_owned();
-        case.units[1].record.push(("queue", queue));
+        case.units[1].record.push(("io", io(2, 1)));
     });
+    for (own, why) in [
+        ("7", "no object as the member io"),
+        ("{\"queue\":7}", "no object as the member queue"),
+        (
+            "{\"queue\":{\"pairs\":2}}",
+            "lacks the member pairs_requested",
+        ),
+    ] {
+        refused("missing", SECOND, why, |case| {
+            case.units[1].record.push(("io", own.to_owned()));
+        });
+    }
+}
+
+#[test]
+fn an_owner_whose_io_states_no_queue_has_none_though_one_stands_at_the_record_s_top() {
+    for own in [None, Some("null"), Some("{}"), Some("{\"queue\":null}")] {
+        let mut case = Case::new();
+        let top = "{\"pairs_requested\":2,\"pairs\":1}".to_owned();
+        case.units[1].record.push(("queue", top));
+        let own = own.map(|io| ("io", io.to_owned()));
+        case.units[1].record.extend(own.clone());
+        case.write();
+        let (code, _, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{own:?}");
+        assert_eq!(*at(&record, "owners.1.queue"), Value::Null, "{own:?}");
+    }
 }
 
 #[test]
@@ -2320,22 +2369,18 @@ fn a_miss_of_the_saturation_counts_with_its_fill_and_an_unanswered_one_in_none()
 }
 
 #[test]
-fn an_owner_s_drive_is_its_identity_s_and_its_queue_its_two_counts() {
+fn an_owner_s_drive_is_its_identity_s_and_a_queue_of_the_identity_is_none() {
     let mut case = Case::new();
     let own = [
         ("serial", "\"another\""),
         ("namespace", "\"nvme9n9\""),
         ("bytes", "7"),
-        (
-            "queue",
-            "{\"pairs_requested\":2,\"pairs\":2,\"late\":-1,\"share\":0.5}",
-        ),
     ];
     let own = own.map(|(name, value)| (name, value.to_owned()));
     case.units[0].record.extend(own);
     case.units[1]
         .identity
-        .push(("queue", "{\"pairs\":-3}".to_owned()));
+        .push(("io", "{\"queue\":{\"pairs\":-3}}".to_owned()));
     case.write();
     let (code, _, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
@@ -2345,8 +2390,6 @@ fn an_owner_s_drive_is_its_identity_s_and_its_queue_its_two_counts() {
     }
     assert_eq!(*at(&record, "owners.0.namespace"), text("nvme2n1"));
     numbers(&record, &[("bytes", 1 << 30)]);
-    let counts = ["pairs_requested", "pairs"].map(|name| (name.to_owned(), Value::Integer(2)));
-    assert_eq!(*at(&record, "owners.0.queue"), Value::Object(counts.into()));
     assert_eq!(*at(&record, "owners.1.queue"), Value::Null);
 }
 
