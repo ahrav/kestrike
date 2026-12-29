@@ -279,6 +279,7 @@ impl Zone {
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
                 unread: None,
+                attempts: None,
             };
             let out = agent.turn(now, inputs);
             for (to, bytes) in out.heartbeats {

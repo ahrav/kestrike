@@ -109,6 +109,7 @@ use crate::host::agent::{Agent, Inputs, Keys, SELF_SUSPECT, Unbuilt};
 use crate::host::duties::STATUS_US;
 use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::time_namespace::Source;
+use crate::net::ownership::Shard;
 use crate::soak::store::HOST;
 
 /// The report period of the supervisor's agent: the status period (LATEST-INSTALLED).
@@ -168,40 +169,47 @@ fn wall_us() -> u64 {
     })
 }
 
-/// The recovery attempts of the supervised volume as the writer's boot counts them (ATTEMPTS-SINCE-BOOT).
+/// The recovery attempts of the supervised volume as the writer's boot counts them (ATTEMPTS-SINCE-BOOT),
+/// kept apart from the statuses that said them.
 #[derive(Default)]
 struct Attempts {
     /// The newest incarnation whose status carried a count, with the highest count it carried.
     newest: Option<(Incarnation, u32)>,
     /// The sum of the highest counts of the incarnations ahead of `newest`.
     earlier: u32,
+    /// The shard and the volume of the last status counted.
+    of: Option<(Shard, VolumeId)>,
 }
 
 impl Attempts {
-    /// `status` with the earlier incarnations' sum added to its incarnation's highest attempt count, where
-    /// `agent` takes the status and a seal can carry its entry (`Agent::takes`), the entry carries a count
-    /// and the status names no earlier incarnation than the newest one counted. Every other status is
-    /// returned as it came and moves neither an incarnation's highest count nor the sum.
-    fn summed(&mut self, agent: &Agent, mut status: Status) -> Status {
-        if !agent.takes(&status) {
-            return status;
+    /// Counts what `status` says, where `agent` takes the status and a seal can carry its entry
+    /// (`Agent::takes`), the entry says a count and the status names no earlier incarnation than the newest
+    /// one counted. Every other status moves neither an incarnation's highest count nor the sum.
+    fn count(&mut self, agent: &Agent, status: &Status) {
+        if !agent.takes(status) {
+            return;
         }
-        let count = (status.entry.as_mut()).and_then(|entry| entry.recovery.attempts.as_mut());
-        let Some(count) = count else {
-            return status;
+        let Some(mut count) = status.entry.and_then(|entry| entry.recovery.attempts) else {
+            return;
         };
         match self.newest {
-            Some((newest, _)) if status.incarnation < newest => return status,
+            Some((newest, _)) if status.incarnation < newest => return,
             Some((newest, last)) if status.incarnation > newest => {
                 self.earlier = self.earlier.saturating_add(last);
             }
-            // A lower sample of the newest incarnation lowers neither the report nor the sum.
-            Some((_, last)) => *count = (*count).max(last),
+            // A lower sample of the newest incarnation does not lower its count.
+            Some((_, last)) => count = count.max(last),
             None => {}
         }
-        self.newest = Some((status.incarnation, *count));
-        *count = count.saturating_add(self.earlier);
-        status
+        self.newest = Some((status.incarnation, count));
+        self.of = Some((status.shard, status.volume));
+    }
+
+    /// The boot's count, saturating: the sum of the counted incarnations' highest counts, which no later
+    /// status lowers. `None` ahead of the first counted status.
+    fn total(&self) -> Option<(Shard, VolumeId, u32)> {
+        let ((shard, volume), (_, highest)) = self.of.zip(self.newest)?;
+        Some((shard, volume, self.earlier.saturating_add(highest)))
     }
 }
 
@@ -301,13 +309,16 @@ impl Sealer {
             return Ok(());
         }
         let second = first.and_then(|_| cell.take());
-        let counted = |status| self.attempts.summed(&self.agent, status);
-        let taken: Vec<Status> = first.into_iter().chain(second).map(counted).collect();
+        let taken: Vec<Status> = first.into_iter().chain(second).collect();
+        for status in &taken {
+            self.attempts.count(&self.agent, status);
+        }
         let inputs = Inputs {
             statuses: &taken,
             wall_us: wall_us(),
             other_version_statuses: cell.take_other_version(),
             unread: self.unread.take(),
+            attempts: self.attempts.total(),
             ..Inputs::NONE
         };
         let turned = self.agent.turn(now_us, inputs);

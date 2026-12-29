@@ -272,6 +272,7 @@ impl Walk {
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
                 unread: None,
+                attempts: None,
             };
             let out = agent.turn(now, inputs);
             if let Some(report) = &out.report {

@@ -7263,6 +7263,64 @@ fn an_entry_that_encodes_only_without_its_status_s_exit_label_is_left_out_and_th
     );
 }
 
+/// A seal lays the count of [`Inputs::attempts`] into each entry of the shard and volume it names that says a
+/// count, and changes no other entry. An agent is given the statuses of three shards' volumes, whose entries
+/// say 1, 3 and no attempts, in turns a report period apart. With no count given, each entry carries its
+/// status's own. With 9 for the first volume, that volume's entry alone reads 9, in the turn that takes the
+/// statuses and in one that takes none; with 9 for the volume whose entry says no count, every entry reads
+/// what its status says; and with 9 for the first volume under another shard, so does every entry. A seal
+/// that laid the count into every entry would read 9 for the second volume, and one that laid it where no
+/// count stands would report attempts that no status said.
+#[test]
+fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_volume_alone() {
+    let said = |shard: u32, count: Option<u32>| {
+        let mut status = reporting_status(shard);
+        let entry = status.entry.as_mut().expect("a status with an entry");
+        entry.recovery.attempts = count;
+        status
+    };
+    let statuses = [said(1, Some(1)), said(2, Some(3)), said(3, None)];
+    let [first, _, third] = statuses.map(|status| (status.shard, status.volume));
+    let own = [Some(1), Some(3), None];
+    let turns: [(&str, &[Status], _, _); 5] = [
+        ("none given", &statuses, None, own),
+        (
+            "the first",
+            &statuses,
+            Some((first, 9)),
+            [Some(9), Some(3), None],
+        ),
+        (
+            "the first, no status",
+            &[],
+            Some((first, 9)),
+            [Some(9), Some(3), None],
+        ),
+        ("the third", &statuses, Some((third, 9)), own),
+        (
+            "a shard apart",
+            &statuses,
+            Some(((third.0, first.1), 9)),
+            own,
+        ),
+    ];
+    let mut agent = wide_agent();
+    for (at, (name, statuses, given, reads)) in (0..).zip(turns) {
+        let inputs = Inputs {
+            statuses,
+            attempts: given.map(|((shard, volume), count)| (shard, volume, count)),
+            ..Inputs::NONE
+        };
+        let report = agent.turn(at * REPORT_US, inputs).report;
+        let report = report.expect("a report is due");
+        let sealed = Reader::default().accept(&report, reader_key).unwrap();
+        let counts: Vec<_> = (sealed.entries.iter())
+            .map(|entry| entry.recovery.attempts)
+            .collect();
+        assert_eq!(counts, reads, "{name}");
+    }
+}
+
 /// [`Agent::takes`] answers for a status as the receipt and the seal then do with it. `receive` and the seal
 /// own the rules, and `takes` reads them a second time: this table holds the two readings together. Each
 /// row asks `takes` of one agent, gives that agent the status in a turn whose seal is due, and reads what

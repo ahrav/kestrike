@@ -258,6 +258,12 @@ pub struct Inputs<'a> {
     /// supervisor's shell does, which takes the cell ahead of each start. An agent with a sync reads the
     /// notice by the same rule, and no caller gives one to such an agent.
     pub unread: Option<(VolumeId, Incarnation)>,
+    /// The recovery attempts of a shard's volume since the report writer's boot, for a caller that counts
+    /// them over the volume's incarnations and gives the count in every turn. A seal lays it into each entry
+    /// of that shard and volume whose status says a count, a latched and a retained status's entry among
+    /// them, so no report says a lower count than one sealed before it where the caller's count never falls.
+    /// An entry whose status says none keeps none, and with `None` here each entry carries its status's own.
+    pub attempts: Option<(Shard, VolumeId, u32)>,
 }
 
 impl Inputs<'_> {
@@ -271,6 +277,7 @@ impl Inputs<'_> {
         wall_us: 0,
         host: HostSample::UNAVAILABLE,
         unread: None,
+        attempts: None,
     };
 }
 
@@ -968,6 +975,12 @@ impl Agent {
                 let short = || VolumeEntry::unobserved(status.volume, status.shard);
                 let mut own =
                     Self::own_entry(status).or_else(|| self.began_short(status).then(short))?;
+                if let (Some((shard, volume, total)), Some(count)) =
+                    (inputs.attempts, own.recovery.attempts.as_mut())
+                    && (own.shard, own.volume) == (shard, volume)
+                {
+                    *count = total;
+                }
                 if own.waiting_takeover() {
                     let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
                     let age = own.recovery.age_us.zip(waited);

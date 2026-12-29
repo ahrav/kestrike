@@ -4507,6 +4507,7 @@ impl<'c> Fleet<'c> {
             wall_us: t,
             host: sample,
             unread: None,
+            attempts: None,
         };
         // A case's watch reads the slice this turn hands the agent, at the hand itself: each status of the
         // watched volume, in the slice's order, with the round. A status a case builds through

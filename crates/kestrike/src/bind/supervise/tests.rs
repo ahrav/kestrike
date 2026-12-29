@@ -4074,6 +4074,144 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
     }
 }
 
+/// The final status of the run `incarnation` on a keyed stage's volume whose bring-up held on a warm load that
+/// ended `collided`, as that end's own builder makes it (`host::recover::held_load_status`), at a tenure of
+/// the recorded generation 2, with an entry that says `count` recovery attempts. The agent latches such a
+/// status and gives it no row: the row of an earlier tenure stays.
+fn held_load(stage: &Stage, incarnation: Incarnation, count: u32) -> Status {
+    use crate::failover::report::tests::undamaged;
+    use crate::failover::report::{Metadata, RecoveryKind, RecoveryStatus, RefusedLoad};
+    use crate::failover::retire::Target;
+    let holder = Holder {
+        volume: stage.volume(),
+        host: Host::new(HOST).unwrap(),
+        instance: instance(),
+    };
+    let target = Target {
+        generation: ShardGeneration::new(2).unwrap(),
+        owner: holder.host,
+        attempts: 1,
+    };
+    let load = RefusedLoad {
+        metadata: Metadata::Collided,
+        refusal: None,
+        cause: None,
+        class: None,
+        retention: Some(undamaged(0)),
+        served: 0,
+    };
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    recovery.start(RecoveryKind::Restart, 0);
+    recovery.complete();
+    let key = (&holder, Shard::new(1).unwrap(), (1, incarnation));
+    let exit = Exit::Held { recovery: target };
+    let mut status = crate::host::recover::held_load_status(key, (&exit, Some(load)), recovery, 5)
+        .expect("a held load's final status");
+    let entry = status.entry.as_mut().expect("a status with an entry");
+    entry.recovery.attempts = Some(count);
+    status
+}
+
+/// No report of one writer boot says a lower attempt count for an entry than a report sealed before it, a
+/// retained status's entry among them. A sealer is given the statuses of three children at times the case
+/// sets. The first child's tenure says one attempt in the report of turn 1; its next sample, which counts a
+/// refused capture start and stands where no seal is due, is in no report yet. The second child leaves one
+/// status, the final one of a hold on a collided load at a later tenure, which says one attempt of its own:
+/// the agent latches it beside the first child's row, and the report of turn 2 carries its entry with 2.
+/// The third child's `Starting` status, labelled `held` and with no entry, replaces that row, so the agent
+/// retains the first tenure's last status for the count no report carried: the report of turn 3 carries that
+/// tenure's entry with its refused capture start and, as the boot's count, 2. Behind it the latch's entry
+/// stands again, with 2. A last status that says the greatest count there is then seals with it, so a sum
+/// that saturates is a count an entry carries. A supervisor that wrote the sum into each status at its
+/// receipt would say 1 in turn 3, below the 2 of the report before it, and one that dropped the first
+/// tenure's entry would lose its refused capture start.
+#[test]
+fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_than_a_report_before_it()
+ {
+    use crate::failover::report::Captures;
+    let stage = Stage::keyed("supervise-attempts-retained");
+    let (mut sealer, state, cell) = sealer_over(&stage);
+    let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let tenure = (
+        ShardGeneration::new(1).unwrap(),
+        ActivatedEpoch::new(2).unwrap(),
+    );
+    let sample = |io: u64, refused: u64| {
+        let mut entry = VolumeEntry {
+            volume,
+            shard,
+            tenure: Some(tenure),
+            ..bare("vol-0", RecordedRole::Owner)
+        };
+        entry.recovery.attempts = Some(1);
+        entry.captures = Captures {
+            refused: Some(refused),
+            ..entry.captures
+        };
+        Status {
+            tenure: Some(tenure),
+            io,
+            entry: Some(entry),
+            ..Status::idle(shard, volume, (1, run(1)), Phase::Serving)
+        }
+    };
+    let (held, last) = (held_load(&stage, run(2), 1), sample(20, 1));
+    let mut greatest = attempted(&stage, run(4));
+    let entry = greatest.entry.as_mut().expect("a status with an entry");
+    entry.recovery.attempts = Some(u32::MAX);
+    let behind_us = STATUS_US / 8;
+    let sealing = |status: &Status, count: u32| {
+        let mut entry = carried(status);
+        entry.recovery.attempts = Some(count);
+        entry
+    };
+    let turns = [
+        (
+            "the first tenure",
+            Some(sample(10, 0)),
+            0,
+            Some((sample(10, 0), 1)),
+        ),
+        ("its refused capture start", Some(last), behind_us, None),
+        ("the held load", Some(held), 0, Some((held, 2))),
+        (
+            "the third child's start",
+            Some(starting(&stage, run(3), Some(Ended::Held))),
+            0,
+            Some((last, 2)),
+        ),
+        ("a turn with no status", None, 0, Some((held, 2))),
+        (
+            "the greatest count",
+            Some(greatest),
+            0,
+            Some((greatest, u32::MAX)),
+        ),
+    ];
+    let (mut sequence, mut writer) = (0, None);
+    for (name, status, behind_us, reads) in turns {
+        // A turn whose report is read stands one report period behind the last such turn, so a seal is due.
+        sequence += u64::from(reads.is_some());
+        if let Some(status) = status {
+            assert!(cell.publish(status), "{name}");
+        }
+        let turned = sealer.turn(&cell, &state, sequence * STATUS_US + behind_us);
+        assert!(turned.is_ok(), "{name}: {turned:?}");
+        let report = sealed(&stage).expect("a report behind the first turn");
+        assert_eq!(report.sequence, sequence, "{name}");
+        assert_eq!(
+            *writer.get_or_insert(report.writer),
+            report.writer,
+            "{name}"
+        );
+        if let Some((status, count)) = reads {
+            assert_eq!(report.entries, [sealing(&status, count)], "{name}");
+            assert_eq!(report.host.entries_refused, Some(0), "{name}");
+        }
+    }
+}
+
 /// A turn that takes two statuses counts each as the agent's receipt takes it. Behind a first incarnation
 /// that said 3 attempts, the cell holds a status of a second incarnation in its first slot, which says 2
 /// and raises the incarnation the agent holds as newest, and behind it in its second slot that
