@@ -1411,33 +1411,37 @@ fn a_park_whose_every_wait_the_host_refuses_begins_no_second_wait() {
     );
 }
 
-/// A park leaves the bytes that the system allocator holds in use as they were, from its hook to its wait, on a
+/// A park leaves the bytes that the system allocator holds in use as they were, from its call to its wait, on a
 /// thread that the standard library did not spawn: so it makes no thread handle there, which would stay in use
 /// for the thread's life. `std::thread::park` asks for the calling thread's handle, which such a thread lacks
 /// until its first call that asks for one; the library then makes the handle out of the system allocator, past
 /// the global one, and a refused allocation there would end the process with the custody the park keeps.
 ///
 /// In a child of the case's own, each arm starts a thread by the C library's `pthread_create`. The thread stores
-/// its ID, sets the park's hook, waits for the case's word and parks. The hook captures nothing, so its box
-/// holds no block; it reads the bytes the C library's allocator holds in use, `uordblks` of `mallinfo2`, sets
-/// a second hook, which captures nothing either, and sets a flag as its last act. Behind the flag the case
-/// reads the thread's state, from the `stat` it opened ahead of its word and into an array on its stack, until
-/// the state is `S`: nothing between the hook and the park's wait sleeps, so that state is the wait. The second
-/// hook raises a flag of its own where the park's loop begins another wait, and that flag is unset behind the
-/// `S`: the thread sleeps in the wait behind the hook, and not in the write of a later notice to a stream that
-/// takes no more. The case then reads the count again, and the two counts are equal. The case allocates nothing
-/// between them, and the harness's own thread waits by then.
+/// its ID, sets the park's hook, waits for the case's word, reads the bytes the C library's allocator holds in
+/// use, `uordblks` of `mallinfo2`, and parks. Ahead of that count the thread sets `HELD` and takes
+/// `SCRIPTED_PARK` once: the library registers a thread-local's destructor at the thread's first use of it, in
+/// a block of the C library's, and the park uses both, which a build without `cfg(test)` does not hold. The
+/// hook captures nothing, so its box holds no block; it sets a second hook, which captures nothing either, and
+/// sets a flag as its last act. Behind the flag the case reads the thread's state, from the `stat` it opened
+/// ahead of its word and into an array on its stack, until the state is `S`: nothing between the hook and the
+/// park's wait sleeps, so that state is the wait. The second hook raises a flag of its own where the park's
+/// loop begins another wait, and that flag is unset behind the `S`: the thread sleeps in the wait behind the
+/// hook, and not in the write of a later notice to a stream that takes no more. The case then reads the count
+/// again, and the two counts are equal. The case allocates nothing between them, and the harness's own thread
+/// waits by then.
 ///
 /// The arms are the park of the hosted client, the park of the storage side in its timed wait, and the park of
 /// the storage side behind a timed wait that the host refuses, with `ppoll` answered `EPERM` on that thread.
 /// The first and the third reject a wait in `std::thread::park` and the second a period waited in
-/// `std::thread::park_timeout`: each makes the handle between the two counts. The third rejects as well a park
-/// that takes no wait behind the refusal: its loop begins another wait at once.
+/// `std::thread::park_timeout`: each makes the handle between the two counts, as a call for the handle anywhere
+/// in the park ahead of its wait does. The third rejects as well a park that takes no wait behind the refusal:
+/// its loop begins another wait at once.
 ///
 /// A control runs ahead of each arm, on a thread that takes the arm's road to its park: its hook asks for
-/// `std::thread::current()` between two readings of the count, and the second is above the first. The control
-/// fails where the count does not show the handle's block and where the road made the handle ahead of the
-/// hook, so no arm passes on a count that could not have risen.
+/// `std::thread::current()`, and the count behind that call is above the count ahead of the park's call. The
+/// control fails where the count does not show the handle's block and where the road made the handle ahead of
+/// the count, so no arm passes on a count that could not have risen.
 ///
 /// The case is built for glibc, whose `mallinfo2` it reads, and under neither sanitizer, whose allocator stands
 /// in the C library's place.
@@ -1457,7 +1461,8 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
     static TASK: AtomicI32 = AtomicI32::new(0);
     /// The case's word to the started thread: park.
     static WORD: AtomicBool = AtomicBool::new(false);
-    /// The count the hook read first, and in a control the count it read behind its call for the handle.
+    /// The count the thread read ahead of the park's call, and in a control the count its hook read behind its
+    /// call for the handle.
     static COUNTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
     /// Set as the hook's last act.
     static HOOKED: AtomicBool = AtomicBool::new(false);
@@ -1490,7 +1495,6 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
         TASK.store(unsafe { libc::gettid() }, Ordering::SeqCst);
         HELD.set(Some(if control {
             Box::new(|_: &str| {
-                COUNTS[0].store(in_use(), Ordering::SeqCst);
                 drop(std::thread::current());
                 COUNTS[1].store(in_use(), Ordering::SeqCst);
                 HELD.set(Some(Box::new(again)));
@@ -1498,14 +1502,15 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
             })
         } else {
             Box::new(|_: &str| {
-                COUNTS[0].store(in_use(), Ordering::SeqCst);
                 HELD.set(Some(Box::new(again)));
                 HOOKED.store(true, Ordering::SeqCst);
             })
         }));
+        drop(SCRIPTED_PARK.take());
         while !WORD.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
+        COUNTS[0].store(in_use(), Ordering::SeqCst);
         if road == 0 { hold_once(WHY) } else { hold(WHY) }
     }
 
@@ -1559,18 +1564,18 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
                         !AGAIN.load(Ordering::SeqCst),
                         "{name}: the park's loop began another wait behind its hook and did not stay in its wait"
                     );
-                    let hooked = COUNTS[0].load(Ordering::SeqCst);
+                    let ahead = COUNTS[0].load(Ordering::SeqCst);
                     if control {
                         let handled = COUNTS[1].load(Ordering::SeqCst);
                         assert!(
-                            handled > hooked,
-                            "{name}, the control: the count shows no block of a handle made in the hook: {hooked} ahead of it and {handled} behind it"
+                            handled > ahead,
+                            "{name}, the control: the count shows no block of a handle made in the hook: {ahead} ahead of the park's call and {handled} behind the hook's call for a handle"
                         );
                     } else {
                         assert_eq!(
                             in_use(),
-                            hooked,
-                            "{name}: the bytes in use at the park's wait and at its hook"
+                            ahead,
+                            "{name}: the bytes in use at the park's wait and ahead of its call"
                         );
                     }
                 }
