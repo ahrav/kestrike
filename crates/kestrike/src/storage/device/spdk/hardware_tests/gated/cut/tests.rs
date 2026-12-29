@@ -4,7 +4,9 @@ use std::net::UdpSocket;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use super::super::super::cell::binding::granted;
 use super::super::super::cell::ops::{Class, Op, Outcome, Request, content};
+use super::super::super::cell::shape::{Record, Values};
 use super::super::super::cell::tools::sha256_of;
 use super::super::ops::{Stage, limits};
 use super::super::sizing::CUT_BOUNDS;
@@ -19,7 +21,7 @@ use crate::net::{
     Received, Status,
 };
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
-use crate::storage::{CommandToken, Completion, DeviceStatus, PoolKind};
+use crate::storage::{CommandToken, Completion, DeviceStatus, PoolKind, ReservationLimits};
 
 const DONE: DeviceStatus = DeviceStatus::Nvme(0);
 const PREEMPTED: DeviceStatus = DeviceStatus::Nvme(0x4000 | (0x1b << 1));
@@ -226,6 +228,31 @@ fn the_cut_s_shape_is_the_plan_s_rule_under_the_granted_queue() {
     assert_eq!(table(192, 16_000), (96, (70, 70), 23, 1));
     for operations in [16_000, 64_000] {
         assert_eq!(table(48, operations), (48, (34, 34), 11, 1));
+    }
+}
+
+/// A record that leaves out `hold_full` gives an owner whose newest joined write stays in memory beside two writes at
+/// the device, so the driver never holds the derived open writes and no poll reads the full load.
+#[test]
+fn the_cut_s_record_holds_every_member_of_the_plan_s_ebs_shape() {
+    let setup = owner_setup();
+    let limits = ReservationLimits::new(2, 2, 100_000, 100_000).unwrap();
+    for operations in [16_000, 64_000] {
+        let text = format!(
+            r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{{"queue":192,"operations":{operations},"bytes":4194304000,"gets":2,"puts":2}}}}"#
+        );
+        std::fs::write(setup.state.join(super::ARMING), text).unwrap();
+        let shape = super::super::owner_tests::shape();
+        let record = super::shaped(&setup.state, shape).unwrap().0.record;
+        let rated = granted("ebs", Some((operations, 4_194_304_000)), limits).unwrap();
+        let plan = Record::selected("ebs", rated.as_ref()).unwrap().unwrap();
+        let plan = Values {
+            read_buffers: None,
+            write_buffers: None,
+            ..plan.values()
+        };
+        assert!(plan.best_fit && plan.hold_full, "{plan:?}");
+        assert_eq!(record.expect("a record").values(), plan);
     }
 }
 

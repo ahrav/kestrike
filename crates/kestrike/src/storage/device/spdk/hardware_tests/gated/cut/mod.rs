@@ -322,7 +322,10 @@ pub(crate) fn shaped(dir: &Path, shape: Shape) -> Result<(Shape, Option<(u32, u6
             None => return Ok((shape, None)),
         },
     };
-    let record = Record::parse(members_of(&members).to_string().as_bytes())?;
+    let (row, mut written) = (AttachShape::facts(DeviceKind::Ebs), members_of(&members));
+    written["best_fit"] = row.best_fit.into();
+    written["hold_full"] = row.hold_full.into();
+    let record = Record::parse(written.to_string().as_bytes())?;
     let shape = Shape {
         record: Some(record),
         ..shape
