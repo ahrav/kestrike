@@ -1811,6 +1811,61 @@ fn a_raw_side_is_held_to_what_fio_offered_and_to_a_condition_it_made_itself() {
 }
 
 #[test]
+fn a_load_and_a_pacing_of_one_percent_off_are_taken_and_one_request_more_is_not() {
+    macro_rules! load_of {
+        ($rate:literal) => {
+            |name, text| match name.split_once('-') {
+                None if name == "workload" => {
+                    let own = concat!("\"requests_per_second\": ", $rate);
+                    swapped(text, "\"requests_per_second\": 50000", own)
+                }
+                Some(("raw", at)) if !at.starts_with("state") => {
+                    let own = concat!("\"asked_per_s\": ", $rate, ", \"offered_per_s\": ", $rate);
+                    swapped(
+                        text,
+                        "\"asked_per_s\": 50000, \"offered_per_s\": 50000",
+                        own,
+                    )
+                }
+                _ => text,
+            }
+        };
+    }
+    macro_rules! offered {
+        ($rate:literal) => {
+            |name, text| match name {
+                "raw-3" => swapped(
+                    text,
+                    "\"offered_per_s\": 50000",
+                    concat!("\"offered_per_s\": ", $rate),
+                ),
+                _ => text,
+            }
+        };
+    }
+    let taken: [Edit; 4] = [
+        load_of!(49500),
+        load_of!(50500),
+        offered!(49500),
+        offered!(50500),
+    ];
+    for edit in taken {
+        judged(&edited("hit", "half", edit));
+    }
+    let load = "where its load is 0.5 of the ceiling's 6553600000, which is 3276800000";
+    let pacing = "50000 requests a second";
+    let refusals: [(Edit, &str, &str); 4] = [
+        (load_of!(49499), "offers 3243966464 payload bytes", load),
+        (load_of!(50501), "offers 3309633536 payload bytes", load),
+        (offered!(49499), "49499 requests a second", pacing),
+        (offered!(50501), "50501 requests a second", pacing),
+    ];
+    for (edit, own, other) in refusals {
+        refused("unlike", &[own, other], &edited("hit", "half", edit));
+    }
+}
+
+#[test]
 fn delivered_holds_each_side_to_the_rate_that_it_was_offered() {
     let fewer: Edit = |name, text| match name.split_once('-') {
         Some(("raw", at)) if !at.starts_with("state") => {

@@ -256,6 +256,10 @@ pub(super) fn left_out(
     }
 }
 
+pub(super) fn as_asked(offered: f64, asked: f64) -> bool {
+    (offered - asked).abs() <= OFFERED_WITHIN * asked
+}
+
 pub(super) fn burst(seconds: &str, bytes: &str) -> String {
     format!("{seconds} seconds, {bytes} bytes")
 }
@@ -281,7 +285,7 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
         _ => {
             let rate = |name: &str| record.number(&format!("{path}.pacing.{name}"));
             let (asked, offered) = (rate("asked_per_s")?, rate("offered_per_s")?);
-            let within = asked.abs_diff(offered) as f64 <= OFFERED_WITHIN * asked as f64;
+            let within = as_asked(offered as f64, asked as f64);
             Ok(format!(
                 "{} requests a second",
                 if within { asked } else { offered }

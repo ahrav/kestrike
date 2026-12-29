@@ -5481,7 +5481,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
   where they do not give it: the rate to its bytes over the time from its begin to the phase's end, and the begin to
   the phase's begin and `burst_s`. Where bytes are left out no member gives the begin, so a record that states a
   later one beside the rate that follows from it passes.
-- `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
+- `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, 1 percent itself
+  included, as the raw side's offered rate is held to the asked one, and the mix at
   `saturation` to 1.10 of it beside an unpaced raw side. A raw side of `half` or `ninety` that left out a burst
   of its own is refused as `unlike`: the cache side counts its whole phase. The burst is read from `settled` and,
   where that is null, from a `load_ahead_s` above 0 of a rung. A `settled` that is neither an object nor null is

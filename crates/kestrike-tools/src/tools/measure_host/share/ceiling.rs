@@ -9,7 +9,6 @@ use crate::measure::workload::Workload;
 const REST_US: u64 = 60_000_000;
 const LATE_US: u64 = 1_000_000;
 pub(super) const OPENED_US: u64 = 10_000_000;
-const OFFERED_WITHIN: f64 = 0.01;
 
 pub(super) struct Ceiling {
     pub(super) settings: Settings,
@@ -278,7 +277,7 @@ impl Series {
         };
         let offered = self.offered_per_s();
         let asked = share * ceiling.payload_per_s;
-        if (offered / asked - 1.0).abs() <= OFFERED_WITHIN {
+        if settings::as_asked(offered, asked) {
             return Ok(());
         }
         let why = format!(
