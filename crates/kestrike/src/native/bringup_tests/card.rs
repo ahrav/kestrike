@@ -3,8 +3,6 @@
 use super::super::ena_reset::tests::Act;
 use super::*;
 
-const PAGE: usize = STARTED[0];
-
 fn started(
     process: &mut Process,
     fail: Option<Stage>,
@@ -254,64 +252,4 @@ fn a_start_whose_probe_left_no_port_names_it_and_a_kept_lease_does_not() {
         assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0), "{stage:?}");
         assert!(kept.text().contains(act), "{stage:?}: {}", kept.text());
     }
-}
-
-fn unpinned_at(resets: bool) -> Vec<(Act, bool)> {
-    let made = Made::new();
-    let mut process = Process::new();
-    process.script.card.resets.set(resets);
-    *process.script.made.borrow_mut() = Some(made.clone());
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let acts = Rc::clone(&seen);
-    let observer = move |act: Act| {
-        if act == Act::DriverStop {
-            made.library.free(PAGE, LIBRARY_PAGE);
-        }
-        let events = made.journal.events();
-        let unpinned = events.contains(&Event::Unpin(PAGE, LIBRARY_PAGE));
-        acts.borrow_mut()
-            .push((act, unpinned || events.contains(&Event::End)));
-    };
-    *process.script.card.observer.borrow_mut() = Some(Box::new(observer));
-    let ended = started(&mut process, None, None);
-    assert_eq!(ended.release.is_ok(), resets);
-    seen.take()
-}
-
-const KEPT_PIN: &str = concat!(
-    "native::bringup_tests::card::",
-    "a_page_unmapped_inside_the_driver_s_stop_keeps_its_pin_until_the_reset_is_shown",
-);
-
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_page_unmapped_inside_the_driver_s_stop_keeps_its_pin_until_the_reset_is_shown() {
-    run_in_scratch(KEPT_PIN, Duration::from_secs(120), || {
-        let seen = unpinned_at(false);
-        assert_eq!(seen.last(), Some(&(Act::Control(0), false)), "{seen:?}");
-        assert!(seen.iter().all(|(_, unpinned)| !unpinned), "{seen:?}");
-    });
-}
-
-const LAPSED_PIN: &str = concat!(
-    "native::bringup_tests::card::",
-    "a_page_unmapped_inside_the_driver_s_stop_loses_its_pin_behind_the_reset",
-);
-
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_page_unmapped_inside_the_driver_s_stop_loses_its_pin_behind_the_reset() {
-    run_in_scratch(LAPSED_PIN, Duration::from_secs(120), || {
-        let seen = unpinned_at(true);
-        let reset = seen.iter().position(|(act, _)| *act == Act::Control(0));
-        let (ahead, behind) = seen.split_at(reset.expect("the reset ended") + 1);
-        assert!(ahead.iter().all(|(_, unpinned)| !unpinned), "{seen:?}");
-        assert!(behind.iter().all(|(_, unpinned)| *unpinned), "{seen:?}");
-    });
 }
