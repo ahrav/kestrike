@@ -645,12 +645,14 @@ pub(super) fn a_paused_or_isolated_owner_withdraws_each_deposed_tenure_on(root: 
         let report = passing(&config);
         assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
         let log = &report.hosts;
-        let shards: Vec<u32> = log.withdrawals.iter().map(|(shard, _)| *shard).collect();
+        let mut shards: Vec<u32> = log.withdrawals.iter().map(|(shard, _)| *shard).collect();
+        shards.sort_unstable();
         assert_eq!(shards, [1, 2, 3], "{:?}", config.scenario);
         assert_eq!(log.unwithdrawn, 0);
         // Each withdrawn tenure ends as `serve` ends a deposed process: torn down, its owner's parts returned.
         let torn = report.duties.torn.iter();
-        let torn: Vec<(u32, bool)> = torn.map(|&(shard, _, shut)| (shard, shut)).collect();
+        let mut torn: Vec<(u32, bool)> = torn.map(|&(shard, _, shut)| (shard, shut)).collect();
+        torn.sort_unstable();
         assert_eq!(
             torn,
             [(1, true), (2, true), (3, true)],
@@ -1057,6 +1059,7 @@ fn outage_with_a_wider_gap() -> (Report, Report, u64) {
 /// the round s0's sweep ended in, and the run passes. `relocated` moves s1's row two rounds later at its length,
 /// in the copy without the refused takeovers past the row's end (`outage_with_a_wider_gap`), and s0's row keeps
 /// its end.
+/// In `early`, moving the takeovers one round earlier preserves `Verdict::Pass`; also moving s0's row start to `first - 1` yields `missing`.
 /// Each moved row starts after its takeover and within two rounds of the
 /// takeover or the sweep before it, and lasts at most the rounds a sweep may. One clause of the row's judgment
 /// reads the round a sweep started in (`oracles::sweep_start` in `oracles::recovery_sweep`), and each copy passes
@@ -1944,7 +1947,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 49] = [
+    let edits: [(&str, Edit); 50] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -2031,6 +2034,7 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         }),
         ("a role change", |log| log.role_changes.push((1, 1, H0))),
         ("a stale refusal", |log| log.stale_refusals.push((1, H0, 1))),
+        ("a GET no watch judges", |log| log.left_out.beside += 1),
         ("a held entry's volume", |log| {
             let volume = crate::failover::records::VolumeId::new("vol-0f000000000000bbb");
             log.held_volume.push(volume.expect("a volume ID"))
@@ -7186,11 +7190,23 @@ fn scripted_restoring(
     script: Vec<Episode>,
     at: usize,
 ) -> (Report, Option<crate::failover::records::NamedCheckpoint>) {
+    scripted_restoring_with(config, script, at, None)
+}
+
+/// When `fails` is `Some(tenure)` and `tenure` steps unfenced at cell `at`, [`Fleet::fail_metadata_write`] injects
+/// `-EIO` before one pending write executes if its starting unit lies in a checkpoint slot or delta block.
+fn scripted_restoring_with(
+    config: &Config,
+    script: Vec<Episode>,
+    at: usize,
+    fails: Option<Tenure>,
+) -> (Report, Option<crate::failover::records::NamedCheckpoint>) {
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
+    fleet.metadata_fails = fails.map(|tenure| (at, tenure));
     let _guards = super::guards(config);
     let mut restored = None;
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
@@ -7688,7 +7704,9 @@ fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_n
         action: Action::Drop(Vec::new()),
         heal: None,
     });
-    let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    let fresh = Tenure { g: 4, a: 2 };
+    let config = Config::lost_alone(1);
+    let (report, _) = scripted_restoring_with(&config, script, hosts::FAULTED, Some(fresh));
     assert_eq!(hosts::checkpoint_outcome(&report), None);
     assert_eq!(hosts::unscripted_exit(&report), None);
     let shard = hosts::FAULTED as u32 + 1;
@@ -7774,8 +7792,8 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 /// volume is lost alone and H0's fresh activation serves the replacement cold at `E = 1`, with the scenario's
 /// script held open until the roll. The open of the cold tenure makes its first pass due (`Duties::settle`), and
 /// the capture policy's time ceiling places a later pass each time the tenure has served as long as the run had
-/// run then. The layout holds three checkpoint slots and a tenure writes each once,
-/// so the tenure publishes captures 1, 2 and 3 and its fourth start finds no free slot, which sets its roll due.
+/// run then. The tenure publishes captures 1, 2 and 3 and its fourth start finds no free slot, which sets its roll
+/// due.
 /// The duties hold a roll cap, so they roll: they end `Rerun(Planned)`, and H0's next incarnation restarts s3 in
 /// place at `E = 2` with a warm source of capture 3. The exit is scripted by the roll the duties read due and by
 /// the record's versions, which name the tenure's captures in all three slots, and the lone loss earns its credit.
@@ -7825,9 +7843,10 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
         action: Action::Drop(Vec::new()),
         heal: None,
     });
-    let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
-    let shard = hosts::FAULTED as u32 + 1;
     let (fresh, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    let config = Config::lost_alone(1);
+    let (report, restored) = scripted_restoring_with(&config, script, hosts::FAULTED, Some(fresh));
+    let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(
         checkpoints_on_the_replacement(&report),
         [
@@ -9783,6 +9802,7 @@ fn a_shard_that_returns_twice_acknowledges_an_invalidate_at_each_return() {
     assert_eq!(report.zones.acknowledged, 2, "{}", report.summary());
 }
 
+/// `meets_limiter` requires each recovery load to encounter at least one refused charge.
 #[test]
 fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charge() {
     let unrefused = "a recovery load met no share window whose limiter refused a charge";
@@ -10385,6 +10405,7 @@ fn a_role_read_that_returns_the_fresh_role_logs_no_planted_activation() {
         ..record
     };
     commit_shard(&fleet, &unattempted);
+    unobserve(&fleet, member);
 
     let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
@@ -11832,6 +11853,14 @@ pub(super) fn commit(fleet: &Fleet<'_>, key: Key, value: Vec<u8>) {
 /// Commits `record` as the next version of its shard's stored record.
 pub(super) fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
     commit(fleet, Key::Shard(record.shard), record.encode());
+}
+
+/// `unobserve` preserves `member`'s watermark marks and sets each presence to unobserved.
+pub(super) fn unobserve(fleet: &Fleet<'_>, member: usize) {
+    use crate::storage::store::WatermarkLog;
+    let mut log = fleet.hosts[member].log.clone();
+    let bare = log.held().unobserved();
+    log.record(&bare).expect("a record of the host's log");
 }
 
 /// Three view periods of the wait of s0's standby. The first reads s0's record. The store then commits a bump of
@@ -16656,6 +16685,8 @@ fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read(
     let flight = |bytes: Vec<u8>| Flight {
         at,
         purpose: Purpose::Background,
+        taken: false,
+        excused: false,
         pages: Vec::new(),
         loss: None,
         get: super::super::record_of(n, tenure, bytes),
@@ -16737,6 +16768,8 @@ fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
     let flight = |bytes: Vec<u8>| Flight {
         at,
         purpose: Purpose::Background,
+        taken: false,
+        excused: false,
         pages: vec![1],
         loss: None,
         get: super::super::record_of(n, tenure, bytes),
@@ -16827,6 +16860,8 @@ fn flight_to(
     Flight {
         at,
         purpose,
+        taken: false,
+        excused: false,
         pages: fleet.page_counts(at),
         loss: None,
         get: GetRecord::new(id, (n, &[super::super::first(n)]), serving),
@@ -19369,9 +19404,9 @@ fn window_step(tenure: Windowed, fails: bool) -> bool {
                 table.entries.retain(|entry| entry.pair != own);
             }
         }
-        fleet.cells[at].erroring = 1;
+        fleet.cells[at].erroring = vec![u64::MAX];
         fleet.device_errors(live);
-        fleet.cells[at].erroring = 0;
+        fleet.cells[at].erroring.clear();
         let failed = if fails { commands } else { 0 };
         assert_eq!(
             fleet.volumes.errored as usize, failed,
@@ -19390,8 +19425,8 @@ fn window_step(tenure: Windowed, fails: bool) -> bool {
 
 /// A window of device errors fails a command only in a round in which the command's tenure steps unfenced
 /// (`Fleet::device_errors`). The duty cell's boot tenure holds a read at its device when the window's step comes.
-/// With its host running the window fails that read and the GET is not served. With its host paused the device runs
-/// no round: the window fails nothing, counts nothing, and the GET is served with its bytes once the host runs
+/// With its host running the window fails that read and the GET is not served. With its host paused the window
+/// fails nothing, counts nothing, and the GET is served with its bytes once the host runs
 /// again, so the read carried no fault past the window. A tenure whose registration a preempt removed is fenced:
 /// the window fails and counts nothing, and its device then completes the read with Reservation Conflict, which a
 /// read that carried the window's fault would refuse. A deposed tenure whose device scripts no conflict steps

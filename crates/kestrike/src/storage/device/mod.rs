@@ -123,6 +123,8 @@ mod shape_tests;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
+mod sim_range_tests;
+#[cfg(test)]
 mod sim_tests;
 #[allow(
     clippy::disallowed_methods,
@@ -158,6 +160,7 @@ mod write_cache;
 pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
+pub(crate) use acceptance::kind_block_write;
 pub(crate) use acceptance::mechanism;
 pub(crate) use acceptance::one_queue;
 pub(crate) use acceptance::serves_kind;
@@ -217,13 +220,17 @@ pub use reservation::{
     parse_extended_report, report_exhid,
 };
 pub(crate) use shape::ShapeHeld;
+pub(crate) use shape::WALK_SLOTS_MOST;
 pub use shape::{
-    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, ReportShare, SMALL_EXTENT,
+    ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use spdk::QuietCertificate;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -239,11 +246,14 @@ pub(crate) use spdk::{
     withdraw_with,
 };
 pub use spdk::{
-    DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
-    LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
-    StatisticsFailure, StatisticsHandle, StatisticsReceipt,
+    DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,
+    LatencyHistogram, LendRefusal, Lent, LimitsError, Reading, Seat, SeatPhase, Slice,
+    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
+    StatisticsReceipt, Turn,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::{MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{

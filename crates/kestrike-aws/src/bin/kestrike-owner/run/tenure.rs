@@ -83,12 +83,13 @@ use std::convert::Infallible;
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{FreshRecords, Metadata};
+use kestrike::bind::{FreshRecords, Metadata, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
@@ -100,14 +101,14 @@ use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::STATUS_US;
+use kestrike::host::duties::{STATUS_US, StrayedRoll};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
 use kestrike::host::lab::{LabHanded, lab_clock};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
-use kestrike::host::plan::Plan;
+use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
@@ -132,6 +133,7 @@ const PATIENCE_US: u64 = 30_000_000;
 const CHECK_US: u64 = 10_000;
 /// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
 const SLICE_US: u64 = 50_000;
+
 /// The period of a park's role reads, in microseconds. The configuration's view period has no reader on
 /// its type, so a park reads its role at this period of the word's own.
 const PARK_US: u64 = 1_000_000;
@@ -145,7 +147,10 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) gate: &'p HostGate,
     pub(crate) standby: StandbyGate,
     pub(crate) config: &'p Config,
+    /// The reader rereads the configuration from `path`.
+    pub(crate) path: &'p Path,
     pub(crate) plan: &'p Plan,
+    pub(crate) mapped: NvmeBinding,
     pub(crate) owner: OwnerConfig,
     pub(crate) keys: Keys<'p>,
     pub(crate) run: Run,
@@ -375,7 +380,9 @@ where
         gate,
         standby,
         config,
+        path,
         plan,
+        mapped,
         owner,
         keys,
         run,
@@ -406,10 +413,11 @@ where
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
     let role = Cell::new(None::<Role>);
-    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
-        role.set(Some(named));
-        plan.vet(volume, shard)
-    };
+    let vet =
+        |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
+            role.set(Some(named));
+            kestrike::host::ranges::vet(plan, client, named, volume, shard)
+        };
     let install = Cell::new(None::<String>);
     let connect = || {
         let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
@@ -425,6 +433,15 @@ where
         let Some(pending) = stage.take() else {
             return unconnected(AdmissionError::Binding);
         };
+        if let Some((asked, granted)) = pending.short_pairs() {
+            said(
+                err,
+                format_args!(
+                    "the controller granted {granted} of the {asked} queue pairs the plan asked: this owner \
+                     serves over {granted}"
+                ),
+            );
+        }
         let connected = match record {
             None => pending.install_fresh(metadata, registration),
             Some(record) => pending.install_restart(registration, record),
@@ -445,6 +462,29 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
+    let (hosted, reader) = Hosted::read_at_once(
+        lab_clock(),
+        LinuxPlatform,
+        Box::new(BootClock::default()),
+        *dataplane.budget,
+    )
+    .rereading();
+    let file = path.to_path_buf();
+    let reads = std::thread::Builder::new().spawn(move || {
+        let placed = cpus.apply_current();
+        reader.run(|| match &placed {
+            Ok(()) => plan::judged(&file, cpus, Some(&mapped)),
+            Err(error) => Err(format!(
+                "the reader of the configuration is not placed on the recovery CPUs: {error}"
+            )),
+        });
+    });
+    if let Err(error) = reads {
+        said(
+            err,
+            format_args!("the reader of the configuration did not start: {error}"),
+        );
+    }
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -486,7 +526,11 @@ where
         budget: dataplane.budget,
         serving: Serving {
             status_us: status.map(|_| STATUS_US),
-            ..plan.serving(Plane(Box::new(config.listing(volume))), config.periods)
+            ..plan.serving(
+                Plane(Box::new(config.listing(volume))),
+                config.periods,
+                hosted,
+            )
         },
         stop,
         witness_us: &mut witness_us,
@@ -504,6 +548,8 @@ where
     let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
+    let mut held = None::<(&'static str, Option<String>)>;
+    let mut rolling = None::<StrayedRoll>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -549,11 +595,32 @@ where
             composition,
             now_us,
             (vet, lane, opened),
-            |_: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
+            |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
                 if now.saturating_sub(checked) < CHECK_US {
                     return None;
                 }
                 checked = now;
+                let strayed = duties.strayed_roll(owner);
+                if strayed != rolling {
+                    rolling = strayed;
+                    if let Some(roll) = strayed {
+                        said(err, format_args!("{roll}"));
+                    }
+                }
+                if duties.start_changed(&mut held)
+                    && let Some(refusal) = duties.start_refused()
+                {
+                    let words = duties.start_words().map(|words| format!(": {words}"));
+                    said(
+                        err,
+                        format_args!(
+                            "a planned restart is held: the next start is refused at its stage \
+                             {}: {refusal:?}{}",
+                            refusal.stage(),
+                            words.as_deref().unwrap_or("")
+                        ),
+                    );
+                }
                 let end = duties.observed().store.as_ref().and_then(CycleEnd::of)?;
                 cycle.set(Some(end));
                 Some(end.exit())

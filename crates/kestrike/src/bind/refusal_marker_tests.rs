@@ -720,7 +720,7 @@ fn new_shard() -> Shared {
     store(created, volume_record())
 }
 
-fn flipped_shard() -> Shared {
+pub(crate) fn flipped_shard() -> Shared {
     let own = volume_record();
     let displaced = crate::failover::records::VolumeId::new("vol-0c").unwrap();
     let prior = ShardRecord {
@@ -1673,6 +1673,7 @@ fn standby_takes_over_and_names_the_first_owner(world: &mut World) {
         host: c_host(),
         pair: c_pair(),
         attach,
+        limits: None,
     });
     writer.replace(&read, enrolled).unwrap();
     designate(&world.store, Some(c_host()));

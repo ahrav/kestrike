@@ -21,7 +21,7 @@ use super::instants::{
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
-use super::owner_tests::{Doubled, Paced, Run, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
@@ -349,6 +349,7 @@ fn first_armed<T: Send>(
             let filled = fill(&mut remote, &dir, (&header(), session), &acts);
             Ok(after(&mut remote, filled))
         });
+        let turns = PacedTicks::default();
         let run = Run {
             pattern: super::commands::counted(&acts),
             stop: Some(&stop),
@@ -361,6 +362,7 @@ fn first_armed<T: Send>(
                 _ => 10_000_000,
             },
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -1463,6 +1465,7 @@ fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + 16,
@@ -1930,6 +1933,7 @@ fn opened(log: &mut crate::storage::recovery::suffix::SuffixLog) -> bool {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + 16,

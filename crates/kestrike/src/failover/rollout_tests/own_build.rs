@@ -252,24 +252,29 @@ fn each_command_reads_each_row_in_its_directions_to_the_ends_of_its_ranges() {
 #[test]
 fn a_target_that_differs_in_a_stored_format_outside_the_table_is_admitted() {
     let current = FormatSet::current();
-    let mut target = current;
-    for family in [Family::Census, Family::Receipt] {
-        let own = current.versions(family);
-        let versions = Versions {
-            reads: (own.reads.0, own.reads.1 + 1),
-            writes: (own.writes.0, own.reads.1 + 1),
-        };
-        target = with_row(target, family, versions);
-    }
-    assert_eq!(
-        compatible(&current, &target, false),
-        Err(FormatRefusal::PresentReads(Family::Census))
-    );
-    for (command, kind) in commands() {
-        let outcome = decided(command, vec![(OLD, target), (NEW, target)]);
-        assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}");
-        assert_eq!(outcome.details, [None], "{kind}");
-        assert_eq!(admitted_pairs(&outcome), [(1, 1)], "{kind}");
+    for alone in [false, true] {
+        let mut target = current;
+        for family in [Family::Census, Family::Receipt, Family::Assignment] {
+            let own = current.versions(family);
+            let above = own.reads.1 + 1;
+            let from = |low: u32| if alone { above } else { low };
+            let versions = Versions {
+                reads: (from(own.reads.0), above),
+                writes: (from(own.writes.0), above),
+            };
+            target = with_row(target, family, versions);
+        }
+        assert_eq!(
+            compatible(&current, &target, false),
+            Err(FormatRefusal::PresentReads(Family::Census)),
+            "{alone}"
+        );
+        for (command, kind) in commands() {
+            let outcome = decided(command, vec![(OLD, target), (NEW, target)]);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {alone}");
+            assert_eq!(outcome.details, [None], "{kind}: {alone}");
+            assert_eq!(admitted_pairs(&outcome), [(1, 1)], "{kind}: {alone}");
+        }
     }
 }
 
@@ -546,12 +551,13 @@ fn a_gate_held_by_the_wave_grade_verifies_no_restart_of_its_release_and_a_fittin
 fn a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_start_does() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = with_row(
         current,
         Family::Link,
         Versions {
-            reads: (link, link + 1),
-            writes: (link + 1, link + 1),
+            reads: (link, next),
+            writes: (next, next),
         },
     );
     let earlier = with_row(current, Family::Link, Versions::one(link - 1));
@@ -612,12 +618,13 @@ fn a_rollback_of_a_release_that_a_start_installed_reads_the_hosts_link_as_that_s
 fn a_start_of_a_release_that_a_rollback_installed_reads_the_hosts_link_as_that_rollback_does() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = with_row(
         current,
         Family::Link,
         Versions {
-            reads: (link, link + 1),
-            writes: (link + 1, link + 1),
+            reads: (link, next),
+            writes: (next, next),
         },
     );
     assert!(

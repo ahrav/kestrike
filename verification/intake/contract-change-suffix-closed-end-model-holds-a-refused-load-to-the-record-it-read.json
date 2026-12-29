@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-closed-end-model-holds-a-refused-load-to-the-record-it-read",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-closed-end-model says that a refused load leaves the record's cut and its ancestry, with each certified end in it, as it read them. It said that such a load installs nothing and hands on no end, which a load with both store writes in one step can keep while it raises an end. The two older halves stand and are each asked by themselves.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-closed-end-model",
+    "reason": "The record gains the control refused-load-writes-an-end, a load that is refused for damage below a closed end and still raises the last suffix's certified end, which breaks ClosedEndExact."
+  }
+}

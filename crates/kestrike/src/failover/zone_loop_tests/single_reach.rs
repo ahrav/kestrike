@@ -1328,6 +1328,32 @@ fn a_lost_hosts_unenrolled_attach_beside_a_single_reach_record_is_left_as_record
     }
 }
 
+#[test]
+fn a_single_reach_shard_s_unenrolled_attach_that_a_listing_shows_keeps_no_sighting() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::with(HOSTS, 1, true, config_of(8).validate().unwrap());
+        cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+        let second = hosts_of(&cell.volume(1))[1];
+        cell.unenrolled.push(second.get());
+        cell.run_until(40, |cell| !cell.attach_calls().is_empty());
+        cell.tick();
+        let seq = cell.volume(1).live(second).unwrap();
+        let entry = (volume(1), seq);
+        assert!(
+            cell.zone.sighted.contains_key(&entry),
+            "{reach:?}: under shared reach a listing that shows the instance starts the sighting"
+        );
+        with_reach(&cell, reach);
+        cell.tick();
+        assert_eq!(
+            cell.zone.sighted.contains_key(&entry),
+            reach == Reach::Shared,
+            "{reach:?}: the first survey that reads the record keeps a sighting for shared reach alone"
+        );
+        cell.clean();
+    }
+}
+
 type Wanted = fn(&Replaced) -> bool;
 
 /// The first tick of the `Shared` lost-owner fixture whose replace step reports `wanted`.
@@ -2828,5 +2854,53 @@ fn a_later_loss_behind_a_retained_single_reach_loss_stays_held_until_the_operato
         let held = (Some(ShardState::ReplacementHeld), false);
         assert_eq!(last(reach, false), held, "{reach:?}");
         assert_eq!(last(reach, true), replaced, "{reach:?}");
+    }
+}
+
+#[test]
+fn a_single_reach_shard_whose_owner_the_directory_retires_reads_owner_retired_in_the_warm_up_and_outside_it()
+ {
+    let retired_at = Blocker::OwnerRetired.position();
+    let owner = host(owner_host());
+    let rows = [
+        (1, ShardState::Protected, ShardState::LossUnconfirmed),
+        (0, ShardState::Initial, ShardState::LossUnconfirmed),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for (attempts, warm, settled) in rows {
+            let mut cell = cut_off(reach, attempts, (InstanceState::Running, StatusCheck::Ok));
+            cell.list(owner, DirectoryState::Retired);
+            let mut sides = (0, 0);
+            for tick in 0..TICKS {
+                let ran = super::slot_host::part_tick(&mut cell);
+                cell.actuate(&ran.survey);
+                cell.after_actuate();
+                let context = format!("{reach:?} attempts {attempts} tick {tick}");
+                let warming = ran.survey.plan().holds.warm_up;
+                let state = if warming { warm } else { settled };
+                let row = super::survey::state_of(ran.survey.plan(), 1);
+                assert_eq!(row, (state, Some(Blocker::OwnerRetired)), "{context}");
+                assert_eq!(ran.part.blockers[retired_at], 1, "{context}");
+                assert_eq!(ran.part.flags.warm_up, warming, "{context}");
+                sides = (sides.0 + u32::from(warming), sides.1 + u32::from(!warming));
+            }
+            assert!(sides.0 > 0 && sides.1 > 0, "{reach:?}: {sides:?}");
+            cell.silent.clear();
+            let answering = run(&mut cell).0.pop().unwrap();
+            let row = super::survey::state_of(answering.plan(), 1);
+            let context = format!("a retired owner that answers, {reach:?} attempts {attempts}");
+            assert_eq!(row, (warm, Some(Blocker::OwnerRetired)), "{context}");
+            cell.clean();
+        }
+    }
+    let mut cell = cut_off(Reach::Shared, 1, (InstanceState::Running, StatusCheck::Ok));
+    cell.list(owner, DirectoryState::Retired);
+    for tick in 0..TICKS {
+        let ran = super::slot_host::part_tick(&mut cell);
+        cell.actuate(&ran.survey);
+        cell.after_actuate();
+        let row = super::survey::state_of(ran.survey.plan(), 1);
+        assert_ne!(row.1, Some(Blocker::OwnerRetired), "shared, tick {tick}");
+        assert_eq!(ran.part.blockers[retired_at], 0, "shared, tick {tick}");
     }
 }

@@ -276,10 +276,14 @@ pub(crate) fn facts_modelled(model: &'static str, capacity: u64, max_transfer: u
         },
         ..EBS
     };
-    AttachFacts {
+    let mut facts = AttachFacts {
         block_write: one_block.unwrap_or(BlockWrite::Atomic),
         ..facts_sized(fields, capacity / 512)
+    };
+    if let Some(kind) = KIND.get() {
+        kind(&mut facts);
     }
+    facts
 }
 
 thread_local! {
@@ -306,6 +310,30 @@ impl OneBlock {
 impl Drop for OneBlock {
     fn drop(&mut self) {
         ONE_BLOCK.set(None);
+    }
+}
+
+thread_local! {
+    static KIND: std::cell::Cell<Option<fn(&mut AttachFacts)>> = const { std::cell::Cell::new(None) };
+}
+
+#[must_use = "the facts return to the kind `ebs` once the guard drops"]
+#[cfg(test)]
+pub(crate) struct OfKind(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl OfKind {
+    pub(crate) fn hold(kind: fn(&mut AttachFacts)) -> Self {
+        assert!(KIND.get().is_none(), "the facts' kind is held once");
+        KIND.set(Some(kind));
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for OfKind {
+    fn drop(&mut self) {
+        KIND.set(None);
     }
 }
 
@@ -470,7 +498,7 @@ impl super::ServingClock for ServingTime {
 ///
 /// # Panics
 ///
-/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus one round per metadata unit in the prefix.
+/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus two rounds per metadata unit in the prefix.
 #[cfg(test)]
 pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     let mut out = Vec::with_capacity(16);
@@ -480,7 +508,7 @@ pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
         .descriptor()
         .geometry
         .metadata_units();
-    let rounds = u64::from(ROUNDS) + prefix;
+    let rounds = u64::from(ROUNDS) + 2 * prefix;
     for round in 0..=rounds {
         match volume.metadata_outcome() {
             MetadataOutcome::Open => {
