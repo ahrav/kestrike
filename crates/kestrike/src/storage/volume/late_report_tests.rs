@@ -1,4 +1,5 @@
-//! A serving tenure whose periodic Report stays pending past its deadline.
+//! A serving tenure whose periodic Report stays pending past its deadline, under the bounds as built and, in the
+//! cases named for a patient tenure, under patient bounds (PATIENCE of `failover::bounds`).
 
 use super::super::device::sim::SimControl;
 use super::super::device::{PoolKind, Refusal};
@@ -97,7 +98,15 @@ fn serving<'s, 'a>(
     storage: &'s super::super::Storage<TestPlatform>,
     arena: &'a super::super::device::BufferArena<TestPlatform>,
 ) -> Tenure<'s, 'a> {
-    let bounds = bounds_with(limits(), WINDOW, 0);
+    serving_under(storage, arena, bounds_with(limits(), WINDOW, 0))
+}
+
+/// A tenure under `bounds`, which hold the fixture's period, deadline and window.
+fn serving_under<'s, 'a>(
+    storage: &'s super::super::Storage<TestPlatform>,
+    arena: &'a super::super::device::BufferArena<TestPlatform>,
+    bounds: crate::failover::bounds::Bounds,
+) -> Tenure<'s, 'a> {
     assert_eq!(
         (bounds.report_period(), bounds.report_deadline()),
         (PERIOD, DEADLINE),
@@ -529,6 +538,191 @@ fn two_late_answers_naming_another_holder_leave_admission_to_end_at_the_window_s
         deposed(&tenure),
         DEPOSED,
         "the third Report's terminal, inside its deadline, withdraws the tenure with the flip request"
+    );
+    tenure.volume.close();
+}
+
+/// PATIENCE of `failover::bounds` for the fixture's bounds: the lesser of `(WINDOW - 1) / 2`, which is 4,999, and
+/// `WINDOW - PERIOD - DEADLINE - 1`, which is 9,799.
+const PATIENCE: u64 = 4_999;
+
+/// A tenure under the fixture's bounds made patient.
+fn patient<'s, 'a>(
+    storage: &'s super::super::Storage<TestPlatform>,
+    arena: &'a super::super::device::BufferArena<TestPlatform>,
+) -> Tenure<'s, 'a> {
+    let bounds = bounds_with(limits(), WINDOW, 0).patient(0);
+    assert_eq!(
+        bounds.report_patience(),
+        PATIENCE,
+        "premise: the patience worked above"
+    );
+    serving_under(storage, arena, bounds)
+}
+
+/// The control is `a_report_answered_262_late_leaves_the_window_open_and_renews_nothing`: the same answer under
+/// the bounds as built.
+#[test]
+fn a_patient_tenure_s_report_answered_262_late_renews_the_window_from_its_own_submission() {
+    const ANSWERED: u64 = ASKED + 262;
+    let storage = storage_with(|_| {});
+    let arena = arena();
+    let mut tenure = patient(&storage, &arena);
+    let token = tenure.token;
+    tenure.silent(ASKED);
+    tenure.silent(TIMED);
+    assert_eq!(
+        tenure.shown(&arena),
+        open(token, Some(ASKED), 1),
+        "past its deadline the Report of ASKED is the one Report out, and no reserve buffer is held aside"
+    );
+    assert_eq!(
+        tenure.volume.authority_report_counts(),
+        counts(3, 2, 0),
+        "the pass gave no Report up"
+    );
+
+    tenure.answering(ANSWERED, Some(1));
+    assert_eq!(
+        tenure.shown(&arena),
+        Shown {
+            window: (Some(ASKED), Some(ASKED + WINDOW)),
+            ..open(token, Some(ANSWERED), 2)
+        },
+        "the late terminal renewed the window from its Report's submission, and the next Report went out"
+    );
+    tenure.answering(ANSWERED, None);
+    assert_eq!(
+        tenure.shown(&arena),
+        Shown {
+            window: (Some(ANSWERED), Some(ANSWERED + WINDOW)),
+            ..open(token, None, 2)
+        },
+        "the next Report, answered at once, renewed from its own submission"
+    );
+    assert_eq!(tenure.volume.authority_report_counts(), counts(4, 4, 0));
+    tenure.volume.close();
+}
+
+#[test]
+fn a_patient_tenure_s_report_given_up_at_its_patience_leaves_the_next_to_renew_in_the_window() {
+    const GIVEN_UP: u64 = ASKED + PATIENCE + 1;
+    const ANSWERED: u64 = GIVEN_UP + DEADLINE / 2;
+    const { assert!(GIVEN_UP + DEADLINE < END) };
+    let storage = storage_with(|_| {});
+    let arena = arena();
+    let mut tenure = patient(&storage, &arena);
+    let token = tenure.token;
+    tenure.silent(ASKED);
+    tenure.silent(ASKED + PATIENCE);
+    assert_eq!(
+        tenure.shown(&arena),
+        open(token, Some(ASKED), 1),
+        "at its patience the Report of ASKED is still the one Report out"
+    );
+    assert_eq!(tenure.volume.authority_report_counts(), counts(3, 2, 0));
+
+    tenure.silent(GIVEN_UP);
+    assert_eq!(
+        tenure.shown(&arena),
+        Shown {
+            detached: 1,
+            quarantined: 1,
+            ..open(token, Some(GIVEN_UP), 2)
+        },
+        "one unit behind its patience the pass gave the Report up and the turn submitted the next one, with \
+         every gate admitting inside [GOOD, END)"
+    );
+    assert_eq!(tenure.volume.authority_report_counts(), counts(4, 2, 1));
+
+    tenure.answering(ANSWERED, Some(2));
+    assert_eq!(
+        tenure.shown(&arena),
+        Shown {
+            window: (Some(GIVEN_UP), Some(GIVEN_UP + WINDOW)),
+            late: 1,
+            ..open(token, None, 2)
+        },
+        "the late terminal ended custody alone, and the next Report, answered inside its deadline and ahead of \
+         END, renewed from its own submission: no gate refused across the Report that was given up"
+    );
+    assert_eq!(tenure.volume.authority_report_counts(), counts(4, 3, 1));
+    tenure.volume.close();
+}
+
+/// The control is `two_late_answers_naming_another_holder_leave_admission_to_end_at_the_window_s_end`: under the
+/// bounds as built a late answer that names another holder ends custody alone.
+#[test]
+fn a_patient_tenure_s_late_report_that_names_another_holder_withdraws_at_its_terminal() {
+    let storage = storage_with(|_| {});
+    let arena = arena();
+    let mut tenure = patient(&storage, &arena);
+    let token = tenure.token;
+    tenure.silent(ASKED);
+    held_by_another(&tenure);
+    tenure.silent(TIMED);
+    assert_eq!(
+        tenure.shown(&arena),
+        open(token, Some(ASKED), 1),
+        "past the Report's deadline every gate admits and the Report is out"
+    );
+    tenure.answering(ASKED + 262, Some(1));
+    assert_eq!(
+        deposed(&tenure),
+        DEPOSED,
+        "the late terminal withdraws the tenure with the flip request"
+    );
+    let shown = tenure.shown(&arena);
+    assert_eq!(
+        (shown.gates, shown.metadata),
+        ([Err(Denial::NotServing(State::Withdrawn)); 4], [false; 2])
+    );
+    tenure.volume.close();
+}
+
+/// A late answer gains nothing over a recorded close. A clock that reads below its last reading closes the window
+/// at that last reading, and a closed window reopens only on evidence sent after its close
+/// (`Machine::renew_after_close`), whenever that evidence is certified.
+#[test]
+fn a_patient_tenure_s_late_report_submitted_ahead_of_a_clock_fault_renews_nothing() {
+    const ANSWERED: u64 = ASKED + 262;
+    let storage = storage_with(|_| {});
+    let arena = arena();
+    let mut tenure = patient(&storage, &arena);
+    let token = tenure.token;
+    tenure.silent(ASKED);
+    tenure.silent(ASKED - 1);
+    tenure.silent(TIMED);
+    let closed = tenure.shown(&arena);
+    assert_eq!(
+        (closed.state, closed.gates, closed.out, closed.detached),
+        (
+            State::Serving,
+            [Err(Denial::WindowExpired); 4],
+            Some(ASKED),
+            0
+        ),
+        "the fault closed the window, the tenure stands and the Report of ASKED is still the one Report out"
+    );
+    assert_eq!(
+        closed.window,
+        (Some(GOOD), Some(ASKED)),
+        "the window ends at the last reading ahead of the fault, which is the Report's submission"
+    );
+
+    tenure.answering(ANSWERED, Some(1));
+    let late = tenure.shown(&arena);
+    assert_eq!(
+        (late.window, late.gates, late.out),
+        (closed.window, closed.gates, Some(ANSWERED)),
+        "the late answer of the Report submitted at the close moved neither bound, and the next Report went out"
+    );
+    tenure.answering(ANSWERED, None);
+    let renewed = tenure.shown(&arena);
+    assert_eq!(
+        (renewed.window, renewed.gates),
+        ((Some(ANSWERED), Some(ANSWERED + WINDOW)), [Ok(token); 4]),
+        "the Report submitted behind the close renewed the window from its own submission"
     );
     tenure.volume.close();
 }

@@ -913,7 +913,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.admit_at_sample(operation, token)
     }
 
-    /// At the `Report` deadline, the pass records `ReportTimeout` if the machine is open.
+    /// At the `Report` deadline, the pass records `ReportTimeout` if the machine is open. PATIENCE of
+    /// [`crate::failover::bounds`]: behind the fencing boundary, a `Recovering` or `Serving` machine's Report that
+    /// the attach gate does not await is given up at the bounds' patience, which is the deadline unless the bounds
+    /// are patient; until then it stays the one pending Report, and its terminal is judged as every current
+    /// Report's is.
     ///
     /// The pass reads through [`ServingAuthority::reading`], so a reading below a check's reading since the previous
     /// pass is a clock fault. The fault records the last deadline sample as `faulted_at` and closes the window at
@@ -949,8 +953,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
         let faulted = now.is_none();
         if let Some((command, _, submitted)) = self.authority.report
-            && self.authority.now.saturating_sub(submitted)
-                > self.authority.bounds.report_deadline()
+            && self.authority.now.saturating_sub(submitted) > self.report_wait(command)
         {
             let gate = self.gate_awaits(command);
             let collected = !self.table.timeout_report(command);
@@ -973,6 +976,19 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             }
         }
         faulted
+    }
+
+    /// How long behind its submission the deadline pass leaves `command`, the pending Report, before it gives it
+    /// up.
+    fn report_wait(&self, command: CommandToken) -> u64 {
+        let a = &self.authority;
+        let renews = matches!(a.machine.state(), State::Recovering | State::Serving)
+            && self.metadata.fenced.is_some()
+            && !self.gate_awaits(command);
+        match renews {
+            true => a.bounds.report_patience(),
+            false => a.bounds.report_deadline(),
+        }
     }
 
     pub(super) fn authority_ready(&mut self) {

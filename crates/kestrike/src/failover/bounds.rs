@@ -3,6 +3,8 @@
 //! - WINDOW-OUTLIVES-RENEWAL: `delta > max(P_report, T_report) + T_report + tau`, so a belief taken from one Report is open when the next Report is certified. One Report is pending at a time: a first Report that takes `r0` delays the next submission past its due time by `max(0, r0 - P_report)`, which makes `max(P_report, T_report) + T_report` the tight interval from a submission to the next Report's certification.
 //!
 //! The bound assumes each Report reaches certification within `T_report`, the next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the clock error stays within `tau`. A scheduling stall of arbitrary length delays a submission past that point, and the window can then close between two Reports that each meet their deadline.
+//!
+//! - PATIENCE: a serving Report renews the window while its certification stands at most `R` behind its submission, where `R` is the bounds' patience ([`Bounds::report_patience`]). `R` is `T_report` for every bounds [`Bounds::new`] returns. A belief counts from its Report's submission, whatever the time of its certification, so the answer's delay shortens what is left of the window and takes nothing from its premise (Gray and Cheriton, *Leases: An Efficient Fault-Tolerant Mechanism for Distributed File Cache Consistency*, 1989: the term a holder may use is the granted term less the delay of the messages that carried it). `Bounds::patient`, which the crate's test build alone compiles, returns the greatest `R` under which `delta > max(P_report, R) + R + tau` and `delta > P_report + R + T_report + tau`, or `T_report` where that value lies below it. Under the first, WINDOW-OUTLIVES-RENEWAL holds with `R` in the deadline's place. Under the second, a Report given up at `R` leaves the next one its deadline inside the window of the Report before both.
 
 /// The most recorded pairs a volume record holds. A Report that lists every recorded pair is conclusive only under
 /// a registrant bound `N_reg` of at least this value.
@@ -46,6 +48,8 @@ pub struct Bounds {
     window: u64,
     report_deadline: u64,
     report_period: u64,
+    /// PATIENCE: `R`, at or above `report_deadline`.
+    report_patience: u64,
 }
 
 impl Bounds {
@@ -85,7 +89,24 @@ impl Bounds {
             window,
             report_deadline,
             report_period,
+            report_patience: report_deadline,
         })
+    }
+
+    /// PATIENCE: these bounds with the greatest patience the window holds under `clock_error`, the value
+    /// [`Bounds::new`] took: the lesser of `(delta - tau - 1) / 2` and `delta - tau - P_report - T_report - 1`, and
+    /// `T_report` where that is less. The first term keeps `delta > max(P_report, R) + R + tau` where `R` is at
+    /// least `P_report`, and the second keeps it below `P_report`.
+    #[cfg(test)]
+    pub(crate) fn patient(self, clock_error: u64) -> Self {
+        let room = self.window.saturating_sub(clock_error).saturating_sub(1);
+        let retried = room
+            .saturating_sub(self.report_period)
+            .saturating_sub(self.report_deadline);
+        Self {
+            report_patience: (room / 2).min(retried).max(self.report_deadline),
+            ..self
+        }
     }
 
     pub fn registrant_max(&self) -> u32 {
@@ -133,5 +154,10 @@ impl Bounds {
 
     pub fn report_deadline(&self) -> u64 {
         self.report_deadline
+    }
+
+    /// PATIENCE: the most a serving Report's certification may stand behind its submission and renew the window.
+    pub fn report_patience(&self) -> u64 {
+        self.report_patience
     }
 }

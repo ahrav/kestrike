@@ -95,3 +95,67 @@ fn registrant_bound_covers_the_recorded_pairs_at_the_record_cap() {
         [1, 7, 8, 8]
     );
 }
+
+/// PATIENCE: the patience of each row, worked by hand as the lesser of `(delta - tau - 1) / 2` and
+/// `delta - tau - P_report - T_report - 1`, and the deadline where that is less. Rows are
+/// `(delta, T_report, P_report, tau, patience)`.
+const PATIENT: [(u64, u64, u64, u64, u64); 7] = [
+    // 9,999 / 2 = 4,999 beside 10,000 - 100 - 100 - 1 = 9,799.
+    (10_000, 100, 100, 0, 4_999),
+    // 9,998,999 / 2 = 4,999,499 beside 9,998,999 - 1,000,000 - 100,000 = 8,898,999.
+    (10_000_000, 100_000, 1_000_000, 1_000, 4_999_499),
+    // A period above half the window: 4,999 beside 9,999 - 6,000 - 100 = 3,899, which is below the period.
+    (10_000, 100, 6_000, 0, 3_899),
+    // 94 / 2 = 47 beside 94 - 20 - 10 = 64.
+    (100, 10, 20, 5, 47),
+    // A window one above its bound of 35: 30 / 2 = 15 beside 30 - 20 - 10 = 0, so the deadline stands.
+    (36, 10, 20, 5, 10),
+    // 249 / 2 = 124 beside 249 - 100 - 100 = 49, below the deadline of 100.
+    (250, 100, 100, 0, 100),
+    // A deadline above the period: 999 / 2 = 499 beside 999 - 10 - 300 = 689.
+    (1_000, 300, 10, 0, 499),
+];
+
+/// The two inequalities PATIENCE states for a patience `r`.
+fn holds(row: (u64, u64, u64, u64, u64), r: u64) -> bool {
+    let (delta, t_report, p_report, tau, _) = row;
+    delta > p_report.max(r) + r + tau && delta > p_report + r + t_report + tau
+}
+
+#[test]
+fn patient_bounds_take_the_greatest_patience_the_window_holds_or_keep_the_deadline() {
+    for row in PATIENT {
+        let (delta, t_report, p_report, tau, patience) = row;
+        let bounds = Bounds::new(8, 2, delta, t_report, p_report, tau).unwrap();
+        assert_eq!(
+            bounds.report_patience(),
+            t_report,
+            "{row:?}: bounds as built wait for a Report's deadline"
+        );
+        let patient = bounds.patient(tau);
+        assert_eq!(patient.report_patience(), patience, "{row:?}");
+        assert_eq!(
+            (
+                patient.window(),
+                patient.report_deadline(),
+                patient.report_period()
+            ),
+            (delta, t_report, p_report),
+            "{row:?}: the patience changes no other bound"
+        );
+        match patience > t_report {
+            true => assert!(
+                holds(row, patience) && !holds(row, patience + 1),
+                "{row:?}: both inequalities hold at the patience and one fails a unit above it"
+            ),
+            false => assert!(
+                !holds(row, t_report + 1),
+                "{row:?}: no patience above the deadline holds both inequalities"
+            ),
+        }
+    }
+    assert!(
+        PATIENT.iter().any(|row| row.4 == row.1) && PATIENT.iter().any(|row| row.4 < row.2),
+        "the rows hold a patience at its deadline and one below its period"
+    );
+}

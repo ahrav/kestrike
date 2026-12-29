@@ -1710,3 +1710,89 @@ fn a_get_answers_as_the_read_does_but_for_the_withhold() {
         "the table reaches an admission, a withhold and a shared refusal: {admitted}, {withholds}, {refused}"
     );
 }
+
+/// PATIENCE of `failover::bounds`. The fixture's bounds hold a window of 100, a deadline of 10, a period of 20
+/// and a clock error of 5, so their patience is 47: `(100 - 5 - 1) / 2`, the lesser beside
+/// `100 - 5 - 20 - 10 - 1`, which is 64. A Report certified 11 behind its submission is late for the bounds as
+/// built. Under the patient bounds it renews from its own submission, as one certified 47 behind does, and one
+/// certified 48 behind is late.
+#[test]
+fn a_patient_machine_renews_on_a_report_certified_inside_its_patience_and_on_none_behind_it() {
+    let session = crate::storage::next_session();
+    let serving = |bounds: Bounds| {
+        let mut machine = Machine::issued(bounds, &session, pair(2, 4, 2));
+        let token = machine.token().unwrap();
+        machine.cross_boundary(&fenced());
+        machine.step(Event::Readiness(Readiness::ReadReady { token }));
+        assert_eq!(machine.state(), State::Serving);
+        (machine, token)
+    };
+    let patient = bounds().patient(5);
+    assert_eq!(
+        (bounds().report_patience(), patient.report_patience()),
+        (10, 47),
+        "premise: the deadline, and the patience worked above"
+    );
+    let renewed = |until| Outcome::Moved {
+        to: State::Serving,
+        effect: Effect::Renew { until },
+    };
+
+    let (mut plain, token) = serving(bounds());
+    assert_eq!(plain.step(own(1, 50, 60)), renewed(150));
+    assert_eq!(
+        plain.step(own(1, 70, 81)),
+        Outcome::Stayed(Reason::ReportLate),
+        "control: the bounds as built read a Report certified 11 behind its submission as late"
+    );
+    assert_eq!(
+        (plain.window_start(), plain.window_end()),
+        (Some(50), Some(150))
+    );
+
+    let (mut machine, patient_token) = serving(patient);
+    assert_eq!(
+        patient_token, token,
+        "both machines hold the session's token"
+    );
+    assert_eq!(machine.step(own(1, 50, 60)), renewed(150));
+    assert_eq!(
+        machine.step(own(1, 70, 81)),
+        renewed(170),
+        "certified 11 behind its submission, the Report renews the window from that submission"
+    );
+    assert_eq!(
+        (machine.window_start(), machine.window_end()),
+        (Some(70), Some(170))
+    );
+    assert_eq!(
+        machine.admit_at(Operation::Read, token, 169),
+        Ok(token),
+        "the renewed window admits to one unit ahead of its end"
+    );
+    assert_eq!(
+        machine.admit_at(Operation::Read, token, 170),
+        Err(Denial::WindowExpired),
+        "the window ends one window behind the late Report's submission, whenever it was certified"
+    );
+    assert_eq!(
+        machine.step(own(1, 80, 127)),
+        renewed(180),
+        "at the patience"
+    );
+    assert_eq!(
+        machine.step(own(1, 90, 138)),
+        Outcome::Stayed(Reason::ReportLate),
+        "one unit behind the patience"
+    );
+    assert_eq!(
+        (machine.window_start(), machine.window_end()),
+        (Some(80), Some(180)),
+        "the late Report moved neither bound"
+    );
+    assert_eq!(
+        machine.step(own(1, 100, 99)),
+        Outcome::Stayed(Reason::ReportLate),
+        "a certification ahead of its submission is late under either bounds"
+    );
+}
