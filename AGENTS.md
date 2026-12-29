@@ -217,9 +217,7 @@ Beside the section, three rules hold:
   any shared input, run the validator where the tip holds the ledger and
   `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
   For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
-  which runs each run receipt's judge again on its evidence, compares the
-  receipt it writes with the stored one and must exit 0. It runs on Linux
-  alone; from another host, run it on a Linux host on the same tree.
+  as [the chaos guide](docs/agents/chaos.md#validate-the-contract) states.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows.
@@ -297,6 +295,8 @@ Beside the section, three rules hold:
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
   pre-push hook runs those cases on the pushed tips that need them.
+- Before pushing changes to any path listed by `bash scripts/tool.sh end-to-end-inputs -h`, run
+  `bash scripts/tool.sh end-to-end-inputs check`; the help states what a pass leaves unread.
 - Before pushing a change to the step-record checker under
   `crates/kestrike-tools/src/tools/activation_records/`, to its cases and
   fixtures under `crates/kestrike-tools/tests/activation_records/`, or to

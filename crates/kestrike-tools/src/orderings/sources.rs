@@ -141,7 +141,7 @@ use crate::selector::{WRAPPER, wrapper_call, wrapper_definitions};
 use crate::text::{lone_return, newlines};
 
 /// The crate whose module tree holds the model sources and the included production files.
-pub(super) const CRATE: &str = "crates/kestrike/src";
+pub const CRATE: &str = "crates/kestrike/src";
 
 /// The name of every refusal this module gives.
 const SCOPE_FILE: &str = "scope file";
