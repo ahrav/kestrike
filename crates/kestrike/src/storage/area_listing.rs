@@ -1,5 +1,4 @@
 //! The kernel's listing of this process's memory areas.
-//! An area's `AnonHugePages:` line states its anonymous huge-page bytes in kB.
 //!
 //! `/proc/self/smaps` gives each area a header line that opens with the area's address range, and below it a
 //! `VmFlags:` line with a two-letter word for each flag of the area that the kernel names there: `dd` for

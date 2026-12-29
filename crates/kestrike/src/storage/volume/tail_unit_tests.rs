@@ -1,5 +1,3 @@
-//! These tests check ownership of a shared tail unit and when the allocator can reclaim it.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
