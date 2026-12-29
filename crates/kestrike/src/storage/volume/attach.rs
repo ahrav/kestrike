@@ -480,7 +480,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
     ///
-    /// The integrator reserves the arena's receive-write pool for this volume's fills and its maintenance pool for this volume's metadata commands; attach trusts the integrator to enforce both preconditions. Under them the `ReceiveBuffersBelowFills` bound guarantees that some fill can acquire a later segment's buffer.
+    /// The integrator reserves the arena's receive-write pool for this volume's fills and its maintenance pool for this volume's metadata commands; attach trusts the integrator to enforce both preconditions. The `ReceiveBuffersBelowFills` bound counts the receive-write and the small-receive buffers together. Over an arena with no small-receive pool it guarantees that some fill can acquire a later segment's buffer. A later segment takes a receive-write buffer alone, so over an arena with both pools the guarantee rests on [`Owner::start`](crate::net::Owner::start), which knows how many PUTs stay small and refuses a receive-write pool too short for the other fills.
     ///
     /// # Errors
     ///
