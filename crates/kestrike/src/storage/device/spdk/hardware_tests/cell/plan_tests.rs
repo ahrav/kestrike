@@ -146,6 +146,6 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
     assert_eq!(
         apart,
         [served, segments],
-        "the kinds that no command of the cell runs"
+        "the kinds that no measure command of the cell attaches"
     );
 }

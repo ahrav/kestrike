@@ -243,10 +243,10 @@ the cache's own owner.
   places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
   and 2 at the least, and one more.
 - A cycle under `segment-write` or `segment-landed` takes
-  `verification/measurement/targets/workload-power-segments.json` as its workload file and the start's own
-  shape, which no order sets: on the network-disk kind the start reads no shape record and sizes its tenure for
-  buffers of 16,384 bytes over record chunks of 8,192. Under either state `start` exits 2 for
-  `verification/measurement/targets/workload-ebs.json`.
+  `verification/measurement/targets/workload-power-segments.json` as its workload file and the shape of a start
+  whose state directory holds no `cell-cut`: on the network-disk kind such a start reads no shape record and
+  sizes its tenure for buffers of 16,384 bytes over record chunks of 8,192. Under either state `start` exits 2
+  for `verification/measurement/targets/workload-ebs.json`.
 - An order that reads the owner's statuses sets `KESTRIKE_CELL_ENDINGS=record` on the cycle's gated `start`
   steps, and a gated run copies each `cell-endings.<start>` beside the ledger; the wipe removes them. A
   missing file is no zero, and no comparison of times joins an armed run with an
@@ -636,12 +636,15 @@ then name a segment state for a hold at the header's write. The gated `start` re
 `segment-write` and `segment-landed` it exits 2 ahead of its launch where a class gives a record of at most
 the buffer's bytes or of more than an extent's payload, and its refusal names the record and the bound. An
 order gives a cycle under either state `verification/measurement/targets/workload-power-segments.json`: four
-classes of one weight whose records are 16,432, 65,584, 131,120 and 241,059 bytes, so a fill is 2, 5, 9 or 15
-write commands of at most 16,384 bytes, the header's among them, in one extent. A pass of the two states over
-that file shows the held write as a later segment of a fill of several write commands. It shows nothing of the
-product's attach shape, whose buffer holds a whole extent, so that a fill is one write command, and nothing of
-the sizes of `workload-ebs.json`. The file has no targets file and no value rule, and no measured figure of
-the exercise's cycles joins a series: the cell's measure commands refuse its kind.
+classes of one weight whose records are 16,432, 65,584, 131,120 and 241,059 bytes. With no `cell-cut` in the
+state directory and a device whose largest transfer is at least the buffer, a fill of the four classes is 2, 5,
+9 and 15 write commands of at most 16,384 bytes, the header's among them, in one extent; a smaller transfer
+only raises those counts, so each fill stays more than one write command. A pass of the two states over that
+file shows the held write as a later segment of a fill of several write commands. It shows nothing of the
+product's attach shape for the network-disk kind, whose buffer holds a whole extent's record, so that a fill
+has no later segment, and nothing of the three smaller classes of `workload-ebs.json`; the class of 241,059
+bytes stands in both files. The file has no targets file and no value rule, and no measured figure of the
+exercise's cycles joins a series: the cell's measure commands refuse its kind.
 `verification/measurement/targets/workload-ebs.json` is refused under either state: three of its four classes
 give a record of at most the buffer, 8,240, 15,791 and 8,076 bytes. The
 refusal is the start's alone. The owner's own admission asks nothing of the classes, and a crash's point at

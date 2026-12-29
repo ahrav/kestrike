@@ -5181,10 +5181,11 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
 /// one write command in one extent. The fixture's first class gives a record of 4,160 bytes, its 4,096 and 64 of
 /// metadata, under the buffer's 16,384. Each boundary of the bound stands in a row of its own, beside a class
 /// well inside it: a record of exactly the buffer's bytes is refused and one a byte longer passes, and a record
-/// of exactly an extent's payload of 253,952 passes and one a byte longer is refused. Every other state passes
-/// each workload, and so do the control arm, a start with no instant and a crash's point at `segment-write`. A
-/// workload that is no longer the bytes the start read first is refused. The start asks ahead of its launch and
-/// ends with the usage's exit on the refusal.
+/// of exactly an extent's payload of 253,952 passes and one a byte longer is refused. The rows ask `reached`
+/// itself: a start refuses a record past one extent's payload earlier, in its sizing, under every state. Every
+/// other state passes each workload, and so do the control arm, a start with no instant and a crash's point at
+/// `segment-write`. A workload that is no longer the bytes the start read first is refused. The start asks ahead
+/// of its launch and ends with the usage's exit on the refusal.
 #[test]
 fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
     use super::super::cell::tools::sha256_of;
@@ -5366,9 +5367,40 @@ fn a_start_under_a_segment_state_refuses_the_committed_ebs_workload_with_the_bou
     );
 }
 
-/// The committed workload of the kind `power-segments` gives each of its four classes one weight, and under the
-/// gated tenure's record format and buffer a fill of each class is 2, 5, 9 and 15 write commands: the class's
-/// record behind its local header, in one extent, a buffer's length to a command.
+/// What a start asks of its workload under a segment state, [`super::commands::reached`], over the two committed
+/// files, in any PID namespace. Under each of the two states it admits the workload of the kind `power-segments`
+/// and refuses the workload of the kind `ebs`, with that file's first record and the bound in its words.
+#[test]
+fn a_segment_state_s_bound_admits_the_committed_segments_workload_and_refuses_the_ebs_one() {
+    use super::super::cell::exercise::Exercise;
+    use super::super::cell::tools::sha256_of;
+    let asked = |state: &str, name: &str| {
+        let workload = committed_workload(name);
+        let cycle = segment_cycle(state, &workload);
+        let var = cycle.var();
+        let exercise = Exercise::read(&var).unwrap();
+        super::commands::reached(&var, &exercise, &sha256_of(&workload))
+    };
+    for state in SEGMENT_STATES {
+        let admitted = asked(state, "workload-power-segments.json");
+        assert_eq!(admitted, Ok(()), "{state}: each class is such a fill");
+        let why = asked(state, "workload-ebs.json").expect_err(state);
+        let texts = [
+            "a class of the workload gives a record of 8240 bytes",
+            "above the buffer's 16384 bytes and at most 253952",
+        ];
+        for text in texts {
+            assert!(why.contains(text), "{state}: {text}: {why}");
+        }
+        assert!(why.ends_with(super::instant::WORDS), "{state}: {why}");
+    }
+}
+
+/// The committed workload of the kind `power-segments` gives each of its four classes one weight. Under the
+/// gated tenure's record format, chunks of 8,192 bytes, the local headers of its four records are 124, 148, 180
+/// and 232 bytes, and at the tenure's buffer a fill of each class is 2, 5, 9 and 15 write commands: the class's
+/// record behind its local header, in one extent, a buffer's length to a command. The counts are that quotient,
+/// which a device whose largest transfer is at least the buffer gives a fill.
 #[test]
 fn the_committed_segments_workload_gives_fills_of_two_five_nine_and_fifteen_write_commands() {
     use super::super::cell::exercise::Exercise;
@@ -5393,18 +5425,24 @@ fn the_committed_segments_workload_gives_fills_of_two_five_nine_and_fifteen_writ
         .unwrap()
         .layout;
     let storage = sizing::storage(&wide, pattern, &layout).unwrap();
+    assert_eq!(
+        storage.record.chunk_len(),
+        8192,
+        "the tenure's record chunk"
+    );
     let buffer = u64::from(shape.values().buffer_bytes);
-    let commands = |class: &super::super::cell::ops::Class| {
+    let filled = |class: &super::super::cell::ops::Class| {
         let record = class.staged() as u64;
         let geometry = ObjectGeometry::new(record, &storage.record).unwrap();
         assert_eq!(geometry.extents(), 1, "a record of {record} bytes");
-        (geometry.header_bytes(0) + record).div_ceil(buffer)
+        let header = geometry.header_bytes(0);
+        (header, (header + record).div_ceil(buffer))
     };
-    let fills: Vec<u64> = shape.classes.iter().map(commands).collect();
+    let fills: Vec<(u64, u64)> = shape.classes.iter().map(filled).collect();
     assert_eq!(
         fills,
-        [2, 5, 9, 15],
-        "the write commands of a fill of each class, its header's among them"
+        [(124, 2), (148, 5), (180, 9), (232, 15)],
+        "each class's local header and the write commands of its fill, the header's among them"
     );
 }
 
