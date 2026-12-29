@@ -623,7 +623,8 @@ fits the attach shape's command, as every object does on an EBS volume. A
 fill is one such write command for its body and one for its journal block,
 a removal is the block's write alone, and changes that arrive together
 share a block. A pass's own commands are a write and a read-back for each
-run of its units, one command at a time at the pass's pace
+run of its units, one command at a time at the pass's pace, or two on an EBS
+volume while the journal presses the pass
 ([How a tenure ends](#how-a-tenure-ends) gives the run and the pace). In
 bytes a second the owner asks the bodies of its hits and of its fills, one
 unit of 4 KiB for each journal block, and a pass's unit writes and
@@ -1744,7 +1745,11 @@ a second. On a rotating disk the pressed rate is the paced one. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
-pass lets in. Where one pass follows another, a pressed pass over the whole
+pass lets in. At either rate the write of each run goes beside the read-back
+of the run ahead of it, so the pass has two commands out: where a command
+takes 2.2 ms, the 584 runs of 1,532,000 objects take 1.3 seconds, and 2.6
+one command at a time. The second command takes a place of the fills' writes
+while it is out. Where one pass follows another, a pressed pass over the whole
 slot carries a journal of 8,526 blocks a second for a table of 968,000 slots
 and of 39,849 for one of 207,080: a quarter of the region of 16,387 blocks at
 each of the two pressed rates, over the 23,611 and the 5,052 units of the

@@ -2773,6 +2773,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(residents[2])
     ));
     assert_eq!(commands, [4, 100, 700]);
+    let runs = (1 + 1_532_000_u64.div_ceil(UNIT_ENTRIES)).div_ceil(run);
+    let tenths_of = |commands: u64| (commands * 22 + 500) / 1_000;
+    page.states(&format!(
+        "At either rate the write of each run goes beside the read-back of the run ahead of it, so the pass has two \
+         commands out: where a command takes 2.2 ms, the {} runs of {} objects take 1.3 seconds, and 2.6 one \
+         command at a time.",
+        grouped(runs),
+        grouped(1_532_000)
+    ));
+    assert_eq!(
+        (runs, tenths_of(runs + 1), tenths_of(2 * runs)),
+        (584, 13, 26)
+    );
     let tenths = |share: u64| units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share);
     assert_eq!(
         tenths(crate::storage::AttachShape::SHARED_PASS.0),
