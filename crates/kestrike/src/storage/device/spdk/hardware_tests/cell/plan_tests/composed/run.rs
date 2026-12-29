@@ -480,6 +480,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 ))),
             },
             Some(Word::Get | Word::Fill) => samples.take(sample),
+            Some(Word::Replace) if sample.outcome == Outcome::Mismatched => {
+                let (phase, key) = (bounds.0.phase, sample.key);
+                Err(Cut::new(format!(
+                    "{phase}: replace of key {key} mismatched"
+                )))
+            }
             Some(word) => lines.row(word, &sample),
             None => Err(Cut::new("composed: a sample of no operation handed on")),
         };

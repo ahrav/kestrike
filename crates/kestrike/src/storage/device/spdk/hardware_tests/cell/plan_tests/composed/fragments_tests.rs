@@ -66,7 +66,7 @@ struct Asked {
     turn: Option<OwnerTurn>,
     fills: Fills,
     end: End,
-    turned: Option<u64>,
+    turned: Option<(u64, u64, usize)>,
 }
 
 const NO_FILLS: Fills = Fills {
@@ -104,11 +104,12 @@ fn laid_run(asked: Asked) -> Laid {
     let plan = composed.sized(&plan, &tape).unwrap();
     let pool = laid(FULL_SEED, &plan.shape.classes);
     let arrival = pool.arrival.as_ref().expect("an arrival");
-    if let Some(key) = turned {
+    if let Some((key, version, fragment)) = turned {
         let class = tape.load()[key as usize].request.class;
         let len = plan.shape.classes[class].staged();
-        let slice = pool.slice(key, 1, len).unwrap();
-        arrival.flip(slice.start() / FRAGMENT, 100);
+        let slice = pool.slice(key, version, len).unwrap();
+        let at = if fragment == 0 { 100 } else { 10 };
+        arrival.flip(slice.start() / FRAGMENT + fragment, at);
     }
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
@@ -357,7 +358,7 @@ fn a_byte_turned_in_one_fragment_of_the_load_ends_the_run_at_that_fill_by_name()
     let population = ruled(531, 8);
     let Laid { ran, fragments, .. } = laid_run(Asked {
         population,
-        turned: Some(0),
+        turned: Some((0, 1, 0)),
         ..FIVE_PHASES
     });
     let cut = ran.cell.cut.as_ref().expect("a cut");
@@ -547,4 +548,51 @@ fn an_invalidation_revokes_a_replace_of_its_key_whose_fragments_still_arrive() {
     );
     drop(ops);
     stop(&mut sim, tenure).unwrap();
+}
+
+#[test]
+fn a_byte_turned_in_a_fragment_of_a_replace_ends_the_run_at_that_replace_by_name() {
+    let population = 64;
+    let text = full_workload(population, 531, 8);
+    let tape = Taped::read(&full_tape(&text, population), None).unwrap();
+    let (_, plan) = full_plan(population, 531, 8);
+    let classes = &plan.shape.classes;
+    let pool = laid(FULL_SEED, classes);
+    let buffers = |request: &Request| {
+        let len = classes[request.class].staged();
+        let slice = pool.slice(request.key, request.version, len).unwrap();
+        let first = slice.start() / FRAGMENT;
+        first..first + len.div_ceil(FRAGMENT)
+    };
+    let open = tape.open();
+    let fills = |request: &Request| request.op == Op::Fill || request.key >= population;
+    let read_ahead = |upto: usize, buffer: usize| {
+        let ahead = tape.load().iter().chain(&open[..upto]);
+        let mut ahead = ahead.filter(|row| fills(&row.request));
+        ahead.any(|row| buffers(&row.request).contains(&buffer))
+    };
+    let turned = open.iter().enumerate().find_map(|(at, row)| {
+        let request = row.request;
+        let fragment = (request.op == Op::Fill)
+            .then(|| buffers(&request).position(|buffer| !read_ahead(at, buffer)));
+        Some((request, fragment.flatten()?))
+    });
+    let (replaced, fragment) = turned.expect("a replace with a fragment that no fill ahead reads");
+    assert!(replaced.version >= 2, "{replaced:?}");
+    let Laid { ran, fragments, .. } = laid_run(Asked {
+        population,
+        end: End::Saturation,
+        turned: Some((replaced.key, replaced.version, fragment)),
+        ..FIVE_PHASES
+    });
+    let load = phased(&ran, "load");
+    let filled = count(&load["ended"]["fill"]["acked"]);
+    assert_eq!(
+        filled, population,
+        "premise: no fill of the load reads the turned buffer"
+    );
+    let cut = ran.cell.cut.as_ref().expect("a cut");
+    let named = format!("steady: replace of key {} mismatched", replaced.key);
+    assert_eq!(cut.what, named);
+    assert_eq!(count(&fragments["steady"]["mismatched"]), 1);
 }
