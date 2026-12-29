@@ -256,9 +256,12 @@
 //!   ends when two listings `detach_settle_us` or more apart both omit the host's instance on the volume: rows
 //!   of the volume that `ZoneView::listing` reads, without the instance, or a whole listing with no row of the
 //!   volume. A listing that shows the
-//!   instance, the step's read of the attachments that shows it, or an attach request answered `Accepted`,
-//!   `AlreadyListed` or `Unknown` starts that pair again, and so does a sighting of a refused listing that holds
-//!   the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in `zone_loop::reclaim`). A refused listing
+//!   instance starts that pair again, and so does a sighting of a refused listing that holds
+//!   the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in `zone_loop::reclaim`). The replacement
+//!   step starts the pair again by the volume alone (`Debts::sighted`), with no read of the debt's host: where
+//!   its read of the volume's attachments shows the instance of the attacher in the volume record it read, the
+//!   host of that record's attach event or else the planned host, and where its attach request is answered
+//!   `Accepted`, `AlreadyListed` or `Unknown`. A refused listing
 //!   counts for neither of the two. By a listing the text means one that a survey read: no reply that a survey
 //!   read between the two may show the volume on the instance, and a view that `ZoneLoop::observe` returns to
 //!   another caller reaches no debt. A debt ends
