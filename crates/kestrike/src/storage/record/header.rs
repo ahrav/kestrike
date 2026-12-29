@@ -224,6 +224,11 @@ pub(crate) fn put_chunk_crc(header: &mut [u8], index: u32, chunk_crc: u32) {
     );
 }
 
+/// The stored CRC32C covers the payload bytes for chunk `index`.
+pub(crate) fn stored_chunk_crc(header: &[u8], index: u32) -> u32 {
+    read_u32(header, CHUNK_TABLE + index as usize * CRC_BYTES)
+}
+
 /// Writes every fixed field of the header of the extent at `position` of a record with `layout` and `identity` into `header`, its first `layout.header_bytes()` bytes, zeroes the chunk-table entries past `chunk_count`, stores the context crc32c over the fields and the table, and stores and returns the header crc32c.
 ///
 /// The first `chunk_count` table entries are the caller's, written through [`put_chunk_crc`] before the call; every other header byte is written here, so the header holds nothing a previous use of the buffer left.
@@ -332,6 +337,14 @@ impl ValidRecordConfig {
             });
         }
         Ok(layout)
+    }
+
+    pub(crate) fn other_format(&self, bytes: &[u8]) -> bool {
+        bytes.get(..CHUNK_TABLE).is_some_and(|fixed| {
+            let format = (read_u32(fixed, VERSION), read_u32(fixed, CHUNK_LEN));
+            u64::from_le_bytes(field(fixed, MAGIC)) == HEADER_MAGIC
+                && format != (HEADER_VERSION, self.chunk_len())
+        })
     }
 }
 

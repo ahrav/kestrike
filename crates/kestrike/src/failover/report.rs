@@ -1982,18 +1982,10 @@ impl VolumeEntry {
             && self.reports_late.is_none()
             && self.read_errors.is_none()
             && self.write_errors.is_none();
-        let narrow = self.read_failed.is_none()
-            && self.write_failed.is_none()
-            && self.holds_refused.is_none()
-            && self.holdings == Holdings::UNAVAILABLE
-            && self.retention.is_none_or(|kept| kept.suffix_wide.is_none());
         match N {
-            ENTRY_9 => {
-                narrow && uncounted && self.fits_6() && self.retention.is_none_or(undisputed)
-            }
-            ENTRY_10 => narrow && uncounted && self.retention.is_none_or(undisputed),
-            ENTRY_11 => narrow && uncounted,
-            ENTRY_12 => narrow,
+            ENTRY_9 => uncounted && self.fits_6() && self.retention.is_none_or(undisputed),
+            ENTRY_10 => uncounted && self.retention.is_none_or(undisputed),
+            ENTRY_11 => uncounted,
             _ => true,
         }
     }
@@ -3196,11 +3188,8 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
-        let stated = (entries.iter()).all(|e| {
-            e.witness != Some(false)
-                && (e.witness.is_none() || e.retention.is_some())
-                && e.fits::<ENTRY_LEN>()
-        });
+        let stated = (entries.iter())
+            .all(|e| e.witness != Some(false) && (e.witness.is_none() || e.retention.is_some()));
         field(stated).map_err(SealError::Field)?;
         let host = self.envelope.id.host;
         self.carried = (entries.iter())

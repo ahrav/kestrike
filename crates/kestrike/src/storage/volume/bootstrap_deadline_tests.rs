@@ -3798,6 +3798,42 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
 }
 
 #[test]
+fn the_reserving_double_s_ring_sends_its_device_the_commands_its_unrung_mode_kept_and_counts_them()
+{
+    use super::super::device::{DeviceRange, DmaRange};
+    use super::super::volume_fixture::{BUFFER, device_with};
+    use super::gate_fixture::{own, registry, reserving_as};
+    let mut pages = [[0u8; 4096]; 2];
+    let memory: [DmaRange; 2] = std::array::from_fn(|n| {
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, 4096)
+    });
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let shared = registry();
+    let (disk, control) = device_with(7, BUFFER);
+    let mut driver = reserving_as(disk, &shared, own(), 10);
+    driver.admit_medium(&crate::storage::Fenced::assumed_for(own()));
+    shared.borrow_mut().unrung = true;
+    let tokens = [1, 2].map(CommandToken::from_raw);
+    // SAFETY: `pages[0]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`.
+    unsafe { driver.submit_read(tokens[0], device, memory[0]) }
+        .expect("premise: the driver accepts a read");
+    // SAFETY: `pages[1]` backs this write alone, no reference to `pages` is live, and the page outlives `driver`.
+    unsafe { driver.submit_write(tokens[1], device, memory[1]) }
+        .expect("premise: the driver accepts a write");
+    assert_eq!(
+        control.unrung(),
+        tokens,
+        "premise: both commands are unrung"
+    );
+    assert_eq!(
+        (driver.ring(), control.unrung()),
+        (2, Vec::new()),
+        "the ring reaches the device, which holds no unrung command behind it"
+    );
+    assert_eq!(driver.ring(), 0, "a second ring finds nothing kept");
+}
+
+#[test]
 fn the_reserving_double_keeps_a_pick_event_only_while_a_case_asks_for_its_trace() {
     use super::gate_fixture::{PICK_EVENTS, PickEvent, traced};
     let arena = gate_arena();

@@ -71,6 +71,18 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         submitted
     }
 
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        let submitted = unsafe { self.disk.submit_write_list(token, device, pieces) };
+        self.sample();
+        submitted
+    }
+
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.disk.reservation_limits()
     }
@@ -124,6 +136,12 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         self.sample();
     }
 
+    fn ring(&mut self) -> u32 {
+        let sent = self.disk.ring();
+        self.sample();
+        sent
+    }
+
     fn lost(&self) -> bool {
         self.disk.lost()
     }
@@ -134,6 +152,10 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }
 
@@ -199,6 +221,16 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
         unsafe { self.disk.submit_write(token, device, memory) }
     }
 
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the capped driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        unsafe { self.disk.submit_write_list(token, device, pieces) }
+    }
+
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.disk.reservation_limits()
     }
@@ -242,6 +274,10 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     /// `lost` triggers a sample through the cap's forwarded `geometry` call and returns `true` if any sample observed loss or the inner loss query unwound.
     fn lost(&self) -> bool {
         let _ = self.disk.geometry();
@@ -259,5 +295,9 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }

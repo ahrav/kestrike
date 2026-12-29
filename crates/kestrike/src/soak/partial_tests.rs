@@ -559,6 +559,44 @@ fn a_regular_receipt_whose_partial_name_passes_255_bytes_is_refused_with_no_entr
 }
 
 #[test]
+fn a_receipt_named_as_a_partial_receipt_is_refused_and_a_killed_run_s_lines_keep_their_bytes() {
+    const LEFT: &str = "the lines of a run of the receipt `audit` that was killed\n";
+    let state = state("partial-named");
+    let lock = Held::acquire(&state).unwrap();
+    let open = |name: &str| {
+        let path = state.join(name);
+        let opened = Locked::under(&lock).open_receipt(&path, &inputs());
+        (path, opened.map(drop))
+    };
+    fs::write(state.join("audit.partial"), LEFT).unwrap();
+    let (left, standing) = open("audit.partial");
+    let kept = read(&left);
+    let (absent, new) = open("fresh.partial");
+    let made = absent.exists();
+    let entries = fs::read_dir(&state).unwrap().count();
+    drop(lock);
+    remove(&state);
+    let refusal = |path: &Path| {
+        Err(format!(
+            "receipt: {}: the name ends in .partial, the name under which a run keeps its lines beside its \
+             receipt, and a receipt published at that name replaces an entry that holds a killed or parked run's \
+             lines: name the receipt without .partial behind it",
+            path.display()
+        ))
+    };
+    assert_eq!(
+        (standing, kept.as_deref()),
+        (refusal(&left), Some(LEFT)),
+        "a killed run's lines under the name"
+    );
+    assert_eq!(
+        (new, made, entries),
+        (refusal(&absent), false, 2),
+        "(a new receipt, whether its name stands, the entries: the lock file and the killed run's lines)"
+    );
+}
+
+#[test]
 fn a_published_receipt_has_the_mode_of_the_receipt_that_stood_and_leaves_that_file_under_its_other_name()
  {
     let state = state("partial-mode");
