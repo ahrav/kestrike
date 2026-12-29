@@ -181,7 +181,7 @@ use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compat
 use crate::failover::rollout::grade::{
     Grade, Lineage, Pairs, admitted_entries, at_tenure, ended_exit, entry_of, exiting,
     exiting_entry, grade, graded, in_progress, owner_entry, pairs_among, records, standby_of,
-    target, transfer_entries,
+    target, transfer_entries, waiting,
 };
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
@@ -3793,8 +3793,14 @@ impl Gate {
             let stands = |standby: Host| standby != record.owner && restarted.contains(&standby);
             record.standby.is_some_and(stands) && !flying.contains(&record.owner)
         };
-        (observation.records().filter(paired))
-            .find_map(|record| owner_serving(record, observation).err())
+        let pairs = || observation.records().filter(paired);
+        let landed = |record: &&ShardRecord| {
+            let stands = |host: Host| !flying.contains(&host) && observation.host(host).is_some();
+            record.standby.is_some_and(stands)
+        };
+        (pairs().find_map(|record| owner_serving(record, observation).err())).or_else(|| {
+            (pairs().filter(landed)).find_map(|record| standby_waiting(record, observation).err())
+        })
     }
 
     /// Whether an unverified transfer of the gate moves `shard` from the owner and tenure of `before` to `record`'s
@@ -5691,6 +5697,12 @@ fn owner_serving<'a>(
     let report = observation.report(record.owner).ok_or(Reason::Stale)?;
     let entry = owner_entry(report, record).filter(|entry| usable(entry));
     entry.ok_or(Reason::OwnerNotServing)
+}
+
+fn standby_waiting(record: &ShardRecord, observation: &Observation<'_>) -> Result<(), Reason> {
+    let report = (record.standby).and_then(|standby| observation.report(standby));
+    let report = report.ok_or(Reason::Stale)?;
+    (waiting(report, record).then_some(())).ok_or(Reason::Enrolling)
 }
 
 fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<(), Reason> {

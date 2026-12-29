@@ -1,5 +1,6 @@
-//! The wave tests the gate when a restarted host's pair owner leaves service at the recorded tenure. Each case
-//! runs the production gate over the fixture's reports, on the zones of `pairs::zone`.
+//! The wave tests two changes to a shard for which the restarted host is standby: the shard's owner leaves
+//! service at the recorded tenure, or the host's own standby entry leaves its report. Each case runs the
+//! production gate over the fixture's reports.
 
 use super::pairs::zone;
 use super::*;
@@ -78,9 +79,46 @@ impl Shape {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Paired,
+    /// Host 2 takes the canary's standby assignment; all other `Paired` assignments stay the same.
+    BareCanary,
+    /// The first two hosts of each color stand by for every shard of the other color, in turn.
+    Pool,
+}
+
+impl Layout {
+    fn zone(self, hosts: u64) -> World {
+        let mut world = zone(hosts);
+        let half = hosts / 2;
+        for record in world.records.values_mut() {
+            let own = u64::from(record.shard.get());
+            let first = if own <= half { half + 1 } else { 1 };
+            record.standby = match self {
+                Self::Paired => record.standby,
+                Self::BareCanary if record.standby == Some(host(1)) => Some(host(2)),
+                Self::BareCanary => record.standby,
+                Self::Pool => Some(host(first + own % 2)),
+            };
+        }
+        world
+    }
+}
+
+/// A restarted host's pairs change on the tick after the selected event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Onset {
+    Landing,
+    Release,
+    Done,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Cell {
     hosts: u64,
+    layout: Layout,
+    onset: Onset,
     window_us: u64,
     flight: usize,
     named: usize,
@@ -95,6 +133,9 @@ type Read = (State, Option<Reason>);
 #[derive(Debug, PartialEq, Eq)]
 struct Rolled {
     admitted: usize,
+    /// `lack` records the first tick whose view shows a changed pair and the number of restarts the gate admitted
+    /// before that tick.
+    lack: Option<(usize, usize)>,
     unserved: usize,
     done: Vec<Color>,
     last: Read,
@@ -116,8 +157,15 @@ fn rolled(cell: Cell) -> Rolled {
     rolled_with(cell).0
 }
 
+fn stood_by(world: &World, standby: Host) -> Vec<Shard> {
+    (world.records.values())
+        .filter(|record| record.standby == Some(standby) && record.owner != standby)
+        .map(|record| record.shard)
+        .collect()
+}
+
 fn rolled_with(cell: Cell) -> (Rolled, Gate, World) {
-    let mut world = zone(cell.hosts);
+    let mut world = cell.layout.zone(cell.hosts);
     let bounds = Bounds::new(1, 1, cell.window_us, 4_000, 1_000, 100, 0, u64::MAX).unwrap();
     let mut gate = Gate::new(bounds);
     gate.rebuild([], [], None, 0).unwrap();
@@ -126,11 +174,13 @@ fn rolled_with(cell: Cell) -> (Rolled, Gate, World) {
     let mut naming: Vec<(usize, (Shard, NamedCheckpoint))> = Vec::new();
     let mut leaving: Vec<(usize, Shard)> = Vec::new();
     let mut returning: Vec<(usize, Shard)> = Vec::new();
-    let mut downing: Vec<(usize, Shard)> = Vec::new();
+    let mut downing: Vec<(usize, Action)> = Vec::new();
+    let mut awaited: Vec<Action> = Vec::new();
     let mut out = BTreeSet::new();
     let (mut landed, mut held) = (0, 0);
     let mut rolled = Rolled {
         admitted: 0,
+        lack: None,
         unserved: 0,
         done: Vec::new(),
         last: (State::Idle, None),
@@ -143,8 +193,9 @@ fn rolled_with(cell: Cell) -> (Rolled, Gate, World) {
         rolled.ticks += 1;
         let now = rolled.ticks;
         world.later(TICK_US);
-        for at in due(&mut downing, now) {
-            Shape::Starting.leaves(&mut world, at);
+        for action in due(&mut downing, now) {
+            Shape::Starting.leaves(&mut world, action.shard.0);
+            world.unlisted.extend(stood_by(&world, action.host));
         }
         for at in due(&mut returning, now) {
             cell.shape.unwrap().returns(&mut world, at);
@@ -152,10 +203,15 @@ fn rolled_with(cell: Cell) -> (Rolled, Gate, World) {
         for at in due(&mut leaving, now) {
             cell.shape.unwrap().leaves(&mut world, at);
             out.insert(at);
+            rolled.lack.get_or_insert((now, rolled.admitted));
             returning.extend(cell.lasts.map(|lasts| (now + lasts, at)));
         }
         for action in due(&mut landing, now) {
             world.complete(&action);
+            if cell.down {
+                let back = stood_by(&world, action.host);
+                world.unlisted.retain(|at| !back.contains(at));
+            }
             landed += 1;
             let at = action.shard.0;
             if cell.named > 0 {
@@ -164,20 +220,28 @@ fn rolled_with(cell: Cell) -> (Rolled, Gate, World) {
                 naming.push((now + cell.named, (at, named)));
             }
             let faulted = cell.shape.is_some() && (cell.each || landed == 1);
-            let pair = (world.records.values()).find(|record| record.standby == Some(action.host));
-            leaving.extend(
-                pair.filter(|_| faulted)
-                    .map(|record| (now + 1, record.shard)),
-            );
+            awaited.extend(faulted.then_some(action));
         }
         for (at, named) in due(&mut naming, now) {
             world.records.get_mut(&at).unwrap().checkpoint = Some(named);
         }
         let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        let first_done = outcome.state == State::Done && rolled.done.is_empty();
+        let (changing, waiting): (Vec<_>, Vec<_>) =
+            awaited.into_iter().partition(|action| match cell.onset {
+                Onset::Landing => true,
+                Onset::Release => gate.unreleased().all(|held| held.id != action.id),
+                Onset::Done => first_done,
+            });
+        awaited = waiting;
+        for action in changing {
+            let pairs = stood_by(&world, action.host);
+            leaving.extend(pairs.into_iter().map(|at| (now + 1, at)));
+        }
         rolled.admitted += outcome.admitted.len();
         landing.extend((outcome.admitted.iter()).map(|action| (now + cell.flight, *action)));
         let flying = (outcome.admitted.iter()).filter(|_| cell.down && cell.flight > 1);
-        downing.extend(flying.map(|action| (now + 1, action.shard.0)));
+        downing.extend(flying.map(|action| (now + 1, *action)));
         rolled.last = (outcome.state, outcome.reason);
         held = match outcome.state {
             State::Held => held + 1,
@@ -214,6 +278,8 @@ const OWNERLESS: Read = (State::Held, Some(Reason::OwnerNotServing));
 
 const BEHIND_THE_RELEASE: Cell = Cell {
     hosts: 8,
+    layout: Layout::Paired,
+    onset: Onset::Landing,
     window_us: WINDOW_INSIDE_ONE_TICK_US,
     flight: 1,
     named: 0,
@@ -332,31 +398,35 @@ const DONE: Read = (State::Done, None);
 #[test]
 fn a_healthy_zone_holds_for_no_restart_of_its_own_and_rolls_in_the_ticks_it_takes_with_the_hold_unread()
  {
-    for hosts in [8, 24, 96] {
+    for hosts in [8, 24, 40, 96] {
         for (flight, down) in [(1, false), (3, true)] {
-            let cell = Cell {
-                hosts,
-                flight,
-                down,
-                ..BEHIND_THE_RELEASE
-            };
-            let read = rolled(cell);
-            let restarts = hosts as usize;
-            let name =
-                format!("{hosts} hosts, a restart lands {flight} ticks behind its admission");
-            assert_eq!(
-                (read.admitted, &read.done[..], read.last),
-                (restarts, &[A, B][..], DONE),
-                "{name}"
-            );
-            assert_eq!(
-                (read.held_ticks, read.ticks),
-                (0, restarts * flight + 2),
-                "{name}: the owner of a pair that the gate itself restarts holds nothing"
-            );
-            let unread = with_plant(Plant::PairHoldUnread, || rolled(cell));
-            assert!(!changed(), "{name}");
-            assert_eq!(unread, read, "{name}");
+            for layout in [Layout::Paired, Layout::BareCanary, Layout::Pool] {
+                let cell = Cell {
+                    hosts,
+                    layout,
+                    flight,
+                    down,
+                    ..BEHIND_THE_RELEASE
+                };
+                let read = rolled(cell);
+                let restarts = hosts as usize;
+                let name = format!(
+                    "{hosts} hosts, {layout:?}, a restart lands {flight} ticks behind its admission"
+                );
+                assert_eq!(
+                    (read.admitted, &read.done[..], read.last),
+                    (restarts, &[A, B][..], DONE),
+                    "{name}"
+                );
+                assert_eq!(
+                    (read.held_ticks, read.ticks),
+                    (0, restarts * flight + 2),
+                    "{name}: a host that the gate itself restarts holds nothing on either side of a pair"
+                );
+                let unread = with_plant(Plant::PairHoldUnread, || rolled(cell));
+                assert!(!changed(), "{name}");
+                assert_eq!(unread, read, "{name}");
+            }
         }
     }
 }
@@ -429,4 +499,118 @@ fn a_finished_release_holds_for_no_owner_that_leaves_service() {
         (after.state, after.reason, after.hold_alarm),
         (State::Done, None, false)
     );
+}
+
+const WAITLESS: Read = (State::Held, Some(Reason::Enrolling));
+
+#[test]
+fn a_wave_admits_no_restart_from_the_first_view_that_shows_a_restarted_host_without_its_standby_entry()
+ {
+    let window = (WINDOW_OF_THREE_TICKS_US / TICK_US) as usize;
+    let mut released = 0;
+    for hosts in [8, 24, 96] {
+        for layout in [Layout::Paired, Layout::BareCanary, Layout::Pool] {
+            for flight in [1, 2, 5] {
+                for onset in [Onset::Landing, Onset::Release, Onset::Done] {
+                    let cell = Cell {
+                        hosts,
+                        layout,
+                        onset,
+                        flight,
+                        ..INSIDE_THE_WINDOW
+                    };
+                    let read = beside(cell, Shape::Unlisted);
+                    let name = format!(
+                        "{hosts} hosts, {layout:?}, a restart lands {flight} ticks behind its admission, {onset:?}"
+                    );
+                    let (lack, before) = read.lack.unwrap();
+                    assert_eq!(
+                        read.admitted, before,
+                        "{name}: the gate ended {:?} with {} shards whose standby does not wait",
+                        read.last, read.unserved
+                    );
+                    let paired = match layout {
+                        Layout::BareCanary => 2,
+                        _ => 1,
+                    };
+                    let unreleased = onset == Onset::Landing && flight < window;
+                    let restarts = match onset {
+                        Onset::Done => hosts as usize / 2,
+                        _ if unreleased => paired,
+                        _ => paired + 1,
+                    };
+                    assert_eq!(read.admitted, restarts, "{name}");
+                    let (last, held) = match unreleased {
+                        true => (UNVERIFIED, None),
+                        false => (WAITLESS, Some((lack, Reason::Enrolling))),
+                    };
+                    assert_eq!((read.last, read.held), (last, held), "{name}");
+                    if !unreleased {
+                        assert_eq!(read.alarm, Some(lack + ALARM_TICKS), "{name}");
+                        released += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(released, 63);
+}
+
+#[test]
+fn a_first_color_s_host_whose_standby_entry_leaves_behind_the_color_s_done_holds_the_second_color()
+{
+    for hosts in [8, 96] {
+        for layout in [Layout::Paired, Layout::Pool] {
+            let cell = Cell {
+                hosts,
+                layout,
+                onset: Onset::Done,
+                each: false,
+                ..BEHIND_THE_RELEASE
+            };
+            let read = beside(cell, Shape::Unlisted);
+            let name = format!("{hosts} hosts, {layout:?}");
+            let (lack, before) = read.lack.unwrap();
+            assert_eq!(
+                (read.admitted, before),
+                (hosts as usize / 2, hosts as usize / 2),
+                "{name}: the gate ended {:?}",
+                read.last
+            );
+            assert_eq!((&read.done[..], read.last), (&[A][..], WAITLESS), "{name}");
+            assert_eq!(read.held, Some((lack, Reason::Enrolling)), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_standby_entry_that_leaves_behind_the_release_holds_the_wave_for_its_ticks_alone_and_the_wave_then_goes_on_by_itself()
+ {
+    for hosts in [8, 96] {
+        for lasts in [1, 5, 50, 250] {
+            let cell = Cell {
+                hosts,
+                each: false,
+                lasts: Some(lasts),
+                ..BEHIND_THE_RELEASE
+            };
+            let read = beside(cell, Shape::Unlisted);
+            let restarts = hosts as usize;
+            let name = format!("{hosts} hosts, the standby waits again {lasts} ticks later");
+            assert_eq!(
+                (read.admitted, &read.done[..], read.last),
+                (restarts, &[A, B][..], DONE),
+                "{name}"
+            );
+            let lack = 3;
+            assert_eq!(read.held, Some((lack, Reason::Enrolling)), "{name}");
+            assert_eq!(
+                (read.held_ticks, read.ticks),
+                (lasts, restarts + 2 + lasts),
+                "{name}"
+            );
+            let alarm = (lasts > ALARM_TICKS).then_some(lack + ALARM_TICKS);
+            assert_eq!(read.alarm, alarm, "{name}");
+        }
+    }
 }
