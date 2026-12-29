@@ -65,7 +65,7 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
     let plan = planned(&config).expect("the configuration plans");
     let small = plan.shaped().small_puts as usize;
     assert_eq!(small, 2 * EACH, "premise: a place for each PUT in flight");
-    assert_eq!(delta_blocks(&plan.layout()), 16_387, "premise");
+    assert_eq!(delta_blocks(&plan.layout()), 65_539, "premise");
     let _set = Set;
     SLOTS.set(Some(EACH as u32));
     SOURCES.set(Some(256));
@@ -199,7 +199,12 @@ fn an_ebs_volume_that_stands_plans_over_its_own_layout_and_rests_by_the_rate_its
             None => planned(config),
         };
         let new = new.expect("a new volume plans").layout();
-        assert_eq!(new, STANDING, "{row}: a new volume");
+        let longer = match config.volume_iops {
+            Some(_) => 65_536 - 16_384,
+            None => 0,
+        };
+        let units = STANDING.units + longer;
+        assert_eq!(new, Layout { units, ..STANDING }, "{row}: a new volume");
     }
 }
 
