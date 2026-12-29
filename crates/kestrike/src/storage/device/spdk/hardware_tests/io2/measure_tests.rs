@@ -117,27 +117,34 @@ pub(super) fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: Option<
     json!({"printed": withheld.is_none(), "withheld": withheld, "targets": targets, "owed": owed})
 }
 
+/// The inputs of a case, read by the cell's reader from the words a run is given. This module is laid over the start commit's cell, whose `Inputs` holds fewer members than a later one: the reader names no member, so a member that a later cell adds changes no line here.
 pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
-    Inputs {
-        run: "made-run-1".to_owned(),
-        cycle: 1,
-        device: "/dev/nvme1n1".into(),
-        bytes: 1 << 30,
-        state: state.to_owned(),
-        limit_s: 600,
-        wc_manifest: state.join("wc-manifest"),
-        workload: state.join("workload.json"),
-        seed: 6,
-        commit: "0".repeat(40),
-        tools: "/bin/sh".into(),
-        top: state.join("top"),
-        class: (if targets { "candidate" } else { "baseline" }).to_owned(),
-        targets: targets.then(|| state.join("targets.json")),
-        shape: None,
-        step: None,
-        hugepages: None,
-        admitted_serial: None,
-    }
+    let under = |name: &str| state.join(name).into_os_string();
+    let class = if targets { "candidate" } else { "baseline" };
+    let words = [
+        ("RUN", Some("made-run-1".into())),
+        ("CYCLE", Some("1".into())),
+        ("DEVICE", Some("/dev/nvme1n1".into())),
+        ("BYTES", Some((1u64 << 30).to_string().into())),
+        ("STATE", Some(state.into())),
+        ("LIMIT_S", Some("600".into())),
+        ("WC_MANIFEST", Some(under("wc-manifest"))),
+        ("WORKLOAD", Some(under("workload.json"))),
+        ("SEED", Some("6".into())),
+        ("COMMIT", Some("0".repeat(40).into())),
+        ("TOOLS", Some("/bin/sh".into())),
+        ("TOP", Some(under("top"))),
+        ("CLASS", Some(class.into())),
+        ("TARGETS", targets.then(|| under("targets.json"))),
+    ];
+    let read = Inputs::read(&|name: &str| -> Option<std::ffi::OsString> {
+        let short = name.strip_prefix("KESTRIKE_CELL_")?;
+        let (_, word) = words.iter().find(|(word, _)| *word == short)?;
+        word.clone()
+    });
+    read.unwrap_or_else(|refused| {
+        panic!("premise: the cell's reader takes the case's words: {refused}")
+    })
 }
 
 pub(super) fn quoted(path: &Path) -> String {
@@ -2511,7 +2518,9 @@ fn resealed_pinned(
     )
 }
 
-fn acquired_once_free(held: &Path) -> std::io::Result<OwnerLock> {
+pub(in crate::storage::device::spdk::hardware_tests) fn acquired_once_free(
+    held: &Path,
+) -> std::io::Result<OwnerLock> {
     acquired_attempting(held, || ())
 }
 
@@ -2556,7 +2565,9 @@ fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
     super::measure::Outputs::under(&lock).ok()
 }
 
-fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
+pub(in crate::storage::device::spdk::hardware_tests) fn lifecycle_once_free(
+    dir: &Path,
+) -> std::io::Result<std::fs::File> {
     use super::super::cell::commands::lifecycle;
     once_free(|| lifecycle(dir), would_block)
 }

@@ -60,6 +60,8 @@ thread_local! {
     pub(super) static REPLACE_AFTER_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests use this one-shot hook to publish an attachment after the caller reads the attach words but before [`Storage::with_suffix_attached`] tries to lock `capture`.
     pub(super) static AHEAD_OF_SUFFIX_LOCK: std::cell::RefCell<Option<AheadOfSuffixLock>> = const { std::cell::RefCell::new(None) };
+    /// Tests set `SUFFIX_BUSY` to simulate `capture` mutex contention. Each call to [`Storage::with_suffix_attached`] that reaches the lock check on this thread while the count is positive consumes one count and returns `CaptureError::Unavailable`.
+    pub(crate) static SUFFIX_BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Tests use this one-shot hook to act on the pool immediately before `Storage::cut_intact` or a capture start reads the attach words.
     pub(super) static AHEAD_OF_WORDS: std::cell::RefCell<Option<AheadOfWords>> = const { std::cell::RefCell::new(None) };
     /// A planted fault: the try that the membership lock and the capture pass's visit share raises the pool's count of
@@ -245,6 +247,8 @@ impl Pool {
     }
     /// On success, `capture_entry_into` stores `capture_entry`'s result in `entry`, reusing `entry.extents`' allocation when its capacity suffices.
     ///
+    /// The return value indicates whether the slot word has `VISITED` set.
+    ///
     /// # Panics
     ///
     /// The method panics before copying any entry field if [`word::state`] detects a reserved bit or a state encoding past `Quarantined` in the slot's word.
@@ -254,7 +258,7 @@ impl Pool {
         tables: &mut Tables<'_>,
         slot: usize,
         entry: &mut CaptureEntry,
-    ) -> Result<(), CaptureError> {
+    ) -> Result<bool, CaptureError> {
         let ident = self.records()[slot].ident.load(Ordering::Relaxed);
         word::state(ident);
         let id = AllocationId::new(SlotIndex(slot), word::incarnation(ident));
@@ -290,7 +294,7 @@ impl Pool {
         entry.deadline_ns = expiry.deadline_ns;
         entry.lifetime_ms = expiry.lifetime_ms;
         entry.tail = tables.tails[slot];
-        Ok(())
+        Ok(ident & word::VISITED != 0)
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
     #[inline(always)]
@@ -529,6 +533,17 @@ impl<P: Platform> Storage<P> {
         if unopenable {
             return Err(CaptureError::NoFreeCheckpointSlot);
         }
+        let mut access = pool.try_lock_quiet()?;
+        let mut tables = access.tables();
+        let at = tables.queue().start();
+        let hand = match at {
+            super::policy::POLICY_NONE => super::recovery::CutHand::default(),
+            slot => super::recovery::CutHand {
+                slot,
+                swept: tables.domain.swept,
+            },
+        };
+        access.release();
         let t0 = pool.insert_step.load(Ordering::Relaxed);
         let counter = capture.start(
             (t0, epoch),
@@ -540,7 +555,7 @@ impl<P: Platform> Storage<P> {
         )?;
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
-        Ok(super::recovery::CaptureStarted { counter, t0 })
+        Ok(super::recovery::CaptureStarted { counter, t0, hand })
     }
     #[cfg(any(test, feature = "measure"))]
     pub fn capture_next(&self, counter: u32) -> Result<Option<CaptureEntry>, CaptureError> {
@@ -557,7 +572,20 @@ impl<P: Platform> Storage<P> {
         self.capture_visit_marked(counter, max, sink)
             .map_err(|unvisited| unvisited.error)
     }
-    /// `capture_visit_marked` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
+    /// `sink` runs under the `capture` mutex and pool gate, so membership changes it attempts fail their nonblocking lock acquisition.
+    ///
+    /// # Errors
+    ///
+    /// As [`capture_walk`](Self::capture_walk).
+    pub fn capture_visit_marked(
+        &self,
+        counter: u32,
+        max: usize,
+        mut sink: impl FnMut(&CaptureEntry),
+    ) -> Result<usize, Unvisited> {
+        self.capture_walk(counter, max, |entry, _| sink(entry))
+    }
+    /// `capture_walk` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
     ///
     /// `sink` runs under the `capture` mutex and pool gate, so membership changes it attempts fail their nonblocking lock acquisition.
     ///
@@ -565,14 +593,14 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// `Closed` and `Unavailable` from `capture` contention carry [`SideMark::Unread`]. After acquiring `capture`, `capture_visit_marked` reads `side_mark(counter)` under the guard and includes it in subsequent refusals, even when the mutex is poisoned.
+    /// `Closed` and `Unavailable` from `capture` contention carry [`SideMark::Unread`]. After acquiring `capture`, `capture_walk` reads `side_mark(counter)` under the guard and includes it in subsequent refusals, even when the mutex is poisoned.
     ///
-    /// `capture_visit_marked` returns `Closed` when `live_pool()` yields `None`. A poisoned `capture` mutex takes precedence over errors from `check_counter(counter)` and `batch(max)`; both checks precede pool gate acquisition. An entry-copy error abandons the pass.
-    pub fn capture_visit_marked(
+    /// `capture_walk` returns `Closed` when `live_pool()` yields `None`. A poisoned `capture` mutex takes precedence over errors from `check_counter(counter)` and `batch(max)`; both checks precede pool gate acquisition. An entry-copy error abandons the pass.
+    pub fn capture_walk(
         &self,
         counter: u32,
         max: usize,
-        mut sink: impl FnMut(&CaptureEntry),
+        mut sink: impl FnMut(&CaptureEntry, bool),
     ) -> Result<usize, Unvisited> {
         let unread = |error| Unvisited {
             error,
@@ -599,9 +627,9 @@ impl<P: Platform> Storage<P> {
             for (slot, step) in slots.clone().zip(&pool.steps()[slots]) {
                 // The wrapping comparison accepts step values in `1..=t0`.
                 if step.load(Ordering::Relaxed).wrapping_sub(1) < t0 {
-                    pool.capture_entry_into(&mut tables, slot, &mut entry)?;
+                    let visited = pool.capture_entry_into(&mut tables, slot, &mut entry)?;
                     in_sink.set(true);
-                    sink(&entry);
+                    sink(&entry, visited);
                     in_sink.set(false);
                 }
             }
@@ -722,6 +750,14 @@ impl<P: Platform> Storage<P> {
             }
         }
     }
+    pub fn hold_capture(&self, counter: u32) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        let mut capture = pool.capture_lock_counted()?;
+        capture.check_counter(counter)?;
+        capture.submission_allowed()?;
+        capture.suffix.hold(true);
+        Ok(())
+    }
     /// The proof that pass `counter`'s cut may publish as a checkpoint of `tenure`, taken under the `capture` mutex and returned with the mutex released, so the Publish's store round trip holds no membership change. `tenure` is the shard and session of the tenure this storage serves, as the caller holds them: the proof carries them, and a Publish takes the proof only for a stage of that shard and session. A returned proof requires the tenure's suffix, so every later logical membership change is recorded once the log opens and refused until then; the caller mints the proof directly before its Publish.
     ///
     /// # Errors
@@ -788,6 +824,12 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn strayed(&self) -> bool {
         self.live_pool()
             .is_none_or(|pool| pool.journal_words().strayed())
+    }
+
+    /// A storage with no live pool reads `false`, where [`Storage::strayed`] reads `true`.
+    pub(crate) fn write_failed(&self) -> bool {
+        self.live_pool()
+            .is_some_and(|pool| pool.journal_words().strayed())
     }
 
     #[cfg(test)]
@@ -898,6 +940,11 @@ impl<P: Platform> Storage<P> {
         if let Some(act) = AHEAD_OF_SUFFIX_LOCK.with(std::cell::RefCell::take) {
             act(pool.journal_words());
         }
+        #[cfg(test)]
+        if let Some(left) = SUFFIX_BUSY.get().checked_sub(1) {
+            SUFFIX_BUSY.set(left);
+            return Err(CaptureError::Unavailable);
+        }
         let mut capture = pool.capture_lock()?;
         let attachment = pool.journal_words().attachment();
         let result = f(&mut capture.suffix, attachment);
@@ -924,6 +971,16 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn suffix_stamp(&self) -> u64 {
         self.live_pool()
             .map_or(0, |pool| pool.suffix_stamp.load(Ordering::Relaxed))
+    }
+
+    /// Whether the tenure's suffix log has room for the records of `puts` PUTs
+    /// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)), read under one counted try of
+    /// the capture mutex; `None` where the try finds the mutex held or poisoned and during finalization, when the
+    /// room is unknown. A later change of the log can take the room behind this read, so a caller that admits by it
+    /// still takes the log's own refusal at its record.
+    pub(crate) fn suffix_admits(&self, puts: u32) -> Option<bool> {
+        self.with_suffix_counted(|log| log.admits_puts(u64::from(puts)))
+            .ok()
     }
 
     pub(crate) fn members(&self) -> usize {
