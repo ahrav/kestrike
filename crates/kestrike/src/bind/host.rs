@@ -260,8 +260,11 @@ pub trait Kernel {
     /// IPv6 tables' changes read around its runs.
     ///
     /// The runs share the first run's deadline for their input, output and
-    /// exit waits; a further run's start and the cleanup bound of a run
-    /// that is stopped lie outside it. A run that fails,
+    /// exit waits. Outside it lie the starts of the further runs, the last
+    /// pass of each run's capture (`capture` in `tool.rs`), which waits for
+    /// nothing and takes a run begun behind that deadline where its tool
+    /// has ended ahead of the pass, and the cleanup bound of a run
+    /// that is stopped. A run that fails,
     /// by the rules a plain listing run fails by, ends the read with its
     /// error, and no further run is started. Where no two runs in a row
     /// agree and hold each line or element of the runs before them, the read fails:

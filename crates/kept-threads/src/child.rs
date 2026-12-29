@@ -212,8 +212,8 @@ fn keep(launched: Launched) {
 
 /// Runs `body` as test `id` in a fresh child and panics unless that child
 /// completes exactly one passing test, after entering `body`, by the last
-/// wait of [`ExactChild::finish`], which stands behind `deadline`'s
-/// passing. The deadline starts once the child has spawned.
+/// wait of [`ExactChild::finish`]. The deadline starts once the child has
+/// spawned.
 ///
 /// `id` is the calling test's own libtest ID, which libtest also gives the
 /// test's thread as its name. Inside the child, where the marker names
@@ -330,7 +330,7 @@ pub enum Outcome {
         stdout: Vec<String>,
         stderr: Vec<String>,
     },
-    /// A signal ended it ahead of the supervisor's last wait for it.
+    /// A signal ended it, as a wait of the supervisor found.
     Crashed {
         signal: i32,
         stdout: Vec<String>,

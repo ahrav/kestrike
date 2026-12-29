@@ -34,9 +34,12 @@
 //! each line or element of the runs before them. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound and the time of what the runner does
-//! behind either with no wait: the capture's last pass over the tool's
-//! output pipes, which takes each stream's byte bound at the most, and one
-//! more wait for the exit. The refusal is a [`Stopped`] that records
+//! behind either in calls that do not block: behind the deadline, the
+//! capture's last pass over the tool's output pipes, which takes each
+//! stream's byte bound at the most, and, where that pass left every pipe
+//! closed, two waits for the exit at the most, the first of the run's wait
+//! for the exit and the one behind that wait's reading of the clock;
+//! behind the cleanup bound, one more wait. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
 //!
 //! The runner treats the PID file descriptor it opened for the tool's PID
@@ -79,9 +82,9 @@
 //! and a tool whose last bytes and whose streams' ends stand unread in the
 //! pipes can have ended inside its bound. The pass makes no `poll`, whose
 //! timeout is a millisecond at the least, and writes no input, so no tool
-//! is given the end of its input just ahead of its kill. It reads each
-//! open output pipe until its end, until a read would block or to the
-//! stream's byte bound, and what it finds is honored as at every other
+//! is given the end of its input just ahead of its kill. It reads both
+//! open output pipes in turns until a turn takes no byte from either, or
+//! to a stream's byte bound, and what it finds is honored as at every other
 //! turn: a failed read of standard output ends the run with its error, a
 //! failed read of standard error closes that stream, and a stream past its
 //! byte bound stops the run for that bound. Where every pipe is then
@@ -527,8 +530,10 @@ impl Running {
     /// the input
     /// [`feed`](Self::feed) left unwritten, closing standard input once it
     /// is written, while it captures both output streams, then waits for
-    /// the exit. A tool never fed reads an empty input. A run past a bound
-    /// ends in the stop's kill and bounded reap, which gives up the
+    /// the exit. A tool never fed reads an empty input. A run past an
+    /// output bound, and a run past its deadline whose tool the last look
+    /// behind the deadline does not find ended with its pipes closed, ends
+    /// in the stop's kill and bounded reap, which gives up the
     /// runner's handle with [`Stopped::reaped`] recording whether its exit
     /// was observed. A run that fails with its tool unsettled, on a
     /// `poll` or `fcntl` error of its capture, on a failed read of
@@ -993,8 +998,9 @@ struct Captured {
 /// took of the two streams. The write's outcome shows in
 /// [`Input::written`]. Where a reading of the clock finds `deadline`
 /// reached, the capture makes one last pass over the two output pipes,
-/// with no `poll` and no write of input: it reads each open pipe until its
-/// end, until a read would block or to its byte bound, and a read of that
+/// with no `poll` and no write of input: it reads both open output pipes
+/// in turns until a turn takes no byte from either, or to a stream's byte
+/// bound, and a read of that
 /// pass ends the capture as a read of any other turn does. Where every
 /// pipe is then closed, the capture returns what it took. This thread can
 /// be held between a turn's drains and that reading until the deadline has

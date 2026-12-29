@@ -5067,8 +5067,10 @@ fn ended_behind_a_wait_that_found_it_running(
 /// sends no signal and leaves no process. A finish that killed at the
 /// passed deadline with no further wait reports this child as stalled, and
 /// so does one that makes the further wait and drops its status. A stall
-/// of this thread at any place only moves the reading further behind the
-/// deadline, so the case rests on no schedule.
+/// of this thread ahead of the finish's second wait only moves the reading
+/// further behind the deadline, so the case rests on no schedule up to
+/// that wait; behind it the credit needs the child's lines inside the
+/// drain's bound, as each credited case of this module does.
 #[test]
 fn a_child_that_ended_ahead_of_its_deadline_is_credited_behind_a_wait_that_found_it_running() {
     let id = "child::tests::a_child_that_ended_ahead_of_its_deadline_is_credited_behind_a_wait_that_found_it_running";

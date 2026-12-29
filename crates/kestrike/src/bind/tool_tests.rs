@@ -1376,13 +1376,15 @@ fn a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no
 
 /// The capture of a tool's output gives the run up at its deadline only
 /// behind one last pass over the two output pipes, and takes what that
-/// pass finds: a tool that wrote its output and ended ahead of its
-/// deadline, while the runner's thread was held between a turn's drains
-/// and the reading of the clock, gives the run its own result. Each tool
+/// pass finds: a tool that wrote its output and ended ahead of a deadline
+/// that the capture's first reading of the clock finds passed gives the
+/// run its own result. Each tool
 /// here reads its fed line, writes and ends, and the run's deadline is an
-/// instant behind that end, so the capture's first reading of the clock
+/// instant behind that end, so the capture makes no turn ahead of its
+/// first reading of the clock, which
 /// finds the deadline passed with every byte and each stream's end unread
-/// in the pipes. The first tool writes 20,000 bytes, which three reads
+/// in the pipes. The case below holds the pass's place behind a reading
+/// for a deadline that lies ahead at the run's start. The first tool writes 20,000 bytes, which three reads
 /// take, with the stream's end in a fourth: the run returns them behind
 /// one wait, which found the exit, and the tool is no child of this
 /// process any more. A capture that stopped at the passed deadline with
@@ -1448,6 +1450,81 @@ fn a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_be
     );
 }
 
+/// The capture's last pass stands behind the reading of the clock that
+/// found the deadline reached, and one look ahead of that reading does not
+/// stand for it. The tool here reads its fed line, writes 20,000 bytes and
+/// ends, under a deadline that lies five seconds ahead at the run's start.
+/// A listener holds the capture's first read of standard output, which a
+/// turn makes ahead of the deadline, until the tool has ended and the
+/// deadline has passed, and then answers that read as one that would
+/// block: the runner's thread is held between a turn's drains and the
+/// reading of the clock behind them, with every byte and the stream's end
+/// unread in the pipe. The run returns the tool's whole output behind one
+/// wait, which found the exit, and the tool is no child of this process
+/// any more. A capture that stopped at the passed deadline with no pass
+/// refuses this run as past its deadline, and so does one that drains the
+/// pipes at the head of each turn and reads the clock behind that drain.
+/// A form with two looks ahead of the reading passes the case, since no
+/// call shows where the clock is read. The case reads as its premise that
+/// the held read stood ahead of the deadline: a stall of this thread of
+/// five seconds ahead of that read fails the premise, and a stall at any
+/// other place only moves the reading further behind the deadline.
+#[test]
+fn a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_the_last_pass() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_the_last_pass",
+        CHILD_DEADLINE,
+        || {
+            let child = spawn_sh("read line; head -c 20000 /dev/zero");
+            let pid = child.id();
+            let output = child.stdout.as_ref().map(AsRawFd::as_raw_fd);
+            let output = output.and_then(|output| u32::try_from(output).ok());
+            let output = output.expect("the tool's standard output");
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // Whether the capture's first read of standard output came ahead of the deadline.
+            let mut ahead = None;
+            let (answer, acts) = answered(
+                &statements(libc::SYS_read, Some(output), libc::SECCOMP_RET_USER_NOTIF),
+                move || {
+                    let mut running = running.ending_by(deadline);
+                    let answer = running
+                        .run()
+                        .map(|output| (output.len(), output.bytes().all(|byte| byte == 0)))
+                        .map_err(|error| (error.kind(), error.to_string()));
+                    (answer, tool::acts())
+                },
+                |_| {
+                    if ahead.is_some() {
+                        return None;
+                    }
+                    ahead = Some(Instant::now() < deadline);
+                    if ahead == Some(false) {
+                        return None;
+                    }
+                    await_state(pid, None, 'Z');
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    tool::idle(left).expect("premise: the listener waits the deadline out");
+                    Some(Err(libc::EAGAIN))
+                },
+            );
+            assert_eq!(
+                ahead,
+                Some(true),
+                "premise: the capture's first read of standard output stood ahead of the deadline"
+            );
+            assert_eq!(answer, Ok((20_000, true)), "the run's answer");
+            assert_eq!(
+                acts,
+                [polled(By::Descriptor, Found::Exited)],
+                "the run's one wait, which found the exit"
+            );
+            assert!(!is_child(pid), "the run left {pid} unreaped");
+        },
+    );
+}
+
 /// A tool whose output pipe stands open at the capture's last pass is
 /// still stopped for its deadline, with the record and the words of a
 /// stop: the pass ends the capture with what it took only where it left
@@ -1507,9 +1584,14 @@ fn a_tool_whose_output_pipe_stands_open_at_the_capture_s_last_pass_is_stopped_at
 /// tool. The second tool sleeps for a minute, and the run reads a
 /// directory in the place of its output pipe, whose read answers
 /// `EISDIR`: the run answers that error with the tool killed and reaped.
-/// The case reads both runs ahead of its first assertion. A pass that
-/// dropped what a read of it returned stops both runs for the deadline, as
-/// a capture with no pass does.
+/// The third tool reads its fed line, writes a line of eight bytes to its
+/// standard error and exits 3, under a standard-output bound of 4 bytes:
+/// the run fails with the whole line, since the pass holds standard error
+/// to that stream's own bound. The case reads its three runs ahead of its
+/// first assertion. A pass that dropped what a read of it returned stops
+/// the first two runs for the deadline, as a capture with no pass does,
+/// and a pass that read standard error under the run's bound of standard
+/// output stops the third for a bound.
 #[test]
 fn a_bound_passed_and_a_read_that_fails_in_the_capture_s_last_pass_end_the_run_as_at_each_turn() {
     exact_child::run(
@@ -1532,14 +1614,26 @@ fn a_bound_passed_and_a_read_that_fails_in_the_capture_s_last_pass_end_the_run_a
             running.feed("");
             let unread = (running.run()).expect_err("a run whose standard output cannot be read");
 
+            let child = spawn_sh("read line; echo refused >&2; exit 3");
+            let failed = child.id();
+            let mut running = Running::new(child);
+            running.feed("go\n");
+            await_state(failed, None, 'Z');
+            let mut running = running.within(4).ending_by(Instant::now());
+            let refused = running.run().expect_err("the run of a tool that failed");
+
             let ended = |error: &std::io::Error| {
                 let bound = stop_record(error).map(|stopped| stopped.bound);
                 (bound, error.raw_os_error())
             };
             assert_eq!(
-                [ended(&bounded), ended(&unread)],
-                [(Some(Bound::Stdout), None), (None, Some(libc::EISDIR))],
-                "the bound each run's stop records and each run's OS code: {bounded}; {unread}"
+                [ended(&bounded), ended(&unread), ended(&refused)],
+                [
+                    (Some(Bound::Stdout), None),
+                    (None, Some(libc::EISDIR)),
+                    (None, None)
+                ],
+                "the bound each run's stop records and each run's OS code: {bounded}; {unread}; {refused}"
             );
             assert_eq!(
                 stop_record(&bounded),
@@ -1550,9 +1644,14 @@ fn a_bound_passed_and_a_read_that_fails_in_the_capture_s_last_pass_end_the_run_a
                 }),
                 "{bounded}"
             );
+            assert_eq!(
+                (refused.kind(), refused.to_string()),
+                (ErrorKind::Other, "refused\n".to_owned()),
+                "the answer of the run whose tool failed"
+            );
             assert!(
-                !is_child(wrote) && !is_child(slept),
-                "a run left its tool, {wrote} or {slept}, unreaped"
+                !is_child(wrote) && !is_child(slept) && !is_child(failed),
+                "a run left its tool, {wrote}, {slept} or {failed}, unreaped"
             );
         },
     );
@@ -1699,6 +1798,13 @@ pub(crate) fn forbid(call: libc::c_long) {
 }
 
 fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
+    crate::seccomp::install(&statements(call, first, action), 0);
+}
+
+/// The statements of a filter that gives `action` to each invocation of
+/// `call`, or, with `first`, to each whose first argument's low 32 bits
+/// equal `first`, and allows every other call.
+fn statements(call: libc::c_long, first: Option<u32>, action: u32) -> Vec<libc::sock_filter> {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -1723,7 +1829,7 @@ fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
         statement(libc::BPF_RET, action),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ]);
-    crate::seccomp::install(&statements, 0);
+    statements
 }
 
 /// A filter's errno action carries 0, which answers a call with success, and
