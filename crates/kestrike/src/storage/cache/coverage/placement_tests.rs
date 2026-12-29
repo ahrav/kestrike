@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU16;
 
-use super::page_of;
+use super::{PAGE_PASS, page_of};
 use crate::net::driver::key_number;
 
 fn pages(count: u16) -> NonZeroU16 {
@@ -72,12 +72,16 @@ const VECTORS: [(&[u8; 32], u64, [u16; 7]); 11] = [
     ),
 ];
 
-/// `page_of` gives each stored vector's page under each page count, and page 0 of one page. A function under
-/// another pair, with other rounds, over another part of the key or reduced another way gives other pages: the
-/// keys of one prefix lie on pages 1, 1, 0 and 0 of 2, and those of one head on pages 0, 1, 0 and 0.
+/// `page_of` gives each stored vector's page under each page count, and page 0 of one page, and its pass gives
+/// each stored word whole. A function under another pair, with other rounds, over another part of the key or
+/// reduced another way gives other pages: the keys of one prefix lie on pages 1, 1, 0 and 0 of 2, and those of one
+/// head on pages 0, 1, 0 and 0. The stored pages fix a word modulo the least common multiple of the counts alone,
+/// 67,107,840, so the word is compared as well: a pass that differed from the reference in its upper bits would
+/// place keys elsewhere under a page count the vectors do not hold.
 #[test]
 fn page_of_gives_the_stored_vectors_of_its_own_pair() {
     for (key, word, on) in VECTORS {
+        assert_eq!(PAGE_PASS.word(key), word, "{key:?}");
         for (count, page) in COUNTS.into_iter().zip(on) {
             assert_eq!(
                 u64::from(page),
@@ -87,6 +91,8 @@ fn page_of_gives_the_stored_vectors_of_its_own_pair() {
             assert_eq!(page_of(key, pages(count)), page, "{key:?} of {count}");
         }
         assert_eq!(page_of(key, pages(1)), 0, "{key:?} of 1");
+        // A count outside the stored ones, which divides no power of two and not 65,535.
+        assert_eq!(u64::from(page_of(key, pages(7))), word % 7, "{key:?}");
     }
 }
 
