@@ -652,9 +652,13 @@ impl Kernel for StoodIn {
     /// held to `census` as the fake holds its own ([`one_answer`]). A
     /// [`Torn`] stand-in is started through the runner's own settled
     /// listing run, which runs it again and takes the readings of `census`
-    /// around its runs: the capture's IPv6 program is the one run the
-    /// binder gives a census, so the census goes to the runner where the
-    /// case's stand-in is that program's.
+    /// around its runs. The census goes to that runner only where the
+    /// case's stand-in is the capture's IPv6 program's and the program
+    /// started is that program, told by its arguments as the feed tells
+    /// it: that program is the one run the binder gives a census. Every
+    /// other settled start is held to the census it was handed by its one
+    /// answer, so a census handed to another program is read there, and a
+    /// reading that fails fails that program's read.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
@@ -669,7 +673,8 @@ impl Kernel for StoodIn {
             settled: true,
             census,
         };
-        let torn = (self.torn.as_ref()).is_some_and(|torn| torn.read == Read::Capture6);
+        let torn = args.contains(&"-6")
+            && (self.torn.as_ref()).is_some_and(|torn| torn.read == Read::Capture6);
         Ok(match torn {
             true => Box::new(relisted(census)),
             false => one_answer(Box::new(relisted(None)), census),
@@ -2427,7 +2432,9 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
 /// nothing, and the bind succeeds. A settled listing run that took a
 /// reading around every run would fail the IPv6 read for the census it
 /// cannot open and refuse the bind with `"ip"`, on every host without
-/// IPv6.
+/// IPv6. So would a capture that handed the census to its IPv4 program,
+/// which is fed its commands on every host: the stand-in kernel holds
+/// that program's one answer to the census it was handed.
 #[test]
 fn a_bind_on_a_host_without_ipv6_and_without_its_census_reads_none_and_succeeds() {
     let id = "bind::interrupted_listing_tests::\
