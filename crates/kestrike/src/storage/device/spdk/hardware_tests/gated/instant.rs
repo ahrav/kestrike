@@ -43,7 +43,9 @@ reads the first two for a state of a fill:
   KESTRIKE_CELL_INSTANT      unset, or one of activation-write, root-slot-write, root-slot-landed, segment-write,
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
                              exits 2 at the start and the owner, and so does root-slot-landed on the network-disk
-                             kind under the event arm; the cell's fill refuses no word behind a gated owner's open
+                             kind under the event arm; under segment-write and segment-landed the start also exits 2
+                             for a workload with a class whose record is at most the tenure's buffer or longer than
+                             one extent's payload; the cell's fill refuses no word behind a gated owner's open
                              record, and is the plain fill under each word but a state of a fill that the last
                              start armed; an empty
                              word and a

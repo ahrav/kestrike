@@ -649,13 +649,29 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
 /// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
 /// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
 /// that the tenure's own check would refuse behind its bind.
-pub(crate) fn carried(
+/// What [`shaped`] reads for a command: the workload's admitted bytes, the pattern's acts, the tenure's shape and
+/// what the directory's cut record states of PUTs and fills.
+struct Shaped {
+    workload: Vec<u8>,
+    acts: super::super::cell::pattern::Pattern,
+    shape: Shape,
+    cut: Option<(u32, u64)>,
+}
+
+/// `shaped` reads the workload's admitted bytes and holds them to `workload_sha256`, the digest of the bytes the
+/// command read first. It returns them with the pattern's acts, the tenure's shape and what the directory's cut
+/// record states of PUTs and fills: the shape is the exercise's under the selected device kind's record
+/// ([`sizing::kinded`]) and under the cut record ([`super::cut::shaped`]).
+///
+/// # Errors
+///
+/// The workload's admission, a digest that changed behind its first read, and the refusals of the exercise's
+/// shape, of the kind's record and of the cut record.
+fn shaped(
     exercise: &Exercise,
     workload_sha256: &str,
-    crash: &Given,
     cpus: Option<Cpus>,
-) -> Result<(Pattern, u32), String> {
-    exercise.supported_under(Composition::Cache { named: None })?;
+) -> Result<Shaped, String> {
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
         return Err(format!(
@@ -664,8 +680,29 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
+    let (shape, cut) = super::cut::shaped(&exercise.base.state, sizing::kinded(shape)?)?;
+    Ok(Shaped {
+        workload,
+        acts,
+        shape,
+        cut,
+    })
+}
+
+pub(crate) fn carried(
+    exercise: &Exercise,
+    workload_sha256: &str,
+    crash: &Given,
+    cpus: Option<Cpus>,
+) -> Result<(Pattern, u32), String> {
+    exercise.supported_under(Composition::Cache { named: None })?;
+    let Shaped {
+        workload,
+        acts,
+        shape,
+        cut,
+    } = shaped(exercise, workload_sha256, cpus)?;
     let base = &exercise.base;
-    let (shape, cut) = super::cut::shaped(&base.state, sizing::kinded(shape)?)?;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
         .map(|width| cut.map_or(width, |(puts, _)| puts))
@@ -1759,8 +1796,9 @@ pub(super) fn hosted_over<U>(
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word and where
-/// [`ahead_of_launch`] refuses the workload or the crash. The start
+/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word, where
+/// [`ahead_of_launch`] refuses the workload or the crash, and where [`reached`] refuses a segment state that the
+/// workload cannot reach. The start
 /// observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
@@ -1816,6 +1854,9 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
             if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
                 return usage(&why);
             }
+            if let Err(why) = reached(var, exercise, workload_sha256) {
+                return usage(&why);
+            }
             let base = &exercise.base;
             if let Err(why) = clock::held(clock, &base.state, base, u64::MAX) {
                 return usage(&why);
@@ -1842,6 +1883,41 @@ pub(super) fn ahead_of_launch(
 ) -> Result<(), String> {
     carried(exercise, workload_sha256, crash, None)?;
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
+}
+
+/// `reached` refuses, for a start, a segment state that its workload cannot reach. The two segment states hold
+/// the tenure's first payload write as a later segment of a fill's record, so they need each fill to be more
+/// than one write command in one extent: each class's record is longer than the tenure's buffer and no longer
+/// than one extent's payload. A workload with a class outside that bound gives a first payload write that is no
+/// such segment, and the state would hold another write under its name. The words of every other start pass: a
+/// state of another name, a crash's point, the control arm and no instant. The shape is the one [`carried`]
+/// sizes, so the buffer is the tenure's.
+///
+/// # Errors
+///
+/// As [`named`] and as [`shaped`], and [`instant::refused`] with the class's record and the bound.
+pub(super) fn reached(
+    var: Var<'_>,
+    exercise: &Exercise,
+    workload_sha256: &str,
+) -> Result<(), String> {
+    let Some(Instant::SegmentWrite | Instant::SegmentLanded) = named(var)? else {
+        return Ok(());
+    };
+    let shape = shaped(exercise, workload_sha256, None)?.shape;
+    let (buffer, extent) = (
+        shape.values().buffer_bytes as usize,
+        crate::storage::EXTENT_PAYLOAD as usize,
+    );
+    let mut records = shape.classes.iter().map(|class| class.staged());
+    match records.find(|record| *record <= buffer || *record > extent) {
+        None => Ok(()),
+        Some(record) => Err(instant::refused(&format!(
+            "a class of the workload gives a record of {record} bytes, and a segment state needs each \
+             class's record above the buffer's {buffer} bytes and at most {extent}: a fill of more than one \
+             write command in one extent"
+        ))),
+    }
 }
 
 /// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that

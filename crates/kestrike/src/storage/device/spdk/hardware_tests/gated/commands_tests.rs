@@ -5177,6 +5177,109 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     );
 }
 
+/// A start refuses a segment state where a class of its workload gives a record that is no fill of more than
+/// one write command in one extent. The fixture's first class gives a record of 4,160 bytes, its 4,096 and 64 of
+/// metadata, under the buffer's 16,384. A record of exactly the buffer's bytes and one a byte past an extent's
+/// payload of 253,952 are refused, and a workload whose records are a byte past the buffer and exactly an
+/// extent's payload passes. Every other state passes each workload, and so do the control arm, a start with no
+/// instant and a crash's point at `segment-write`. A workload that is no longer the bytes the start read first
+/// is refused. The start asks ahead of its launch and ends with the usage's exit on the refusal.
+#[test]
+fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
+    use super::super::cell::tools::sha256_of;
+    let mut cycle = custody::Cycle::new();
+    let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    // The fixture's two classes carry 64 and 256 bytes of metadata: a record is its class's object and those.
+    // The second class is the workload's large object.
+    let classes = |first: usize, second: usize| {
+        let (first, second) = (first - 64, (second - 256).to_string());
+        let sized = fixture.replace("200000", &second);
+        sized.replace("[4096,", &format!("[{first},"))
+    };
+    let asked = |cycle: &mut custody::Cycle, words: &[(&str, &str)], workload: &str| {
+        for name in ["INSTANT", "ARM", "POINT"] {
+            cycle.vars.remove(&format!("KESTRIKE_CELL_{name}"));
+        }
+        for (name, word) in words {
+            let name = format!("KESTRIKE_CELL_{name}");
+            cycle.vars.insert(name, (*word).to_owned());
+        }
+        std::fs::write(cycle.root.join("workload.json"), workload).unwrap();
+        let var = cycle.var();
+        let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
+        super::commands::reached(&var, &exercise, &sha256_of(workload.as_bytes()))
+    };
+    let rows = [
+        (Some(4160), fixture.clone()),
+        (Some(16384), classes(16384, 200_256)),
+        (None, classes(16385, 253_952)),
+        (Some(253_953), classes(16385, 253_953)),
+    ];
+    let others = [
+        "activation-write",
+        "root-slot-write",
+        "header-write",
+        "header-landed",
+        "suffix-write",
+        "suffix-landed",
+    ];
+    for (short, workload) in &rows {
+        for segment in ["segment-write", "segment-landed"] {
+            let reached = asked(&mut cycle, &[("INSTANT", segment)], workload);
+            let Some(short) = short else {
+                assert_eq!(reached, Ok(()), "{segment}: each class is such a fill");
+                continue;
+            };
+            let why = reached.expect_err(segment);
+            let record = format!("a class of the workload gives a record of {short} bytes");
+            let bound = "above the buffer's 16384 bytes and at most 253952";
+            assert!(why.contains(&record) && why.contains(bound), "{why}");
+            assert!(why.ends_with(super::instant::WORDS), "{why}");
+        }
+        for other in others {
+            let reached = asked(&mut cycle, &[("INSTANT", other)], workload);
+            assert_eq!(reached, Ok(()), "{other}: {short:?}");
+        }
+        let unarmed: [&[(&str, &str)]; 3] = [
+            &[("ARM", "control"), ("INSTANT", "segment-write")],
+            &[],
+            &[("POINT", "segment-write")],
+        ];
+        for words in unarmed {
+            let reached = asked(&mut cycle, words, workload);
+            assert_eq!(reached, Ok(()), "{words:?}: {short:?}");
+        }
+    }
+    let words = [("INSTANT", "segment-write")];
+    std::fs::write(cycle.root.join("workload.json"), &rows[2].1).unwrap();
+    for (name, word) in words {
+        let name = format!("KESTRIKE_CELL_{name}");
+        cycle.vars.insert(name, word.to_owned());
+    }
+    let var = cycle.var();
+    let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
+    let changed = super::commands::reached(&var, &exercise, &sha256_of(b"another"));
+    let changed = changed.expect_err("a workload of other bytes");
+    assert!(
+        changed.contains("changed behind its first read"),
+        "{changed}"
+    );
+    let source = include_str!("commands.rs");
+    let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
+    let (start, _) = start.split_once("\n}\n").unwrap();
+    let refusal = "if let Err(why) = reached(var, exercise, workload_sha256) {\n                return usage(&why);";
+    let steps = [
+        "ahead_of_launch(exercise, workload_sha256, &crash)",
+        refusal,
+        "launch(exercise, held, manifest, units, binder, workload_sha256)",
+    ];
+    let places = steps.map(|step| start.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the refusal stands behind the sizing and ahead of the launch: {places:?}"
+    );
+}
+
 #[test]
 fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_given_another_stream()
 {
