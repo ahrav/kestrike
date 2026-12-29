@@ -1232,7 +1232,6 @@ impl<'r> Rule<'r> {
         i128::from(self.condition["at_least"].as_u64().unwrap())
     }
 
-    /// Whether a present value meets an `in`, `positive`, `full` or `ratio` condition.
     fn meets(&self, value: &Value) -> bool {
         let c = self.condition;
         match self.op {
@@ -1466,9 +1465,6 @@ impl<'r> Rule<'r> {
             .is_some_and(|n| n > self.condition["value"].as_u64().unwrap())
     }
 
-    /// Advances an `above` condition: the row fires once per shard and tenure on a value above its number. The
-    /// tenure is the entry's as read, and a null tenure and a tenure whose epoch no session activated are each one
-    /// key of the entry: a recovery that runs before its tenure's activation reads `recovery-stuck` beside one.
     fn above(&self, state: &mut Series, scope: &Value, over: bool) -> bool {
         over && state.tenures.insert(scope["tenure"].to_string())
     }

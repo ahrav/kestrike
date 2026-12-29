@@ -2044,7 +2044,7 @@ impl<'a> Zone<'a> {
     }
 
     /// The blocker of a `Protected` shard: under QUORUM-PREMISE the standby's own `SelfSuspect`, else
-    /// `QuorumUnreachable`, so a lost owner's last held entry gives no label; otherwise the host-side blocker.
+    /// `QuorumUnreachable`.
     fn protected_blocker(
         &self,
         records: &ShardRecords,

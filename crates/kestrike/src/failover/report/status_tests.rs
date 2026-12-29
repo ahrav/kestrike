@@ -493,9 +493,6 @@ fn status_fields_and_fixtures() {
     );
 }
 
-/// `StatusReader::accept` returns `Schema { found }` before key lookup for sealed fixtures from schemas 3 to 9 and
-/// for each one's copy at the boot's next sequence and seal time. The reader keeps the boot's high-water marks and
-/// accepts the schema-10 status at that sequence.
 #[test]
 fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
