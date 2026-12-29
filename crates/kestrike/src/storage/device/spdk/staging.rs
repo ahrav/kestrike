@@ -136,7 +136,7 @@ impl Slots {
             timeouts: 0,
             last_timeout: None,
             event: None,
-            parts: Parts::holding(depth as usize / 2),
+            parts: Parts::holding(depth as usize),
         };
         let cell = NonNull::from(Box::leak(Box::new(UnsafeCell::new(staging))));
         let contexts: Box<[Context]> = (0..depth)
