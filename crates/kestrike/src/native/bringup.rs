@@ -213,14 +213,16 @@ use spdk_sys as sys;
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
     Claimed, DataplaneError, POOLS, StartupReport, allowed_devices, attach_port, claim, current,
-    start_port, stations, stop_allowed, stop_port,
+    owners_devices, start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
 use super::ena::{
     EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked, unreset,
     unstopped,
 };
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo, probed};
+use super::env::{
+    EnvConfig, EnvError, Environment, PciAddress, Reservation, Unfinished, echo, probed,
+};
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
@@ -823,6 +825,11 @@ pub enum Returned<'b, 'e> {
 pub(crate) trait Stages<P: Platform> {
     /// Whether `mappings` are this host's, from this boot.
     fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError>;
     /// Reserves the process's one environment: `None` where another start holds or spent it.
     fn reserve(&mut self) -> Option<Reservation<'static>>;
     /// The calling thread's core, which owns the environment.
@@ -1189,6 +1196,14 @@ impl Native {
 impl<P: Platform> Stages<P> for Native {
     fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
         current(&Host::system(), mappings)
+    }
+
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError> {
+        owners_devices(&Host::system(), drive, owners)
     }
 
     fn reserve(&mut self) -> Option<Reservation<'static>> {
@@ -2367,6 +2382,8 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         }
     }
 }
+
+pub(crate) mod several;
 
 #[cfg(test)]
 #[path = "bringup_custody_tests.rs"]

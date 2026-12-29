@@ -470,4 +470,4 @@ pub use ranged::{Frame, Frames, Guarded, Parts, Ranged, Serves, guarded};
 
 #[cfg(test)]
 #[path = "several_tests.rs"]
-mod tests;
+pub(crate) mod tests;

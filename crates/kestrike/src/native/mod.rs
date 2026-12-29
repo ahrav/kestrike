@@ -265,6 +265,7 @@ pub(crate) mod wire_fuzz_tests;
 #[cfg(test)]
 mod wire_tests;
 
+pub use bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several};
 pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
     ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up, short_pool,

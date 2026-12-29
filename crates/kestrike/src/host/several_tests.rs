@@ -220,6 +220,21 @@ fn unbound(_: u32) -> std::io::Result<Option<std::io::Error>> {
     Ok(None)
 }
 
+pub(crate) fn admitted(owners: u8) -> super::Admitted {
+    let (setup, several) = (Setup::new(), ranges(owners));
+    let cost = several.cost().unwrap();
+    let permitted: Vec<u32> = (0..cost.processors() as u32).collect();
+    let locks = stated(setup.host(), cost.memory(), cost.hugepages());
+    let seating = Seating {
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        arena: 0,
+        bind: &unbound,
+    };
+    several.admitted(setup.host(), &locks, &seating).unwrap()
+}
+
 fn stated(host: &Host, memory_bytes: u64, free_pages: u64) -> PathBuf {
     let meminfo = format!("MemTotal: {} kB\n", memory_bytes / 1024);
     std::fs::write(host.proc.join("meminfo"), meminfo).unwrap();
@@ -255,7 +270,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         arena: 0,
         bind: &unbound,
     };
-    let four = seating(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let four = seating(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     let refused = |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating) {
         Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
         other => panic!(
@@ -270,14 +285,14 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "{short:?}"
     );
     let locks = stated(host, memory, pages);
-    let short = refused(&locks, &seating(&[0, 1, 2, 3, 4, 5, 6]));
+    let short = refused(&locks, &seating(&[0, 1, 2, 3, 4, 5, 6, 7, 8]));
     assert!(
         matches!(
             short,
             Short::Processors {
                 owner: 1,
-                permitted: 3,
-                free: 3,
+                permitted: 4,
+                free: 4,
                 ..
             }
         ),
