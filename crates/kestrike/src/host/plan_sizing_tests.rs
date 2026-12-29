@@ -1649,6 +1649,21 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(backed),
         backed / huge
     ));
+    let cut = local.storage.volume().write_cut;
+    let record = local.storage.record().layout(0, 253_888);
+    let commands = record.record_len().div_ceil(u64::from(cut));
+    page.states(&format!(
+        "A put of this kind writes a record of more than {} bytes in write commands of that length, {commands} for a \
+         body of {} bytes: each leaves once its own fragments are in and checked, and the one with the \
+         record's header leaves last.",
+        grouped(u64::from(cut)),
+        grouped(record.payload_len())
+    ));
+    page.states(&format!(
+        "A turn of the owner submits at most {} of them, and a get reads the same record in commands of {} bytes.",
+        caps.put.commands,
+        grouped(u64::from(shaped.read_buffer_bytes))
+    ));
     page.states(&format!(
         "On `nvme` the owner takes {} datagrams in a poll and sends as many.",
         caps.batch

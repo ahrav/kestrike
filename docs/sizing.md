@@ -992,6 +992,12 @@ write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
 buffers: 73,400,320 bytes, 35 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
+A put of this kind writes a record of more than 65,536 bytes in write commands
+of that length, 4 for a body of 253,888 bytes: each leaves once its own
+fragments are in and checked, and the one with the record's header leaves last.
+A turn of the owner submits at most 16 of them, and a get reads the same record
+in commands of 131,072 bytes.
+
 The gets of this kind are counted by bytes. A get reads once its record's
 bytes fit under the 7,300,000 bytes of records that the owner's reads hold out
 at once, and while fewer than 168 reads are out. The kind's row holds the

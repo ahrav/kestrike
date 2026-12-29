@@ -752,8 +752,8 @@ impl Requests {
             session_gets: gets / 2,
             peer_puts: large / 2 + small / 2,
             peer_small_puts: small / 2,
-            commands: match shaped.read_buffer_bytes < shaped.shape.buffer_bytes {
-                true => COMMANDS.max(COMMAND_BYTES / shaped.read_buffer_bytes.max(1) as usize),
+            commands: match shaped.write_cut < shaped.shape.buffer_bytes {
+                true => COMMANDS.max(COMMAND_BYTES / shaped.write_cut.max(1) as usize),
                 false => COMMANDS,
             },
         }
@@ -1331,7 +1331,7 @@ impl Plan {
             read_ahead: shape.read_ahead,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
-            write_cut: shaped.read_buffer_bytes,
+            write_cut: shaped.write_cut,
             payload_parts,
             best_fit: AttachShape::facts(kind).best_fit,
             hold_full: AttachShape::facts(kind).hold_full,

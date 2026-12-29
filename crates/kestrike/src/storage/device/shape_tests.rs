@@ -225,6 +225,7 @@ fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() 
         },
         read_buffers: 256,
         read_buffer_bytes: 262_144,
+        write_cut: 262_144,
         open_writes: 5,
         ..gp3
     };
@@ -382,6 +383,7 @@ fn an_ebs_volume_s_result_at_each_queue_and_at_no_rate_holds_48_puts_over_96_fre
         write_commands: writes,
         read_buffers: 256,
         read_buffer_bytes: 262_144,
+        write_cut: 262_144,
         write_buffers: 96,
         gets: reads,
         get_bytes: None,
@@ -426,6 +428,7 @@ fn an_ebs_volume_s_result_at_each_queue_and_at_no_rate_holds_48_puts_over_96_fre
         write_commands: 5,
         read_buffers: 64,
         read_buffer_bytes: 262_144,
+        write_cut: 262_144,
         write_buffers: 8,
         gets: 8,
         get_bytes: None,
@@ -480,6 +483,7 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
         write_commands: 23,
         read_buffers: 288,
         read_buffer_bytes: 131_072,
+        write_cut: 65_536,
         write_buffers: 64,
         gets: 72,
         get_bytes: Some(7_300_000),
@@ -497,6 +501,7 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
         write_commands: 39,
         read_buffers: 64,
         read_buffer_bytes: 262_144,
+        write_cut: 262_144,
         write_buffers: 96,
         gets: 8,
         get_bytes: None,
@@ -559,6 +564,7 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_commands_a_second_hold_45_c
         write_commands: 61,
         read_buffers: 256,
         read_buffer_bytes: 262_144,
+        write_cut: 262_144,
         write_buffers: 96,
         gets: 128,
         get_bytes: None,
@@ -892,6 +898,7 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
                     write_commands,
                     read_buffers: 64,
                     read_buffer_bytes: shape.buffer_bytes,
+                    write_cut: shape.buffer_bytes,
                     write_buffers: 8,
                     gets: 8,
                     get_bytes: None,
@@ -1347,7 +1354,15 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             u64::from(shaped.read_buffers) * part <= host.read_bytes,
             "{context}"
         );
+        // An nvme buffer that halves into whole chunks is written in two commands and read in one.
+        let cut = match kind {
+            DeviceKind::Nvme if shape.buffer_bytes == 131_072 => 65_536,
+            DeviceKind::Nvme => shape.buffer_bytes,
+            DeviceKind::Ebs | DeviceKind::Hdd => shaped.read_buffer_bytes,
+        };
+        assert_eq!(shaped.write_cut, cut, "{context}");
         let parts = shape.buffer_bytes / shaped.read_buffer_bytes;
+        let written = shape.buffer_bytes / cut;
         assert_eq!(
             (parts * shaped.read_buffer_bytes, part % u64::from(CHUNK)),
             (shape.buffer_bytes, 0),
@@ -1375,7 +1390,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         let put = shaped.puts.saturating_mul(commands);
         // Several commands a large object take the slots of the write and metadata shares, and no read slot.
         let shares = shaped.write_commands + shape.metadata_commands;
-        let put = put.max(put.saturating_mul(parts).min(shares));
+        let put = put.max(put.saturating_mul(written).min(shares));
         assert!(
             (1..=lending.min(most).min(put)).contains(&shaped.open_writes),
             "{context}"
@@ -1442,6 +1457,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         write_commands: 39,
         read_buffers: 256,
         read_buffer_bytes: 262_144,
+        write_cut: 262_144,
         write_buffers: 96,
         gets: 8,
         get_bytes: None,
@@ -1484,6 +1500,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
             write_commands: 7,
             read_buffers: 64,
             read_buffer_bytes: transfer,
+            write_cut: transfer,
             write_buffers: 8,
             gets: 8,
             get_bytes: None,
@@ -1500,6 +1517,7 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         write_commands: 5,
         read_buffers: 64,
         read_buffer_bytes: 262_144,
+        write_cut: 262_144,
         write_buffers: 8,
         gets: 8,
         get_bytes: None,
@@ -1710,5 +1728,27 @@ fn the_gate_holds_an_arena_s_read_buffers_to_the_length_the_stated_rates_give_a_
             departs(ShapeMember::WriteCut),
             "{operations} operations a second: the write commands of a large record have the read commands' length"
         );
+    }
+}
+
+/// A local drive writes a large record in commands of 65,536 bytes and reads it in commands of 131,072. A rotating disk, and an `ebs` volume of no rate or of 256,000 operations, write in the length they read in. The cut halves no buffer into less than a chunk: at a chunk of 131,072 bytes the drive writes whole buffers.
+#[test]
+fn a_local_drive_alone_writes_a_large_record_in_shorter_commands_than_it_reads() {
+    let derived = |kind, chunk, host: &HostGrant| {
+        let report = (kind == DeviceKind::Ebs).then_some(REPORT).flatten();
+        let driver = DriverGrant::expected(kind, report);
+        let shaped = AttachShape::derive(Some(kind), &driver, chunk, host).expect("the row");
+        (shaped.read_buffer_bytes, shaped.write_cut)
+    };
+    let unrated = host(None, None);
+    let rated = host(Some(256_000), Some(4_000_000_000));
+    for (kind, chunk, host, lengths) in [
+        (DeviceKind::Nvme, CHUNK, &unrated, (131_072, 65_536)),
+        (DeviceKind::Nvme, 131_072, &unrated, (131_072, 131_072)),
+        (DeviceKind::Hdd, CHUNK, &unrated, (262_144, 262_144)),
+        (DeviceKind::Ebs, CHUNK, &unrated, (262_144, 262_144)),
+        (DeviceKind::Ebs, CHUNK, &rated, (65_536, 65_536)),
+    ] {
+        assert_eq!(derived(kind, chunk, host), lengths, "{kind} at {chunk}");
     }
 }

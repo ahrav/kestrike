@@ -1078,6 +1078,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
         write_commands: 5,
         read_buffers: 64,
         read_buffer_bytes: 262_144,
+        write_cut: 262_144,
         write_buffers: 8,
         gets: 8,
         get_bytes: None,

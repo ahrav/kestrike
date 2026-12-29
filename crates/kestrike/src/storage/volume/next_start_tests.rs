@@ -1598,6 +1598,11 @@ fn starts_and_is_admitted_alike(
             let volume = &mut c.storage.volume;
             (volume.read_ops, volume.read_commands, volume.read_ahead) = (reads, reads, ahead);
             volume.write_join = join;
+            // The row of nvme writes a buffer in two commands.
+            volume.write_cut = match kind {
+                DeviceKind::Nvme => buffer / 2,
+                DeviceKind::Ebs | DeviceKind::Hdd => buffer,
+            };
             (c.depth, c.queue_depth, c.grant) = (depth, queue, grant);
             (c.shaped, c.tick) = (true, tick);
         })

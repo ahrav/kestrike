@@ -2374,6 +2374,13 @@ pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
     Ok(planned(kind, rated)?.kept_tails().is_some())
 }
 
+pub(crate) fn write_cut(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().write_cut))
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].
