@@ -3494,10 +3494,15 @@ const EVERY_LISTING_MOVED: [(u32, u32); 6] = [(0, 1), (1, 2), (2, 3), (3, 4), (4
 /// kernel returned it to successive listings. Each read is its own pipe, renamed over the path once the reader
 /// holds the pipe before it, so no read sees another's bytes. A read past the last finds a file of one unparsable
 /// line. `reads` holds one read at the least: with none the pipe at the path would have no writer, and a reader
-/// of it would wait with no end.
+/// of it would wait with no end. No read is the text that stands behind the last ([`PAST_THE_LAST`]):
+/// [`TableReads::left`] tells the end of a script by that text, and would count a script that held it short.
 pub(super) fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> TableReads {
     use std::io::Write as _;
     assert!(!reads.is_empty(), "premise: a script of one read or more");
+    assert!(
+        !reads.contains(&PAST_THE_LAST),
+        "premise: no read of a script is the text that stands behind its last read"
+    );
     let path = fixture.root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let staged = path.with_extension("next");
@@ -3777,8 +3782,11 @@ fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
 /// A capture judges the mounts over the route census ahead of each reading's open. A mount that covers
 /// `rt6_stats` from the IPv6 program's run on, behind the reading its feed took, refuses the capture with `ip`:
 /// the file behind such a mount holds counts that are not the kernel's, here the same still counts, which a
-/// capture that judged the mounts at its first reading alone would take. The same change with the mount at
-/// another path passes.
+/// capture that judged the mounts at its first reading alone would take. The census is scripted read by read, six
+/// reads of the same counts: four around the two listings of the address table, the reading the IPv6 program's
+/// feed takes and the reading behind its run. The covered census stays unopened: the capture leaves the sixth
+/// read untaken, where a capture that opened the census ahead of its judgment of the mounts would take it and
+/// refuse with the same word. The same change with the mount at another path passes and takes all six.
 #[test]
 fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() {
     const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
@@ -3787,17 +3795,24 @@ fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() 
          fe80{}5 03 40 20 80     ens6\n",
         "0".repeat(27)
     );
-    for (over, answer) in [
+    let still = rt6_stats(2, 0);
+    for (over, answer, untaken) in [
         (
             "/proc/self/net/rt6_stats",
             Err(EniError::Unverifiable("ip")),
+            1,
         ),
-        ("/proc/self/net/other", Ok(())),
+        ("/proc/self/net/other", Ok(()), 0),
     ] {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         fixture.mounts(MOUNTS);
         fixture.file("proc/thread-self/net/if_inet6", &addresses);
+        let stats = table_reads(
+            &fixture,
+            "proc/thread-self/net/rt6_stats",
+            &[still.as_str(); 6],
+        );
         let table = fixture.root.join("proc/thread-self/mountinfo");
         let mounted = mountinfo(&format!("{MOUNTS}tmpfs {over} tmpfs rw 0 0\n"), "/");
         let mount = Box::new(move || fs::write(table, mounted).unwrap());
@@ -3810,6 +3825,11 @@ fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() 
         assert!(
             kernel.during_run.borrow().is_none(),
             "premise: the mount at {over} was placed"
+        );
+        assert_eq!(
+            stats.left(),
+            untaken,
+            "the census reads left untaken beside a mount at {over}"
         );
     }
 }
