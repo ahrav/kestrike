@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-restart-of-a-local-drive-s-owner-reads-the-drive-s-other-layouts",
+  "kind": "contract-change",
+  "changed": "The invariant of a-wrong-range-is-refused-ahead-of-the-connect-or-of-every-write asks the drive's other layouts of every start whose records name this host the volume's owner. Before, the vetting step asked them of a first start alone, at the role Fresh, and a restart over a live record of the whole drive passed it while a range of the same drive was live, and the reverse, so two owners could each write the bytes of the other. Now a restart reads the same volume records and ends at the vetting step by the name of the live layout, ahead of every write and of the connect, and a read that fails refuses it as well. On a local drive whose name has 15 digits a restart so makes 35 reads of the store as a whole drive and 36 less its count as a range, one behind the other. A start on ebs or hdd, or under a name that no range takes, makes none. No shipped program serves a range of a drive.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-wrong-range-is-refused-ahead-of-the-connect-or-of-every-write",
+    "reason": "The incarnation's case starts a whole drive's owner beside a live range and a range's owner beside the live whole drive, each as a first start and as a restart, and holds the exit to the vetting refusal that names the live volume, the role to the one the records give, no connect, no request but reads and no write of the local record. At the step that asked a first start alone the restart went on to its local record and ended Refused(Restart(Local(Absent)))."
+  }
+}

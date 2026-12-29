@@ -1,6 +1,6 @@
 use super::inputs::Inputs;
 use super::plan::Plan;
-use super::recover::{Role, labeled};
+use super::recover::labeled;
 use crate::bind::NvmeBinding;
 use crate::failover::identity::{DRIVE_DIGITS, Split};
 use crate::failover::poll::Holder;
@@ -42,15 +42,11 @@ fn read_volume<S: Store, L: WatermarkLog>(
     }
 }
 
-pub(crate) fn first_start<S: Store, L: WatermarkLog>(
+pub(crate) fn one_layout<S: Store, L: WatermarkLog>(
     plan: &Plan,
     client: &mut Client<S, L>,
-    role: Role,
     volume: &VolumeRecord,
 ) -> Result<(), String> {
-    if role != Role::Fresh {
-        return Ok(());
-    }
     for name in other_layouts(plan, volume.volume.as_str()) {
         let live = |state| {
             matches!(
@@ -74,12 +70,11 @@ pub(crate) fn first_start<S: Store, L: WatermarkLog>(
 pub fn vet<S: Store, L: WatermarkLog>(
     plan: &Plan,
     client: &mut Client<S, L>,
-    role: Role,
     volume: &VolumeRecord,
     shard: &ShardRecord,
 ) -> Result<(), String> {
     plan.vet(volume, shard)?;
-    first_start(plan, client, role, volume)
+    one_layout(plan, client, volume)
 }
 
 pub fn head<S: Store, L: WatermarkLog>(

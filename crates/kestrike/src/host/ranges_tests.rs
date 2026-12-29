@@ -1,4 +1,4 @@
-use super::{first_start, head, inputs, other_layouts, vet};
+use super::{head, inputs, one_layout, other_layouts, vet};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::identity::Split;
@@ -7,7 +7,6 @@ use crate::failover::records::{
 };
 use crate::host::plan::Plan;
 use crate::host::plan::tests::{configured, cpus, shared_by};
-use crate::host::recover::Role;
 use crate::host::recover_reach_tests::mapped;
 use crate::net::ownership::Shard;
 use crate::storage::store::Key;
@@ -100,7 +99,7 @@ fn a_range_names_its_drive_and_the_ranges_of_the_six_other_counts_and_a_whole_dr
 }
 
 #[test]
-fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name() {
+fn a_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name() {
     let plan = ranged(LAST);
     let own = volume(LAST, VolumeState::Active);
     let names = other_layouts(&plan, LAST);
@@ -115,10 +114,7 @@ fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_
     );
     let store = stored(&records);
     let before = asked(&store);
-    assert_eq!(
-        first_start(&plan, &mut client(&store), Role::Fresh, &own),
-        Ok(())
-    );
+    assert_eq!(one_layout(&plan, &mut client(&store), &own), Ok(()));
     assert_eq!(asked(&store) - before, 34, "one read a name");
     for name in &names {
         let key = Key::Volume(VolumeId::new(name).unwrap());
@@ -131,7 +127,7 @@ fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_
     ] {
         for name in &names {
             let store = stored(&[own.clone(), volume(name, state)]);
-            let refused = first_start(&plan, &mut client(&store), Role::Fresh, &own);
+            let refused = one_layout(&plan, &mut client(&store), &own);
             let words = format!(
                 "the drive is live under another layout: the volume record of {name} is {state:?}"
             );
@@ -141,66 +137,46 @@ fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_
 }
 
 #[test]
-fn a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted() {
+fn a_whole_drive_s_start_over_a_live_range_is_refused_with_the_other_range_never_formatted() {
     let plan = whole(DeviceKind::Nvme, DRIVE);
     let own = volume(DRIVE, VolumeState::Active);
     let store = stored(&[own.clone(), volume(LAST, VolumeState::Active)]);
-    let refused = first_start(&plan, &mut client(&store), Role::Fresh, &own);
+    let refused = one_layout(&plan, &mut client(&store), &own);
     let words = "the drive is live under another layout: the volume record of vol-0123456789abcde21 is Active";
     assert_eq!(refused, Err(words.to_owned()));
     let free = stored(&[own.clone(), volume(LAST, VolumeState::Retired)]);
     let before = asked(&free);
-    assert_eq!(
-        first_start(&plan, &mut client(&free), Role::Fresh, &own),
-        Ok(())
-    );
+    assert_eq!(one_layout(&plan, &mut client(&free), &own), Ok(()));
     assert_eq!(asked(&free) - before, 35);
 }
 
 #[test]
-fn a_failed_read_refuses_the_first_start_and_the_next_start_reads_again() {
+fn a_failed_read_refuses_the_start_and_the_next_start_reads_again() {
     let plan = ranged(LAST);
     let own = volume(LAST, VolumeState::Active);
     let store = stored(std::slice::from_ref(&own));
     let mut reader = client(&store);
     store.schedule(Arm::Unavailable);
-    let refused = first_start(&plan, &mut reader, Role::Fresh, &own).unwrap_err();
+    let refused = one_layout(&plan, &mut reader, &own).unwrap_err();
     assert_eq!(
         refused,
         "the read of the volume record of vol-0123456789abcde failed: Unavailable"
     );
     let before = asked(&store);
-    assert_eq!(first_start(&plan, &mut reader, Role::Fresh, &own), Ok(()));
+    assert_eq!(one_layout(&plan, &mut reader, &own), Ok(()));
     assert_eq!(asked(&store) - before, 34);
 }
 
 #[test]
-fn a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read() {
+fn a_start_of_another_kind_or_under_a_name_that_no_range_takes_makes_no_read() {
     let own = volume(LAST, VolumeState::Active);
     let store = stored(&[own.clone(), volume(DRIVE, VolumeState::Active)]);
     let before = asked(&store);
-    let plan = ranged(LAST);
-    let target = crate::failover::fresh::tests::shard_record(1);
-    let roles = [
-        Role::Restart,
-        Role::Retired,
-        Role::Unnamed,
-        Role::Standby {
-            target: crate::failover::retire::Target::of(&target),
-        },
-    ];
-    for role in roles {
-        assert_eq!(
-            first_start(&plan, &mut client(&store), role, &own),
-            Ok(()),
-            "{role:?}"
-        );
-    }
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
         let kept = volume(DRIVE, VolumeState::Active);
         let plan = whole(kind, DRIVE);
         assert_eq!(
-            first_start(&plan, &mut client(&store), Role::Fresh, &kept),
+            one_layout(&plan, &mut client(&store), &kept),
             Ok(()),
             "{kind:?}"
         );
@@ -209,7 +185,7 @@ fn a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read() {
         let kept = volume(name, VolumeState::Active);
         let plan = whole(DeviceKind::Nvme, name);
         assert_eq!(
-            first_start(&plan, &mut client(&store), Role::Fresh, &kept),
+            one_layout(&plan, &mut client(&store), &kept),
             Ok(()),
             "{name}"
         );
@@ -344,7 +320,7 @@ fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_la
     );
     let words = "the drive is live under another layout: the volume record of vol-0123456789abcde21 is Active";
     assert_eq!(
-        vet(&plan, &mut client(&store), Role::Fresh, &own, &shard),
+        vet(&plan, &mut client(&store), &own, &shard),
         Err(words.to_owned())
     );
     let before = asked(&store);
@@ -352,7 +328,7 @@ fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_la
         layout: plan.layout(),
         ..volume(LAST, VolumeState::Active)
     };
-    let refused = vet(&plan, &mut client(&store), Role::Fresh, &misnamed, &shard);
+    let refused = vet(&plan, &mut client(&store), &misnamed, &shard);
     assert_eq!(
         refused,
         plan.vet(&misnamed, &shard),

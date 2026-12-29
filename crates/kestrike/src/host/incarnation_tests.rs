@@ -9533,12 +9533,12 @@ fn an_incarnation_whose_time_namespace_is_unread_ends_the_same_way() {
 }
 
 #[test]
-fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect()
+fn a_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect()
  {
     use crate::bind::DeviceKind;
     use crate::host::plan::Plan;
     use crate::host::plan::tests::{configured, cpus, shared_by};
-    use crate::host::ranges::first_start;
+    use crate::host::ranges::one_layout;
     use crate::host::recover_reach_tests::mapped;
     use crate::storage::device::connect::Connected;
     const DRIVE: &str = "vol-0123456789abcde";
@@ -9550,14 +9550,19 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
     };
     let whole = Plan::of(&configured(), cpus(), Some(&entry(DRIVE))).unwrap();
     let ranged = Plan::of_range(&shared_by(2), cpus(), &entry(LAST)).unwrap();
-    for (plan, own, other) in [(&whole, DRIVE, LAST), (&ranged, LAST, DRIVE)] {
+    for (plan, own, other, epoch, role) in [
+        (&whole, DRIVE, LAST, 0, Role::Fresh),
+        (&ranged, LAST, DRIVE, 0, Role::Fresh),
+        (&whole, DRIVE, LAST, 2, Role::Restart),
+        (&ranged, LAST, DRIVE, 2, Role::Restart),
+    ] {
         let named = |name: &str| VolumeRecord {
             volume: VolumeId::new(name).unwrap(),
             ..fresh_tests::volume_record()
         };
         let shard = ShardRecord {
             active: VolumeId::new(own).unwrap(),
-            ..fresh_tests::shard_record(0)
+            ..fresh_tests::shard_record(epoch)
         };
         let store = fresh_tests::store(shard, named(own));
         let live = VolumeRecord {
@@ -9594,9 +9599,9 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
             Err(ConnectError::Attach(SpdkAttachError::Connect))
         };
         let vet = |client: &mut Client<Recorder, MemLog>,
-                   role: Role,
+                   _: Role,
                    volume: &VolumeRecord,
-                   _: &ShardRecord| first_start(plan, client, role, volume);
+                   _: &ShardRecord| one_layout(plan, client, volume);
         let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
         let begun = begin(
             (
@@ -9629,7 +9634,7 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
             "{UNVETTED}: the drive is live under another layout: the volume record of {other} is Active"
         );
         assert_eq!(ended.exit, Exit::Fault(fault), "{own}");
-        assert_eq!(ended.role, Some(Role::Fresh), "{own}");
+        assert_eq!(ended.role, Some(role), "{own}");
         assert!(
             matches!(ended.device, crate::host::fencer::Release::Unconnected),
             "{own}"
