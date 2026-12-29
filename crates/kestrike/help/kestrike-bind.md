@@ -816,8 +816,9 @@ another user than root or writable by others; `Wc(Kernel)`,
 `Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
-no directory (`Mappings(Format("state directory"))`); a mappings record,
-an `--other-state-dir` or an entry on the way to it that fails the state
+no directory (`Mappings(Format("state directory"))`); a release's own
+mappings record, an `--other-state-dir`, an entry on the way to it or the
+record in it that fails the state
 directory's rule (`Untrusted { .. }`); a record of another
 format than this build writes (`Mappings(Version)`), at a release, at a
 bind with `--earlier-boot` and, for the record of an `--other-state-dir`,
@@ -907,11 +908,13 @@ The first line of a bind or a release that refused or failed names one of
 these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
-  taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it. Any other error stands for a check, a read or a create
-  that failed on the way to the lock, or for a read of the kernel's
-  overflow user ID that failed behind the state directory's lock, where
-  the tool reads it again for its rule on a mappings file. An error that
+  taken, or the tool, holding the state directory's lock, could not read
+  the kernel's overflow user ID or its own user for its rule on a
+  mappings file. `Lock(Kind(WouldBlock))` stands for a bind, a release or
+  an owner that holds a lock. Any other error stands for a check, a read
+  or a create that failed on the way to a lock, or for that read behind
+  the state directory's lock, which a release makes ahead of its record's
+  read and a bind behind its device locks. An error that
   carries a text
   names the check in it, as a lock directory of another owner does. A
   bare kind or operating system error names none:
@@ -1089,7 +1092,10 @@ each one under `/run` and `/var/run` is, the default among them, holds no
 record behind the reboot, and a bind with the option refuses there for an
 absent record at each boot. A bind with the option reads the record
 as a release does, so each refusal of that read carries the two lines a
-release prints for it, and `EarlierRecord` carries two of its own. The
+release prints for it, with one exception: a record that fails by its
+owner or its mode prints `Mappings(Io(..))` of kind `InvalidData` alone
+at this bind, where a release prints `Untrusted { .. }` with its two
+lines. `EarlierRecord` carries two of its own. The
 record of the earlier boot stands until the bind's own
 record takes its name at the bind's `mappings` step, ahead of the first
 driver write, so a bind that refuses ahead of that step leaves it byte

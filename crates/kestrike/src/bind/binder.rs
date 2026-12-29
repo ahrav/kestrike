@@ -27,7 +27,9 @@
 //! directory passes the rule's walk of its path first. An entry that fails
 //! ends the call with `Untrusted` ahead of every driver write: a file that
 //! another user can write names no device to restore and shows no device as
-//! free.
+//! free. A bind over an earlier boot's record reads that record apart, under
+//! the same two tests read for the locked directory's owner, and refuses it
+//! as `Mappings(Io(..))` (`Binder::earlier_record`).
 //!
 //! THE RELEASE'S RECORD: a successful release reports, to its caller inside
 //! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
@@ -221,7 +223,10 @@ pub enum BindError {
     /// The host's route-step lock (`RouteStepLock` in `lock.rs`) never answers as `Lock`: it waits for its holder,
     /// and an acquisition of it that fails is a [`Step`](Self::Step) of `network`.
     /// `Lock` also carries the error of the overflow user ID's read where a bind or a release reads the state
-    /// directory's rule behind the owner lock.
+    /// directory's rule for the binder's user behind the owner lock (`Binder::trusted`): a release ahead of
+    /// its own record's read, a bind behind its device locks and ahead of its consult. A bind carries the
+    /// error of its read of the calling thread's user the same way. A bind over an earlier boot's record
+    /// first reads the rule for the locked directory's owner, and that read's error is `Mappings(Io(..))`.
     Lock(io::Error),
     /// Another owner's state directory records the device at this address.
     OtherOwner {
@@ -1026,8 +1031,11 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 }
 
 impl<K: Kernel> Binder<K> {
-    /// The state directory's rule for the binder's user. A bind and a release each read it once, so one
-    /// reading of the overflow user ID judges every entry of the call.
+    /// The state directory's rule for the binder's user. A release reads it once, ahead of its own record,
+    /// and a bind once, behind its device locks, so one reading of the overflow user ID judges every entry of
+    /// a consult, the release's own record and the bind's own writer. The owner lock and each device lock
+    /// read that ID for themselves, and a bind over an earlier boot's record reads that record under a rule
+    /// of its own reading, for the locked directory's owner (`Binder::earlier_record`).
     ///
     /// # Errors
     ///
@@ -1340,7 +1348,11 @@ impl<K: Kernel> Binder<K> {
     /// and `AlreadyBound` with the state directory and the requested volume
     /// where that entry is anything else than a symbolic link, each ahead
     /// of the request's own check and of every check of a device.
-    /// `Lock` also when another holder has a requested device's lock,
+    /// `Lock` also when another holder has a requested device's lock, and,
+    /// behind the device locks and ahead of the consult of `request.others`,
+    /// whatever that list holds, when the read of the overflow user ID for
+    /// the state directory's rule fails, or behind that consult the read of
+    /// the calling thread's user,
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
     /// record finds an entry and its read returns `NotFound`,
@@ -2432,7 +2444,9 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `Lock` while the owner runs or another holder has a recorded device's
     /// lock, taken for every recorded device before any device's checks and
-    /// held through the restores; `OtherOwner` when another owner's directory
+    /// held through the restores; `Lock` also, behind the owner lock and
+    /// ahead of the read of the release's own record, when the read of the
+    /// overflow user ID for the state directory's rule fails; `OtherOwner` when another owner's directory
     /// records a recorded device, checked once every lock is held and before
     /// any `NotRecorded` check; `RecordChanged` with the entry of `others`
     /// when, in that check, a lookup of another owner's record finds an
