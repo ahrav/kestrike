@@ -194,7 +194,7 @@
 use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
-use crate::failover::fresh::{close, resume::resumes};
+use crate::failover::fresh::close;
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
@@ -863,9 +863,9 @@ impl Restart<'_> {
             self.intervals,
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
-        let read = match resumes() && shard.value().checkpoint.is_none() {
-            true => close(client, &committed).map_err(|error| refuse(Check::Confirm(error)))?,
-            false => read,
+        let read = match shard.value().checkpoint {
+            None => close(client, &committed).map_err(|error| refuse(Check::Confirm(error)))?,
+            Some(_) => read,
         };
         Ok(Restarted {
             lineage: arm,
