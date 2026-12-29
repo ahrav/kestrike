@@ -140,8 +140,10 @@ the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
 
-On a host with no guest IOMMU nothing pins these pages, and the network
-device keeps the physical address of each. Such a host runs with two
+On a host with no guest IOMMU the network device keeps the physical address
+of each of these pages. A running client pins each page, and the kernel ends
+every pin where the process ends: behind a kill the pages keep their frames
+by the host's two settings alone. Such a host runs with two
 settings, under which its kernel moves no huge page by itself. A start
 refuses the host without them, at exit status 1 and ahead of every stage.
 The program writes the refusal on standard error as one line, which starts
@@ -409,6 +411,11 @@ ran.
 | `the mappings' directory: cell-unstopped: listing: <error>` | The start was refused under its locks, at status 1, and removed no record, read no count and called no stage: it could not list its mappings' directory, which it does to find a mark that a removal set aside. The line holds the listing's error and names no reboot: the listing was not made, so it shows neither a mark nor that none stands. A directory whose mode keeps its read from the unit's user is refused at the lock, by another line, so this one is a fault behind the lock, as a limit on the process's open files is. The next start does not meet the line again once the fault has passed. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
+
+`kestrike-client --version` prints the frame version that the program reads
+and writes, in its line `family=Frame reads=<low>-<high> writes=<low>-<high>`,
+and the client and an owner whose build reads and writes another frame
+version take no frame of each other.
 
 ## Requests across an owner's restart
 
