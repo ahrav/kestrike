@@ -610,9 +610,12 @@ fn a_body_that_unwinds_leaves_its_port_stopped_its_proof_given_and_its_owner_fre
 )]
 #[test]
 fn behind_a_lost_port_no_port_attaches_and_the_neighbour_s_own_stop_still_proves() {
+    let kept = Kept::default();
+    let lines = Handoff::over(kept.clone(), "lost-owner-port", 16, 4096).unwrap();
     let env = Environment::detached();
     let records = [record(0x66, 0), record(0x66, 1)];
-    let rigged = Rigged::new(env.registrations(), &records);
+    let mut rigged = Rigged::new(env.registrations(), &records);
+    rigged.shared.lines = Some(&lines);
     let serial = Serial::default();
     let arenas = [new_arena_of_config(), new_arena_of_config()];
     let [mut lost, mut own] = [0, 1].map(|at: usize| registered(env.registrations(), &arenas[at]));
@@ -639,11 +642,11 @@ fn behind_a_lost_port_no_port_attaches_and_the_neighbour_s_own_stop_still_proves
     let address = records[0].eni.as_ref().unwrap().eni.bdf.clone();
     assert_eq!(env.registrations().lost_port(), Some(address.as_str()));
     assert_eq!((lost.devices(), rigged.contained.requests()), (1, 1));
-    let kept = [ReleaseStage::PortBack, ReleaseStage::PortStop];
+    let down = [ReleaseStage::PortBack, ReleaseStage::PortStop];
     let ups = [&OWN_UP[..], &[Stage::Burst]].concat();
     assert_eq!(
         rigged.acts_of(0),
-        expected(&ups, &kept),
+        expected(&ups, &down),
         "no pool goes back"
     );
 
@@ -662,6 +665,15 @@ fn behind_a_lost_port_no_port_attaches_and_the_neighbour_s_own_stop_still_proves
         panic!("the next start is refused by the lost port's address: {next:?}");
     };
     assert_eq!((by, own.devices()), (address.as_str(), 0));
+    drop(rigged);
+    assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0));
+    let line = kept.text();
+    let act = "; this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process\n";
+    assert!(
+        line.starts_with(&format!("no stop is shown of the function at {address}: "))
+            && line.ends_with(act),
+        "the arena is registered behind an IOMMU: {line}"
+    );
 }
 
 #[test]

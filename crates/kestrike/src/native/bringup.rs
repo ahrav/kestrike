@@ -2091,7 +2091,6 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
-        port.contained(self.contained);
         caller.completed(Stage::PortAttach);
         // The device the port's attach leased, kept here because a body may take the port's proof and its lease with it.
         let leased = port.device_lease().map(DeviceLease::device);

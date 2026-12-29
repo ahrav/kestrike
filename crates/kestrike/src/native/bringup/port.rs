@@ -7,6 +7,7 @@ use super::{
 use crate::bind::Mappings;
 use crate::native::burst::{BurstRefusal, Port, Unproven};
 use crate::native::dataplane::{DataplaneError, StartupReport};
+use crate::native::dma::DmaMode;
 use crate::native::ena::{EnaPort, PortReading};
 use crate::native::env::Registrations;
 use crate::native::handoff::Handoff;
@@ -64,6 +65,7 @@ pub(super) fn attached<'e, P: Platform, S: Stages<P>>(
     if let Some(lines) = lines {
         port.replay_to(lines);
     }
+    port.contained(registration.report().mode == DmaMode::Iommu);
     Ok(port)
 }
 
