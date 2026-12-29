@@ -2659,7 +2659,7 @@ What the read does not see:
   `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`,
   and that line is a custody notice as well, wherever the owner's lines hold it. A line of a lab build of
   `kestrike-owner` that ends
-  `the process keeps its custody until the host is contained` is a custody notice as well: that program's
+  `the process keeps its custody: the host's IOMMU contains its devices, so end the process` is a custody notice as well: that program's
   `run` writes it, once, as it parks, by a park of its own and not through the storage side's `hold`.
   The soak's line of its park's act,
   `kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt`,
