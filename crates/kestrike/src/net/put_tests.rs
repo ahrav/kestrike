@@ -1519,8 +1519,12 @@ impl<'s, 'm> Scene<'s, 'm> {
             .unwrap();
         let mut bytes = Vec::new();
         let (mut outcome, mut left) = (None, 0);
-        for _ in 0..4_000 {
+        for round in 0..4_000 {
             self.read_round(reader);
+            // A checking thread of the owner may still wait for its processor.
+            if outcome.is_none() && round >= 500 {
+                std::thread::sleep(std::time::Duration::from_micros(50));
+            }
             if outcome.is_some() {
                 left -= 1;
                 if left == 0 {
