@@ -1,4 +1,5 @@
 mod actuate;
+mod bad_build;
 mod charge;
 pub(crate) mod config;
 mod confirmed_ends;

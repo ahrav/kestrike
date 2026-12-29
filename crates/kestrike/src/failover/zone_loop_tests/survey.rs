@@ -4771,6 +4771,50 @@ fn in_flight_steps_order_by_need_then_shard() {
     assert_eq!(recorded, [(2, 14), (1, 12), (3, 16)]);
 }
 
+#[test]
+fn reservations_that_bring_a_step_stand_behind_the_fresh_needs_steps_and_ahead_of_the_standby_needs()
+ {
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume_record()),
+        unattached(2, 13, Some(15), volume_record()),
+        records(3, OWNER, None, volume_record()),
+    ]);
+    scene.verdicts.insert(13, HostEvidence::Lost);
+    scene.verdicts.insert(15, HostEvidence::Lost);
+    let slots = [
+        (scene.shards[0].record, 12),
+        (shard_record(2, 13, None), 14),
+        (scene.shards[2].record, 16),
+    ];
+    scene.census = census_of(&slots);
+    scene.shards[0].record.attempts = 2;
+    scene.shards[2].record.attempts = 2;
+    let plan = scene.plan();
+    let steps: Vec<(&str, u32, u64, u32)> = (plan.steps.iter())
+        .map(|step| match *step {
+            Step::Reserve {
+                shard,
+                host,
+                target,
+            } => ("reserve", shard.get(), host.get(), target.attempts),
+            Step::RecordAttach {
+                shard,
+                host,
+                target,
+            } => ("record", shard.get(), host.get(), target.attempts),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let expected = [
+        ("record", 2, 14, 1),
+        ("reserve", 1, 12, 2),
+        ("reserve", 3, 16, 2),
+        ("record", 1, 12, 2),
+        ("record", 3, 16, 2),
+    ];
+    assert_eq!(steps, expected);
+}
+
 /// The zone host hold needs more lost or unknown hosts than the largest partition holds, counted over the hosts
 /// the directory has not retired.
 #[test]
@@ -5585,16 +5629,20 @@ fn a_named_standby_s_listed_attach_fails_at_the_bound_through_an_unread_listing_
 }
 
 #[test]
-fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
-    let at_attempt = |attempts: u32| {
+fn a_reservation_at_a_later_attempt_keeps_the_slot_s_clock_and_a_new_tenure_or_attach_starts_it_again()
+ {
+    let at = |generation: u64, attempts: u32| {
         let record = ShardRecord {
+            generation: ShardGeneration::new(generation).unwrap(),
             attempts,
             ..shard_record(1, OWNER, None)
         };
         census_of(&[(record, 12)])
     };
+    let first_generation = record().generation.get();
+    let at_attempt = |attempts: u32| at(first_generation, attempts);
     // A new live attach for host 12 restarts the slot's clock even when the census target stays the same.
-    for replaced in [false, true] {
+    for (replaced, moved) in [(false, false), (false, true), (true, false)] {
         let enrolled = lineage(&[(host(12), c_pair())]);
         let mut scene = Scene::new(vec![records(1, OWNER, None, enrolled)]);
         scene.shards[0].active.volume = volume(1);
@@ -5604,7 +5652,7 @@ fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
         let mut failed =
             |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
         let first = [0, stuck_us].map(|at_us| failed(&scene, at_us));
-        assert_eq!(first, [0, 0], "{replaced}");
+        assert_eq!(first, [0, 0], "{replaced} {moved}");
         if replaced {
             let active = &mut scene.shards[0].active;
             let old = active.live(host(12)).unwrap();
@@ -5613,12 +5661,16 @@ fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
             events.find(|event| event.seq == old).unwrap().kind = EventKind::Gone;
             live_attach(active, 12, true);
             assert_ne!(active.live(host(12)), Some(old));
+        } else if moved {
+            scene.census = at(first_generation + 1, 1);
         } else {
             scene.census = at_attempt(2);
         }
         let again = [stuck_us + 1, 2 * stuck_us + 1, 2 * stuck_us + 2];
         let later = again.map(|at_us| failed(&scene, at_us));
-        assert_eq!(later, [0, 0, 1], "{replaced}");
+        let counted_on = !replaced && !moved;
+        let expected = if counted_on { [1, 1, 1] } else { [0, 0, 1] };
+        assert_eq!(later, expected, "{replaced} {moved}");
     }
 }
 
@@ -6894,8 +6946,73 @@ fn every_planned_step_carries_its_shard_record_target() {
         host: host(16),
         target: current,
     };
-    assert_eq!(plan.steps, [reserve]);
+    let record_attach = Step::RecordAttach {
+        shard: shard(1),
+        host: host(16),
+        target: current,
+    };
+    assert_eq!(plan.steps, [reserve, record_attach]);
     assert_eq!(plan.shards[0].target, Some(Target::of(&older)));
+    stale.verdicts.insert(OWNER, HostEvidence::Lost);
+    let plan = stale.plan();
+    let need = Need::Fresh;
+    assert!(
+        matches!(plan.shards[0].state, ShardState::Enrolling { need: held, .. } if held == need),
+        "{:?}",
+        plan.shards[0]
+    );
+    assert_eq!(plan.steps, [reserve]);
+    stale.verdicts.insert(OWNER, HostEvidence::Live);
+    stale.shards[0].record.generation = ShardGeneration::new(8).unwrap();
+    let reserve = Step::Reserve {
+        shard: shard(1),
+        host: host(16),
+        target: Target::of(&stale.shards[0].record),
+    };
+    assert_eq!(stale.plan().steps, [reserve]);
+}
+
+#[test]
+fn each_reservation_at_a_later_attempt_stands_ahead_of_every_step_that_follows_one() {
+    let mut scene = hold_scene(0);
+    for held in &mut scene.shards[1..] {
+        held.record.attempts = 2;
+    }
+    let plan = scene.plan();
+    let target = Target {
+        generation: record().generation,
+        owner: host(OWNER),
+        attempts: 2,
+    };
+    let reserve = |number: u32, host: Host| Step::Reserve {
+        shard: shard(number),
+        host,
+        target,
+    };
+    let c = c_host();
+    let expected = [
+        reserve(2, c),
+        reserve(3, c),
+        reserve(4, host(12)),
+        Step::Designate {
+            shard: shard(2),
+            host: c,
+            target,
+        },
+        Step::Attach {
+            shard: shard(3),
+            host: c,
+            target,
+        },
+        Step::RecordAttach {
+            shard: shard(4),
+            host: host(12),
+            target,
+        },
+    ];
+    assert_eq!(plan.steps[..6], expected, "{:?}", plan.steps);
+    assert_eq!(plan.steps.len(), 7, "{:?}", plan.steps);
+    assert!(matches!(plan.steps[6], Step::Reserve { shard: at, .. } if at == shard(1)));
 }
 
 #[test]

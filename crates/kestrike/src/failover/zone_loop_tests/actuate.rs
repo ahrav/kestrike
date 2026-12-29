@@ -4027,13 +4027,96 @@ fn the_loop_names_a_standby_beside_an_owner_whose_e_rises_each_fifty_seconds() {
 }
 
 #[test]
-fn control_the_loop_names_no_standby_beside_an_owner_whose_e_rises_each_tick() {
+fn a_rise_of_e_ahead_of_each_survey_delays_the_standby_s_name_by_no_tick() {
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
     for first in 0..ROLL_TICKS {
-        assert_eq!(
-            named_beside_rolls(first, 1, 120),
-            None,
-            "first rise at tick {first}"
-        );
+        let named = named_beside_rolls(first, 1, 60);
+        let (tick, attempts) = named.unwrap_or_else(|| panic!("first rise at tick {first}"));
+        assert_eq!(tick, unmoved, "first rise at tick {first}");
+        assert!(attempts > 1, "premise: `E` rose ahead of the designation");
+    }
+}
+
+#[test]
+fn the_loop_names_a_standby_beside_an_owner_whose_e_rises_each_tick_and_between_two_of_its_writes()
+{
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
+    let mut cell = Cell::new(6, 1);
+    let mut named = None;
+    for tick in 0..60 {
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        let survey = cell.survey();
+        if tick % 2 == 1 {
+            plant_shard(&cell, 1, |record| record.attempts += 1);
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
+        let record = cell.shard(1);
+        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+        let behind = |slot: crate::failover::standbys::Entry| {
+            slot.target.generation == record.generation
+                && slot.target.owner == record.owner
+                && slot.target.attempts <= record.attempts
+        };
+        assert!(slot.is_none_or(behind), "tick {tick}: {slot:?} {record:?}");
+        if let Some(standby) = record.standby {
+            assert_eq!(slot.map(|slot| slot.host), Some(standby), "tick {tick}");
+            assert!(cell.volume(1).enrolled(standby).is_some(), "tick {tick}");
+            named.get_or_insert(tick + 1);
+        }
+    }
+    let named = named.expect("a standby beside a rise on each tick");
+    assert!(
+        named <= 2 * unmoved + ROLL_TICKS,
+        "named at tick {named}, one tenure takes {unmoved}"
+    );
+    assert_eq!(census_of(cell.store()).unwrap().len(), 1);
+    cell.clean();
+}
+
+#[test]
+fn a_step_behind_a_reservation_whose_write_ends_unknown_waits_and_records_no_entry() {
+    for commit in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        let renewed =
+            |steps: &[Step]| matches!(steps, [Step::Reserve { .. }, Step::RecordAttach { .. }]);
+        let mut survey = cell.survey();
+        for _ in 0..20 {
+            if renewed(&survey.plan().steps) {
+                break;
+            }
+            cell.actuate(&survey);
+            cell.after_actuate();
+            plant_shard(&cell, 1, |record| record.attempts += 1);
+            survey = cell.survey();
+        }
+        let steps = &survey.plan().steps;
+        assert!(renewed(steps), "{commit}: {steps:?}");
+        let target = Target::of(&cell.shard(1));
+        let planned = steps.iter().all(|step| match *step {
+            Step::Reserve { target: at, .. } | Step::RecordAttach { target: at, .. } => {
+                at == target
+            }
+            _ => false,
+        });
+        assert!(planned, "{commit}: {steps:?}");
+        let entries = cell.volume(1).events.len();
+        cell.fault_next(Arm::Timeout { commit });
+        let outcomes = cell.actuate(&survey);
+        let verdicts: Vec<Verdict> = outcomes.iter().map(|outcome| outcome.verdict).collect();
+        let waits = [Verdict::Wait(Reason::Unknown), Verdict::Wait(Reason::Moved)];
+        assert_eq!(verdicts, waits, "{commit}");
+        assert_eq!(cell.volume(1).events.len(), entries, "{commit}");
+        let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
+        assert_eq!(slot.target == target, commit);
+        cell.after_actuate();
+        cell.run_until(40, Cell::designated);
+        assert!(cell.designated(), "{commit}");
+        assert_eq!(census_of(cell.store()).unwrap().len(), 1);
+        assert_eq!(hosts_of(&cell.volume(1)).len(), 2, "{commit}");
+        cell.clean();
     }
 }
 
