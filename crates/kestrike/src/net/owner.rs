@@ -2726,8 +2726,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.turn_ended, self.turn_begun) = (false, false);
         self.answered = 0;
         // The volume counts the turn's payload commands against the PUT core's command allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
-        self.volume
-            .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
+        let commands = u32::try_from(self.config.put.commands).unwrap_or(u32::MAX);
+        self.volume.begin_write_turn(commands, now_us);
         // Device returns arrive through the transport even while the owner is closed, so draining requests release; taking them first lets this turn's ACKs and reap drop the chunks they free.
         self.transport.reclaim();
         #[cfg(test)]
