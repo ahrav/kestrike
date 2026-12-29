@@ -991,7 +991,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             None => DeviceClaim::acquire_marked(host, binding, recorded)?.lock,
             Some(claim)
                 if claim.bdf == binding.bdf
-                    && claim.dir == host.under_root(Path::new(DEVICE_LOCKS)) =>
+                    && claim.dir == host.under_root(Path::new(DEVICE_LOCKS))
+                    && (recorded.is_none() || claim.mark == recorded) =>
             {
                 claim.lock
             }
@@ -1300,49 +1301,44 @@ pub struct DeviceClaim {
     dir: std::path::PathBuf,
     bdf: String,
     lock: DeviceLock,
+    mark: Option<crate::bind::InstanceMark>,
 }
 
 impl DeviceClaim {
-    /// Takes the device lock of `nvme`'s address and holds the live PCI pair to the recorded one under it.
+    #[cfg(test)]
+    pub(crate) fn acquire(host: &Host, nvme: &NvmeBinding) -> Result<Self, SpdkAttachError> {
+        Self::acquire_marked(host, nvme, None)
+    }
+
+    /// `acquire_marked` takes the device lock of `nvme`'s address. Under the lock it requires the live PCI pair to
+    /// equal the recorded pair and, when `mark` is `Some`, the host's instance mark at the address to equal `mark`.
     ///
     /// # Errors
     ///
-    /// The lock's refusal; `Identity(IdentityPart::Pci)` with the pair the host read, or none, where it is not
-    /// the recorded pair, with the lock released.
-    pub fn acquire(host: &Host, nvme: &NvmeBinding) -> Result<Self, SpdkAttachError> {
+    /// `acquire_marked` maps lock acquisition errors through `SpdkAttachError::of_device_lock`. It returns
+    /// `Identity(IdentityPart::Pci)` with the pair the host read, or none, when that pair differs from the recorded
+    /// pair. It returns `Identity(IdentityPart::Instance)` when `mark` is `Some` and the host shows another mark or
+    /// `None`. Both identity refusals release the lock.
+    pub fn acquire_marked(
+        host: &Host,
+        nvme: &NvmeBinding,
+        mark: Option<crate::bind::InstanceMark>,
+    ) -> Result<Self, SpdkAttachError> {
         let dir = host.under_root(Path::new(DEVICE_LOCKS));
         let lock = DeviceLock::acquire(&dir, &nvme.bdf).map_err(SpdkAttachError::of_device_lock)?;
         let live = host.pci_id(&nvme.bdf);
         if live != Some(nvme.pci) {
             return Err(SpdkAttachError::Identity(IdentityPart::Pci { read: live }));
         }
+        if mark.is_some_and(|recorded| host.instance_mark(&nvme.bdf) != Some(recorded)) {
+            return Err(SpdkAttachError::Identity(IdentityPart::Instance));
+        }
         Ok(Self {
             dir,
             bdf: nvme.bdf.clone(),
             lock,
+            mark,
         })
-    }
-
-    /// `acquire_marked` holds the claim's lock while it checks the instance mark at `nvme`'s address against
-    /// `mark`. A `mark` of `None` takes the claim as [`acquire`](Self::acquire) does.
-    ///
-    /// # Errors
-    ///
-    /// `acquire_marked` propagates errors from [`acquire`](Self::acquire). It returns
-    /// `Identity(IdentityPart::Instance)` and releases the lock when `mark` is `Some` and the host shows another
-    /// mark or `None`.
-    pub fn acquire_marked(
-        host: &Host,
-        nvme: &NvmeBinding,
-        mark: Option<crate::bind::InstanceMark>,
-    ) -> Result<Self, SpdkAttachError> {
-        let claim = Self::acquire(host, nvme)?;
-        match mark {
-            Some(recorded) if host.instance_mark(&nvme.bdf) != Some(recorded) => {
-                Err(SpdkAttachError::Identity(IdentityPart::Instance))
-            }
-            _ => Ok(claim),
-        }
     }
 
     /// `share` returns another claim on the same device lock.
@@ -1352,6 +1348,7 @@ impl DeviceClaim {
             dir: self.dir.clone(),
             bdf: self.bdf.clone(),
             lock,
+            mark: self.mark,
         })
     }
 }
@@ -1366,15 +1363,13 @@ pub struct BoundClaim(DeviceClaim);
 
 #[cfg(any(test, kestrike_lab))]
 impl BoundClaim {
-    /// [`DeviceClaim::acquire`] and, under the lock it took, the continuity of the function with the bound
-    /// instance. The claim compares the bind-time `mark` with the instance mark the host reports for `nvme.bdf`
-    /// while holding the device lock.
+    /// The claim compares the bind-time `mark` with the instance mark the host reports for `nvme.bdf` while
+    /// holding the device lock.
     ///
     /// # Errors
     ///
     /// `Identity(IdentityPart::Unmarked)` for an entry with no mark, ahead of the lock; the refusals of
-    /// [`DeviceClaim::acquire`]; `Identity(IdentityPart::Instance)` where the host shows another mark or none,
-    /// with the lock released.
+    /// [`DeviceClaim::acquire_marked`].
     pub fn acquire(
         host: &Host,
         nvme: &NvmeBinding,
