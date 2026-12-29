@@ -814,3 +814,212 @@ fn a_start_behind_a_first_start_that_exited_between_its_bump_and_its_acquire_par
         );
     }
 }
+
+struct ClearFault;
+
+impl Drop for ClearFault {
+    fn drop(&mut self) {
+        crate::storage::store::sim::WATERMARK_ERRNO.with(|errno| errno.set(None));
+        crate::bind::record_step::SCRIPT.with(|script| *script.borrow_mut() = None);
+    }
+}
+
+fn fill_records() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let steps = [
+        RecordStep::Create,
+        RecordStep::Write,
+        RecordStep::FileSync,
+        RecordStep::Link,
+        RecordStep::Rename,
+        RecordStep::Exchange,
+        RecordStep::DirectorySync,
+        RecordStep::Unlink,
+    ];
+    let mut outcomes = Vec::new();
+    for step in steps {
+        for _ in 0..40 {
+            outcomes.push((step, Scripted::Errno(libc::ENOSPC)));
+        }
+    }
+    SCRIPT.with(|script| {
+        *script.borrow_mut() = Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        });
+    });
+}
+
+fn exit_of<P, D>(recovery: super::recover::Recovery<'_, P, D>) -> String
+where
+    P: crate::storage::Platform,
+    D: crate::storage::Disk,
+{
+    match recovery {
+        super::recover::Recovery::Ended(ended) => {
+            let cause = ended
+                .cause
+                .as_ref()
+                .map(|cause| cause.to_string())
+                .unwrap_or_default();
+            format!(
+                "{:?} parks={} cause={cause}",
+                ended.exit,
+                ended.exit.parks()
+            )
+        }
+        super::recover::Recovery::Tenure(_) => "tenure".to_owned(),
+        super::recover::Recovery::Waits => "waits".to_owned(),
+    }
+}
+
+fn recover_fresh<R>(
+    store: &crate::storage::store::sim::Shared,
+    local: &mut R,
+    full_log: bool,
+    full_files: bool,
+) -> String
+where
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    use crate::storage::store::Client;
+    use crate::storage::store::sim::MemLog;
+    let _clear = ClearFault;
+    let registry = registry();
+    let kept = media(MEDIA);
+    let own = fresh_tests::own();
+    let (disk, control) = host_over(&registry, &kept, own);
+    let arena = arena_with(16, 9);
+    let clock = Driving::new(&control, []);
+    let mut opened = Client::open(store.clone(), MemLog::default()).unwrap();
+    if full_log {
+        crate::storage::store::sim::WATERMARK_ERRNO.with(|errno| errno.set(Some(libc::ENOSPC)));
+    }
+    if full_files {
+        fill_records();
+    }
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let mut refusals = Refusals::default();
+    let recovery = recover(
+        (&HostGate::qualified(), &Source::INITIAL),
+        (Role::Fresh, reached_over(store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut opened,
+            local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut refusals,
+        },
+        fencer_of(disk, own, &arena, &clock),
+        Box::new(crate::storage::gate_fixture::ZeroClock),
+        (&mut attempts, 0),
+    );
+    exit_of(recovery)
+}
+
+/// A fresh authority write maps `ENOSPC` to `AdmissionError::DurableWrite`; `state_file_cause` reports the failed operation in the state directory.
+#[test]
+fn a_full_disk_on_the_authority_write_names_the_state_directory() {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::fresh::LocalRecords;
+    let _clear = ClearFault;
+    let setup = owner_setup();
+    let key = fresh_tests::local_record().pair().key;
+    fill_records();
+    let refused = owner_records(&setup).persist(&fresh_tests::holder(), 0, key);
+    let text = crate::bind::state_file_cause(AdmissionError::DurableWrite);
+    assert_eq!(refused, Err(AdmissionError::DurableWrite));
+    assert_eq!(
+        text,
+        "authority could not be written and synced in the state directory"
+    );
+}
+
+fn serve_one(full: bool) -> String {
+    use crate::storage::store::sim::WATERMARK_ERRNO;
+    use crate::storage::warm_sim::object_key;
+    let serving = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    super::serve::loop_tests::staged_fresh(serving, |mut stage| {
+        let put_id = Cell::new(None);
+        let inv_id = Cell::new(None);
+        let put_out = RefCell::new(String::new());
+        let inv_out = RefCell::new(String::new());
+        let sent = Cell::new(false);
+        let served = stage.serve(
+            |rounds, turn, stop| {
+                let active = rounds.client.borrow().state() == SessionState::Active;
+                if active && !sent.get() {
+                    if full {
+                        WATERMARK_ERRNO.with(|errno| errno.set(Some(libc::ENOSPC)));
+                    }
+                    let now = turn * super::serve::loop_tests::ROUND_US;
+                    let key = object_key(1);
+                    let put = rounds.client.borrow_mut().put(
+                        key,
+                        crate::storage::CacheVersion(1),
+                        now,
+                        30_000_000,
+                    );
+                    let inv = rounds.client.borrow_mut().invalidate(key, 1, 1);
+                    put_id.set(put.ok());
+                    inv_id.set(inv.ok());
+                    sent.set(true);
+                }
+                if sent.get() {
+                    if let Some(id) = put_id.get() {
+                        if let Some(outcome) = rounds.client.borrow().put_outcome(id) {
+                            *put_out.borrow_mut() = format!("{outcome:?}");
+                        }
+                    }
+                    if inv_id.get().is_some() {
+                        if let Some(done) = rounds.client.borrow_mut().take_invalidated() {
+                            *inv_out.borrow_mut() = format!("{done:?}");
+                        }
+                    }
+                }
+                if turn > 400 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |_, _| {},
+        );
+        format!(
+            "exit={:?} parks={} put={} inv={}",
+            served.exit,
+            served.exit.parks(),
+            put_out.borrow(),
+            inv_out.borrow()
+        )
+    })
+}
+
+#[test]
+fn a_full_disk_through_the_start_and_a_serving_owner() {
+    use crate::storage::store::sim::WATERMARK_ERRNO;
+    use crate::storage::warm_sim::object_key;
+    let _clear = ClearFault;
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let memory = fresh_tests::Log::default();
+    let mut memory_records = fresh_tests::records(&memory);
+    let log_start = recover_fresh(&store, &mut memory_records, true, false);
+    let setup = owner_setup();
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let mut files = owner_records(&setup);
+    let authority_start = recover_fresh(&store, &mut files, false, true);
+    let served = serve_one(true);
+    WATERMARK_ERRNO.with(|errno| errno.set(None));
+    let clean = serve_one(false);
+    let free = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let memory = fresh_tests::Log::default();
+    let mut memory_records = fresh_tests::records(&memory);
+    let next = recover_fresh(&free, &mut memory_records, false, false);
+    let rows = format!(
+        "log-start={log_start} authority-start={authority_start} serving={served} clean={clean} next-start={next}"
+    );
+    eprintln!("ROOTFULL {rows}");
+    assert!(
+        !rows.contains("Retire"),
+        "a full disk asked for a flip: {rows}"
+    );
+}

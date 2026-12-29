@@ -992,6 +992,11 @@ impl<S: Store> Store for Counting<S> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WATERMARK_ERRNO: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
 /// A host-local watermark log that survives a simulated crash of the client that wrote it. It starts holding the
 /// empty watermark, and while `fail` is set every record fails and leaves the held watermark.
 #[derive(Clone, Default)]
@@ -1014,6 +1019,10 @@ impl WatermarkLog for MemLog {
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         assert!(!self.unwind.get(), "the log's write unwinds");
+        #[cfg(test)]
+        if let Some(errno) = WATERMARK_ERRNO.with(Cell::get) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
         if self.fail.get() {
             return Err(io::ErrorKind::Other.into());
         }
