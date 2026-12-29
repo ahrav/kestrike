@@ -237,12 +237,12 @@ fn a_record_without_the_member_or_with_a_second_of_another_form_is_refused() {
 }
 
 #[test]
-fn a_second_in_which_no_write_ended_is_no_slow_second_and_stands_between_two_stretches() {
+fn a_second_in_which_no_write_stood_out_and_none_ended_is_no_slow_second() {
     let (none, slow) = ("[0,null,0,0]", "[8,19968,0,1638400]");
     let paced = listed(&[(4, NORMAL), (3, none), (4, NORMAL), (1, none), (4, NORMAL)]);
     assert_eq!(read(&[("steady", paced)]), Ok("SPELLS 0\n".to_owned()));
-    let held = listed(&[(6, NORMAL), (3, "[8,null,0,0]"), (6, NORMAL)]);
-    assert_eq!(read(&[("load", held)]), Ok("SPELLS 0\n".to_owned()));
+    let unpolled = listed(&[(6, NORMAL), (3, "[null,null,null,0]"), (6, NORMAL)]);
+    assert_eq!(read(&[("load", unpolled)]), Ok("SPELLS 0\n".to_owned()));
     let between = listed(&[(6, NORMAL), (1, slow), (1, none), (2, slow), (6, NORMAL)]);
     let expected = "SPELLS 1\n\
         SPELL serial=\"vol0simulated\" phase=load first=6 last=9 slow_seconds=3 median_second_bytes=3276800 median_write_us=9984 shown\n\
@@ -283,4 +283,23 @@ fn the_spell_names_the_drive_s_serial_null_for_a_record_that_states_none_and_a_f
     ] {
         assert_eq!(spell(full), other, "{full}");
     }
+}
+
+#[test]
+fn a_second_that_ends_no_write_while_one_stands_out_is_slow_and_shows_nothing() {
+    let runs = [(6, NORMAL), (3, "[8,null,0,0]"), (6, NORMAL)];
+    let expected = "SPELLS 1\n\
+        SPELL serial=\"vol0simulated\" phase=load first=6 last=8 slow_seconds=3 median_second_bytes=3276800 median_write_us=9984 unshown\n\
+        SECOND phase=load second=6 written_bytes=0 writes_out_least=8 write_at_drive_us=null poll_gaps_us=0 unshown write_at_drive_us\n\
+        SECOND phase=load second=7 written_bytes=0 writes_out_least=8 write_at_drive_us=null poll_gaps_us=0 unshown write_at_drive_us\n\
+        SECOND phase=load second=8 written_bytes=0 writes_out_least=8 write_at_drive_us=null poll_gaps_us=0 unshown write_at_drive_us\n";
+    assert_eq!(read(&[("load", listed(&runs))]), Ok(expected.to_owned()));
+    let one = [(6, NORMAL), (3, "[1,null,0,0]"), (6, NORMAL)];
+    let text = read(&[("load", listed(&one))]).unwrap();
+    assert_eq!(text.lines().next(), Some("SPELLS 1"));
+    let sparse = [(3, NORMAL), (3, "[1,null,0,0]"), (9, "[0,null,0,0]")];
+    assert_eq!(
+        read(&[("steady", listed(&sparse))]),
+        Ok("SPELLS 0\n".to_owned())
+    );
 }

@@ -136,9 +136,11 @@ write_at_drive_us. written_bytes is the bytes of the write commands that the dri
 A second states null for a member it lacks: the first and the third where it holds no poll, the second where
 no timed write ended in it, and the third as well where no second of the phase holds a median. A second is
 slow where its written_bytes are under 0.8 of the lower median of the phase's seconds. A second in which no
-write command ended, its write_at_drive_us null and its written_bytes 0, is no slow second and shows nothing:
-the owner of a paced phase may send no write for a second, so such a second counts in no spell and stands
-among the other seconds between two stretches, also where writes stood out through it. Slow seconds with 30
+write command ended, its write_at_drive_us null and its written_bytes 0, is a slow second by that rule where
+one write command or more stood out at each of its polls, its writes_out_least 1 or more; it shows nothing,
+since its median time is missing. A second in which none ended and none stood out at one of its polls, or
+that holds no poll, is no slow second: the owner of a paced phase may send no write for a second, so such a
+second counts in no spell and stands among the other seconds between two stretches. Slow seconds with 30
 or fewer other seconds between them are one spell, and a spell holds 3 slow seconds or more. spells prints
 SPELLS and the count of the record's spells, then for each spell one SPELL line (the drive's serial as the
 record's full.drive.serial states it, or null for a record with no member full; its phase; its first and last

@@ -46,7 +46,8 @@ fn lower_median(mut values: Vec<u64>) -> Option<u64> {
 
 fn slow(second: &Second, median: u64) -> bool {
     let ended = second.written_bytes > 0 || second.write_at_drive_us.is_some();
-    ended && u128::from(second.written_bytes) * 5 < u128::from(median) * 4
+    let out = second.writes_out_least.is_some_and(|least| least > 0);
+    (ended || out) && u128::from(second.written_bytes) * 5 < u128::from(median) * 4
 }
 
 /// `lacking` lists unmet slow-drive criteria: `writes_out_least` ≥ 4, `write_at_drive_us` ≥ 1.5 times the phase's lower median write time, and `poll_gaps_us` < 100,000. A missing measurement or median fails the corresponding criterion.
