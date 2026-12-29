@@ -1092,3 +1092,6 @@ fn under_its_body_an_owner_whose_fill_failed_ends_the_drive_for_both_owners_and_
         "the neighbour got each hit it sent ahead of its stop and returned its lease"
     );
 }
+
+#[path = "drive_roads_tests.rs"]
+mod roads;
