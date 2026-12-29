@@ -61,8 +61,8 @@ use super::geometry::EXTENT_PAYLOAD;
 use super::held::Held;
 use super::slot::Record;
 use super::tables::{
-    PoolAccess, RetainCounters, SEQUENCE_REFUSED, SlotIndex, SlotState, TableInventory, Tables,
-    Telemetry,
+    DEADLINE_ZONE, PoolAccess, RetainCounters, SEQUENCE_REFUSED, SlotIndex, SlotState,
+    TableInventory, Tables, Telemetry,
 };
 use super::word;
 
@@ -116,6 +116,42 @@ pub struct PoolReport {
     pub extent_bound: usize,
 }
 
+/// The expiry sweep's open zone pass as one word: the slot the cursor rested
+/// at in its high half and the pass's least deadline, in whole seconds, in
+/// its low half. A slot index fits the high half: a policy link names a slot
+/// in a `u32`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ZonePass(pub(super) u64);
+
+impl ZonePass {
+    /// No zone pass is open. Its rest names no slot.
+    pub(super) const CLOSED: Self = Self(u64::MAX);
+
+    /// The pass of the zone `rest` lies inside, with `least` met so far.
+    #[inline(always)]
+    pub(super) const fn open(rest: usize, least: u32) -> Self {
+        Self((rest as u64) << 32 | least as u64)
+    }
+
+    /// The slot the cursor rested at.
+    #[inline(always)]
+    pub(super) const fn rest(self) -> usize {
+        (self.0 >> 32) as usize
+    }
+
+    /// The least deadline the pass has met.
+    #[inline(always)]
+    pub(super) const fn least(self) -> u32 {
+        self.0 as u32
+    }
+
+    /// Whether the pass is open in the zone of `slot`.
+    #[inline(always)]
+    pub(super) const fn covers(self, slot: usize) -> bool {
+        self.0 != Self::CLOSED.0 && self.rest() / DEADLINE_ZONE == slot / DEADLINE_ZONE
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Pool {
     pub(super) capture: std::sync::Mutex<super::recovery::Capture>,
@@ -149,6 +185,15 @@ pub(super) struct Pool {
     /// hold when the bound says nothing can be expired; the gate-held copy
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
+    /// The open zone pass, [`ZonePass::CLOSED`] for none: the slot the
+    /// expiry cursor rested at inside a zone it entered at the zone's first
+    /// slot, and the least deadline the sweep has met or `bind` has made
+    /// resident in that zone since. The cursor's leaving the zone publishes
+    /// the least as the zone's bound. A run that finds the cursor at another
+    /// slot than the pass names reads the pass as closed and publishes no
+    /// bound for the zone it starts inside. Gate-owned, as the zone bounds
+    /// are.
+    pub(super) zone_pass: AtomicU64,
     pub(super) sweep_owed: AtomicUsize,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
@@ -166,6 +211,54 @@ impl Pool {
     #[inline(always)]
     pub(super) fn publish_deadline_bound(&self, bound: u32) {
         self.deadline_bound.store(bound, Ordering::Relaxed);
+    }
+
+    /// The expiry sweep's zone bounds, one for each [`DEADLINE_ZONE`] slots
+    /// in slot order, for a caller that holds the pool gate: no resident of
+    /// a zone holds a deadline, in whole seconds, below its zone's bound,
+    /// `u32::MAX` for a zone with none. `bind` lowers its slot's bound, a
+    /// restored load lowers every bound, and the sweep that passed a zone's
+    /// every slot publishes the least deadline its pass of the zone met or
+    /// saw bound, so a removal raises no bound before the sweep passes its
+    /// zone again.
+    #[inline(always)]
+    pub(super) fn deadline_zones(&self) -> &[AtomicU32] {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.deadline_zones(&self.control) }
+    }
+
+    /// Folds the deadline, in whole seconds, that `bind` is making resident
+    /// in `slot` into the slot's zone bound, and into the open zone pass
+    /// when that pass is the slot's zone's. The caller holds the pool gate.
+    #[inline(always)]
+    pub(super) fn note_zone_deadline(&self, slot: usize, deadline: u32) {
+        let zone = &self.deadline_zones()[slot / DEADLINE_ZONE];
+        if deadline < zone.load(Ordering::Relaxed) {
+            zone.store(deadline, Ordering::Relaxed);
+        }
+        let pass = ZonePass(self.zone_pass.load(Ordering::Relaxed));
+        if pass.covers(slot) && deadline < pass.least() {
+            let lowered = ZonePass::open(pass.rest(), deadline);
+            self.zone_pass.store(lowered.0, Ordering::Relaxed);
+        }
+    }
+
+    /// Lowers every zone bound and the open zone pass to `deadline` where
+    /// they lie above it: a restored load's call behind each fold of its
+    /// lanes, with the volume's bound, since the fold holds the least
+    /// deadline of the slots it installed and not their zones. The caller
+    /// holds the pool gate.
+    pub(super) fn lower_zone_deadlines(&self, deadline: u32) {
+        for bound in self.deadline_zones() {
+            if deadline < bound.load(Ordering::Relaxed) {
+                bound.store(deadline, Ordering::Relaxed);
+            }
+        }
+        let pass = ZonePass(self.zone_pass.load(Ordering::Relaxed));
+        if pass != ZonePass::CLOSED && deadline < pass.least() {
+            let lowered = ZonePass::open(pass.rest(), deadline);
+            self.zone_pass.store(lowered.0, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn ask_sweep(&self) {

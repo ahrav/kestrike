@@ -46,7 +46,7 @@
 //! stale copied identity, a zero count and a malformed word before reading
 //! the slot's other record fields.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::AllocationId;
 use super::blocks::Block;
@@ -138,6 +138,11 @@ pub(crate) fn prefix_units(prefix: &[u64]) -> u32 {
         _ => 0,
     }
 }
+
+/// Slots one zone bound of the expiry sweep covers: the sweep passes a zone
+/// whose bound the sample has not reached for one load, where it would load
+/// each of the zone's records. A power of two.
+pub(crate) const DEADLINE_ZONE: usize = 64;
 
 /// Position of an object slot in the volume. An index alone confers no access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -383,6 +388,12 @@ pub(crate) struct TableImage {
     block_words: Field<u64>,
     /// The sequence arena's free and live bits, 48 words per root.
     block_bits: Field<u64>,
+    /// The expiry sweep's zone bounds, one for each [`DEADLINE_ZONE`] slots
+    /// in slot order: no resident of a zone holds a deadline, in whole
+    /// seconds, below its zone's bound, `u32::MAX` for a zone with none.
+    /// Gate-owned: a holder of the pool gate alone reads or writes a bound,
+    /// and the atomics give the shared pool a store.
+    deadline_zones: Field<AtomicU32>,
 }
 
 /// Offset and element count of every table, for inventory checks.
@@ -448,6 +459,9 @@ pub struct TableInventory {
     pub block_words: (usize, usize),
     /// Offset and count of the sequence arena's free-bit and live-bit words.
     pub block_bits: (usize, usize),
+    /// Offset and count of the expiry sweep's 4-byte zone bounds, one for
+    /// each 64 slots.
+    pub deadline_zones: (usize, usize),
 }
 
 /// Exclusive, gate-protected view of the volume's tables.
@@ -969,6 +983,7 @@ impl TableImage {
             layout.field::<u64>(roots.checked_mul(ROOT_WORDS).ok_or(ControlLayoutOverflow)?)?;
         let block_bits =
             layout.field::<u64>(roots.checked_mul(BIT_WORDS).ok_or(ControlLayoutOverflow)?)?;
+        let deadline_zones = layout.field::<AtomicU32>(slot_count.div_ceil(DEADLINE_ZONE))?;
         Ok(Self {
             gate: layout.field::<Gate>(1)?,
             state,
@@ -999,6 +1014,7 @@ impl TableImage {
             block_lists,
             block_words,
             block_bits,
+            deadline_zones,
         })
     }
 
@@ -1042,6 +1058,7 @@ impl TableImage {
             block_lists: entry(self.block_lists),
             block_words: entry(self.block_words),
             block_bits: entry(self.block_bits),
+            deadline_zones: entry(self.deadline_zones),
         }
     }
 
@@ -1153,6 +1170,8 @@ impl TableImage {
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
             self.block_bits.init(control, |_| 0);
+            self.deadline_zones
+                .init(control, |_| AtomicU32::new(u32::MAX));
             // SAFETY: the three fields were initialized just above and are
             // disjoint from each other and from every other field of the one
             // mapping; no other reference into them is live.
@@ -1253,6 +1272,18 @@ impl TableImage {
     pub(crate) unsafe fn generations<'a>(&self, control: &'a Mapping) -> &'a [AtomicU64] {
         // SAFETY: as for `try_lock`; the table holds only atomics.
         unsafe { self.generations.as_slice(control) }
+    }
+
+    /// The expiry sweep's zone bounds, in slot order. A holder of the pool
+    /// gate alone reads or writes one.
+    ///
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn deadline_zones<'a>(&self, control: &'a Mapping) -> &'a [AtomicU32] {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.deadline_zones.as_slice(control) }
     }
 
     /// Every slot's cache version, readable without the gate.

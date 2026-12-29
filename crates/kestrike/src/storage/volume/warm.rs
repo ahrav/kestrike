@@ -2290,6 +2290,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
+        if installed > 0 {
+            // The fold holds the least deadline of the slots its lanes
+            // installed and not their zones: every zone takes the volume's
+            // bound, which lies at or below each of them, and the sweep's
+            // pass of a zone publishes the zone's own.
+            pool.lower_zone_deadlines(tables.state.earliest_deadline);
+        }
         drop(capture);
         access.release();
         warm.installed += installed as u64;

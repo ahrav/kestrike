@@ -642,7 +642,7 @@ fn a_chosen_candidate_names_the_next_expired_resident() {
     let run = |tables: &mut _| {
         let mut report = ExpiryReport::default();
         let mut next = None;
-        let chosen = sweep(tables, live, sample, 16, &mut report, &mut next);
+        let chosen = sweep(tables, live, sample, 16, usize::MAX, &mut report, &mut next);
         (chosen.map(|victim| victim.id.slot_index()), next)
     };
     let fingerprint = |slot: usize| live.records()[slot].fingerprint();
@@ -798,4 +798,267 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
             ),
         }
     }
+}
+
+/// Every zone's bound, in whole seconds, in slot order.
+fn zone_bounds(storage: &Storage<TestPlatform>) -> Vec<u32> {
+    let live = storage.live_pool().unwrap();
+    let access = live.lock().unwrap();
+    let bounds = live
+        .deadline_zones()
+        .iter()
+        .map(|bound| bound.load(std::sync::atomic::Ordering::Relaxed))
+        .collect();
+    access.release();
+    bounds
+}
+
+/// The bounds the sweep passes slots by lie at or below every resident
+/// they answer for: the resident's zone's bound and the volume's.
+pub(super) fn deadline_bounds_hold(storage: &Storage<TestPlatform>) {
+    let volume = earliest_deadline(storage);
+    let zones = zone_bounds(storage);
+    let live = storage.live_pool().unwrap();
+    for (slot, record) in live.records().iter().enumerate() {
+        if super::word::state(live.word(slot)) != SlotState::Resident {
+            continue;
+        }
+        let deadline = record.expires_at_s();
+        let zone = zones[slot / super::tables::DEADLINE_ZONE];
+        assert!(
+            zone <= deadline && volume <= deadline,
+            "slot {slot} of deadline {deadline} stands under zone bound {zone} and volume bound {volume}"
+        );
+    }
+}
+
+/// A table of three zones, every slot resident with a deadline of 100
+/// seconds and `early` holding its own.
+fn three_zones(early: usize, deadline: u64) -> Storage<TestPlatform> {
+    let storage = roomy(192);
+    for n in 0..192u8 {
+        let at = if usize::from(n) == early {
+            deadline
+        } else {
+            100
+        };
+        assert_eq!(publish(&storage, n + 1, at), usize::from(n));
+    }
+    storage
+}
+
+/// The sweep passes a zone whose bound the sample has not reached for one
+/// load and one visit's debit, and loads the records of the zone whose bound
+/// it has. Of three zones of 64 slots under a sample of 50 seconds, two hold
+/// only deadlines of 100 and the third holds one of 10 in its third slot:
+/// the run makes two loads for the two zones and three for slots 128 to
+/// 130, and passes 131 slots. A sweep that loads every record makes 131
+/// loads, and one that passes the third zone removes nothing.
+///
+/// The pass that met the candidate publishes its deadline as its zone's
+/// bound when the cursor leaves the zone, so the removal raises no bound
+/// before the zone's next pass: the second call ends that pass, wraps, and
+/// begins the next pass of the third zone, which the third call ends with
+/// the bound of the residents that stay. The fourth call's sample lies
+/// below the volume's bound.
+#[test]
+fn a_zone_under_a_bound_the_sample_has_not_reached_is_passed_for_one_load() {
+    let storage = three_zones(130, 10);
+    assert_eq!(zone_bounds(&storage), [100, 100, 10]);
+    ticks(&storage, &[Some(50)]);
+    let first = expire(&storage);
+    assert_eq!(removed(&first), Some(130));
+    assert_eq!((first.visited, first.passed), (5, 131));
+    assert_eq!(in_flight_and_cursor(&storage), (1, 131));
+    deadline_bounds_hold(&storage);
+    // Slots 131 to 191 end the zone's pass, the wrap passes two zones, and
+    // slots 128 to 130 begin the third zone's next pass.
+    let mut spent = generous();
+    let allowance = spent.remaining();
+    let second = storage.expire_step(&mut spent).unwrap();
+    assert_eq!(removed(&second), None);
+    assert_eq!((second.visited, second.passed), (61 + 2 + 3, 192));
+    assert_eq!(
+        allowance - spent.remaining(),
+        SELECT_CONTROLS + 66 * SELECT_PER_VISIT,
+        "a passed zone debits one visit"
+    );
+    assert!(second.wrapped);
+    assert_eq!(zone_bounds(&storage), [100, 100, 10]);
+    assert_eq!(earliest_deadline(&storage), 10);
+    // Slots 131 to 191 end that pass, and each zone is then passed by its
+    // bound: the run covers its 192 slots with the third of those loads.
+    let third = expire(&storage);
+    assert_eq!((third.visited, third.passed), (61 + 3, 192));
+    assert_eq!(zone_bounds(&storage), [100, 100, 100]);
+    assert_eq!(earliest_deadline(&storage), 100);
+    assert_eq!(expire(&storage).visited, 0, "below the volume's bound");
+    deadline_bounds_hold(&storage);
+    drain(&storage);
+}
+
+/// A bind into the zone the cursor stands inside, behind the cursor, with
+/// a deadline below every deadline the zone's open pass has met: the bind
+/// folds its deadline into that pass's least, so the bound the cursor
+/// publishes on leaving the zone lies at or below it, and the resident is
+/// the candidate once the sample reaches its deadline.
+///
+/// The first call removes the resident of slot 128. The second passes slots
+/// 129 to 191, wraps, passes two zones by their bounds and, its 192 slots
+/// ending there, opens the third zone's next pass on slot 128 alone, which
+/// holds no resident, so the cursor rests at slot 129. The bind of 20
+/// seconds takes the returned slot 128. With `omit` the open pass goes back
+/// to its word before the bind: the cursor's leaving then publishes 100, the
+/// least of slots 129 to 191, over a resident of 20, and every later run
+/// passes the zone.
+fn bind_into_the_open_zone(omit: bool) {
+    let storage = three_zones(128, 10);
+    ticks(&storage, &[Some(50)]);
+    assert_eq!(removed(&expire(&storage)), Some(128));
+    let second = expire(&storage);
+    assert_eq!((removed(&second), second.passed), (None, 192));
+    assert_eq!(in_flight_and_cursor(&storage).1, 129);
+    drain(&storage);
+    let live = storage.live_pool().unwrap();
+    let pass = || live.zone_pass.load(std::sync::atomic::Ordering::Relaxed);
+    let before = pass();
+    assert_eq!(
+        publish(&storage, 200, 20),
+        128,
+        "the bind lands behind the cursor"
+    );
+    assert_ne!(pass(), before, "the bind lowered the open pass's least");
+    if omit {
+        let access = live.lock().unwrap();
+        live.zone_pass
+            .store(before, std::sync::atomic::Ordering::Relaxed);
+        access.release();
+    }
+    for call in 1..=4 {
+        let report = expire(&storage);
+        if removed(&report) == Some(128) {
+            drain(&storage);
+            return;
+        }
+        assert_eq!(removed(&report), None, "call {call}: {report:?}");
+    }
+    assert_eq!(
+        zone_bounds(&storage)[2],
+        100,
+        "the fault this control plants"
+    );
+    panic!("the resident bound into the open zone was not the candidate within 4 calls");
+}
+
+#[test]
+fn a_bind_into_the_open_zone_behind_the_cursor_expires_within_one_revisit() {
+    bind_into_the_open_zone(false);
+}
+
+#[test]
+#[should_panic(expected = "was not the candidate within 4 calls")]
+fn negative_control_an_omitted_zone_pass_minimum_raises_the_zone_s_bound_over_the_bind() {
+    bind_into_the_open_zone(true);
+}
+
+/// Over seeded histories of binds, removals by key and funded and
+/// underfunded sweeps on a clock that only advances, on a table of three
+/// zones and a part of a fourth: after every operation each resident stands
+/// at or above its zone's bound and the volume's, and once the clock passes
+/// every deadline a funded loop leaves no expired resident in place.
+#[test]
+fn seeded_histories_keep_every_resident_at_or_above_its_bounds_and_end_with_none_expired() {
+    use super::seeded::SplitMix64;
+    const SLOTS: usize = 200;
+    for seed in 0..24u64 {
+        let mut rng = SplitMix64::new(0x20_1136 ^ seed);
+        let storage = roomy(SLOTS);
+        let mut living: Vec<(u8, super::AllocationId)> = Vec::new();
+        let mut free: Vec<u8> = (1..=255).collect();
+        let mut now = 1u64;
+        ticks(&storage, &[Some(now)]);
+        let minimum = SELECT_MIN + storage.commit_bundle();
+        for _ in 0..600 {
+            match rng.below(8) {
+                0..=3 if living.len() < SLOTS - 8 && !free.is_empty() => {
+                    let n = free.swap_remove(rng.below(free.len() as u64) as usize);
+                    let deadline = now + 1 + rng.below(40);
+                    let id =
+                        super::lookup_tests::publish(&storage, key(n), deadline * SECOND, &body(n));
+                    living.push((n, id));
+                }
+                4 if !living.is_empty() => {
+                    let (n, id) = living.swap_remove(rng.below(living.len() as u64) as usize);
+                    // The sweep may have taken the object already.
+                    let _ = storage.remove(&key(n), id, TRIES, &mut generous());
+                    free.push(n);
+                    drain(&storage);
+                }
+                5 => {
+                    now += rng.below(6);
+                    ticks(&storage, &[Some(now)]);
+                }
+                _ => {
+                    let visits = rng.below(90) as usize;
+                    let mut budget = WorkBudget::new(minimum + visits * SELECT_PER_VISIT);
+                    let report = storage.expire_step(&mut budget).unwrap();
+                    if let Some(slot) = removed(&report) {
+                        let at = living
+                            .iter()
+                            .position(|(_, id)| id.slot_index() == slot)
+                            .expect("the sweep removed a published object");
+                        free.push(living.swap_remove(at).0);
+                        drain(&storage);
+                    }
+                }
+            }
+            deadline_bounds_hold(&storage);
+        }
+        ticks(&storage, &[Some(now + 60)]);
+        for _ in 0..4 * SLOTS {
+            if removed(&expire(&storage)).is_some() {
+                drain(&storage);
+            }
+        }
+        assert_eq!(storage.expired_in_place(), Some(0), "seed {seed}");
+        deadline_bounds_hold(&storage);
+    }
+}
+
+/// The lowering a restored load makes behind each fold of its lanes: every
+/// zone bound above the deadline, and the least of the open zone pass, go
+/// down to it, and none rises. Residents installed under no zone's bound,
+/// as a lane installs them, stand at or above their bounds once the
+/// volume's bound has lowered every zone.
+#[test]
+fn a_restored_load_s_lowering_brings_every_zone_to_the_volume_s_bound() {
+    let storage = three_zones(130, 60);
+    ticks(&storage, &[Some(70)]);
+    assert_eq!(removed(&expire(&storage)), Some(130));
+    assert_eq!(in_flight_and_cursor(&storage).1, 131);
+    let live = storage.live_pool().unwrap();
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    let pass = || super::owner::ZonePass(live.zone_pass.load(relaxed));
+    assert_eq!((pass().rest(), pass().least()), (131, 60));
+    // A lane's install leaves the zones as they stood: the bounds go up to
+    // what a zone that never saw the install holds.
+    let access = live.lock().unwrap();
+    for bound in live.deadline_zones() {
+        bound.store(u32::MAX, relaxed);
+    }
+    live.lower_zone_deadlines(80);
+    access.release();
+    assert_eq!(zone_bounds(&storage), [80, 80, 80]);
+    assert_eq!(
+        (pass().rest(), pass().least()),
+        (131, 60),
+        "a least below it stays"
+    );
+    let access = live.lock().unwrap();
+    live.lower_zone_deadlines(40);
+    access.release();
+    assert_eq!(zone_bounds(&storage), [40, 40, 40]);
+    assert_eq!((pass().rest(), pass().least()), (131, 40));
+    deadline_bounds_hold(&storage);
+    drain(&storage);
 }
