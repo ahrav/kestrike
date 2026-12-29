@@ -4836,6 +4836,9 @@ struct ScriptName {
     /// reads as selecting each test whose name it opens.
     exact: bool,
     reach: Reach,
+    /// [`CargoTest::ignored`] of the Cargo test command that the name is a word of, and `None`
+    /// for every other name.
+    ignored: Option<bool>,
 }
 
 /// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
@@ -4956,6 +4959,11 @@ struct CargoTest {
     reach: Reach,
     exact: bool,
     names: usize,
+    /// Which tests the command runs of the ones its names select, by the sources' `#[ignore]`
+    /// attributes: `Some(false)` for the tests without one, where the command holds neither
+    /// `--ignored` nor `--include-ignored`, `Some(true)` for the tests with one, behind
+    /// `--ignored`, and `None` for both, behind `--include-ignored`.
+    ignored: Option<bool>,
 }
 
 /// `VALUED` lists the options of the test executable that take the next word as their value where
@@ -5012,7 +5020,8 @@ const VALUED: [&str; 7] = [
 /// name. The test executable reads a skip from one word `--skip=VALUE` as well, and the reader
 /// compares no such value with a name: it takes no command in which a word behind the `--`
 /// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
-/// keeper's run. The command
+/// keeper's run. The test executable refuses `--ignored` beside `--include-ignored` and runs no
+/// test: the reader takes no such command. The command
 /// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
 /// of its own, and the library's target with every test target of the package by `--tests` or
 /// by `--all-targets`. The reader lists no default targets of a package: on a command that names
@@ -5115,6 +5124,12 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     {
         return None;
     }
+    let flagged = |flag: &str| words[names..].iter().any(|word| word.text == flag);
+    let ignored = match (flagged("--ignored"), flagged("--include-ignored")) {
+        (true, true) => return None,
+        (alone, false) => Some(alone),
+        (false, true) => None,
+    };
     let reach = if package == "kestrike" {
         let library = library || every || (tests.is_empty() && !others);
         Reach::Kernel {
@@ -5129,6 +5144,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         reach,
         exact,
         names,
+        ignored,
     })
 }
 
@@ -5172,17 +5188,18 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                 let at = (command.names..words.len()).find(whole)?;
                 Some((command, words[at - 1].text.as_str()))
             });
-            let (reach, exact) = match (row, name) {
-                (Some((row, end)), _) if path.end() <= end => (Reach::library(row.1), row.2),
+            let (reach, exact, ignored) = match (row, name) {
+                (Some((row, end)), _) if path.end() <= end => (Reach::library(row.1), row.2, None),
                 (_, Some((_, "--skip"))) => continue,
-                (_, Some((command, _))) => (command.reach.clone(), command.exact),
-                _ => (Reach::Unread, false),
+                (_, Some((command, _))) => (command.reach.clone(), command.exact, command.ignored),
+                _ => (Reach::Unread, false, None),
             };
             names.push(ScriptName {
                 file: LANE_SCRIPT,
                 name: Text::from(path.as_str()),
                 exact,
                 reach,
+                ignored,
             });
         }
     }
@@ -5217,6 +5234,7 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                 } else {
                     Reach::Unread
                 },
+                ignored: None,
             });
         }
     }
@@ -5330,7 +5348,21 @@ struct Placed {
 /// A name of the kernel package that ends in `::` where its command takes a test's whole name is
 /// a problem of `shapes` ahead of every other judgment of such a name: no test's name ends so,
 /// and the trees' lists would read it by its module's prefix.
-fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
+///
+/// A name of a Cargo test command of the kernel package whose command runs no test of it by the
+/// tests' `#[ignore]` attributes is a problem of `shapes` behind that one and ahead of every
+/// placement: such a line passes and runs nothing. `ignored` holds the tests that carry the
+/// attribute, the ids of the registry's `ordinary` rows. On a command that runs no ignored test
+/// the name is refused where it is the whole name of one; a filter that opens ignored tests
+/// alone is not read so, since no list names the other tests of its module. On a command of
+/// `--ignored` the name is refused where no ignored test has that name, under `--exact`, or
+/// holds it.
+fn place(
+    script: ScriptName,
+    ignored: &BTreeSet<Text>,
+    outside: &mut BTreeSet<Text>,
+    shapes: &mut Vec<Text>,
+) {
     let searched = matches!(script.reach, Reach::Searched);
     let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
     let (selected, tests, every, read) = match script.reach {
@@ -5350,6 +5382,29 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
             " names the filter ",
             name,
             " where its command takes a test's whole name"
+        ));
+        return;
+    }
+    let held = |id: &Text| *id == name || (!script.exact && id.contains(&name));
+    let unrun = match script.ignored {
+        Some(true) if !ignored.iter().any(held) => {
+            Some(("the ignored tests alone", "no ignored test has that name"))
+        }
+        Some(false) if ignored.contains(&name) => {
+            Some(("no ignored test", "the name is an ignored test's"))
+        }
+        _ => None,
+    };
+    if let Some((runs, stands)) = unrun {
+        shapes.push(text!(
+            script.file,
+            " names ",
+            name,
+            " on a command that runs ",
+            runs,
+            ", and ",
+            stands,
+            ": the command runs no test of it"
         ));
         return;
     }
@@ -5480,8 +5535,13 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
             " holds no list of rows whose lane entries name their tests as text"
         )),
     }
+    let ignored: BTreeSet<Text> = (loaded.registry.rows().iter())
+        .map(|row| row.key())
+        .filter(|key| key.cfg == "ordinary")
+        .map(|key| key.id.clone())
+        .collect();
     for script in script_names(loaded.top)? {
-        place(script, &mut outside, &mut shapes);
+        place(script, &ignored, &mut outside, &mut shapes);
     }
     named.extend(outside.iter().cloned());
     Ok(Placed {
