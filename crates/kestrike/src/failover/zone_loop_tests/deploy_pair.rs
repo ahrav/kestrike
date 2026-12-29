@@ -178,6 +178,7 @@ const HALTED: Option<(State, Option<Reason>)> = Some((State::Halted, Some(Reason
 const OWNERLESS: Option<(State, Option<Reason>)> =
     Some((State::Held, Some(Reason::OwnerNotServing)));
 const ALARM_TICKS: usize = 30;
+const UNHELD: usize = 2;
 
 #[test]
 fn the_loop_s_wave_admits_no_restart_beside_an_owner_whose_volume_another_build_formatted() {
@@ -195,9 +196,13 @@ fn the_loop_s_wave_admits_no_restart_beside_an_owner_whose_volume_another_build_
             assert_eq!(read.paired, Some(ShardState::RetirementRequested));
             assert_eq!(read.last, OWNERLESS, "{shape:?} {behind}");
             let fault = LANDING + behind;
-            let held = Some((fault, Reason::OwnerNotServing));
+            let held = Some((fault + UNHELD, Reason::OwnerNotServing));
             assert_eq!(read.held, held, "{shape:?} {behind}");
-            assert_eq!(read.alarm, Some(fault + ALARM_TICKS), "{shape:?} {behind}");
+            assert_eq!(
+                read.alarm,
+                Some(fault + UNHELD + ALARM_TICKS),
+                "{shape:?} {behind}"
+            );
         }
     }
 }
@@ -208,8 +213,8 @@ fn the_loop_s_wave_holds_with_the_alarm_beside_an_owner_that_starts_again_one_ti
     let read = rolled_from(Shape::PairedOwnerStarting, 1);
     assert_eq!(read.admitted, [(2, CANARY)]);
     assert_eq!(read.last, OWNERLESS);
-    let fault = LANDING + 1;
-    assert_eq!(read.held, Some((fault, Reason::OwnerNotServing)));
+    let from = LANDING + 1 + UNHELD;
+    assert_eq!(read.held, Some((from, Reason::OwnerNotServing)));
     assert_eq!(read.alarm, Some(LANDING + ALARM_TICKS));
 }
 
@@ -241,10 +246,10 @@ fn the_loop_s_wave_holds_beside_a_canary_whose_standby_stops_waiting_until_anoth
  {
     for behind in [1, 5] {
         let read = rolled_from(Shape::CanaryStandbyAway, behind);
-        let lack = LANDING + behind;
+        let from = LANDING + behind + UNHELD;
         assert_eq!(
             read.held,
-            Some((lack, Reason::Enrolling)),
+            Some((from, Reason::Enrolling)),
             "{behind} ticks behind the landing: the loop's gate read `Done` at {:?} beside shard 2, whose \
              standby does not wait",
             read.done
@@ -252,7 +257,7 @@ fn the_loop_s_wave_holds_beside_a_canary_whose_standby_stops_waiting_until_anoth
         let (done, standby) = read.done.unwrap();
         assert_eq!(standby, Some(host(1)), "{behind}: the first `Done`");
         assert!(done > read.stood + 1, "{behind}");
-        assert_eq!(read.held_ticks, read.stood + 2 - lack, "{behind}");
+        assert_eq!(read.held_ticks, read.stood + 2 - from, "{behind}");
         assert_eq!(read.admitted, [(2, CANARY), (4, NEXT)], "{behind}");
         assert_eq!(read.paired, Some(ShardState::Protected), "{behind}");
     }
