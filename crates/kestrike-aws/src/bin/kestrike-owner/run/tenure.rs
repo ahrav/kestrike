@@ -120,7 +120,9 @@ use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
-use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
+use kestrike::storage::{
+    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, Storage,
+};
 
 use super::hold::Unproven;
 use super::lines::{kept_panic, said, tell};
@@ -584,6 +586,7 @@ where
     let mut rolling = None::<StrayedRoll>;
     let mut stopped = None::<StoppedFills>;
     let mut told = None::<NamedVersion>;
+    let mut noted = DeviceNotes::default();
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -654,6 +657,13 @@ where
                     }
                 }
                 tell(out, &mut told, duties.named_version(owner));
+                let notes = owner.device_notes();
+                if notes != noted {
+                    for line in notes.since(&noted) {
+                        said(err, line);
+                    }
+                    noted = notes;
+                }
                 if duties.start_changed(&mut held)
                     && let Some(refusal) = duties.start_refused()
                 {

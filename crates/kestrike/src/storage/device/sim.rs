@@ -2648,6 +2648,10 @@ impl SimDisk {
     pub(crate) fn count_model_refusal(&mut self) {
         self.0.borrow_mut().refused[origin_slot(Origin::Model)] += 1;
     }
+
+    pub(crate) fn turn_gone(&mut self) {
+        self.0.borrow_mut().turn_gone();
+    }
 }
 
 impl SimControl {
