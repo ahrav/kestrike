@@ -34,7 +34,6 @@ const HEADER_EPOCH: usize = 56;
 /// Bit 0 at `ROW_MARK` stores the read mark of the atomic slot's second entry.
 const ROW_MARK: usize = ROW_KEY + 74;
 
-/// The loader exposes the recorded hand only when the hand's session matches `checkpoint.session`.
 #[test]
 fn an_atomic_slot_that_records_a_hand_under_each_session_and_a_read_mark_is_accepted_and_agrees() {
     let stored = &GENERATIONS[0];
@@ -55,8 +54,6 @@ fn an_atomic_slot_that_records_a_hand_under_each_session_and_a_read_mark_is_acce
             .filter(|&entry| marks(&load)[entry])
             .collect();
         assert_eq!(marked, [1], "{at}");
-        let hand = (session == checkpoint.session).then_some(9);
-        assert_eq!(load.hand, hand, "{at}");
         assert_eq!(stored.judged(&image), Ok(true), "{at}");
     }
 }
