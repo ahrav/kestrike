@@ -70,7 +70,6 @@ fn commanded(more: usize) {
 }
 
 /// The reads and writes that the thread's capped drivers have taken, and the completions they have handed out.
-#[cfg(test)]
 pub(crate) fn commands() -> u64 {
     COMMANDS.get()
 }

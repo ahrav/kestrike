@@ -2534,11 +2534,9 @@ pub(crate) fn window_open<P: crate::storage::Platform, D: crate::storage::Disk>(
     true
 }
 
-#[cfg(test)]
 macro_rules! head_form {
     ($($tokens:tt)*) => {};
 }
-#[cfg(test)]
 pub(crate) use head_form;
 
 pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {

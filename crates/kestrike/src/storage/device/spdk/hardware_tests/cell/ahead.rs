@@ -122,7 +122,6 @@ pub(super) struct Ahead<'e> {
     laid: VecDeque<Laid>,
     laying: usize,
     greeted: u64,
-    steps: u64,
     pub(super) held: [u32; 3],
     ended: Vec<(usize, Answer)>,
 }
@@ -182,7 +181,6 @@ impl<'e> Ahead<'e> {
             laid: VecDeque::new(),
             laying: 0,
             greeted: 0,
-            steps: 0,
             held: [0; 3],
             ended: Vec::new(),
         })

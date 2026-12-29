@@ -6431,6 +6431,13 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
         let unheld = everywhere.then_some(Mechanism::LabelAtOpen);
         assert_eq!(loss_mechanism(kind, pci), unheld, "{kind}: no entry runs");
         assert_eq!(attaches_kind(kind, pci), everywhere, "{kind}");
+        let selected = crate::storage::device::assume_label(kind);
+        let entered = std::panic::catch_unwind(|| super::labelled(&var(pairs)).is_some());
+        assert!(
+            entered.is_err(),
+            "{kind}: an entry goes on where the gate already accepts"
+        );
+        drop(selected);
         let held = super::labelled(&var(pairs));
         assert!(held.is_some(), "{kind}");
         assert_eq!(

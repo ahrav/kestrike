@@ -1148,6 +1148,11 @@ fn noted(status: i32, case: &str) -> i32 {
 
 pub(crate) fn labelled(var: Var<'_>) -> Option<Assumed> {
     let stated = Stated::read(var, &Host::system()).ok()?;
+    assert!(
+        !crate::storage::device::acceptance::serving_selected(stated.kind),
+        "the serving gate accepts kind {} ahead of its selection",
+        stated.kind
+    );
     Some(assume_label(stated.kind))
 }
 
@@ -1186,8 +1191,15 @@ fn measure() {
 fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
-    // SAFETY: If `KESTRIKE_CELL_STEP` is set, this process must own both named descriptors exclusively. `measured` calls `measure_command` once and exits.
-    let status = unsafe { measure_command(&|name| std::env::var_os(name)) };
+    let var = |name: &str| std::env::var_os(name);
+    let status = match super::super::counted::stand(&var) {
+        // SAFETY: If `KESTRIKE_CELL_STEP` is set, this process must own both named descriptors exclusively. `measured` calls `measure_command` once and exits.
+        Ok(()) => unsafe { measure_command(&var) },
+        Err(why) => {
+            super::super::said::written(&format_args!("cell: {why}"));
+            2
+        }
+    };
     std::process::exit(noted(status, "measure"));
 }
 

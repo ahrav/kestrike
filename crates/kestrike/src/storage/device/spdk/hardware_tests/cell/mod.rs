@@ -5,13 +5,6 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the command that runs the shipped owner in the cell alone starts the peer"
-    )
-)]
 pub(super) mod ahead;
 pub(super) mod arrival;
 #[cfg(test)]
@@ -32,12 +25,13 @@ pub(super) mod clocked;
 #[cfg(test)]
 mod clocked_tests;
 pub(super) mod commands;
-#[cfg(test)]
 binding::head_form! {
-pub(super) mod counted;
-pub(super) mod shipped;
-mod shipped_tests;
-mod shipped_hdd_tests;
+    pub(super) mod counted;
+    pub(super) mod shipped;
+    #[cfg(test)]
+    mod shipped_tests;
+    #[cfg(test)]
+    mod shipped_hdd_tests;
 }
 #[cfg(test)]
 mod commands_tests;
@@ -63,38 +57,17 @@ pub(super) mod json;
 pub(super) mod ledger;
 #[cfg(test)]
 mod ledger_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the command that runs the shipped owner in the cell alone calls the load"
-    )
-)]
 pub(super) mod loads;
-#[cfg(test)]
-mod loads_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the command that runs the shipped owner in the cell alone plays a tape"
-    )
-)]
 pub(super) mod loads_tape;
 #[cfg(test)]
 mod loads_tape_tests;
+#[cfg(test)]
+mod loads_tests;
 pub(super) mod measure;
 #[cfg(test)]
 mod measure_steps_tests;
 #[cfg(test)]
 pub(super) mod measure_tests;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the command that runs the shipped owner in the cell alone builds the rings"
-    )
-)]
 pub(super) mod memory;
 #[cfg(test)]
 mod memory_tests;
@@ -106,13 +79,6 @@ pub(super) mod owner;
 #[cfg(test)]
 mod owner_tests;
 pub(super) mod pattern;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the command that runs the shipped owner in the cell alone starts the peer"
-    )
-)]
 pub(super) mod peer;
 #[cfg(test)]
 mod peer_tests;

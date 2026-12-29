@@ -45,7 +45,7 @@ use crate::host::time_namespace::Source;
 use crate::host::{Duties, Exit, HostGate, Lane, incarnate};
 use crate::native::{ArenaRegistration, DmaPolicy, DmaReport, Environment, Watchdog};
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::net::{Datagrams, KeyEntry, Keys, Owner, OwnerConfig, PacketPool};
+use crate::net::{Datagrams, KeyEntry, Keys, Owner, PacketPool};
 use crate::storage::device::connect::{
     ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
     connect_single_restart,
@@ -187,6 +187,7 @@ pub(super) struct Seats {
 }
 
 impl Seats {
+    #[cfg(test)]
     pub(super) fn unplaced() -> Self {
         Self {
             owner: None,
@@ -300,10 +301,6 @@ impl Plan {
         self.config.limits
     }
 
-    pub(super) fn store_ms(&self) -> u64 {
-        self.store_ms
-    }
-
     pub(super) fn reach(&self) -> Reach {
         identity_reach(self.mapped.kind, self.mapped.pci)
     }
@@ -334,10 +331,6 @@ impl Plan {
         let reserve = self.product.dataplane().reserve;
         PacketPool::new(arena, PoolKind::PacketReceive, reserve)
             .map_err(|error| format!("receive view: {error:?}"))
-    }
-
-    pub(super) fn batch(&self) -> usize {
-        self.product.dataplane().batch
     }
 
     pub(super) fn rx_ring(&self) -> u32 {
@@ -642,18 +635,60 @@ fn reading_ns() -> u64 {
     last.saturating_sub(from) / 1_024
 }
 
+#[cfg(test)]
 struct Polled(bool);
 
+#[cfg(test)]
 impl Polled {
     fn set() -> Self {
         Self(crate::storage::volume::WAIT_RECOVERY.replace(false))
     }
 }
 
+#[cfg(test)]
 impl Drop for Polled {
     fn drop(&mut self) {
         crate::storage::volume::WAIT_RECOVERY.set(self.0);
     }
+}
+
+/// The build that made a record: its executable, the commit its operator states and its two switches.
+pub(super) fn build(commit: Option<&str>) -> serde_json::Value {
+    let executable = match (cfg!(test), cfg!(debug_assertions)) {
+        (true, _) => "test",
+        (false, true) => "debug",
+        (false, false) => "release",
+    };
+    serde_json::json!({
+        "executable": executable,
+        "commit": commit,
+        "measure": cfg!(feature = "measure"),
+        "kestrike_lab": cfg!(kestrike_lab),
+    })
+}
+
+#[cfg(test)]
+fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
+    Ok((HostGate::serving(), StandbyGate::qualified()))
+}
+
+#[cfg(all(kestrike_lab, not(test)))]
+fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
+    let admitted = local.lock.admitted_binding(local.host, local.metadata);
+    let (assignment, _) = admitted.map_err(|error| format!("the assignment: {error:?}"))?;
+    if assignment.fields().content != crate::failover::assignment::Content::Format {
+        return Err("the assignment gives no permission to format".to_owned());
+    }
+    let qualification = crate::host::LabQualification::new(&assignment);
+    Ok((
+        HostGate::lab(&qualification),
+        StandbyGate::lab(&qualification),
+    ))
+}
+
+#[cfg(not(any(test, kestrike_lab)))]
+fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
+    Err("the product's owner starts in a lab build of this program alone".to_owned())
 }
 
 fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Result<(), String> {
@@ -721,7 +756,7 @@ where
         control,
         incarnation,
     } = parts;
-    let (gate, standby) = (HostGate::serving(), StandbyGate::qualified());
+    let (gate, standby) = gates(&local)?;
     let (product, mapped) = (plan.product(), plan.mapped());
     let volume = VolumeId::new(&mapped.volume).ok_or("the volume's ID names no record")?;
     let holder = Holder {
@@ -875,6 +910,7 @@ where
         patience_us: PATIENCE_US,
         time: &time,
     };
+    #[cfg(test)]
     let _polled = Polled::set();
     let began = monotonic_ns();
     let work = Cell::new(Work::default());

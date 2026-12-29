@@ -2819,13 +2819,11 @@ pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
     }
 }
 
-#[cfg(test)]
 macro_rules! head_form {
     ($($tokens:tt)*) => {
         $($tokens)*
     };
 }
-#[cfg(test)]
 pub(crate) use head_form;
 
 pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {

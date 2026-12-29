@@ -8,7 +8,7 @@ use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::Reader;
 use super::loads::{
-    self, Answer, Ask, Beside, Flags, Load, Pace, Peer as _, Planned, Said, Stated, Tenure, Waits,
+    self, Answer, Ask, Beside, Flags, Load, Pace, Planned, Said, Stated, Tenure, Waits,
 };
 use super::loads_tape::{Marked, Played, Plays, Round, Sections, samples};
 use super::memory::{Far, PEERS};
@@ -31,6 +31,7 @@ pub(crate) const OWNER: &str = "OWNER";
 pub(crate) const PRODUCT: &str = "product";
 pub(crate) const STORE: &str = "STORE_MS";
 pub(crate) const SENDS: &str = "SENDS";
+const TURN_CPU: &str = "TURN_CPU";
 const WAIT_NS: u64 = 600_000_000_000;
 const LAY: &str = "lay";
 /// The processors that a peer's thread leaves: one for the checks and one for the lane and the recovery's helpers.
@@ -50,6 +51,33 @@ pub(crate) struct Turned {
     plays: Option<Plays>,
     /// Whether the peers lay each body ahead of its fill or run the product's client.
     ahead: bool,
+    turn_cpu: Option<u32>,
+    commit: Option<String>,
+}
+
+fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
+    let Some(word) = var(&Reader::name(TURN_CPU)) else {
+        return Ok(None);
+    };
+    let limit = spdk_sys::RTE_MAX_LCORE;
+    let cpu = word.to_str().and_then(|word| word.parse::<u32>().ok());
+    let rule = || format!("{}: a processor below {limit}", Reader::name(TURN_CPU));
+    cpu.filter(|cpu| *cpu < limit).ok_or_else(rule).map(Some)
+}
+
+/// Moves the calling thread to the processor that the run's words name for the owner's turn. The thread's permitted
+/// processors stay as they were.
+pub(crate) fn stand(var: Var<'_>) -> Result<(), String> {
+    let Some(cpu) = turn_cpu(var)? else {
+        return Ok(());
+    };
+    let refused = |why: String| format!("{}: {cpu}: {why}", Reader::name(TURN_CPU));
+    let permitted = CpuSet::current().map_err(|error| refused(error.to_string()))?;
+    let one = CpuSet::from_cpus(&[cpu as usize]).filter(|_| permitted.contains(cpu as usize));
+    let one = one.ok_or_else(|| refused("the thread may not run there".to_owned()))?;
+    (one.apply_current())
+        .and_then(|()| permitted.apply_current())
+        .map_err(|error| refused(error.to_string()))
 }
 
 const YOUNG: &str = "YOUNG_KEYS";
@@ -62,7 +90,7 @@ const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
 
-fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
+pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     let word =
         |name: &str| var(&Reader::name(name)).map(|word| word.to_string_lossy().into_owned());
     match word(OWNER).as_deref() {
@@ -106,6 +134,8 @@ fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             Some("client") => false,
             Some(_) => return Err(refused(PEER, "ahead or client")),
         },
+        turn_cpu: turn_cpu(var)?,
+        commit: word("COMMIT"),
     }))
 }
 
@@ -184,6 +214,7 @@ impl loads::Peer for Dialed<'_, '_> {
 
 /// The calling thread runs `owned`. Other threads run the `asks` load and its peer. The peer answers
 /// until `owned` has returned.
+#[cfg(test)]
 pub(super) fn beside<R: Send>(
     control: &Control,
     laid: (Far, Receiver<Wire>),
@@ -366,6 +397,13 @@ fn turn(
         .shape
         .cpus
         .ok_or("recovery-cpus: the shape states none")?;
+    if let Some(cpu) = turned.turn_cpu.filter(|cpu| *cpu != cpus.owner()) {
+        return Err(format!(
+            "{}: {cpu}: the run took processor {} for its turn",
+            Reader::name(TURN_CPU),
+            cpus.owner()
+        ));
+    }
     let (lock, _) = bench.sessions.lent();
     let lock = &lock.0;
     let mappings = lock
@@ -529,14 +567,23 @@ pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
 }
 
 /// The record of one life. A life with no report, or with one that the record refuses, states why.
-fn said(turned: &Turned, life: usize, tenure: Tenure<Report>) -> (bool, serde_json::Value) {
+pub(super) fn said(
+    turned: &Turned,
+    life: usize,
+    tenure: Tenure<Report>,
+) -> (bool, serde_json::Value) {
     let Tenure {
         report,
         mut phases,
         cut,
     } = tenure;
     let zeroed = turned.zeroed.map_or("not stated".into(), Into::into);
-    let base = [("life", life.into()), ("zeroed_prefix_bytes", zeroed)];
+    let build = super::shipped::build(turned.commit.as_deref());
+    let base = [
+        ("life", life.into()),
+        ("build", build.clone()),
+        ("zeroed_prefix_bytes", zeroed),
+    ];
     let base = base.map(|(name, value): (_, serde_json::Value)| (name.to_owned(), value));
     let base = serde_json::Map::from_iter(base);
     let made = report.and_then(|report| {
@@ -548,7 +595,7 @@ fn said(turned: &Turned, life: usize, tenure: Tenure<Report>) -> (bool, serde_js
         Ok(record) => (record["exit"] == 0, record),
         Err(why) => (
             false,
-            serde_json::json!({ "life": life, "failed": why, "cut": cut }),
+            serde_json::json!({ "life": life, "build": build, "failed": why, "cut": cut }),
         ),
     }
 }

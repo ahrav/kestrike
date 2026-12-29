@@ -558,6 +558,7 @@ impl Times {
         self.ns.get(usize::try_from(rank - 1).ok()?).copied()
     }
 
+    #[cfg(test)]
     pub(super) fn pooled(runs: &[&Self]) -> Option<Self> {
         let mut all = Self::default();
         for run in runs {
@@ -1263,6 +1264,7 @@ pub(super) fn phased(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn tenure<R: Send>(
     flags: &impl Flags,
     life: impl FnOnce() -> Result<R, String> + Send,

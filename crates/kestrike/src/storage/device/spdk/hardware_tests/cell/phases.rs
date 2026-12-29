@@ -211,7 +211,6 @@ pub(crate) trait Bench<'a> {
     fn draw(&mut self, opens: usize) -> Result<(), Cut>;
 
     /// `Some` is the run of the product's owner over this bench, where the command's words name that owner.
-    #[cfg(test)]
     fn product(&mut self, _: &Plan, _: &Tape, _: Option<&mut Step>) -> Option<Ran> {
         None
     }
@@ -1328,10 +1327,9 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
     plan: &Plan,
     tape: &Tape,
     clock: impl FnMut() -> Option<u64>,
-    #[cfg_attr(not(test), expect(unused_mut))] mut step: Option<&mut Step>,
+    mut step: Option<&mut Step>,
     (pool, end, clocks): (Option<&Pool>, End, Option<&Clocks>),
 ) -> Ran {
-    #[cfg(test)]
     if let Some(ran) = bench.product(plan, tape, step.as_deref_mut()) {
         return ran;
     }

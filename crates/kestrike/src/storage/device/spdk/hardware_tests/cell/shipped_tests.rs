@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
-use super::counted::{beside, logged, seated, unattended};
+use super::counted::{asked, beside, logged, said, seated, stand, unattended};
 use super::loads::{Ask, Load, Pace, Said, Tenure, record};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
@@ -354,6 +354,67 @@ fn seats_keep_the_owner_s_core_and_each_peer_s_core_to_themselves_on_the_owner_s
         seated(2, alone, &node, &core).is_err(),
         "the far node and the owner's core seat no peer"
     );
+}
+
+fn words<'w>(pairs: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'w {
+    |name| {
+        let short = name.strip_prefix("KESTRIKE_CELL_")?;
+        let (_, word) = pairs.iter().find(|(named, _)| *named == short)?;
+        Some(word.into())
+    }
+}
+
+#[test]
+fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let turn = |word: &str| stand(&words(&[("TURN_CPU", word.to_owned())]));
+    assert_eq!(stand(&words(&[])), Ok(()), "no word");
+    for cpu in permitted.cpus().filter(|cpu| *cpu < 128).take(8) {
+        let stood = (0..100).any(|_| {
+            assert_eq!(turn(&cpu.to_string()), Ok(()));
+            // SAFETY: `sched_getcpu` takes no argument and reads the calling thread's processor.
+            usize::try_from(unsafe { libc::sched_getcpu() }).ok() == Some(cpu)
+        });
+        assert!(stood, "processor {cpu}");
+        assert_eq!(CpuSet::current().ok(), Some(permitted), "processor {cpu}");
+    }
+    for word in ["128", "-1", "two", ""] {
+        let refused = "KESTRIKE_CELL_TURN_CPU: a processor below 128";
+        assert_eq!(turn(word), Err(refused.to_owned()), "{word:?}");
+    }
+    let last = permitted.cpus().last().expect("a permitted processor");
+    let others = permitted.cpus().filter(|cpu| *cpu != last && last < 128);
+    let others: Vec<usize> = others.collect();
+    if let Some(narrow) = CpuSet::from_cpus(&others).filter(|_| !others.is_empty()) {
+        narrow.apply_current().expect("the narrower set");
+        let refused = format!("KESTRIKE_CELL_TURN_CPU: {last}: the thread may not run there");
+        assert_eq!(turn(&last.to_string()), Err(refused));
+        assert_eq!(CpuSet::current().ok(), Some(narrow));
+    }
+}
+
+#[test]
+fn the_record_of_each_life_names_its_build_its_commit_and_both_switches() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let pairs = [
+        ("OWNER", "product".to_owned()),
+        ("SINCE_TRIM_BYTES", "0".to_owned()),
+        ("COMMIT", commit.to_owned()),
+    ];
+    let turned = asked(&words(&pairs)).expect("the words read");
+    let turned = turned.expect("the product's owner is named");
+    let unmade = Tenure {
+        report: Err("no life was made".to_owned()),
+        phases: Vec::new(),
+        cut: None,
+    };
+    let (passed, record) = said(&turned, 1, unmade);
+    let build = record["build"].as_object().expect("the build is an object");
+    let of = |name: &str| build.get(name).cloned().unwrap_or_default();
+    assert_eq!(of("executable"), "test");
+    assert_eq!(of("commit"), commit);
+    assert_eq!(of("measure"), cfg!(feature = "measure"));
+    assert!(!passed && build.len() == 4, "{record}");
 }
 
 /// Names of the functions by which the product's turn, its duties, its store lane, its volume or its checks take a

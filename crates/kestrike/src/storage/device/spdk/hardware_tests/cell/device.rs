@@ -760,7 +760,6 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.sessions.draw(opens)
     }
 
-    #[cfg(test)]
     super::binding::head_form! {
         fn product(
             &mut self,
