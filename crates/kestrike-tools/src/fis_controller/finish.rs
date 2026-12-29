@@ -54,7 +54,7 @@ struct Reading {
     killed: bool,
     /// The first negative `exit` among the entries, a death by a signal. The lane's own declared
     /// kill is none, whether or not the case's result was read: its `-SIGKILL` stands beside the
-    /// `killed` event of the case, and the scan passes it.
+    /// `killed` member the lane stores behind its send, and the scan passes it.
     died: Option<Integer>,
     first_failure: Option<Value>,
     manifest_sha256: Option<Value>,
@@ -540,10 +540,12 @@ fn unread(entry: &Object) -> bool {
 }
 
 /// Whether `entry` is of a case the lane killed as its role declares: its `exit` is `-SIGKILL`
-/// and it holds the `killed` event the lane's observer appended for the entry's case. That exit
+/// and it holds `killed` in one of the three forms the lane stores behind its send of that
+/// signal, and only behind it: the `killed` event its observer appended for the entry's case;
+/// an object with the member `unrecorded`, where the send succeeded and that append reported
+/// an error; and null, where the lane runs with no observer log. That exit
 /// is the lane's own act and no death the test caused, whether or not the lane read the case's
-/// result. A `killed` member the lane wrote without that event, for a kill it could not record,
-/// is none.
+/// result. An entry with no `killed` member is none: the lane withheld its kill, or sent none.
 fn killed_as_declared(entry: &Object) -> bool {
     let named = |event: &Object| {
         entry
@@ -551,9 +553,15 @@ fn killed_as_declared(entry: &Object) -> bool {
             .is_some_and(|id| event.get("case") == Some(id))
     };
     let sent = Value::Integer(whole(-i64::from(libc::SIGKILL)));
-    entry.get("exit") == Some(&sent)
-        && matches!(entry.get("killed"), Some(Value::Object(event))
-        if event.get("kind") == Some(&string("killed")) && named(event))
+    let stored = match entry.get("killed") {
+        Some(Value::Null) => true,
+        Some(Value::Object(killed)) => {
+            let event = killed.get("kind") == Some(&string("killed")) && named(killed);
+            event || killed.get("unrecorded").is_some()
+        }
+        _ => false,
+    };
+    entry.get("exit") == Some(&sent) && stored
 }
 
 /// `regular_closed` opens `path` with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns without
