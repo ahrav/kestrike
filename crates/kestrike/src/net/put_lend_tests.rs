@@ -6,6 +6,7 @@
 
 use super::datagram::PeerId;
 use super::frame::{Direction, Header, Kind, Status, VERSION};
+use super::owner::HELD_PLACES;
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{RESEND_COMPARISONS, RESEND_DIGESTS};
 use super::put_tests::{Scene, cancel, error, prepare, request, scene_roomy};
@@ -414,6 +415,47 @@ fn a_fragment_of_the_version_before_is_dropped_at_the_version_check_and_stores_n
         let mut published = results(&put(&mut scene, &frame));
         scene.turns(10);
         published += results(&scene.replies(PEER));
+        assert_eq!(published, 1);
+        assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+/// The upload of 45,000 bytes has six fragments under a window of four. The owner holds each claimed place, and
+/// the case settles the first window's four checks in the order 3, 2, 1, 0 and the last two in the order 5, 4,
+/// so each verdict but the last of a window comes back ahead of an earlier fragment's. The ACK behind each
+/// window's checks names the base the window's last fragment gives, 4 and then 6, the upload publishes once,
+/// and a GET returns the object. An owner that counted a fragment's checksum at its verdict's arrival, or that
+/// moved its base at a verdict above it, would end the upload or publish other bytes.
+#[test]
+fn verdicts_of_one_upload_that_come_back_crossed_publish_its_object_once() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4111);
+        let (at, serial, _) = ready(&mut scene, &object);
+        HELD_PLACES.with(|held| *held.borrow_mut() = Some(Vec::new()));
+        let (mut published, mut bases) = (0, Vec::new());
+        for window in [0..4u32, 4..6] {
+            let (count, checked) = (window.len(), window.start);
+            for index in window {
+                let frame = piece(&mut scene, at, serial, (&object, 8056), index);
+                let replies = put(&mut scene, &frame);
+                let ahead = base(&replies).unwrap_or(checked);
+                assert_eq!(
+                    ahead, checked,
+                    "fragment {index}: the base waits for its check"
+                );
+                assert_eq!(results(&replies), 0, "fragment {index}");
+            }
+            HELD_PLACES.with(|held| held.borrow_mut().as_mut().expect("the hold").reverse());
+            let settled = scene.owner.settle_held(scene.turn * 100);
+            assert_eq!(settled, vec![Some(Ok(())); count]);
+            scene.turns(10);
+            let replies = scene.replies(PEER);
+            assert_eq!(errors(&replies), [], "no fragment ends the upload");
+            published += results(&replies);
+            bases.push(base(&replies));
+        }
+        HELD_PLACES.with(|held| *held.borrow_mut() = None);
+        assert_eq!(bases[0], Some(4), "the first window's base");
         assert_eq!(published, 1);
         assert_eq!(scene.fetch(NAME), object);
     });

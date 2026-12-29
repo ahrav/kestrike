@@ -1,11 +1,13 @@
 //! This module formats initial directory listings and changes between checked directories.
 
+use std::fmt;
+
 use kestrike::failover::records::{Host, Layout};
 use kestrike::failover::zone_loop::directory::{
     Directory, DirectoryState, DiskEntry, HostEntry, MAX_HOSTS, ReconcilerProjection,
 };
 
-use crate::directory::Keys;
+use crate::directory::{Keys, Rows};
 
 /// A directory with the keys of the file it was read from.
 pub type Keyed = (Directory<ReconcilerProjection>, Keys);
@@ -204,6 +206,128 @@ pub fn retired(next: &Keyed, prior: Option<&Keyed>) -> Vec<Host> {
         .filter(|entry| !before(entry.host).is_some_and(retired))
         .map(|entry| entry.host)
         .collect()
+}
+
+/// Only `DirectoryState::Draining` in `prior` counts as a drain. Unlisted hosts count as undrained.
+pub fn undrained(retired: &[Host], prior: &Keyed) -> Vec<Host> {
+    let drained = |host: &Host| {
+        let listed = prior.0.host(*host);
+        listed.is_some_and(|entry| entry.state == DirectoryState::Draining)
+    };
+    let hosts = retired.iter().filter(|host| !drained(host));
+    hosts.copied().collect()
+}
+
+/// `--lost` treats `entry.instance` as terminated based on the operator's assertion.
+pub fn lost(entry: &HostEntry) -> String {
+    let (number, instance) = (entry.host.get(), entry.instance.as_str());
+    format!(
+        "host {number} is retired with no drain under `--lost {number}`, the word for a host whose instance \
+         {instance} reads terminated; this command reads no instance"
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unkept {
+    /// Only the repaired file lists the host.
+    Left(Host),
+    /// Only the candidate lists the host.
+    Added(Host),
+    /// `Changed` lists field differences from the repaired row with the fewest differences for the host, plus
+    /// any report or request key mismatches.
+    Changed(Host, Vec<&'static str>),
+}
+
+impl fmt::Display for Unkept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Left(host) => write!(f, "it leaves out host {}", host.get()),
+            Self::Added(host) => write!(f, "it adds host {}", host.get()),
+            Self::Changed(host, fields) => {
+                let fields = fields.join(", ");
+                write!(f, "it changes the {fields} of host {}", host.get())
+            }
+        }
+    }
+}
+
+fn differing(next: &HostEntry, held: &HostEntry) -> Vec<&'static str> {
+    let (to, from) = (next.placement, held.placement);
+    let fields = [
+        ("instance", next.instance != held.instance),
+        ("zone", to.zone != from.zone),
+        ("partition", to.partition != from.partition),
+        ("color", to.color != from.color),
+        ("state", next.state != held.state),
+    ];
+    let differs = fields.iter().filter(|(_, differs)| *differs);
+    differs.map(|(name, _)| *name).collect()
+}
+
+/// `unkept` reports differences between `next` and `rows`. A host of `rows` that `next` omits is `Left`, and a
+/// host of `next` outside `rows` other than `named` is `Added`. A host other than `named` is `Changed` when its
+/// row in `next` differs from every `rows` entry for that host, or `rows` holds report or request digests for
+/// the host and the candidate fails to match any digest of the corresponding kind.
+pub(crate) fn unkept(next: &Keyed, rows: &Rows, named: Option<Host>) -> Vec<Unkept> {
+    let (next, keys) = next;
+    let mut listed: Vec<Host> = rows.hosts.iter().map(|entry| entry.host).collect();
+    listed.sort_unstable();
+    listed.dedup();
+    let mut out: Vec<Unkept> = (listed.iter())
+        .filter(|host| next.host(**host).is_none())
+        .map(|host| Unkept::Left(*host))
+        .collect();
+    for host in listed.iter().filter(|host| Some(**host) != named) {
+        let Some(entry) = next.host(*host) else {
+            continue;
+        };
+        let held = rows.hosts.iter().filter(|held| held.host == *host);
+        let mut fields = (held.map(|held| differing(entry, held)))
+            .min_by_key(Vec::len)
+            .unwrap_or_default();
+        let (reports, requests) = rows.key_digests(*host);
+        let kept = |held: &[String], key: Option<String>| {
+            held.is_empty() || key.is_some_and(|key| held.contains(&key))
+        };
+        if !kept(&reports, keys.report_digest(*host)) {
+            fields.push("report key");
+        }
+        if !kept(&requests, keys.request_digest(*host)) {
+            fields.push("request key");
+        }
+        if !fields.is_empty() {
+            out.push(Unkept::Changed(*host, fields));
+        }
+    }
+    let added = next.hosts().iter().map(|entry| entry.host);
+    let added = added.filter(|host| Some(*host) != named && listed.binary_search(host).is_err());
+    out.extend(added.map(Unkept::Added));
+    out
+}
+
+/// `check` accepts cross-zone additions and activations; these lines are advisory.
+pub fn outside(next: &Keyed, prior: &Keyed) -> Vec<String> {
+    let (next, prior) = (&next.0, &prior.0);
+    let zone = next.zone();
+    let mut out = Vec::new();
+    for entry in next.hosts() {
+        let act = match prior.host(entry.host) {
+            _ if entry.placement.zone == zone => continue,
+            None => "added",
+            Some(earlier)
+                if entry.state == DirectoryState::Active && earlier.state != entry.state =>
+            {
+                "set to `active`"
+            }
+            Some(_) => continue,
+        };
+        let (number, other) = (entry.host.get(), entry.placement.zone.0);
+        out.push(format!(
+            "host {number} is {act} with zone {other}, another zone than the directory file's zone {}",
+            zone.0
+        ));
+    }
+    out
 }
 
 #[cfg(test)]

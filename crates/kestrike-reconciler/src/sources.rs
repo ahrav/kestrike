@@ -24,15 +24,17 @@ use kestrike::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{Item, Key, Version, Watermark, WatermarkLog, Write};
+use kestrike::storage::store::{
+    Ask, CallTimes, Item, Key, Pace, Version, Watermark, WatermarkLog, Write,
+};
 
 /// The report source that answers `Unreachable` for every host.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoReports;
 
 impl ReportSource for NoReports {
-    fn latest(&mut self, _: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        Err(Unreachable)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        hosts.iter().map(|_| Err(Unreachable)).collect()
     }
 }
 
@@ -316,6 +318,18 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
         self.exchange.write_all(writes)
     }
 
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        _ask: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        (self.write_all(writes), Pace::Slow)
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        self.exchange.call_times()
+    }
+
     fn pause(&mut self, us: u64) -> Option<u64> {
         self.exchange.pause(us)
     }
@@ -379,8 +393,8 @@ pub struct Sources<R, I, V, C> {
 }
 
 impl<R: ReportSource, I, V, C> ReportSource for Sources<R, I, V, C> {
-    fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        self.reports.latest(host)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        self.reports.latest(hosts)
     }
 }
 

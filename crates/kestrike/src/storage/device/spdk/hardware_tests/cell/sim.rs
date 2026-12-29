@@ -148,7 +148,7 @@ impl<'a> Sim<'a> {
 
     fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
         let capacity = self.media.borrow().len() as u64;
-        let transfer = self.arena.config().pool(PoolKind::ReadResponse).buffer_len;
+        let transfer = self.arena.config().pool(PoolKind::ReceiveWrite).buffer_len;
         let base = config_for(7);
         let config = SimConfig {
             capacity,

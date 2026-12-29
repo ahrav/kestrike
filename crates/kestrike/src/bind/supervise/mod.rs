@@ -5,9 +5,11 @@
 //! compiled for tests and under the lab cfg alone: no default build holds a supervisor, since no default
 //! build holds an owner to supervise.
 //!
-//! - [`supervise`] is the loop (`shell`): the core's events and outputs, the record's lines, the stop.
-//! - `child` is one child: its launch, the hook ahead of its exec, the lines of its standard output and the
-//!   frames of its status pipe.
+//! - [`supervise`] is the loop (`shell`): the core's events and outputs, the record's lines, the stop, and
+//!   the one thread beside the loop, which the shell reserves at the supervision's start and to which a
+//!   start offers the read of its child's image for its `start` line.
+//! - `child` is one child: its launch, the hook ahead of its exec, the read of the image it runs, the lines
+//!   of its standard output and the frames of its status pipe.
 //! - [`frames`] is the status pipe between a child and its supervisor: one status of the link codec a frame,
 //!   the two sides of the pipe and the relay of an owner's status cell.
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
@@ -33,9 +35,11 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
+pub use child::file_sha256;
 pub use reader::{EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read};
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use shell::{
-    Exited, Failed, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision, supervise,
+    Exited, Failed, IMAGE_WAIT, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision,
+    supervise,
 };

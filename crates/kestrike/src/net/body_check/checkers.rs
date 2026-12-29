@@ -14,6 +14,7 @@ use super::worker::{Empty, Source};
 
 pub struct Checkers<H, P, R: Runtime = Std> {
     set: Vec<Checker<H, P, R>>,
+    hits: Box<[u64]>,
     next: usize,
 }
 
@@ -21,32 +22,32 @@ pub type BodyCheckers<'a, P> = Checkers<NicHold<'a>, P, Std>;
 
 impl<H: Held, P: Copy + Send + 'static> Checkers<H, P, Std> {
     pub fn start(capacity: u32, cpus: &[usize], ring: &KeyRing) -> std::io::Result<Self> {
-        Self::start_with(capacity, cpus, ring, Empty)
+        Self::start_with(capacity, cpus, ring, vec![Empty; cpus.len()])
     }
 
-    pub(crate) fn start_with(
+    pub(crate) fn start_with<S: Source + Send + 'static>(
         capacity: u32,
         cpus: &[usize],
         ring: &KeyRing,
-        source: impl Source + Send + 'static,
+        sources: Vec<S>,
     ) -> std::io::Result<Self> {
-        let set = match cpus {
-            [] => vec![Checker::start(capacity, None, ring)?],
-            [first, rest @ ..] => {
-                let mut set = vec![Checker::start_with(capacity, *first, ring, source)?];
-                for cpu in rest {
-                    set.push(Checker::start(capacity, Some(*cpu), ring)?);
-                }
-                set
-            }
-        };
-        Ok(Self::over(set))
+        assert_eq!(sources.len(), cpus.len(), "each CPU's thread has a source");
+        if cpus.is_empty() {
+            return Ok(Self::over(vec![Checker::start(capacity, None, ring)?]));
+        }
+        let start = |(cpu, source): (&usize, S)| Checker::start_with(capacity, *cpu, ring, source);
+        let set: std::io::Result<Vec<_>> = cpus.iter().zip(sources).map(start).collect();
+        Ok(Self::over(set?))
     }
 }
 
 impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
     pub(super) fn over(set: Vec<Checker<H, P, R>>) -> Self {
-        Self { set, next: 0 }
+        Self {
+            hits: vec![0; set.len()].into_boxed_slice(),
+            set,
+            next: 0,
+        }
     }
 
     pub fn rekey(&mut self, ring: &KeyRing) {
@@ -64,9 +65,20 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         self.set.iter().map(Checker::out).sum()
     }
 
+    /// The return value counts verdicts returned by [`take`](Self::take) across all checkers, modulo 2^32.
     #[cfg(test)]
-    pub(super) fn owes(&self) -> Vec<u64> {
-        self.set.iter().map(Checker::owed).collect()
+    pub(crate) fn taken(&self) -> u32 {
+        (self.set.iter()).fold(0, |sum, checker| sum.wrapping_add(checker.taken))
+    }
+
+    pub fn owes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.set.iter().map(Checker::owed)
+    }
+
+    pub fn hits_owe(&mut self, owed: impl Iterator<Item = u64>) {
+        for (hits, owed) in self.hits.iter_mut().zip(owed) {
+            *hits = owed;
+        }
     }
 
     pub fn owed(&self) -> u64 {
@@ -83,7 +95,7 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
     )]
     pub fn push(&mut self, hold: H, job: Job<P>) -> Result<(), Refused<H, P>> {
         let count = self.set.len();
-        let least = (0..count).min_by_key(|&at| self.set[at].owed());
+        let least = (0..count).min_by_key(|&at| self.set[at].owed() + self.hits[at]);
         let mut offered = Refused { hold, job };
         for step in 0..count {
             let at = (least.unwrap_or(0) + step) % count;
@@ -93,6 +105,10 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
             }
         }
         Err(offered)
+    }
+
+    pub fn publish(&mut self) {
+        self.set.iter_mut().for_each(Checker::publish);
     }
 
     pub fn check_here(&self, refused: &Refused<H, P>) -> Option<Verdict<P>> {

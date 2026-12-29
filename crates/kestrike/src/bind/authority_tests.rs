@@ -929,6 +929,77 @@ fn each_owner_lock_check_refuses_instance_before_any_write_where_the_binder_reje
     each_owner_lock_check_refuses_instance(reject_mount_table);
 }
 
+#[test]
+fn each_owner_lock_check_refuses_a_mappings_record_that_other_users_can_write_before_any_write() {
+    use super::binder::Unruled;
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    /// The flag is `true` when the local record matches its pre-check snapshot.
+    type Row = (&'static str, Fresh, bool);
+    let mode = |path: &Path, bits| fs::set_permissions(path, fs::Permissions::from_mode(bits));
+    let [read, prepare, fresh, standby] = admission_paths();
+    let checks: [Run; 5] = [
+        read,
+        prepare,
+        fresh,
+        standby,
+        ("persist", |setup| {
+            let key = record().pair().key;
+            stepped(|| fresh_records(setup).persist(&holder(), 0, key))
+        }),
+    ];
+    let ran = |bits| {
+        checks.map(|(check, run)| -> Row {
+            let mut setup = Setup::new();
+            mode(&setup.state.join("mappings"), bits).unwrap();
+            let before = snapshot(&setup);
+            let ran = run(&mut setup);
+            (check, ran, snapshot(&setup) == before)
+        })
+    };
+    let refused = |(check, _): Run| -> Row {
+        let refusal = Err(FreshError::Admission(AdmissionError::Volume));
+        (check, (refusal, vec![], vec![]), true)
+    };
+    assert_eq!(ran(0o666), checks.map(refused));
+    let admitted = ran(0o600).map(|(check, (ran, ..), _)| (check, ran));
+    assert_eq!(admitted, checks.map(|(check, _)| (check, Ok(()))));
+
+    let setup = Setup::new();
+    let named = setup.state.join("mappings");
+    let owner = super::fixture::euid();
+    let restart = || match setup.lock.restart_authority(setup.host(), record()) {
+        Ok(authority) => Ok(authority.map(drop)),
+        Err(super::MappingsError::Io(error)) => Err(Unruled::of(&error).cloned()),
+        Err(other) => panic!("{other:?}"),
+    };
+    let unruled = |mode| {
+        let path = named.clone();
+        Err(Some(Unruled { path, owner, mode }))
+    };
+    mode(&setup.state, 0o755).unwrap();
+    mode(&named, 0o666).unwrap();
+    let before = snapshot(&setup);
+    assert_eq!(
+        restart(),
+        unruled(0o666),
+        "mode 0666 in a directory of 0755"
+    );
+    mode(&named, 0o600).unwrap();
+    assert_eq!(restart(), Ok(Ok(())), "mode 0600 in a directory of 0755");
+    let stand_in = setup.root.join("overflowuid");
+    fs::write(&stand_in, format!("{owner}\n")).unwrap();
+    super::lock::STAND_IN_OVERFLOW.set(Some(stand_in));
+    let unmapped = restart();
+    super::lock::STAND_IN_OVERFLOW.set(None);
+    assert_eq!(
+        unmapped,
+        unruled(0o600),
+        "an owner that reads as the overflow user"
+    );
+    assert_eq!(snapshot(&setup), before);
+}
+
 /// Under a mount over the board asset tag's file or the boot ID's each check's refusal keeps its place among the
 /// refusals beside it. The restart's authority refuses `Instance` where its mappings file is gone, and not with
 /// the file's read error. The admission's binding, through the public read, and the fresh records' persist refuse
@@ -2119,13 +2190,11 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
         "the kept record replays"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume)), 1);
-    // The passing run sends the store the bump and the Confirm of the shard record and the fence's one write of
-    // each coverage page. A write of the volume record, committed or refused, would be one request more.
     let pages = usize::from(tests::shard_record(0).pages.get());
     assert_eq!(
         requests.seen().1,
-        2 + pages,
-        "no enrollment write: the store's write requests are the bump, the Confirm and one a coverage page"
+        3 + pages,
+        "no enrollment write: the store's write requests are the bump, the Confirm, one a coverage page and the close"
     );
 }
 
@@ -3739,7 +3808,7 @@ fn production_attach_refuses_keyless_and_invalid_config_without_publication() {
     let config = SpdkConfig {
         queue_depth: 8,
         queue_pairs: 1,
-        timeout_io_us: 1,
+        timeout_io_us: Some(1),
         timeout_admin_us: 1,
         slice: None,
     };
@@ -5940,7 +6009,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                     (true, shard),
                     (true, shard)
                 ],
-                fence.to_vec()
+                fence.to_vec(),
+                vec![(true, shard)]
             ]
             .concat(),
             vec![
@@ -5965,7 +6035,8 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                     (true, shard),
                     (false, volume)
                 ],
-                fence.to_vec()
+                fence.to_vec(),
+                vec![(true, shard)]
             ]
             .concat(),
             vec!["start", "ready", "host", "report", "preempt", "report"]
@@ -6575,7 +6646,7 @@ fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow
     let config = SpdkConfig {
         queue_depth: 8,
         queue_pairs: 1,
-        timeout_io_us: 1,
+        timeout_io_us: Some(1),
         timeout_admin_us: 1,
         slice: None,
     };

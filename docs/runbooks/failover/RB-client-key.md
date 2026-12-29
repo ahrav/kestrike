@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -133,7 +133,11 @@ process has started again.
   (`PrincipalKeys::parsed`): a key file that a start refuses ends each restart of steps 3 and 4 at that
   refusal. Write the whole new key file under a
   name that no configuration has ever named, at mode 0600: each other principal's line as the earlier file
-  holds it, and the new key on the line of `{principal}`. Sync that file and its directory. Then replace the
+  holds it, and the new key on the line of `{principal}`. Hold the new file to the earlier one, the file that the
+  configuration's `keys` line names, ahead of the rename: the two hold the same principals, the line of
+  `{principal}` differs, and every other line is the same. The key source's rules admit a file in which the new key
+  stands on another principal's line, the earlier file's own bytes, and another owner's file, and a start admits the
+  leaked key under each of them or refuses another service. Sync that file and its directory. Then replace the
   configuration by one whose `keys` line names the new file and whose other lines stand as they stood: a synced
   file renamed into place, and its directory synced. The earlier key file stays as it stands.
 - **Expected invariant:** a start on the host reads the new configuration beside the new key file or, ahead of
@@ -243,7 +247,7 @@ process has started again.
   waiting standby, which no request reaches: its proof is the start of step 3.
 - **Timeout:** `{limit_ms}` and one minute for each request word.
 - **Deviation:** the first `miss` exits 0: the owner admits the leaked key, so its process did not start behind
-  its host's publication. Stop, leave the service as it runs, and escalate to `{escalation_owner}` with the
+  its host's publication, or the key file of that publication still holds the leaked key. Stop, leave the service as it runs, and escalate to `{escalation_owner}` with the
   reply and the evidence of steps 2 and 4. The second `miss` exits 1: read the reply's `code=check:` fact and
   the service's key file against the line step 2 published for `{principal}`, and escalate with both. A stop
   of the unit that `docs/client-host.md` reads as unresolved: start no hosted client on that host and escalate.

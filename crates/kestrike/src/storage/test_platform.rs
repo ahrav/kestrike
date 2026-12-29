@@ -718,6 +718,12 @@ impl super::Storage<TestPlatform> {
         self.with_suffix(|log| log.append(now, &record)).ok()
     }
 
+    #[cfg(test)]
+    pub(crate) fn probe_evicted(&self, victims: u64) {
+        let evicted = &self.maintain.evicted;
+        evicted.fetch_add(victims, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The probe models an evicting fill with REMOVE and INSERT records for planted entries, appended at `now` in
     /// nanoseconds. The probe returns `None` when the storage is closed or its capture mutex is busy or poisoned.
     #[cfg(test)]

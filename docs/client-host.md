@@ -122,7 +122,14 @@ buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
 `--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and
 not an 81st slot: 30,801,920 bytes of receive buffers where the pools above
 hold 16,777,216. A client that keeps `--slots 2` under such an owner holds
-2 requests in flight, whatever the owner's table.
+2 requests in flight, whatever the owner's table. Over a
+volume of 98,304 slots the session holds 88, 24 of them a client's puts.
+
+Those 80 are the slots of an owner with one client or two. An owner with more
+divides its gets and its puts among them: five clients get 31 slots each, 25
+of them for gets ([What a client reaches](sizing.md#what-a-client-reaches)).
+A client that asks more slots than the owner gives holds the owner's count in
+flight, and its receive buffers stay sized by what it asked.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
@@ -137,8 +144,10 @@ the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
 
-On a host with no guest IOMMU nothing pins these pages, and the network
-device keeps the physical address of each. Such a host runs with two
+On a host with no guest IOMMU the network device keeps the physical address
+of each of these pages. A running client pins each page, and the kernel ends
+every pin where the process ends: behind a kill the pages keep their frames
+by the host's two settings alone. Such a host runs with two
 settings, under which its kernel moves no huge page by itself. A start
 refuses the host without them, at exit status 1 and ahead of every stage.
 The program writes the refusal on standard error as one line, which starts
@@ -162,6 +171,23 @@ stands over `/proc/meminfo` or over a file of `/proc/sys/vm`, as a container
 that lays a file of its own there makes, or the text is malformed, or the
 read failed. Neither act above lifts that refusal. Lift the cause that the
 line names, and start the client where the kernel's own file reads.
+
+A start also needs to read whether the host has an IOMMU and whether VFIO runs
+without one. Where it cannot, no act on the two settings above helps. The line
+then holds `guest_iommu: None`: the start could not list `/sys/class/iommu`,
+or a mount stands over it. Or it holds `vfio_no_iommu: None`:
+`/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` stands and did not
+open, or gave no byte. A caller of the C library reads
+`KESTRIKE_START_STAGE_THREAD` here too. Let the client's own user list the
+directory and read the file on the host: `ls /sys/class/iommu` and
+`cat /sys/module/vfio/parameters/enable_unsafe_noiommu_mode`. An empty or
+absent class and an absent parameter are readings and refuse no start by
+themselves. Then start the client where both read. The start touched no device.
+
+The environment reads the two once more behind the arena. A reading that fails
+only then prints `PinError { step: Posture, code: 0, cause: ... }`, whose cause
+names the same two paths, and the C library returns
+`KESTRIKE_START_STAGE_ENVIRONMENT`. The act is the same.
 
 "A host whose kernel can move its huge pages" in
 `docs/runbooks/failover/RB-bind-volume.md` holds the order for a host that
@@ -402,10 +428,15 @@ ran.
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
 | `the mappings' directory: cell-unstopped ...; reboot the host before the next start` | The mark of the boot refused the start under its locks: an earlier start over this mappings' directory kept memory its network device may still reach in this boot, or the mark holds no boot's ID, or the host's boot ID is malformed or does not read while a mark stands. The start removed no record, read no count and called no stage. Start no hosted client on the host, over this directory or another, and run no bind and no release, as "The stop timeout" has it for an unresolved stop: the program itself refuses only the starts that name this mappings' directory. Do not remove the file to pass it: no word of the program lifts the mark. Step 3's Deviation of the bind runbook has the reads of a parked client and the escalation for the host's containment. A start in the next boot removes a mark that holds this boot's ID at the name `cell-unstopped`. One that the line names at `cell-unstopped.<pid>.aside` is stale in the next boot: it gives no refusal of its own there, and no start removes it; while it stands, a start whose process ID is that `<pid>` can take no entry aside, so its removal of another boot's mark and its lift are refused. A mark that holds no boot's ID refuses every start, at either name, until it is removed behind the reboot. |
-| `the mark of the boot was not lifted from the mappings' directory: ...; reboot the host before the next start`, and `the start failed: ... cell-unstopped ...` | The first: the start released, and its mark could not be lifted, so the start ended at 1. Its `end` record holds no word of the mark, so `stop` and `check` answer from that record as they do behind a lifted mark. The mark can stand at its name or at the name `cell-unstopped.<pid>.aside`, and at either it refuses the next start over that directory in this boot. The second: the start's polling thread was refused at the mark and the start took nothing: it could not lay its mark, its own read of the mark refused as the row above has it, or it could not list the mappings' directory, the fault that the row of `the mappings' directory: cell-unstopped: listing: <error>` below has, here behind the removal of the earlier run's records and the first count. Read what the line names in the mappings' directory. A lay that failed behind its link removes the mark it linked; where that removal failed too, the mark can stand, and it then refuses the next start over that directory. Hold the first as the row above has it. |
+| `the mark of the boot was not lifted from the mappings' directory: ...; reboot the host before the next start`, and `the start failed: ... cell-unstopped ...` | The first: the start released, and its mark could not be lifted, so the start ended at 1. Its `end` record holds no word of the mark, so `stop` and `check` answer from that record as they do behind a lifted mark. The mark can stand at its name or at the name `cell-unstopped.<pid>.aside`, and at either it refuses the next start over that directory in this boot. The second: the start's polling thread was refused at the mark and the start took nothing: it could not lay its mark, its own read of the mark refused as the row above has it, or it could not list the mappings' directory, the fault that the row of `the mappings' directory: cell-unstopped: listing: <error>` below has, here behind the removal of the earlier run's records and the first count. Read what the line names in the mappings' directory. A lay that failed behind its link removes the mark it linked, except behind a look that found the entry at the mark's name on another mount, where it removes nothing; where the mark it linked stands, as where that removal failed too, it refuses the next start over that directory in this boot. Hold the first as the row above has it. |
 | `the mappings' directory: cell-unstopped: listing: <error>` | The start was refused under its locks, at status 1, and removed no record, read no count and called no stage: it could not list its mappings' directory, which it does to find a mark that a removal set aside. The line holds the listing's error and names no reboot: the listing was not made, so it shows neither a mark nor that none stands. A directory whose mode keeps its read from the unit's user is refused at the lock, by another line, so this one is a fault behind the lock, as a limit on the process's open files is. The next start does not meet the line again once the fault has passed. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
+
+`kestrike-client --version` prints the frame version that the program reads
+and writes, in its line `family=Frame reads=<low>-<high> writes=<low>-<high>`,
+and the client and an owner whose build reads and writes another frame
+version take no frame of each other.
 
 ## Requests across an owner's restart
 
