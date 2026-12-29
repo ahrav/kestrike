@@ -1107,7 +1107,8 @@ fn an_nvme_owner_s_journal_turns_twice_past_its_region_at_a_drive_s_rate_inside_
 /// maintenance keeps one in 256 of them free, 3,906, which is more than the 2,816 removals that a full queue of
 /// 128 blocks holds at 22 fills a block, and so does a rotating disk; on a volume it keeps one in 1,024, 976. A mapped
 /// kind keeps its reserve of slots above that share: 7,016 on `nvme`, 4,678 on `ebs` and 631 on `hdd`, which
-/// are 87,700, 58,480 and 7,895 removals a second over 80 ms. A volume mapped to no kind keeps the share alone.
+/// are 87,700, 58,480 and 7,895 removals a second over 80 ms. An unmapped volume reserves
+/// 98 slots above its share.
 /// A plan of 1,024 keys keeps its 64 spare slots on every kind, which hold its share and its reserve of 34.
 #[test]
 fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and_one_of_1_024_its_spare()
@@ -1142,7 +1143,7 @@ fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and
         (Some(DeviceKind::Nvme), 3_906 + 7_016),
         (Some(DeviceKind::Ebs), 976 + 4_678),
         (Some(DeviceKind::Hdd), 3_906 + 631),
-        (None, 976),
+        (None, 976 + 98),
     ];
     for (kind, kept) in rows {
         assert_eq!(floor(1_000_000, kind), (1_000_064, kept), "{kind:?}");
@@ -1198,11 +1199,18 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowanc
         (2 * 55 * 63 + 1, 320_000_000 / 4_096, 320_000_000 / 68_400),
         (6_931, 78_125, 4_678)
     );
+    assert_eq!(
+        (
+            320_u64 * 262_144 * 80 / 1_000 / 4_096,
+            320_u64 * 262_144 * 80 / 1_000 / 68_400
+        ),
+        (1_638, 98)
+    );
     for (keys, share) in [(200_000, 195), (1_000_000, 976)] {
         let (_, retired, low, slots, _) = read(64, keys, None);
         assert_eq!(
             (retired, low, slots),
-            (6_931, 6_931, share),
+            (6_931 + 1_638, 6_931 + 1_638, share + 98),
             "{keys} keys and no stated rate"
         );
         let (_, retired, low, slots, _) = read(64, keys, Some(4_000_000_000));
