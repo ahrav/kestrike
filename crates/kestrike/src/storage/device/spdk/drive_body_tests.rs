@@ -1388,6 +1388,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     };
     let admitted = several.admitted(host, &locks, &seating);
     let admitted = admitted.unwrap_or_else(|unfit| panic!("the host holds two owners: {unfit}"));
+    let root = crate::bind::HeldDirectory::open(&dir).unwrap();
     let places = Places::new(host, &locks, 2);
     let ports = Leased {
         lost: ground.lost,
@@ -1402,6 +1403,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     let said = |line: String| lines.lock().unwrap().push(line);
     let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
         several: &several,
+        root: &root,
         places: &places,
         permitted: &permitted,
         standing: 64,
@@ -1923,4 +1925,61 @@ fn a_lent_driver_s_stop_gives_its_proof_once_the_device_answered_and_none_past_f
         "the stop reads its clock at its start and behind each of four polls, one drain bound apart"
     );
     finish();
+}
+
+/// An owner that served through a link would leave its record where the root's mark bars no bind and no release.
+#[test]
+fn an_owner_s_directory_that_is_a_link_refuses_the_owner_s_start_by_name() {
+    use crate::host::several::{Parts, Places, Ranged, Road, road};
+
+    let setup = crate::bind::authority_tests::Setup::new();
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-linked", 0o700);
+    for name in ["owner.0", "one"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+    }
+    std::os::unix::fs::symlink("one", dir.join("owner.1")).unwrap();
+    let config = crate::host::config::Config {
+        state: dir.clone(),
+        ..crate::host::plan::shared_by(2)
+    };
+    let entry = NvmeBinding {
+        volume: DRIVE.to_owned(),
+        capacity: 5_625_000_000_000,
+        ..crate::host::recover_reach_tests::mapped_at(crate::failover::records::Reach::Instance)
+    };
+    let several = match road(&config, crate::host::plan::cpus(), &entry) {
+        Ok(Road::Ranges(several)) => several,
+        other => panic!("two owners plan the ranges of the drive: {other:?}"),
+    };
+    let locks = setup
+        .host()
+        .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS));
+    let root = crate::bind::HeldDirectory::open(&dir).unwrap();
+    let places = Places::new(setup.host(), &locks, 2);
+    let (ports, serves) = (Leased::default(), Waits::default());
+    let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
+        several: &several,
+        root: &root,
+        places: &places,
+        permitted: &[],
+        standing: 64,
+        controller: None,
+        bind: &|_| Ok(None),
+        frames: &Heap,
+        held: None,
+        ports: &ports,
+        serves: &serves,
+        said: &|_| {},
+    });
+    let locked = |owner| owner_body::Owner::lock(&ranged, owner).map(drop);
+    assert_eq!(
+        locked(0),
+        Ok(()),
+        "control: a directory of its own is locked"
+    );
+    let refused = locked(1).expect_err("a link is no owner's directory");
+    let named = format!("the lock of {}: a link ", dir.join("owner.1").display());
+    assert!(refused.starts_with(&named), "{refused}");
+    assert!(!dir.join("one").join("bind.lock").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

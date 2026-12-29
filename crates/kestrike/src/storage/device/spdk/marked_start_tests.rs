@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::super::attach_tests::stamp_pci;
@@ -1460,8 +1460,9 @@ impl quiet_port::Port for Addressed<'_> {
 }
 
 /// A killed process of two owners with a network function each. A function answers its proof where `quiet` says so,
-/// and `left` holds whether the process's files are left in the pool. The return is the start's line, the functions
-/// asked, each range's files and whether the mark stands.
+/// and `left` holds whether the process's files are left in the pool. The second function stands in the record of
+/// owner 1, or of owner 5 with no file left, where the records alone name it. The return is the start's line, the
+/// functions asked, each range's files and whether the mark stands.
 fn lifted_over_two_cards(
     bdf: &str,
     quiet: [bool; 2],
@@ -1474,7 +1475,7 @@ fn lifted_over_two_cards(
     fs::create_dir_all(host.pci(SECOND)).unwrap();
     stamp_pci(host, SECOND, (0x1d0f, 0xec20));
     stamp_mark(host, SECOND, MARK);
-    let record = place.card(1).join("mappings");
+    let record = place.card(if left { 1 } else { 5 }).join("mappings");
     let mut second = Mappings::read(&record).unwrap();
     second.eni.as_mut().unwrap().eni.bdf = SECOND.to_owned();
     second.write(&record).unwrap();
@@ -1579,7 +1580,8 @@ fn a_lift_behind_two_owners_whose_files_are_gone_from_the_pool_asks_each_card_th
 }
 
 #[test]
-fn a_lift_over_an_owner_s_record_that_does_not_read_keeps_the_files_and_the_mark() {
+fn a_lift_over_an_owner_s_record_that_names_no_function_of_this_boot_keeps_the_files_and_the_mark()
+{
     let lifted = |bdf: &str, change: fn(&Path)| {
         lifted_over_ranges(bdf, 1, port::Scene::killed(), |place| {
             change(&place.card(1));
@@ -1593,12 +1595,29 @@ fn a_lift_over_an_owner_s_record_that_does_not_read_keeps_the_files_and_the_mark
         fs::remove_dir_all(state).unwrap();
         fs::write(state, "no directory").unwrap();
     });
+    let linked = lifted("0000:ec:01.0", |state| {
+        let led = state.with_file_name("one");
+        fs::rename(state, &led).unwrap();
+        symlink(led, state).unwrap();
+    });
+    let dangling = lifted("0000:ec:02.0", |state| {
+        fs::remove_dir_all(state).unwrap();
+        symlink("nowhere", state).unwrap();
+    });
+    let earlier = lifted("0000:ec:03.0", |state| {
+        let path = state.join("mappings");
+        let mut record = Mappings::read(&path).unwrap();
+        record.boot = EARLIER.to_owned();
+        record.write(&path).unwrap();
+    });
+    let unlisted = "/owner.1: a link or another entry that is no directory stands at its name; \
+                    behind the reboot and ahead of the next start, remove that entry";
     for (lifted, why) in [
         (garbled, "owner 1 of the earlier process: its mappings: "),
-        (
-            opaque,
-            "the owners' records below this state directory did not list: ",
-        ),
+        (opaque, unlisted),
+        (linked, unlisted),
+        (dangling, unlisted),
+        (earlier, "/owner.1 where the next start serves no owner 1; "),
     ] {
         assert!(lifted.line.contains(why), "{}", lifted.line);
         assert!(
@@ -1619,5 +1638,37 @@ fn a_lift_over_an_owner_s_record_that_does_not_read_keeps_the_files_and_the_mark
         !unrecorded.mark_kept && unrecorded.files.iter().all(Vec::is_empty),
         "a directory that holds no record names no card: {}",
         unrecorded.line
+    );
+}
+
+/// A person renames the drive's directory while a start holds its lock. No file stands in the pool, so the owners'
+/// records alone name the functions.
+#[test]
+fn a_lift_in_a_directory_that_was_renamed_under_its_lock_reads_the_owners_below_it_and_keeps_the_mark()
+ {
+    let place = Place::new("0000:ea:1f.0");
+    place.killed();
+    stated(&place, Place::bound());
+    place.card(0);
+    let planted = place.standing();
+    let state = &place.rig.setup.state;
+    let aside = state.with_extension("aside");
+    let (double, device) = (
+        Double::over(Scene::killed()),
+        port::Double::over(port::Scene::killed()),
+    );
+    let wired = Wired::over(&device);
+    fs::rename(state, &aside).unwrap();
+    let clear = Ahead(Ok(false));
+    let read = read_wired(&place, &double, Some(&wired), place.shown(), &clear);
+    fs::rename(&aside, state).unwrap();
+    let line = read.marked.expect("the start ends with a line");
+    assert!(
+        line.contains("owner 0 of the earlier process: the lock of its state directory "),
+        "{line}"
+    );
+    assert!(
+        planted.is_some() && place.standing() == planted,
+        "the mark stays while an owner's function is not asked: {line}"
     );
 }

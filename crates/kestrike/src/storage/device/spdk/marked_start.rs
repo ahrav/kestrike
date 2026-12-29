@@ -20,13 +20,17 @@ use super::disk::{BoundClaim, PortClaim};
 use super::quiet::{self, Certificate, Controller, OnHost, Refusal};
 use super::quiet_port;
 use crate::bind::{
-    BOOT_MARK_NAME, EniBinding, Host, InstanceMark, Mappings, OwnerLock, SysfsKernel,
-    recorded_owners,
+    BOOT_MARK_NAME, EniBinding, Host, InstanceMark, Mappings, MappingsError, OwnerLock,
+    SysfsKernel, recorded_owners,
 };
 use crate::native::Unopened;
 
 /// Each refusal line of [`quiet_boot`] ends with these words.
 const REBOOT: &str = "reboot the host before the next start";
+
+/// The time of the act that an owner's directory asks for beside the reboot: a boot alone changes neither a record
+/// that no start serves nor an entry that is no directory, so the next kill's lift would be refused for it again.
+const BEHIND_THE_REBOOT: &str = "behind the reboot and ahead of the next start";
 
 #[derive(Debug)]
 pub(crate) struct Quieted {
@@ -100,7 +104,11 @@ fn cards(
         format!("the ranges of this state directory's earlier starts under {pool}: {error}")
     })?;
     let recorded = recorded_owners(lock).map_err(|error| {
-        format!("the owners' records below this state directory did not list: {error}")
+        let act = match error.kind() {
+            io::ErrorKind::NotADirectory => format!("; {BEHIND_THE_REBOOT}, remove that entry"),
+            _ => String::new(),
+        };
+        format!("the owners' records below this state directory did not list: {error}{act}")
     })?;
     let owners: BTreeSet<u32> = ranges.into_iter().chain(recorded).collect();
     let (mut functions, mut locks) = (Vec::<Card>::new(), Vec::new());
@@ -108,7 +116,7 @@ fn cards(
     for owner in owners {
         let state = lock.state_dir().join(format!("owner.{owner}"));
         let lacked = |what: &dyn Display| format!("owner {owner} of the earlier process: {what}");
-        let held = OwnerLock::acquire_unswept(&state).map_err(|error| {
+        let held = OwnerLock::acquire_below(lock.directory(), &state, false).map_err(|error| {
             let state = state.display();
             lacked(&format_args!(
                 "the lock of its state directory {state}: {error}"
@@ -118,8 +126,15 @@ fn cards(
             .mappings()
             .map_err(|error| lacked(&format_args!("its mappings: {error:?}")))?;
         record.check_current(shown.0, shown.1).map_err(|other| {
+            let act = match other {
+                MappingsError::Boot => format!(
+                    "; {BEHIND_THE_REBOOT}, release {} where the next start serves no owner {owner}",
+                    state.display()
+                ),
+                _ => String::new(),
+            };
             lacked(&format_args!(
-                "its mappings are not this host's from this boot: {other:?}"
+                "its mappings are not this host's from this boot: {other:?}{act}"
             ))
         })?;
         let Some(function) = record.eni else {

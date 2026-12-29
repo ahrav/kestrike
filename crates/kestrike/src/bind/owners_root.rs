@@ -10,6 +10,9 @@
 //!   `owner.<k>` judge the marks of the directory above it as they judge their own, under the lock of
 //!   `owner.<k>` and whatever that directory records. A start that lays the root's mark and takes the lock of
 //!   `owner.<k>` behind it reads the record that stands there for as long as the mark does.
+//! - OWN-DIRECTORY: the process of a root's owners and the start that lifts its mark open `owner.<k>` through the root
+//!   they hold and follow no link there. A directory that a link leads to has another name, so a binder that is
+//!   given the link reads no mark of the root.
 //!
 //! [`check`] reads the other directories without their locks, so two concurrent binds in one root can each miss
 //! the other's record.
@@ -101,22 +104,43 @@ pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsE
     Ok(drive.map(|drive| OwnerPlace { root, index, drive }))
 }
 
-/// `recorded_owners` returns each `k` whose `owner.<k>` below `root`'s directory has an entry at the record's name. The
-/// caller reads the entry.
+/// OWN-DIRECTORY: `own_directory` opens the directory at the last name of `state_dir` below the held `root`.
 ///
 /// # Errors
 ///
-/// An `owner.<k>` that does not open as a directory and an entry whose metadata does not read return their error.
+/// `NotADirectory` for a link, one that leads nowhere among them, and for every other entry that is no directory.
+/// The other errors are those of [`HeldDirectory::subdirectory`].
+pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Result<HeldDirectory> {
+    let (_, name) = HeldDirectory::split(state_dir)?;
+    root.subdirectory(name).map_err(|error| match error.kind() {
+        kind @ io::ErrorKind::NotADirectory => {
+            let other = "a link or another entry that is no directory stands at its name";
+            io::Error::new(kind, other)
+        }
+        _ => error,
+    })
+}
+
+/// `recorded_owners` returns each `k` whose `owner.<k>` below the directory that `root` holds has an entry at the
+/// record's name. The caller reads the entry.
+///
+/// # Errors
+///
+/// An `owner.<k>` that [`own_directory`] does not open and an entry whose metadata does not read return their error
+/// behind the path of that directory.
 #[cfg(any(test, kestrike_lab))]
 pub(crate) fn recorded_owners(root: &OwnerLock) -> io::Result<Vec<u32>> {
     let mut recorded = Vec::new();
-    for (owner, directory) in (0..).zip(owners(root.state_dir())) {
-        let entry = HeldDirectory::open(&directory)
+    for (owner, state) in (0..).zip(owners(root.state_dir())) {
+        let entry = own_directory(root.directory(), &state)
             .and_then(|directory| directory.link_metadata(OsStr::new(MAPPINGS_NAME)));
         match entry {
             Ok(_) => recorded.push(owner),
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                let named = format!("{}: {error}", state.display());
+                return Err(io::Error::new(error.kind(), named));
+            }
         }
     }
     Ok(recorded)
