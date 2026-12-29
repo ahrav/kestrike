@@ -2464,6 +2464,11 @@ fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_re
     let code = (body.lines().skip(1)).filter(|line| !line.trim_start().starts_with("//"));
     let read = [
         "    let set = CpuSet::current();",
+        "    let policy = set.as_ref().map(CpuSet::seat_current);",
+        "    if let Ok(Err(error)) = policy {",
+        "        let kind = error.kind();",
+        "        return Err(format!(\"recovery-cpus: the thread's seat: {kind:?}\"));",
+        "    }",
         "    let cpu = unsafe { libc::sched_getcpu() };",
         "    let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());",
         "    let pair = cpus_of(set, cpu)?;",
