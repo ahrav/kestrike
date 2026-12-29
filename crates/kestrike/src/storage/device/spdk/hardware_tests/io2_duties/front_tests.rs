@@ -522,6 +522,79 @@ fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
     });
 }
 
+/// A load's fill that the owner refuses, over the product's wire. Eight fills of the case hold the owner's PUT shares: the
+/// client gives them up at their deadline, to which the case steps the client's clock alone, and the owner keeps each to
+/// that deadline on its own clock, 30 s on. So it refuses the load's fill. The refusal that the client reads in time is
+/// counted, and the fill is sent again. The next one is read in a turn that opens a microsecond ahead of the fill's
+/// deadline and whose second reading stands at it: that fill failed, which cuts the load, and no BEGIN leaves behind it.
+#[test]
+fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_again() {
+    fn step(
+        front: &mut Front<'_>,
+        client: &mut TapeClient<'_>,
+        (opened, then): (u64, u64),
+    ) -> Result<bool, Cut> {
+        let none = &mut |sample| panic!("a load's sample: {sample:?}");
+        let mut opened = Some(opened);
+        front.step(client, &mut || opened.take().or(Some(then)), none)
+    }
+    let sized = mixed(9);
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let (load, mut begun) = ([fill(8)], None);
+    let mut front = Front::load(&load, objects, FLIGHTS);
+    watched(&sized, &mut |turn| {
+        let client = &mut *turn.client.borrow_mut();
+        let net = Rc::clone(&client.net);
+        let stand = |side: usize, kind: Kind| {
+            let frames = frames(&net, side).into_iter();
+            frames.filter(|frame| frame.kind == kind).count()
+        };
+        let Some(at) = begun else {
+            let at = now_us();
+            if client.ready() {
+                for key in 0..FLIGHTS as u64 {
+                    let fill = request(Op::Fill, key);
+                    client.start((at, at), fill, objects).unwrap();
+                }
+                begun = Some(at);
+            }
+            let end = &mut |_, outcome, _| panic!("a fill ended {outcome:?}");
+            client.turn(&mut || Some(at), end).unwrap();
+            return false;
+        };
+        let at = at + WAIT_US;
+        if stand(0, Kind::PutAuthority) == FLIGHTS {
+            let end = &mut |_, outcome, _| {
+                assert_eq!(outcome, Outcome::Error);
+                Ok(())
+            };
+            client.turn(&mut || Some(at), end).unwrap();
+            assert_eq!(client.in_flight(), 0, "the fills that hold the shares");
+            assert_eq!(step(&mut front, client, (at, at)), Ok(false));
+            assert_eq!(stand(1, Kind::PutBegin), 1, "the load's fill");
+        }
+        if stand(0, Kind::PutError) == 0 {
+            return false;
+        }
+        if front.counts().fills_refused == 0 {
+            assert_eq!(step(&mut front, client, (at, at)), Ok(false));
+            assert_eq!(front.counts().fills_refused, 1);
+            assert_eq!(stand(1, Kind::PutBegin), 1, "the refused fill, sent again");
+            return false;
+        }
+        let deadline = at + WAIT_US;
+        let failed = Err(Cut::new("load: the fill of key 8 error"));
+        assert_eq!(step(&mut front, client, (deadline - 1, deadline)), failed);
+        let counts = front.counts();
+        assert_eq!((counts.fills_refused, counts.fills_failed), (1, 1));
+        assert_eq!((client.in_flight(), stand(1, Kind::PutBegin)), (0, 0));
+        true
+    });
+}
+
 /// Nine gets of the largest class are due at once. The frames in the link show eight of them asked and unanswered
 /// together, and never a ninth, and that the owner has sent a part of each of the eight objects ahead of the first end
 /// that it sends. The ninth starts behind the first end of the eight, and its sample holds its wait: it keeps the intended
