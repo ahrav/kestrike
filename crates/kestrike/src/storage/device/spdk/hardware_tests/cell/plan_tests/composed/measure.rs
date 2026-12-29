@@ -163,8 +163,9 @@ its end, or the version of a fill or a replace of the key that is in flight at t
 version is that of its last acknowledged fill or replace in any phase and any tenure since the volume was
 zeroed, and 1 for a key with none. Behind an acknowledged invalidation the key holds no object, so no
 version is right until a fill of the key is acknowledged or in flight. A fill or a replace that an accepted
-invalidation of its key found in flight is none in flight for a hit, and where it ends acknowledged it leaves
-the key's version as it was; one that waits for its next start is none in flight either, and neither is one
+invalidation of its key found in flight is none in flight for the gets that start behind that invalidation,
+and where it ends acknowledged it leaves the key's version as it was; a get that started ahead of the
+invalidation may return the write's version. A write that waits for its next start is none in flight, and neither is one
 whose claim still waits for a free run under the planned turn, though it counts toward the plan's PUTs. A
 mismatched get is a mismatched row of the samples, counts under get and mismatched, and is a hit of no measure.
 An invalidation's absence lookup is taken at its preparation, ahead of its row's start reading: the row's

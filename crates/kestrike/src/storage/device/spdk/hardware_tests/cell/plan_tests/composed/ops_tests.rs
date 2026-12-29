@@ -143,7 +143,7 @@ const CUT_US: u64 = 1_000;
 
 fn bounds(filling: bool, cut_us: u64) -> Bounds {
     Bounds {
-        concurrency: NonZeroUsize::new(2).unwrap(),
+        concurrency: NonZeroUsize::new(SLOTS.get()).unwrap(),
         cut_us,
         cut: "limit",
         phase: "load",
@@ -165,6 +165,7 @@ struct Looped {
 
 thread_local! {
     static STAGES: Cell<usize> = const { Cell::new(0) };
+    static SLOTS: Cell<usize> = const { Cell::new(2) };
 }
 
 fn staged(_: MaintainStage) {
@@ -820,6 +821,46 @@ fn a_hit_is_right_at_the_key_s_version_at_its_start_at_one_acknowledged_in_its_f
         seen.push((named, gets_of(rows, &[(0, answers)], reported)));
         right.push((named, outcomes.to_vec()));
     }
+    let overlapping: [Sequence<'_>; 4] = [
+        (
+            "a replace at 8 in flight, a get that starts ahead of the invalidation that revokes the replace, and the get returns 8 ahead of the replace's end",
+            &[fill(0, 8), get(0), invalidate(0)],
+            &[later, hit, acked],
+            &[8],
+            &[Hit],
+        ),
+        (
+            "the same get returns 8 behind the revoked replace's acknowledgment",
+            &[fill(0, 8), get(0), invalidate(0)],
+            &[
+                Answer::Later(1, Outcome::Acked),
+                Answer::Later(3, Hit),
+                acked,
+            ],
+            &[8],
+            &[Hit],
+        ),
+        (
+            "a replace at 8 in flight, two invalidations and a get that starts between them and returns 8: the get starts behind the first, and a form that keeps the last invalidation's id reads a hit",
+            &[fill(0, 8), invalidate(0), get(0), invalidate(0)],
+            &[later, acked, Answer::Later(2, Hit), acked],
+            &[8],
+            &[Mismatched],
+        ),
+        (
+            "two invalidations, a replace at 8 that starts between them and a get that starts ahead of the second and returns 8: the second alone finds the replace in flight",
+            &[invalidate(0), fill(0, 8), get(0), invalidate(0)],
+            &[acked, later, Answer::Later(2, Hit), acked],
+            &[8],
+            &[Hit],
+        ),
+    ];
+    SLOTS.set(3);
+    for (named, rows, answers, reported, outcomes) in overlapping {
+        seen.push((named, gets_of(rows, &[(0, answers)], reported)));
+        right.push((named, outcomes.to_vec()));
+    }
+    SLOTS.set(2);
     assert_eq!(seen, right);
 }
 

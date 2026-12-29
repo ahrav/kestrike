@@ -168,8 +168,8 @@ struct Flight {
     id: u64,
     request: Request,
     word: Word,
-    /// `invalidated` records whether the phase has accepted an invalidation of `request.key` since the current attempt began.
-    invalidated: bool,
+    /// `invalidated` holds the id of the first invalidation of `request.key` that the phase accepted since the current attempt began.
+    invalidated: Option<u64>,
     /// `start` uses the prepared `held` result only when `probed == request`. On invalidation acknowledgment, `Some(true)` counts as held and `Some(false)` as absent. A lookup error yields `None` and contributes to neither count.
     held: Option<bool>,
     /// `right` records the key's version at the start of the get.
@@ -531,13 +531,13 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         }
         let key = flight.request.key;
         let kept = |id: u64| self.turn.as_ref().is_some_and(|turn| turn.kept(id));
-        let begun = |held: &&Flight| {
+        let right = |held: &Flight| {
             let write = matches!(held.word, Word::Fill | Word::Replace);
-            let live = !held.invalidated && !self.again.contains(&held.id) && !kept(held.id);
-            write && live && held.request.key == key
+            let named = held.request.key == key && held.request.version == reported;
+            let revoked = held.invalidated.is_some_and(|by| by < flight.id);
+            write && named && !revoked && !self.again.contains(&held.id) && !kept(held.id)
         };
-        let mut writes = self.flights.iter().filter(begun);
-        !writes.any(|held| held.request.version == reported)
+        !self.flights.iter().any(right)
     }
 
     fn handed(&mut self, flight: Flight, outcome: Outcome, started: bool) -> Option<Outcome> {
@@ -546,23 +546,28 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         if fill && !started {
             self.changed();
         }
-        let revoked = fill && outcome == Outcome::Error && flight.invalidated;
+        let revoked = fill && outcome == Outcome::Error && flight.invalidated.is_some();
         let outcome = match (word, outcome) {
             _ if revoked => Outcome::Refused,
             (Word::Get, Outcome::Hit) if self.wrong(&flight) => Outcome::Mismatched,
             _ => outcome,
         };
         match (word, outcome) {
-            (Word::Fill | Word::Replace, Outcome::Acked) if !flight.invalidated => {
+            (Word::Fill | Word::Replace, Outcome::Acked) => {
                 let (key, version) = (request.key, request.version);
+                let by = flight.invalidated;
                 let held = self.current.get(&key).map_or(Some(1), |held| *held);
-                if held != Some(version) {
-                    match version {
-                        1 => self.current.remove(&key),
-                        version => self.current.insert(key, Some(version)),
+                if by.is_some() || held != Some(version) {
+                    if by.is_none() {
+                        match version {
+                            1 => self.current.remove(&key),
+                            version => self.current.insert(key, Some(version)),
+                        };
+                    }
+                    let reading = |held: &&mut Flight| {
+                        let ahead = by.is_none_or(|by| held.id < by);
+                        held.word == Word::Get && held.request.key == key && ahead
                     };
-                    let reading =
-                        |held: &&mut Flight| held.word == Word::Get && held.request.key == key;
                     for held in self.flights.iter_mut().filter(reading) {
                         held.acked.push(version);
                     }
@@ -670,7 +675,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
                 waiting = Some(Waiting::Over);
                 continue;
             }
-            flight.invalidated = false;
+            flight.invalidated = None;
             flight.asked_us = prepared;
             self.tally.restarted = self.tally.restarted.saturating_add(1);
             match self.begun(id, flight.request, word) {
@@ -712,7 +717,7 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             id,
             request,
             word,
-            invalidated: false,
+            invalidated: None,
             held,
             right: match self.current.get(&request.key) {
                 None => Some(1),
@@ -726,7 +731,7 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             self.changed();
             let of_the_key = |held: &&mut Flight| held.request.key == request.key;
             for held in self.flights.iter_mut().filter(of_the_key) {
-                held.invalidated = true;
+                held.invalidated.get_or_insert(id);
             }
         }
         match started {
