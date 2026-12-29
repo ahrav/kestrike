@@ -2516,7 +2516,96 @@ fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-/// No words, for every host: the start commit's crate reads no road by which the kernel moves a huge page, so the start form refuses no start for one.
-pub(crate) fn movable_frames(_host: &Host) -> Option<String> {
-    None
+/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. It reads the roads under one posture, no guest IOMMU with VFIO's no-IOMMU mode on, in which a device is given a page's physical address; under every other posture, one that did not read among them, it gives no words and leaves the start to the registration. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each file is opened once and parsed from that open. The start commit's `Host` checks no open file for the kernel's own, so this read makes no such check. A road opened behind the read is not seen.
+pub(crate) fn movable_frames(host: &Host) -> Option<String> {
+    if (host.0.guest_iommu(), vfio_no_iommu(&host.0.sys)) != (Some(false), Some(true)) {
+        return None;
+    }
+    let vm = host.0.proc.join("sys/vm");
+    let roads = [
+        contiguous_road(&host.0.proc.join("meminfo")),
+        offline_road(&vm),
+    ];
+    let roads: Vec<String> = roads.into_iter().flatten().collect();
+    let opening = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses";
+    (!roads.is_empty()).then(|| format!("{opening}: {}", roads.join("; and ")))
+}
+
+/// The most bytes [`frame_text`] takes of one file.
+const FRAME_BYTES: u64 = 1 << 16;
+
+/// VFIO's no-IOMMU mode as the first byte of its module parameter under `sys` reads: on for `Y`, off for another byte and for an absent parameter, and no reading where the open fails otherwise or the read gives no byte.
+fn vfio_no_iommu(sys: &Path) -> Option<bool> {
+    use std::io::Read;
+    let mut first = [0u8; 1];
+    match File::open(sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode")) {
+        Ok(mut parameter) => (parameter.read(&mut first).ok()? == 1).then_some(first[0] == b'Y'),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// The text of the file at `path`, read through one open. A text above [`FRAME_BYTES`] bytes is `InvalidData`.
+fn frame_text(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    File::open(path)?
+        .take(FRAME_BYTES + 1)
+        .read_to_string(&mut text)?;
+    match text.len() as u64 > FRAME_BYTES {
+        true => Err(io::ErrorKind::InvalidData.into()),
+        false => Ok(text),
+    }
+}
+
+/// The road of a contiguous memory area as the text of `meminfo` shows it, in the refusal's words: `None` where it reads closed.
+fn contiguous_road(meminfo: &Path) -> Option<String> {
+    let unread = "CmaTotal of /proc/meminfo gives no reading, and a start needs it at 0";
+    let Ok(text) = frame_text(meminfo) else {
+        return Some(unread.to_owned());
+    };
+    // A field is one line of its name, a colon, spaces, decimal digits and ` kB`.
+    let kibibytes = |name: &str| {
+        let mut values =
+            (text.lines()).filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+        let (value, None) = (values.next()?, values.next()) else {
+            return None;
+        };
+        let count = value.strip_suffix(" kB")?.trim_start_matches(' ');
+        let digits = !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit());
+        count.parse::<u64>().ok().filter(|_| digits)
+    };
+    let total = match text.lines().any(|line| line.starts_with("Cma")) {
+        true => kibibytes("CmaTotal"),
+        false => kibibytes("Hugepagesize").map(|_| 0),
+    };
+    match total {
+        Some(0) => None,
+        Some(total) => Some(format!(
+            "CmaTotal: {total} kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host"
+        )),
+        None => Some(unread.to_owned()),
+    }
+}
+
+/// The road of soft offlining as the two entries under `vm` show it, in the refusal's words: `None` where it reads closed.
+fn offline_road(vm: &Path) -> Option<String> {
+    let unread = "vm.enable_soft_offline gives no reading, and a start needs it at 0";
+    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    match frame_text(&vm.join("enable_soft_offline")) {
+        Ok(text) => match text.strip_suffix('\n').unwrap_or(&text) {
+            "0" => None,
+            "1" => Some("vm.enable_soft_offline = 1: set vm.enable_soft_offline=0".to_owned()),
+            _ => Some(unread.to_owned()),
+        },
+        Err(error) if absent(&error) => match File::open(vm.join("memory_failure_recovery")) {
+            Err(error) if absent(&error) => None,
+            Ok(_) => Some(
+                "a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0"
+                    .to_owned(),
+            ),
+            Err(_) => Some(unread.to_owned()),
+        },
+        Err(_) => Some(unread.to_owned()),
+    }
 }

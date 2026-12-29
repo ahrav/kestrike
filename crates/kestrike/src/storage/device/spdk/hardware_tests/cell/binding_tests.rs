@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form, a file under `binding/` or the binding cases. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; and the crate's `DmaObserved`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; and the crate's `DmaObserved`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -518,12 +518,14 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
     }
-    let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
+    let own = ["binding.rs", "binding_start.rs"];
     let scanned: Vec<(String, String)> = cell_sources()
         .into_iter()
         .filter(|(name, _)| !own.contains(&name.as_str()) && !name.starts_with("binding/"))
         .collect();
     assert!(scanned.len() > 40, "{}", scanned.len());
+    let cases = scanned.iter().any(|(name, _)| name == "binding_tests.rs");
+    assert!(cases, "the walk reads the binding cases");
     for directory in ["owner_tests/", "measure/"] {
         let read = scanned.iter().any(|(name, _)| name.starts_with(directory));
         assert!(read, "{directory}: the walk reads each subdirectory");
@@ -1851,7 +1853,7 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked and the queue grant an attach states, which the start form answers with the config `requested` gives, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host whose kernel may move a huge page that a device addresses, which the start form gives for no host.
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked and the queue grant an attach states, which the start form answers with the config `requested` gives, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host that does not show that its kernel moves no huge page by itself, which the head form takes from the crate's rule of held frames and the start form from a read of its own of the two roads.
 const REPLACEMENTS: [(&str, &str, &str); 88] = [
     (
         ADAPTER,
@@ -3978,16 +3980,105 @@ const REPLACEMENTS: [(&str, &str, &str); 88] = [
     (
         FRAMES,
         concat!(
-            "/// The words by which a start refuses `host` where its kernel may move a huge page that a device addresses: `registration: Frames:` and the roads that the crate's posture read finds open. `None` where it finds none.\n",
+            "/// The words by which a start refuses `host` where the crate's rule of held frames does not show that the kernel moves no huge page by itself: `registration: Frames:` and each road the rule does not show closed, a reading that failed among them. `None` where the rule holds, and it reads no road unless the host shows no guest IOMMU and VFIO's no-IOMMU mode on.\n",
             "pub(crate) fn movable_frames(host: &Host) -> Option<String> {\n",
             "    let roads = crate::native::DmaObserved::read(&host.0).movable?;\n",
             "    Some(format!(\"registration: Frames: {roads}\"))\n",
             "}\n",
         ),
         concat!(
-            "/// No words, for every host: the start commit's crate reads no road by which the kernel moves a huge page, so the start form refuses no start for one.\n",
-            "pub(crate) fn movable_frames(_host: &Host) -> Option<String> {\n",
-            "    None\n",
+            "/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. It reads the roads under one posture, no guest IOMMU with VFIO's no-IOMMU mode on, in which a device is given a page's physical address; under every other posture, one that did not read among them, it gives no words and leaves the start to the registration. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each file is opened once and parsed from that open. The start commit's `Host` checks no open file for the kernel's own, so this read makes no such check. A road opened behind the read is not seen.\n",
+            "pub(crate) fn movable_frames(host: &Host) -> Option<String> {\n",
+            "    if (host.0.guest_iommu(), vfio_no_iommu(&host.0.sys)) != (Some(false), Some(true)) {\n",
+            "        return None;\n",
+            "    }\n",
+            "    let vm = host.0.proc.join(\"sys/vm\");\n",
+            "    let roads = [\n",
+            "        contiguous_road(&host.0.proc.join(\"meminfo\")),\n",
+            "        offline_road(&vm),\n",
+            "    ];\n",
+            "    let roads: Vec<String> = roads.into_iter().flatten().collect();\n",
+            "    let opening = \"registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses\";\n",
+            "    (!roads.is_empty()).then(|| format!(\"{opening}: {}\", roads.join(\"; and \")))\n",
+            "}\n",
+            "\n",
+            "/// The most bytes [`frame_text`] takes of one file.\n",
+            "const FRAME_BYTES: u64 = 1 << 16;\n",
+            "\n",
+            "/// VFIO's no-IOMMU mode as the first byte of its module parameter under `sys` reads: on for `Y`, off for another byte and for an absent parameter, and no reading where the open fails otherwise or the read gives no byte.\n",
+            "fn vfio_no_iommu(sys: &Path) -> Option<bool> {\n",
+            "    use std::io::Read;\n",
+            "    let mut first = [0u8; 1];\n",
+            "    match File::open(sys.join(\"module/vfio/parameters/enable_unsafe_noiommu_mode\")) {\n",
+            "        Ok(mut parameter) => (parameter.read(&mut first).ok()? == 1).then_some(first[0] == b'Y'),\n",
+            "        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),\n",
+            "        Err(_) => None,\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The text of the file at `path`, read through one open. A text above [`FRAME_BYTES`] bytes is `InvalidData`.\n",
+            "fn frame_text(path: &Path) -> io::Result<String> {\n",
+            "    use std::io::Read;\n",
+            "    let mut text = String::new();\n",
+            "    File::open(path)?\n",
+            "        .take(FRAME_BYTES + 1)\n",
+            "        .read_to_string(&mut text)?;\n",
+            "    match text.len() as u64 > FRAME_BYTES {\n",
+            "        true => Err(io::ErrorKind::InvalidData.into()),\n",
+            "        false => Ok(text),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The road of a contiguous memory area as the text of `meminfo` shows it, in the refusal's words: `None` where it reads closed.\n",
+            "fn contiguous_road(meminfo: &Path) -> Option<String> {\n",
+            "    let unread = \"CmaTotal of /proc/meminfo gives no reading, and a start needs it at 0\";\n",
+            "    let Ok(text) = frame_text(meminfo) else {\n",
+            "        return Some(unread.to_owned());\n",
+            "    };\n",
+            "    // A field is one line of its name, a colon, spaces, decimal digits and ` kB`.\n",
+            "    let kibibytes = |name: &str| {\n",
+            "        let mut values =\n",
+            "            (text.lines()).filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));\n",
+            "        let (value, None) = (values.next()?, values.next()) else {\n",
+            "            return None;\n",
+            "        };\n",
+            "        let count = value.strip_suffix(\" kB\")?.trim_start_matches(' ');\n",
+            "        let digits = !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit());\n",
+            "        count.parse::<u64>().ok().filter(|_| digits)\n",
+            "    };\n",
+            "    let total = match text.lines().any(|line| line.starts_with(\"Cma\")) {\n",
+            "        true => kibibytes(\"CmaTotal\"),\n",
+            "        false => kibibytes(\"Hugepagesize\").map(|_| 0),\n",
+            "    };\n",
+            "    match total {\n",
+            "        Some(0) => None,\n",
+            "        Some(total) => Some(format!(\n",
+            "            \"CmaTotal: {total} kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host\"\n",
+            "        )),\n",
+            "        None => Some(unread.to_owned()),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The road of soft offlining as the two entries under `vm` show it, in the refusal's words: `None` where it reads closed.\n",
+            "fn offline_road(vm: &Path) -> Option<String> {\n",
+            "    let unread = \"vm.enable_soft_offline gives no reading, and a start needs it at 0\";\n",
+            "    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;\n",
+            "    match frame_text(&vm.join(\"enable_soft_offline\")) {\n",
+            "        Ok(text) => match text.strip_suffix('\\n').unwrap_or(&text) {\n",
+            "            \"0\" => None,\n",
+            "            \"1\" => Some(\"vm.enable_soft_offline = 1: set vm.enable_soft_offline=0\".to_owned()),\n",
+            "            _ => Some(unread.to_owned()),\n",
+            "        },\n",
+            "        Err(error) if absent(&error) => match File::open(vm.join(\"memory_failure_recovery\")) {\n",
+            "            Err(error) if absent(&error) => None,\n",
+            "            Ok(_) => Some(\n",
+            "                \"a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0\"\n",
+            "                    .to_owned(),\n",
+            "            ),\n",
+            "            Err(_) => Some(unread.to_owned()),\n",
+            "        },\n",
+            "        Err(_) => Some(unread.to_owned()),\n",
+            "    }\n",
             "}\n",
         ),
     ),

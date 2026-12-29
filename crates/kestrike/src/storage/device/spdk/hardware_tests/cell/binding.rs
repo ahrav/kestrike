@@ -2768,7 +2768,7 @@ pub(crate) fn lock_program(arena: &crate::storage::BufferArena<TestPlatform>) {
 #[cfg(test)]
 pub(super) use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
 
-/// The words by which a start refuses `host` where its kernel may move a huge page that a device addresses: `registration: Frames:` and the roads that the crate's posture read finds open. `None` where it finds none.
+/// The words by which a start refuses `host` where the crate's rule of held frames does not show that the kernel moves no huge page by itself: `registration: Frames:` and each road the rule does not show closed, a reading that failed among them. `None` where the rule holds, and it reads no road unless the host shows no guest IOMMU and VFIO's no-IOMMU mode on.
 pub(crate) fn movable_frames(host: &Host) -> Option<String> {
     let roads = crate::native::DmaObserved::read(&host.0).movable?;
     Some(format!("registration: Frames: {roads}"))

@@ -335,7 +335,7 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// `pooled` holds `start`, an environment's start, behind two reads of the host where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds and [`movable_frames`] gives no words. A count that the first refuses is the start's refusal by its line, and the words of the second, which open `registration: Frames:` where the kernel may move a huge page that a device addresses, are the start's refusal as they stand; either leaves no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
+/// `pooled` holds `start`, an environment's start, behind two checks where `early` is set, which is the caller's allowance of a start with no IOMMU and no reading of the host: the environment starts only where [`hugepages_pooled`] holds and [`movable_frames`] gives no words. A count that the first refuses is the start's refusal by its line, and the words of the second, which open `registration: Frames:` where its form's read does not show that the kernel moves no huge page by itself, are the start's refusal as they stand; either leaves no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,

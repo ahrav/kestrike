@@ -12,7 +12,7 @@ use super::commands::within;
 use super::commands_tests::{euid, listed};
 use super::device::{
     Bound, QUEUE_SHORT, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn,
-    granted, held_dir, held_dir_with, initialized, limits, queued, refused_draw, started,
+    granted, held_dir, held_dir_with, initialized, limits, pooled, queued, refused_draw, started,
     taken_authorities, unmarked,
 };
 use super::measure::{
@@ -6206,13 +6206,19 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
     for (kind, record, pairs) in rows {
         let (plan, scratch) = (plan(), BuildScratch::new());
         if let Some(record) = &record {
-            record.write(scratch.path());
+            record.write(&scratch.anchored());
         }
         let lock = OwnerLock::acquire(scratch.path()).unwrap();
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let env = crate::native::Environment::detached();
         let own = crate::storage::gate_fixture::own();
         let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        // The row with no entry runs at a table of 8, under the config's floor of 10, and a row with a record at 12, above it.
+        let (table, depth) = match record.is_some() {
+            true => (12, 12),
+            false => (8, 10),
+        };
+        rig.depth = table;
         let (handed, stated) = (Cell::new(None), Cell::new(None::<u32>));
         let refused = rig.start_by(
             (own, super::device::Medium::Gate),
@@ -6227,7 +6233,6 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
         );
         let refused = refused.err().map(|refused| refused.code);
         assert_eq!(refused.as_deref(), Some("Config"), "{kind}");
-        let depth = u32::from(rig.depth).max(10);
         assert_eq!(
             handed.get(),
             Some(depth),
@@ -6286,6 +6291,133 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
     }
     assert!(granted(None).is_none());
     assert_eq!(QUEUE_SHORT, "queue-pairs");
+}
+
+/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory, with VFIO's no-IOMMU mode on and no guest IOMMU but in the last row. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row.
+#[test]
+fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page() {
+    const AREA: &str = "CmaTotal";
+    const SWITCH: &str = "vm.enable_soft_offline";
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let mappings = Record::sample();
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let mode = host.sys().join("module/vfio/parameters");
+    std::fs::create_dir_all(&mode).unwrap();
+    std::fs::write(mode.join("enable_unsafe_noiommu_mode"), "Y\n").unwrap();
+    let (meminfo, vm) = (host.proc().join("meminfo"), host.proc().join("sys/vm"));
+    let unit = host.sys().join("class/iommu/dmar0");
+    let text =
+        |areas: &str| format!("MemTotal:       259244576 kB\n{areas}Hugepagesize:       2048 kB\n");
+    let unlisted = text("");
+    let none = text("CmaTotal:              0 kB\nCmaFree:               0 kB\n");
+    let area = text("CmaTotal:          65536 kB\nCmaFree:               0 kB\n");
+    let (off, on, kept) = (Some("0\n"), Some("1\n"), Some("1\n"));
+    // The text of `meminfo`, the switch, `vm.memory_failure_recovery`, a guest IOMMU unit, and the roads the refusal names.
+    type Row<'r> = (
+        &'r str,
+        Option<&'r str>,
+        Option<&'r str>,
+        Option<&'r str>,
+        bool,
+        &'r [&'r str],
+    );
+    let rows: [Row<'_>; 9] = [
+        ("both roads closed", Some(&none), off, kept, false, &[]),
+        (
+            "no line of the areas and neither switch file",
+            Some(&unlisted),
+            None,
+            None,
+            false,
+            &[],
+        ),
+        ("a contiguous area", Some(&area), off, kept, false, &[AREA]),
+        ("soft offlining on", Some(&none), on, kept, false, &[SWITCH]),
+        (
+            "both roads open",
+            Some(&area),
+            on,
+            kept,
+            false,
+            &[AREA, SWITCH],
+        ),
+        ("meminfo absent", None, off, kept, false, &[AREA]),
+        (
+            "a switch that reads neither 0 nor 1",
+            Some(&none),
+            Some("2\n"),
+            kept,
+            false,
+            &[SWITCH],
+        ),
+        (
+            "no switch beside the handling of memory failures",
+            Some(&none),
+            None,
+            kept,
+            false,
+            &[SWITCH],
+        ),
+        (
+            "both roads open under a guest IOMMU",
+            Some(&area),
+            on,
+            kept,
+            true,
+            &[],
+        ),
+    ];
+    // One start under the allowance: the refusal's words, where it is refused, and the calls of the environment's start.
+    let begun = || {
+        let starts = Cell::new(0u32);
+        let start = |nvme: &Recorded| {
+            starts.set(starts.get() + 1);
+            Ok(nvme.clone())
+        };
+        let began = pooled(&host, true, start)(&held);
+        (began.err().map(|refused| refused.code), starts.get())
+    };
+    for (stood, text, switch, recovery, pinned, roads) in rows {
+        let set = |path: &Path, text: Option<&str>| match text {
+            Some(text) => std::fs::write(path, text).unwrap(),
+            None => drop(std::fs::remove_file(path)),
+        };
+        set(&meminfo, text);
+        set(&vm.join("enable_soft_offline"), switch);
+        set(&vm.join("memory_failure_recovery"), recovery);
+        match pinned {
+            true => std::fs::create_dir_all(&unit).unwrap(),
+            false => drop(std::fs::remove_dir(&unit)),
+        }
+        let (words, starts) = begun();
+        if roads.is_empty() {
+            assert_eq!((words, starts), (None, 1), "{stood}");
+            continue;
+        }
+        let words = words.unwrap_or_default();
+        assert_eq!(starts, 0, "{stood}: {words}");
+        assert!(
+            words.starts_with("registration: Frames:"),
+            "{stood}: {words}"
+        );
+        for road in [AREA, SWITCH] {
+            assert_eq!(
+                words.contains(road),
+                roads.contains(&road),
+                "{stood}: {words}"
+            );
+        }
+    }
+    // The last row left both roads open. With no guest IOMMU and VFIO's mode off no device is given a physical address, so neither form reads the roads: the posture is the registration's to refuse.
+    std::fs::remove_dir(&unit).unwrap();
+    std::fs::write(mode.join("enable_unsafe_noiommu_mode"), "N\n").unwrap();
+    assert_eq!(begun(), (None, 1), "both roads open with VFIO's mode off");
 }
 
 #[test]
