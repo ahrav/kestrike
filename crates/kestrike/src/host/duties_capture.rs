@@ -1355,6 +1355,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             cut,
             epoch,
             staged,
+            holds: super::again_holds(self.periods.view_us),
             loss: owner.loss_word(),
         };
         match self.lane.submit(Job::Publish(Box::new(publish))) {

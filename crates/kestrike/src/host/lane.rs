@@ -403,19 +403,28 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 epoch,
                 mut staged,
                 loss,
+                holds,
             } = *publish;
             // The tenure knows the checkpoints its set holds: a read naming a slot outside it is refused `Known`.
             let known = (read.value().checkpoint).filter(|named| possible.contains(named.slot));
             let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
                 true => Err(WriteRefused::Lost),
-                false => checkpoint::publish(
-                    client,
-                    &mut possible,
-                    &read,
-                    (own, known),
-                    (&cut, epoch),
-                    &mut staged,
-                ),
+                false => {
+                    let mut publish = |client: &mut Client<S, L>| {
+                        checkpoint::publish(
+                            client,
+                            &mut possible,
+                            &read,
+                            (own, known),
+                            (&cut, epoch),
+                            &mut staged,
+                        )
+                    };
+                    match read.value().checkpoint {
+                        None => client.again(holds, publish),
+                        Some(_) => publish(client),
+                    }
+                }
             };
             Done::Publish {
                 possible,
@@ -528,6 +537,7 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+    pub holds: (u64, u64),
     /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
     pub loss: Option<crate::storage::LossWord>,
 }

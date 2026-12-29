@@ -7865,6 +7865,8 @@ mod side_list_tests;
 #[path = "duties_capture_absent_pair_tests.rs"]
 mod absent_pair_tests;
 
+#[path = "duties_capture_throttle_tests.rs"]
+mod throttle_tests;
 #[path = "duties_capture_unspent_retry_tests.rs"]
 mod unspent_retry_tests;
 #[path = "duties_capture_wait_tests.rs"]
