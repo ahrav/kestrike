@@ -72,7 +72,7 @@ mod second_store_tests;
 #[cfg(test)]
 mod shared_store_tests;
 #[cfg(test)]
-mod stepped;
+pub(crate) mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
 mod unserving_tests;
@@ -552,7 +552,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closing: bool,
     unheard: bool,
     #[cfg(test)]
-    clock: Option<stepped::Stepped>,
+    pub(crate) clock: Option<stepped::Stepped>,
     #[cfg(test)]
     observe_cancel: Option<fn(&Read)>,
     events: Vec<ReadEvent<'a>>,
