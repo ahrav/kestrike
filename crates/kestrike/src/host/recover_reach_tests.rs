@@ -2992,7 +2992,7 @@ struct Lent {
         Option<super::cause::Cause>,
         Option<super::recover_tests::Class>,
     )>,
-    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding` or `unconnected`.
+    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding`, `unconnected` or `refused`.
     device: &'static str,
     /// The connects and the admissions that ran.
     calls: (u32, u32),

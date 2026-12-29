@@ -91,7 +91,8 @@ struct Left {
     /// The cause of an end.
     cause: Option<Cause>,
     parking: Option<Parking>,
-    /// What the fencer of the end released: `driver`, `outstanding` or `unconnected`; none for a tenure.
+    /// What the fencer of the end released: `driver`, `outstanding`, `unconnected` or `refused`; none for a
+    /// tenure.
     device: Option<&'static str>,
     /// Every store request, as `(write, key)`.
     calls: Vec<(bool, Key)>,

@@ -104,7 +104,7 @@ struct Stood {
     tenure: Option<Target>,
     /// The typed cause the run's end carries.
     cause: Option<super::cause::Cause>,
-    /// What the fencer released: `driver`, `outstanding` or `unconnected`.
+    /// What the fencer released: `driver`, `outstanding`, `unconnected` or `refused`.
     device: &'static str,
     periods: u32,
     /// Every store request, as `(write, key)`.
