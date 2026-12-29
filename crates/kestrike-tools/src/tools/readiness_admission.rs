@@ -179,7 +179,7 @@ pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
 mod tests {
     use std::ffi::OsString;
     use std::fs::File;
-    use std::io;
+    use std::io::{self, Write as _};
     use std::os::fd::{AsFd, AsRawFd};
     use std::path::Path;
 
@@ -228,8 +228,11 @@ mod tests {
 
     /// `apart` runs `work` with the new files `<name>.out` and `<name>.err` of `at` on the standard
     /// descriptors 1 and 2, puts the descriptors' own files back, and returns the result of `work`
-    /// with what each file holds, so the bytes `work` writes stand apart from the harness's.
+    /// with what each file holds, so the bytes `work` writes stand apart from the harness's. It
+    /// flushes Rust's standard output ahead of the replacement and behind `work`, so a line that
+    /// waits in that buffer lands on the side it was written on.
     fn apart<T>(at: &Path, name: &str, work: impl FnOnce() -> T) -> (T, String, String) {
+        let flushed = || io::stdout().flush().expect("standard output is flushed");
         let moved = |from: i32, number: i32| {
             // SAFETY: `dup2` takes two descriptor numbers by value and touches no memory. `from`
             // is open, and the case runs alone in its process, so nothing else uses `number`.
@@ -239,11 +242,13 @@ mod tests {
         let own = [io::stdout().as_fd(), io::stderr().as_fd()]
             .map(|stream| stream.try_clone_to_owned().expect("a stream is duplicated"));
         let paths = ["out", "err"].map(|stream| at.join(format!("{name}.{stream}")));
+        flushed();
         for (path, number) in paths.iter().zip([1, 2]) {
             let made = File::create_new(path).expect("an output file is made");
             moved(made.as_raw_fd(), number);
         }
         let result = work();
+        flushed();
         for (kept, number) in own.iter().zip([1, 2]) {
             moved(kept.as_raw_fd(), number);
         }
@@ -261,15 +266,20 @@ mod tests {
     /// reads the fault as a judge's failure prints the doubt and returns 0.
     ///
     /// The case runs in a test executable of its own, which holds the limiting allocator: it puts
-    /// files on the two standard descriptors and `run` installs a signal handler.
+    /// files on the two standard descriptors and `run` installs a signal handler, so the role
+    /// claims its start as a case that runs alone. That executable's libtest captures nothing, so
+    /// the two files also hold what a print macro writes.
     #[test]
     fn a_rerun_s_record_that_finds_no_room_is_the_fixed_line_on_standard_error_and_exit_1() {
         const NAME: &str =
             "a_rerun_s_record_that_finds_no_room_is_the_fixed_line_on_standard_error_and_exit_1";
         const ROLE: &str = "KESTRIKE_TOOLS_READINESS_ADMISSION_NO_ROOM";
-        if crate::restart::started_again(ROLE).is_none() {
+        let test = crate::restart::case_id(module_path!(), NAME);
+        if crate::restart::started_alone(ROLE, &test).is_none() {
             let own = std::env::current_exe().expect("the test executable is named");
-            crate::restart::rerun(std::process::Command::new(own), module_path!(), NAME, ROLE);
+            let mut child = std::process::Command::new(own);
+            child.env("RUST_TEST_NOCAPTURE", "1");
+            crate::restart::rerun(child, module_path!(), NAME, ROLE);
             return;
         }
         let scratch = Scratch::new("readiness-admission");
@@ -307,6 +317,9 @@ mod tests {
             &made,
             u64::try_from(UNFIT_LIMIT + 1).expect("a length fits a u64"),
         );
+        // The writer closes ahead of the run: the stand-in moves the file into the rerun's scratch
+        // directory, which the rerun removes.
+        drop(made);
         let ((code, refused), out, err) = admitted("no-room");
         assert_eq!(
             (code, out.as_str(), err.as_str(), refused),

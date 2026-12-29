@@ -88,9 +88,10 @@ const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 /// cannot be shared with the child; if a variable name holds `=` behind its first byte; if the child
 /// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; or if
 /// an output file cannot be read or closed. `rerun` returns [`Refusal::unfit`], which holds no
-/// sentence, where an output of the child, or the read or the parse of the record the child wrote at
-/// exit 0 or 1, finds no room in memory. A symbolic link at the scratch directory's name, or a
-/// failed removal of the scratch directory, replaces the earlier result with a fault.
+/// sentence, where the read of an output of the child finds no room in memory, or where the reader
+/// or the parser of the record the child wrote at exit 0 or 1 returns that fault. A symbolic link at
+/// the scratch directory's name, or a failed removal of the scratch directory, replaces the earlier
+/// result with a fault.
 ///
 /// # Panics
 ///
@@ -159,9 +160,11 @@ pub fn rerun(
 ///
 /// # Errors
 ///
-/// `ended` returns [`Refusal::unfit`] as it came where, at code 0 or 1, the read or the parse of the
-/// record at `written` fails a reservation of memory. Every other failure of that read or parse
-/// gives `missing` with the code and the last line, as for a child that wrote no record.
+/// `ended` returns the marked fault ([`Refusal::unfit`]) as it came where, at code 0 or 1, the
+/// reader or the parser of the record at `written` returns it for a failed reservation of memory.
+/// Every other failure of that read or parse gives `missing` with the code and the last line, as
+/// for a child that wrote no record. A failed close of the record is one of them, also over a read
+/// that found no room: the reader returns the close's fault first.
 pub fn ended(
     code: Option<i32>,
     printed: &[u8],
@@ -254,8 +257,13 @@ fn last_line(said: &str) -> &str {
 
 /// `judged_record` reads the entire file at `path` and returns its record if it parses as a JSON
 /// object whose `seal` is an object and whose `run_status`, `verdict` and `seal.sha256` are strings.
-/// It returns `Ok(None)` if reading, parsing or shape validation fails, and the marked fault of
-/// [`parsed`] as it came, and checks the record's shape alone.
+/// It returns `Ok(None)` if reading, parsing or shape validation fails, and checks the record's
+/// shape alone.
+///
+/// # Errors
+///
+/// `judged_record` returns [`Refusal::unfit`] as it came where the reader or the parser of the
+/// file returns it for a failed reservation of memory.
 pub fn judged_record(path: &Path) -> Result<Option<Value>, Refusal> {
     Ok(parsed(path)?.filter(|record| identity(record).is_some()))
 }

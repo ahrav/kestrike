@@ -3322,7 +3322,8 @@ fn a_record_whose_bytes_find_no_room_is_the_marked_fault_of_the_rerun() {
 
 /// Under the same limit, a record whose bytes fit and whose parse asks for more gives [`rerun`] the
 /// marked fault of the parse, behind one refused request and with an empty `target`. With no limit
-/// the same record is admitted with its image, so the limit alone makes the fault.
+/// the same bytes are admitted with their image, so the limit alone makes the fault: the admitted
+/// padding holds as many zeros as the fixture's text, and the other members are the small record's.
 #[test]
 fn a_record_whose_parse_finds_no_room_is_the_marked_fault_of_the_rerun() {
     let record = padded_record();
@@ -3336,24 +3337,40 @@ fn a_record_whose_parse_finds_no_room_is_the_marked_fault_of_the_rerun() {
     assert_eq!(refused, 1, "refused requests");
     bench.emptied();
     file(&bench.fixture(), record.as_bytes());
-    let (admitted, refused) = refusals(|| bench.rerun(&command, &environ()));
-    let admitted = admitted.expect("the rerun ends");
+    let admitted = bench.rerun(&command, &environ()).expect("the rerun ends");
     let admitted = members(&admitted);
-    let wanted = json::parse_unique(&record).expect("the padded record is JSON");
+    let written = members(member(admitted, "record"));
+    let (open, shut) = (record.find('['), record.find(']'));
+    let (open, shut) = (open.expect("an array opens"), shut.expect("it shuts"));
+    let zeros: Vec<&str> = record[open + 1..shut].split(',').collect();
     assert!(
-        admitted.get("record") == Some(&wanted),
-        "the padded record is admitted whole"
+        zeros.iter().all(|zero| *zero == "0"),
+        "the fixture's padding holds zeros alone"
     );
+    let zero = Value::Integer(json::Integer::from(0_u64));
+    let padding = items(member(written, "padding"));
+    assert!(
+        padding.len() == zeros.len() && padding.iter().all(|item| *item == zero),
+        "the admitted padding holds {} members where the fixture holds {} zeros",
+        padding.len(),
+        zeros.len()
+    );
+    let small = json::parse_unique(&record_text("a seal")).expect("the small record is JSON");
+    let small = members(&small);
+    assert_eq!(written.len(), small.len() + 1, "the record's members");
+    for (key, value) in small.iter() {
+        assert_eq!(written.get(plain_text(key)), Some(value), "{key}");
+    }
     let image = Value::String(Text::from(MOVED_IMAGE));
     assert_eq!(admitted.get("image_sha256"), Some(&image));
-    assert_eq!(refused, 0, "refused requests with no limit");
     bench.emptied();
 }
 
 /// Under the same limit three recorded rows read through [`rerun`] as recorded, with no request
 /// refused: a judge that wrote no record, one whose record is no JSON, which the parse refuses
-/// with a sentence, and one that wrote a small record, which is admitted. A rerun that returns
-/// every fault of the record's read or parse gives the first two no object.
+/// with a sentence, and one that wrote a small record, which is admitted. Both refusing rows are
+/// of kind `Refused`: a rerun that returns every refusal of the record's read or parse gives them
+/// no object.
 #[test]
 fn under_the_limit_a_judge_that_wrote_no_record_or_no_json_or_a_small_record_reads_as_recorded() {
     const FAILS: &str = "the game-day judge fails on the evidence directory ";
@@ -3384,6 +3401,11 @@ fn under_the_limit_a_judge_that_wrote_no_record_or_no_json_or_a_small_record_rea
 /// [`judged_record`] returns the marked fault for a record whose bytes find no room and for one
 /// whose parse does, and [`ended`] returns it at exit 0 and at exit 1, each behind one refused
 /// request. A wrapper that reads the mark as no record gives `Ok(None)` or `missing` in its place.
+///
+/// A fault of the reader that holds a sentence and no mark is no record to both: the process's
+/// memory opens as a regular file whose read fails, `judged_record` gives `Ok(None)` for it and
+/// `ended` gives `missing` at exit 0. A `parsed` that returns every refusal of kind `Fault` gives
+/// both an error.
 #[test]
 fn judged_record_and_ended_return_the_marked_fault_of_a_record_that_finds_no_room() {
     let scratch = Scratch::new("readiness-rerun");
@@ -3403,4 +3425,26 @@ fn judged_record_and_ended_return_the_marked_fault_of_a_record_that_finds_no_roo
             assert_eq!(refused, 1, "{name}: exit {code}: refused requests");
         }
     }
+    let memory = Path::new("/proc/self/mem");
+    let what = Text::from(RECORD_WHAT);
+    let failed = read_file(memory, Form::Text, &what, Some(JUDGED_RECORD_LIMIT));
+    let failed = failed.expect_err("the read of the process's memory fails");
+    assert_eq!((failed.kind(), failed.is_unfit()), (Kind::Fault, false));
+    assert_eq!(judged_record(memory), Ok(None));
+    let read = ended(
+        Some(0),
+        b"",
+        b"the last line\n",
+        memory,
+        &Text::from("evidence"),
+    );
+    let mut wanted = Object::new();
+    wanted.insert(
+        "missing",
+        Value::String(Text::from(
+            "the game-day judge fails on the evidence directory 'evidence': exit 0: the last line",
+        )),
+    );
+    wanted.insert("image_sha256", Value::Null);
+    assert_eq!(read, Ok(Value::Object(wanted)));
 }
