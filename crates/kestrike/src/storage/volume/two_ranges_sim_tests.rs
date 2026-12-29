@@ -10,6 +10,7 @@ use super::sim_tests::{
 };
 use super::tests::tick;
 use crate::failover::records::{ACTIVATION_UNIT, FIRST_SLOT_UNIT, ROOT_UNITS, Suffix};
+use crate::host::ranges::tests::{kept_name, owned, placed};
 use crate::storage::device::Operation;
 use crate::storage::device::sim::{
     Captured, Media, SimControl, SimDisk, Unwind, media, sim_attached_on,
@@ -46,9 +47,9 @@ fn removed_object(range: u64) -> u8 {
     10 * (range as u8 + 1) + OBJECTS + 1
 }
 
-fn device(store: &Media, range: u64) -> (SimDisk, SimControl) {
-    let facts = facts_for(DRIVE, BUFFER);
-    sim_attached_on(config_for(7), Rc::clone(store), facts, range * MEDIA)
+fn device(store: &Media, base: u64) -> (SimDisk, SimControl) {
+    let facts = facts_for(store.borrow().len() as u64, BUFFER);
+    sim_attached_on(config_for(7), Rc::clone(store), facts, base)
 }
 
 fn region(byte: u64) -> &'static str {
@@ -129,14 +130,19 @@ struct Ran {
 /// With `cut = Some((skips, seed))`, `tenure` unwinds at loss query `skips` and the device runs `cut(seed)`.
 /// With `None`, the tenure formats the range, publishes each object behind a suffix record that lands, stages a checkpoint in the slot the store's record leaves free, and records the accepted commands and pending count at each loss query.
 fn tenure(store: &Media, range: u64, cut: Option<(usize, u64)>) -> Ran {
-    tenure_that(store, range, cut, true)
+    tenure_that(store, (range, range * MEDIA), cut, true)
 }
 
-fn tenure_that(store: &Media, range: u64, cut: Option<(usize, u64)>, invalidates: bool) -> Ran {
+fn tenure_that(
+    store: &Media,
+    (range, base): (u64, u64),
+    cut: Option<(usize, u64)>,
+    invalidates: bool,
+) -> Ran {
     let storage = storage(1);
     storage.platform.ticks(&[Some(1)]);
     let buffers = arena_with(4, 9);
-    let (disk, control) = device(store, range);
+    let (disk, control) = device(store, base);
     let queries = Rc::new(RefCell::new(Vec::new()));
     match cut {
         Some((skips, _)) => control.unwind_after(skips, Some(Unwind::LossQuery)),
@@ -284,7 +290,7 @@ enum Got {
 
 fn restart(
     store: &Media,
-    range: u64,
+    (range, base): (u64, u64),
     left: &Left,
     mono: u64,
 ) -> Result<Vec<(u8, Got)>, MetadataOutcome> {
@@ -292,7 +298,7 @@ fn restart(
     let clock = (wall(START + 10 * SECOND, (0, 0)), mono);
     restarted_over(
         &records,
-        device(store, range),
+        device(store, base),
         clock,
         |storage, volume, control| {
             objects(range)
@@ -399,7 +405,9 @@ fn two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they
             for (range, left) in (0..RANGES).zip(&lefts) {
                 let what = format!("seed {seed}, range {range}, restart {round}");
                 let mono = (100 + round) * SECOND;
-                let served = alone(&store, range, &what, || restart(&store, range, left, mono));
+                let served = alone(&store, range, &what, || {
+                    restart(&store, (range, range * MEDIA), left, mono)
+                });
                 warm += usize::from(served.is_ok() && !left.acked.is_empty());
                 judge(&what, left, served);
             }
@@ -428,7 +436,36 @@ fn two_storages_on_one_medium_each_restart_warm_behind_a_cut_and_serve_what_they
 #[should_panic(expected = "whose invalidation the tenure acknowledged")]
 fn control_a_restart_that_serves_an_object_behind_its_recorded_invalidation_is_read() {
     let store = media(DRIVE);
-    let ran = tenure_that(&store, 0, None, false);
-    let served = restart(&store, 0, &ran.left, 100 * SECOND);
+    let ran = tenure_that(&store, (0, 0), None, false);
+    let served = restart(&store, (0, 0), &ran.left, 100 * SECOND);
     judge("control", &ran.left, served);
+}
+
+#[test]
+fn each_range_restarts_warm_at_the_place_that_the_name_in_its_stored_record_gives() {
+    const GIB: u64 = 1 << 30;
+    let store = media(RANGES * GIB);
+    let mut ranges = Vec::new();
+    for range in 0..RANGES {
+        let (name, base) = owned(range as u8, RANGES * GIB);
+        assert_eq!(base, range * GIB, "owner {range}'s plan places its range");
+        let ran = tenure_that(&store, (range, base), None, true);
+        ranges.push((kept_name(&name), ran.left));
+    }
+    for (range, (name, left)) in (0..RANGES).zip(&ranges) {
+        let base = placed(name, RANGES * GIB);
+        let served = restart(&store, (range, base), left, 100 * SECOND)
+            .unwrap_or_else(|outcome| panic!("the restart under {name} ended {outcome:?}"));
+        let whole = (left.acked.iter()).map(|&n| (n, Got::Bytes(payload(&key(n), &[n; 40]))));
+        let gone = left.removed.iter().map(|&n| (n, Got::Missing));
+        assert_eq!(served, whole.chain(gone).collect::<Vec<_>>(), "{name}");
+    }
+    let (sibling, left) = (&ranges[1].0, &ranges[0].1);
+    let base = placed(sibling, RANGES * GIB);
+    let crossed = restart(&store, (0, base), left, 200 * SECOND);
+    let hit = |(_, got): &(u8, Got)| matches!(got, Got::Bytes(_));
+    assert!(
+        crossed.is_err() || crossed.is_ok_and(|served| !served.iter().any(hit)),
+        "the first range's records serve nothing at the place of {sibling}"
+    );
 }
