@@ -1858,7 +1858,10 @@ when the step's test selection or the nightly pin changes.
   `<machine>-unknown-linux-gnu`, on aarch64 with `-Ctarget-feature=+lse` among
   its flags, and refuses another machine before it reads an install. A
   sanitized AArch64 program runs the sanitizer's constructors, priority 99,
-  ahead of the CPU check of `crates/spdk-sys/native/cpu.c`, priority 100.
+  ahead of the CPU check of `crates/spdk-sys/native/cpu.c`, priority 100. The
+  case that holds every other constructor behind that check leaves out a
+  priority-99 one by its relocations, so it does not see a constructor that
+  calls `__asan_init` and does further work that leaves no relocation.
   At one commit the two machines list the same cases of `net_unit`,
   `failover_unit`, `storage_unit` and `cell_unit`. The library's target and
   `spdk-sys` differ by the cases of code that one machine alone compiles. On
@@ -4929,7 +4932,9 @@ A failing run fails the lane ahead of the frame run and leaves its output in
 `fuzz.json` and the removal of a former `exit.txt`, so in an evidence
 directory that an earlier attempt filled a failing run leaves neither that
 attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
-fuzz logs, `run.txt` among them, stay. A fuzz lane's receipt binds no digest of
+other fuzz logs stay. The lane's start empties `seeds/` and `artifacts/` of
+the evidence, so a second run there loads the tracked seeds alone and counts
+no crash input of the first. A fuzz lane's receipt binds no digest of
 `doctests.txt`, and the step credits no obligation record. The step's
 6-minute deadline holds four times its longest cold run on an aarch64 host,
 and the comment at the step states the figures. The x86-64 runner classes
@@ -4941,6 +4946,15 @@ of `crates/kestrike-tools/tests/rust_lane_text.rs` holds the step's packages
 to the crates that hold such a block, and a case of
 `crates/kestrike-tools/tests/rust_lane_fuzz.rs` holds the step's command in
 both lanes.
+
+The fuzz package is a workspace of its own, and its tracked
+`crates/kestrike/fuzz/Cargo.lock` holds the workspace lock's versions.
+`cargo fuzz` takes no `--locked`, so the step `fuzz-lock` runs
+`cargo fetch --locked` on the package first, and a lock that a changed
+dependency of `kestrike` leaves short fails both fuzz lanes there. After such a
+change, copy the workspace's `Cargo.lock` over it and run
+`cargo metadata --format-version 1 --manifest-path crates/kestrike/fuzz/Cargo.toml`,
+which cuts it to the package's own dependencies.
 
 Lane policy lives once, in `FAST_JOBS`, `HEAVY_JOBS`, `ADVISORY_JOBS`,
 `PENDING_JOBS`, and `EVENT_HEAVY` of the tool `verify-receipts`; its `gate`
@@ -5213,10 +5227,13 @@ A stored run of the `workspace`, the `loom` or the
 `tlc` lane is judged where its evidence holds `commit.txt` with the
 judged commit's id and one line feed: evidence with no such record, or
 with another commit, is exit 2. Each of the three lanes writes the record
-ahead of its first build, where its starting directory is the top of a
+ahead of its main build, where its starting directory is the top of a
 repository at a commit where Git's status shows no tracked change and the
-index marks each entry as a plain tracked file. It reads `HEAD`, the status
-and the marks again behind the suite and ahead of the selection's judgment
+index marks each entry as a plain tracked file, where every path under
+`crates/` that Git does not track is one it ignores, and where no untracked
+`.cargo`, `.gitattributes` or `.gitignore` stands, an ignored one among them.
+An ignored directory is read by its own name and not for what it holds. It reads `HEAD`,
+the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
 lane, and at the script's end for all three. Each of these
 reads has 60 seconds, and one that runs past them is a read that Git
@@ -7797,26 +7814,40 @@ pull request that cites a mutation report, follow
   behind the receipt, so a file copied from another run reads as the lane's own.
   `rust-lane.sh summary LANE` writes neither file, and `kani-compare`, which
   writes its own `exit.txt`, removes the Kani lane's report, receipt and credit
-  first. A tag comparison lane saves its receipt inside the lane too, and
-  `credit` refuses it beside a `failure.txt`; its `exit.txt` is its callers'
-  exit, so a lane of it that is killed behind its scan leaves no sign. Every
+  first. Three lanes scan a build and write their own end to `end.txt`:
+  `barriers` and the two tag comparisons, whose `exit.txt` is their callers'
+  exit. The script's last line writes `0` there, behind the closing checks of
+  the lock and the checkout, and the lane's start removes an earlier one, so a
+  scan lane that is killed at any point leaves no `0` beside its report. The
+  receipt of a tag comparison and the credited `report.json` of the barrier
+  scan count only beside that file and no `failure.txt`, and are otherwise
+  refused as `tool-failure`. The
+  heading of a barrier scan or a tag comparison that ended with another exit
+  than 0 reads `red`, whatever its report credits. Every
   other lane writes no such record. The `exit.txt` of the `workspace`, the
   `loom` and each other test lane is the test run's own exit, or 124 or 143 where
   a deadline or a stop ended a step; their receipt
   step runs behind the lane and binds that file, and `failure.txt` where one
-  stands, by digest. The `exit.txt` of the barrier lane is its callers' exit.
-  That lane writes its own end, `0` in `end.txt`, behind a scan that exited 0,
-  its summary and the closing checks of the lock and the checkout. The
-  judgment of its evidence takes a credited `report.json` only beside that
-  file and no `failure.txt`, and otherwise refuses it as `tool-failure`. The
-  heading of a barrier scan or a tag comparison that ended with another exit
-  than 0 reads `red`, whatever its report credits.
+  stands, by digest.
 - A run counts for the commit that it ran on. Each lane of the table writes
   `commit.txt` by `commit_record`, behind the removal of an earlier run's record
-  and ahead of its first build, and `commit_check` reads the checkout again at
-  its end, on the conditions that [the row judge](#the-row-judge) states. A lane
-  whose checkout is at no one commit, with a tracked change among them, writes
-  none and runs on. `verify-receipts credit` and `aggregate` refuse a completed
+  and ahead of the lane's main build, and `commit_check` reads the checkout again at
+  its end, on the conditions that [the row judge](#the-row-judge) states. On a
+  cold checkout the launcher builds the tools ahead of the record. The script
+  clears `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
+  `GIT_OBJECT_DIRECTORY` at its start, so its reads are of the checkout it
+  starts in. They sample the source at the start and at the end and hold it at
+  no point between, so make a run of record in a checkout that nobody else
+  uses and that holds no untracked file under `crates/`, with no edit, commit or
+  checkout until its `credit` step. A lane
+  whose checkout is at no one commit, with a tracked change or such a file among
+  the causes, writes
+  none and runs on. The `workspace`, `loom`, `long-run`, `campaigns`, search and
+  ISA lanes run `cargo-config check` ahead of their first build and fail where
+  an inherited variable or a Cargo configuration file names a compiler, a
+  wrapper, a flag, a target, a profile or a source; the tracked
+  `.cargo/config.toml` passes, and `CARGO_TARGET_DIR` is the lane's to set.
+  `verify-receipts credit` and `aggregate` refuse a completed
   run as `unbound-revision` where its evidence holds no `commit.txt`, or one of
   another commit than the judged one, for every lane that a record of
   `verification/obligations.json` can name but `quint`, and for the barrier scan.
@@ -7826,7 +7857,7 @@ pull request that cites a mutation report, follow
   | `workspace`, `loom` | `commit.txt`, read again ahead of the selection's judgment | the receipt binds it; `credit`, `aggregate`, `row` |
   | `tlc` | `commit.txt`, read again ahead of the judge | the judge's receipt binds it; `credit`, `aggregate`, `row` |
   | `long-run`, `campaigns`, `search`, `search-nightly`, `isa-x86-64`, `isa-aarch64`, `miri`, `sweep`, `asan` | `commit.txt`, read again ahead of the selection's judgment | `credit`, `aggregate` |
-  | `qemu`, `fuzz`, `fuzz-smoke` | `commit.txt` | `credit`, `aggregate` |
+  | `qemu`, `fuzz`, `fuzz-smoke` | `commit.txt`, read again ahead of the selection's judgment for `qemu` and ahead of each worker target's count for the fuzz lanes | `credit`, `aggregate` |
   | `rc11`, `verus`, `genmc` | `commit.txt`; the receipt names `HEAD` as the judge reads it behind the run | `credit`, `aggregate` |
   | `kani` | `commit.txt`; `kani-run.json` names `HEAD` at each batch | `credit`, `aggregate`; the judge reads the run record |
   | `tag-compare-x86-64`, `tag-compare-aarch64`, `barriers` | `commit.txt`; `identity.json` names `HEAD` behind the build | `credit`, `aggregate` |
@@ -7839,7 +7870,8 @@ pull request that cites a mutation report, follow
 - The start of `workspace`, `loom`, `tlc`, `verus`, `genmc`, `kani-compare` and
   of a tag comparison lane removes the records of an earlier run in `EVIDENCE`
   that its receipt binds or its end rests on, and the other lanes their earlier
-  report and `failure.txt`, `rc11` and `kani` with their receipt. Each removal
+  report and `failure.txt`, `rc11` and `kani` with their receipt and `miri`
+  with its controls' records. Each removal
   stands behind the word `evidence` that the next item states, which ends the
   lane with every record as it stood where a repository tracks an entry under
   `EVIDENCE` or Git gives no answer at a `.git` above it.
