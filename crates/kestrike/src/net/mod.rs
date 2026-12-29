@@ -444,6 +444,8 @@ mod serving_sigterm_tests;
 mod serving_terminal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_words_tests;
 mod session;
 #[cfg(test)]
 mod session_bootstrap_floor_tests;
