@@ -83,6 +83,7 @@ struct Run {
     mends: Vec<(usize, Shard)>,
     takeovers: Vec<(usize, Shard)>,
     read: Read,
+    onward: bool,
 }
 
 fn zone(hosts: u64) -> World {
@@ -174,6 +175,7 @@ impl Run {
             mends: Vec::new(),
             takeovers: Vec::new(),
             read: Read::default(),
+            onward: false,
         }
     }
 
@@ -358,14 +360,19 @@ impl Run {
     fn back(&mut self) {
         let plan = self.plan;
         let begin = self.read.forward_ticks;
-        let rollback = |color: Color| Command::Rollback {
-            order: mint(),
-            authorization: Authorization {
-                wave: Wave { zone: ZONE, color },
-                target: OLD,
-                until_us: 1_000_000_000,
+        let onward = self.onward;
+        let left = if onward { FIX } else { OLD };
+        let rollback = move |color: Color| match onward {
+            true => start(color, repair_release()),
+            false => Command::Rollback {
+                order: mint(),
+                authorization: Authorization {
+                    wave: Wave { zone: ZONE, color },
+                    target: OLD,
+                    until_us: 1_000_000_000,
+                },
+                release: release(2, OLD),
             },
-            release: release(2, OLD),
         };
         let mut commands: Vec<Command> = Vec::new();
         if self.read.forward_last.map(|last| last.0) == Some(State::Halted) {
@@ -388,7 +395,7 @@ impl Run {
             self.world.later(TICK_US);
             for action in due_now(&mut landing, now) {
                 self.world.complete(&action);
-                self.world.hosts.get_mut(&action.host).unwrap().digest = Some(OLD);
+                self.world.hosts.get_mut(&action.host).unwrap().digest = Some(left);
             }
             let moves = matches!(plan.act, Act::StandbyMoved | Act::StandbyMovedOver);
             if moves && step == REPAIR {
@@ -413,7 +420,8 @@ impl Run {
             }
             let sent = std::mem::take(&mut commands);
             let asked = !sent.is_empty();
-            let rolls = (sent.iter()).any(|command| matches!(command, Command::Rollback { .. }));
+            let rolls = (sent.iter())
+                .any(|command| matches!(command, Command::Rollback { .. } | Command::Start { .. }));
             let outcome = tick(&mut self.gate, &mut self.world, sent);
             if asked {
                 let said: Vec<String> = outcome.decisions.iter().map(brief).collect();
@@ -493,9 +501,13 @@ fn named() -> String {
 }
 
 fn row(plan: Plan, read: &Read) {
+    marked("WB", plan, read);
+}
+
+fn marked(mark: &str, plan: Plan, read: &Read) {
     let (forward, back) = (read.forward_last.unwrap(), read.back_last.unwrap());
     println!(
-        "WB|{}|n={}|{:?}|{:?}|cap={}|{:?}|fwd={}/{}/{}/{:?}/{:?}/t={}/done={}|cmd={}|acc@{:?}|back={}/{}|first={:?}/{:?}|hosts={:?}|end={}/{}|unserved={}|{:?}/{:?}|alarm@{:?}|done={}@{:?}|strikes={}|mends={}|takeovers={}|moved={}|answers={}",
+        "{mark}|{}|n={}|{:?}|{:?}|cap={}|{:?}|fwd={}/{}/{}/{:?}/{:?}/t={}/done={}|cmd={}|acc@{:?}|back={}/{}|first={:?}/{:?}|hosts={:?}|end={}/{}|unserved={}|{:?}/{:?}|alarm@{:?}|done={}@{:?}|strikes={}|mends={}|takeovers={}|moved={}|answers={}",
         named(),
         plan.hosts,
         plan.shape,
@@ -681,5 +693,90 @@ fn answered() -> usize {
     match std::env::var_os("WAY_BACK_ANSWERS") {
         Some(_) => ANSWERS,
         None => 0,
+    }
+}
+
+type Last = (State, Option<Reason>);
+
+fn handed(plan: Plan) -> (Read, Vec<String>, Option<Last>) {
+    let mut run = Run::new(plan);
+    run.forward();
+    let begin = run.read.forward_ticks;
+    let moved = (run.world.hosts.keys().copied()).find(|at| on_build(&run.world, *at));
+    let Some(record) = moved.and_then(|at| {
+        let mut owned = run.world.records.values();
+        owned.find(|record| record.owner == at).copied()
+    }) else {
+        return (run.read, Vec::new(), None);
+    };
+    let handoff = Command::Handoff {
+        id: operation(0x77),
+        shard: record.shard,
+        generation: record.generation,
+        attempts: record.attempts,
+    };
+    run.world.later(TICK_US);
+    run.events(begin + 1, true);
+    let outcome = tick(&mut run.gate, &mut run.world, vec![handoff]);
+    let said = outcome.decisions.iter().map(brief).collect();
+    (run.read, said, Some((outcome.state, outcome.reason)))
+}
+
+#[test]
+fn part_w_prints_the_handoff_of_a_shard_that_a_host_of_the_build_owns() {
+    for hosts in [8, 96] {
+        let shapes = [None].into_iter().chain(SHAPES.map(Some));
+        for shape in shapes {
+            let plan = Plan {
+                shape,
+                onset: Onset::Release,
+                ..sound(hosts, 1)
+            };
+            let (read, said, last) = handed(plan);
+            println!(
+                "WH|{}|n={hosts}|{shape:?}|fwd={}/{}/{}|handoff={said:?}|{last:?}",
+                named(),
+                read.forward_admitted,
+                read.forward_build,
+                read.forward_out,
+            );
+        }
+    }
+}
+
+const FIX: [u8; 32] = [0x2F; 32];
+
+fn repair_release() -> Release {
+    let current = FormatSet::current();
+    Release {
+        formats: vec![(OLD, current), (NEW, current), (FIX, current)],
+        ..release(3, FIX)
+    }
+}
+
+fn journey_on(plan: Plan) -> Read {
+    let mut run = Run::new(plan);
+    run.onward = true;
+    run.forward();
+    run.back();
+    run.read
+}
+
+#[test]
+fn part_w_prints_a_repair_release_in_the_place_of_the_rollback() {
+    for hosts in [8, 96] {
+        let plan = sound(hosts, 1);
+        marked("WF", plan, &journey_on(plan));
+        for shape in SHAPES {
+            for act in [Act::Stands, Act::BackOnce] {
+                let plan = Plan {
+                    shape: Some(shape),
+                    onset: Onset::Release,
+                    act,
+                    ..plan
+                };
+                marked("WF", plan, &journey_on(plan));
+            }
+        }
     }
 }
