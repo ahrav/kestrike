@@ -43,7 +43,7 @@ fn act(step: impl FnOnce() + 'static) -> Act {
 }
 
 /// The simulated rig's driver behind a double that adds reservation commands, which the simulated device has none of.
-struct Doubled {
+pub(super) struct Doubled {
     control: Control,
     pair: Pair,
     limits: ReservationLimits,
@@ -59,7 +59,7 @@ struct Doubled {
     asked: [Cell<bool>; 2],
 }
 
-fn doubled() -> Doubled {
+pub(super) fn doubled() -> Doubled {
     Doubled {
         control: registry(),
         pair: own(),
@@ -128,12 +128,12 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
 
 /// A case whose tenure does not end as the case expects asks it to stop at the first serving turn this long behind the
 /// first one.
-const WAIT: Duration = Duration::from_secs(30);
+pub(super) const WAIT: Duration = Duration::from_secs(30);
 /// Eleven seconds of the turn clock, in microseconds: past the ten of the open's bound.
 const PAST: u64 = 11_000_000;
 
 /// The shape of a small rig: 24 keys of the workload's largest class on 64 MiB.
-fn shape() -> Shape {
+pub(super) fn shape() -> Shape {
     small(24, &[(48, 241_011)], RECORD).unwrap()
 }
 

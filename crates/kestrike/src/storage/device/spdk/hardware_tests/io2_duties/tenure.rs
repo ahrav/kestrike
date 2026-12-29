@@ -65,6 +65,7 @@ use std::sync::atomic::AtomicBool;
 use super::super::cell::owner::{CellRig, Cut, MARKED, condemned_at_draw};
 use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::super::gated::sizing::INTERVALS;
+use super::client::{Memory, TapeClient};
 use super::host_form;
 use super::sizing::Plan;
 use crate::bind::{FreshRecords, OwnerLock};
@@ -157,17 +158,20 @@ pub(super) trait Adapter<'a, R: CellRig<'a>> {
 }
 
 /// What a serving turn shows its watch, behind the duties' turn.
-pub(super) struct Turn<'t> {
+pub(super) struct Turn<'t, 'l> {
     /// The tenure's session.
     pub(super) session: u64,
     /// The duties' counts of refused and abandoned captures.
     pub(super) captures: Captures,
     /// Set by a watch that asks the duties for a pass over a tenure that changed nothing ([`host_form::owe`]).
     pub(super) owed: &'t Cell<bool>,
+    /// The one client of the owner's endpoint, over its end of the owner's link. It sends and receives nothing but where
+    /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
+    pub(super) client: &'t RefCell<TapeClient<'l>>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
 }
 
-impl Turn<'_> {
+impl Turn<'_, '_> {
     /// The checkpoint in the owner's report entry, which the last record view read. Each call builds an entry.
     pub(super) fn checkpoint(&self) -> Option<NamedCheckpoint> {
         (self.named)()
@@ -421,8 +425,9 @@ fn seed<S: Store, L: WatermarkLog>(
 /// bound of the plan's layout that the duties stand at, an open of theirs that stopped, or a withdrawal of the owner
 /// that names no exit ends it as one too, so a tenure that ran its passes to its stop is one that returns
 /// [`Exit::Stopped`]. The store is the soak's file store, which this call makes under the state directory that `local`'s
-/// lock holds, and the lane thread can own its client. No client reaches the owner: the tenure drops the peer's end of
-/// its link.
+/// lock holds, and the lane thread can own its client. The owner's endpoint admits one client, which the tenure makes
+/// over the owner's link and each turn shows `watch` ([`Turn::client`]). Where no watch turns it, no request reaches the
+/// owner.
 ///
 /// `stop` is read behind each serving turn, and a set-up that failed ends the tenure at the first one whatever `stop`
 /// reads. One that is set while the tenure opens waits for that turn, or for the refusal that ends the open. Cutting the
@@ -446,7 +451,7 @@ pub(super) fn tenure<'a, R, W>(
     adapter: &W,
     (plan, mut local): (&Plan, FreshRecords<'_>),
     stop: &AtomicBool,
-    watch: &mut dyn FnMut(&Turn<'_>),
+    watch: &mut dyn FnMut(&Turn<'_, '_>),
 ) -> Result<Exit, Cut>
 where
     R: CellRig<'a>,
@@ -474,6 +479,8 @@ where
         .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
     let principals = &owner_tests::PRINCIPALS[..1];
+    let memory = Memory::new(&config)?;
+    let pool = memory.pool()?;
 
     let rig = RefCell::new(rig);
     let turns = Turns {
@@ -483,6 +490,9 @@ where
         opened: Cell::new(None),
         unread: Cell::new(false),
     };
+    let links = [Default::default(); 2];
+    let (near, transport, _) = crate::net::link::network(64, MAX_DATAGRAM, 21, links);
+    let wire = RefCell::new(TapeClient::new((&memory, &pool), near)?);
     OWN.set(0);
     turns.own()?;
     made(lock)?;
@@ -495,8 +505,6 @@ where
     };
     let inputs = Inputs::new(shard, holder, bounds, limits, INTERVALS)
         .ok_or_else(|| Cut::new("limits: they disagree with the bounds"))?;
-    let links = [Default::default(); 2];
-    let (_, transport, _) = crate::net::link::network(64, MAX_DATAGRAM, 21, links);
     let bound = local.binding.clone();
     let barred = Cell::new(None);
     // Set from the call of the rig's start to its answer, so a start that unwinds leaves it set.
@@ -669,6 +677,7 @@ where
                         session,
                         captures: duties.captures(),
                         owed: &owed,
+                        client: &wire,
                         named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                     });
                     if owed.get() {
