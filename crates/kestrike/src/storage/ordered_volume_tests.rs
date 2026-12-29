@@ -30,9 +30,10 @@ use super::evict::{Commit, EvictReport, SELECT_CONTROLS, SELECT_PER_VISIT};
 use super::evict_tests::{drain, generous};
 use super::layout::{IO_UNIT, record_len};
 use super::lookup_tests::{key as small_key, lookup};
+use super::maintain::MaintainReport;
 use super::maintain_tests::behind_wide;
 use super::owner::Storage;
-use super::owner_fixture::held_units;
+use super::owner_fixture::{floor_marks, held_units, largest_charge};
 use super::portable::PortableExpiry;
 use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
@@ -41,7 +42,7 @@ use super::seeded::SplitMix64;
 use super::tables::{Ordered, SlotIndex, Walk};
 use super::test_platform::TestPlatform;
 use super::word;
-use super::{AllocationId, ExtentLease};
+use super::{AllocationId, ExtentLease, VolumeWatermarks};
 use crate::index::{IndexConfig, Key};
 
 const UNITS: usize = 8192;
@@ -53,10 +54,14 @@ const BODIES: [usize; 4] = [6000, 10_000, 14_000, 239_000];
 const DEADLINE: u64 = u64::MAX;
 
 fn storage() -> Storage<TestPlatform> {
-    joining(false)
+    joining(false, false)
 }
 
-fn joining(best_fit: bool) -> Storage<TestPlatform> {
+fn maintained() -> Storage<TestPlatform> {
+    joining(false, true)
+}
+
+fn joining(best_fit: bool, marked: bool) -> Storage<TestPlatform> {
     let mut config = StorageConfig {
         body_cap: BODIES[3],
         lease_limit: 4 * SLOTS,
@@ -66,6 +71,13 @@ fn joining(best_fit: bool) -> Storage<TestPlatform> {
     config.volume = crate::storage::test_volume(UNITS * IO_UNIT, SLOTS);
     config.volume.write_join = (64 * IO_UNIT) as u32;
     config.volume.best_fit = best_fit;
+    if marked {
+        let largest = largest_charge(&config);
+        config.volume.maintenance = Some(VolumeWatermarks {
+            low_units: FREE,
+            ..floor_marks(&config, 1, largest)
+        });
+    }
     let (limits, fills) = ([SLOTS], [2usize]);
     let index = IndexConfig {
         fills: &fills,
@@ -143,9 +155,42 @@ impl<'s> Fills<'s> {
         number
     }
 
+    fn make_room(&mut self) {
+        loop {
+            let (mut report, mut victims) = (MaintainReport::default(), Vec::new());
+            let call = (self.storage).maintain_into(&mut generous(), &mut report, |removed| {
+                victims.push(removed.allocation);
+            });
+            assert!(
+                matches!(call, Ok(None)),
+                "premise: an open maintenance call"
+            );
+            for victim in &victims {
+                let number = (self.members)
+                    .remove(&victim.slot_index())
+                    .expect("premise: the victim is a member");
+                self.evicted.push(number);
+            }
+            drain(self.storage);
+            if victims.is_empty() {
+                break;
+            }
+        }
+        let free = free_units(self.storage);
+        assert!(
+            free >= FREE,
+            "premise: maintenance leaves the low-unit mark of {FREE} units free: {free}"
+        );
+    }
+
     fn reserve(&mut self, class: usize, late: u64) -> Placed {
-        while free_units(self.storage) < FREE {
-            self.evict();
+        match (self.storage.live_pool()).and_then(|pool| pool.watermarks()) {
+            Some(_) => self.make_room(),
+            None => {
+                while free_units(self.storage) < FREE {
+                    self.evict();
+                }
+            }
         }
         let reservation = (self.storage)
             .reserve(Some(4), Some(BODIES[class]), &mut generous())
@@ -280,7 +325,7 @@ fn the_records_take_the_units_the_bound_is_worked_from() {
 #[test]
 fn two_laps_behind_a_load_in_order_fill_whole_stretches() {
     for seed in 1..=3 {
-        let storage = storage();
+        let storage = maintained();
         let mut fills = Fills::new(&storage, seed);
         fills.fill_volume();
         let placed = fills.laps(2, |_| {});
@@ -293,7 +338,7 @@ fn two_laps_behind_a_load_in_order_fill_whole_stretches() {
 #[test]
 fn two_laps_behind_reads_fill_whole_stretches() {
     for seed in 1..=3 {
-        let storage = storage();
+        let storage = maintained();
         let mut reader = storage.register().expect("premise: a reader");
         let mut read = |number: u32| {
             drop(lookup(&mut reader, &key(number), RETRIES).expect("premise: a hit"));
@@ -320,7 +365,7 @@ fn two_laps_behind_reads_fill_whole_stretches() {
 /// takes the leased member.
 #[test]
 fn a_leased_member_and_an_open_reservation_each_cut_one_stretch_a_pass() {
-    let storage = storage();
+    let storage = maintained();
     let mut reader = storage.register().expect("premise: a reader");
     let mut fills = Fills::new(&storage, 1);
     fills.fill_volume();
@@ -539,7 +584,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
 #[test]
 fn two_laps_behind_a_warm_restart_fill_whole_stretches() {
     for seed in 1..=3 {
-        let (first, second) = (storage(), storage());
+        let (first, second) = (maintained(), maintained());
         let mut fills = Fills::new(&first, seed);
         fills.fill_volume();
         let mut fills = restart(fills, &second);
@@ -652,7 +697,7 @@ fn an_object_read_four_fills_behind_its_publication_is_there() {
 #[test]
 fn a_joining_volume_of_best_fit_passes_a_read_member_and_fills_the_hole_its_victim_left() {
     for best_fit in [false, true] {
-        let storage = joining(best_fit);
+        let storage = joining(best_fit, false);
         let places = {
             let live = storage.live_pool().expect("a live storage");
             let mut access = live.lock().expect("the pool gate");
