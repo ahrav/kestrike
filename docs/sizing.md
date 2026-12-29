@@ -891,6 +891,27 @@ pair. The zone's file repeats the four times and the two counts under
 `owner`
 ([Configuration file](agents/reconciler.md#configuration-file)).
 
+The sum with `view_us` is the rule POLL-WITHIN-WINDOW. The serving authority
+defers a registrant that no record names for one serving window from the
+submission of the first Report that lists it, and the poll of a view whose
+volume record enrolls the pair ends the deferral. `Periods::new` admits only
+periods under which that poll completes inside the window. The Report can be
+submitted its deadline ahead of the registration, and the first view that
+reads the enrollment is due one view period behind the submission of the last
+view that missed it. The store calls of a job under way delay that view by two
+store calls at most, and it then makes two store calls of its own. A listing
+runs on a thread beside the store lane and delays no view; the check takes the
+longer of its deadline and two store calls all the same. A standby registers only
+behind its takeover write on the shard record. A Confirm, an Open or a journal
+step of the former owner expects that record's earlier version, so behind the
+takeover write such a job ends inside the deadline of its next write's first
+ask. A write that the store throttles is asked again inside that same deadline
+(AGAIN-BEHIND-THROTTLE in `crates/kestrike/src/storage/store/client.rs`), and
+the view period is longer than two store calls and the call or the listing
+ahead of them (`PeriodRefusal::Deadlines`). The rule holds while each Report
+certifies inside its deadline, each store call returns inside the store
+deadline, and the owner's lane and its own thread run.
+
 The edge of this set is the Report deadline against the time in which the
 volume answers a command. A volume that answers
 every command later than the deadline returns no Report in time. The owner

@@ -154,22 +154,6 @@
 //!   and a record listed twice: a standby that enrolled and attached after the last volume record read is outside
 //!   that binding, and the device reservation fences its writes while the volume reads fail. A sequence stamp on
 //!   each adopted listing and each submitted view records the order.
-//! - POLL-WITHIN-WINDOW: the serving authority defers an unrecorded registrant for one serving window from the
-//!   submission of the first Report that lists it, and the poll of a view whose volume record enrolls the pair ends
-//!   the deferral. [`Periods::new`] admits only periods under which that poll completes inside the window. The
-//!   Report can be submitted its deadline before the registration. The first view that reads the enrollment is due
-//!   one view period after the submission of the last view that missed it. Two conditions can delay the view:
-//!   a shard-record or page job outstanding when it falls due holds its submission until that job's store calls
-//!   end, and
-//!   a [`Job::Drop`] queued behind the open's job of the same turn can start before the duties submit the view,
-//!   and the lane runs it ahead of every queued job, so from its submission it takes one running drop
-//!   and two store calls at most, which the `Deadlines` refusal keeps inside the view period. A standby registers
-//!   only after its takeover write on the shard record commits, and each write of a [`Job::Confirm`], a
-//!   [`Job::Open`] or a [`Job::Step`] conditions on that record's version, so after the takeover write such a job
-//!   ends at its next request, within two store calls, which the view period covers. Each of the three is submitted
-//!   to an idle lane, where only a drop joins it, so one submitted after the takeover write holds a due view for
-//!   its one store call and that drop's. The bound holds while each Report certifies within its deadline, each
-//!   store call returns within the store deadline, and the lane thread and the owner thread run.
 //! - TURN-SAMPLE: each turn hands the duties one sample of the turn clock, the reading the serving loop took at
 //!   the turn's start, and a decision of the kind "due at or behind a time" reads that sample and no other: the
 //!   view (`view_at`), the open's and the settling write (`open_at`), the listing (`listing_at`), the coverage

@@ -166,8 +166,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   device read of its tenure precedes the flip and the spare's first acknowledged INVALIDATE: a GET that it
   answers behind the flip reads no device and hands out no byte. Where that premise fails, its Reports keep
   passing and it serves until its first poll that reads either record while its store reads answer
-  (POLL-WITHIN-WINDOW, `crates/kestrike/src/host/duties.rs`, the module's invariants:
-  "[`Periods::new`] admits only periods under which that poll completes inside the window."), or else until
+  (POLL-WITHIN-WINDOW, which `docs/sizing.md` states and `Periods::new` of `crates/kestrike/src/host/duties.rs`
+  keeps: it admits only periods under which that poll completes inside the window), or else until
   the leftover detach takes effect, plus delta.
   A second limit stands on the settle a reconciler counts from another's detach: it reads that detach by the
   shard record's version its barrier and its write-back after the detach's return moved, never by the other's
