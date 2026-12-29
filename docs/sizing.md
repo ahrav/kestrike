@@ -1652,6 +1652,16 @@ With its count out and fewer than three, such an owner keeps the newest command
 open until it holds four pages or 25 us have passed since it opened, and then
 sends it, so one slow write does not hold the owner's later pages back.
 
+An owner of this kind writes its new records in 8 places of its payload at
+once from a payload of 48 GiB, in 4 from 24 GiB, in 2 from 12 GiB and in one
+below (`part_count` in `crates/kestrike/src/storage/extent/parts.rs`), and its
+start names the count on its error stream. A drive takes writes in two halves
+that alternate every 1 GiB, and the fewer places its owners write in, the more
+often all of them stand in one half: on one drive, raw writes in three places
+read a 99th percentile of 11.7 ms where eight places read 95 microseconds. So
+give an owner of a shared drive 48 GiB of payload where the tail of its uploads
+matters.
+
 The gets of this kind are counted by bytes. A get reads once its record's
 bytes fit under the 7,300,000 bytes of records that the drive reads for the
 owner at once, and while fewer than 168 gets hold a read. The kind's row holds the

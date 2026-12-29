@@ -14091,6 +14091,26 @@ fn the_plan_asks_eight_payload_parts_for_nvme_and_one_for_each_other_kind_and_fo
     assert_eq!(parts(None), 1);
 }
 
+/// Volumes a few GiB above the least payload of each count, so that the metadata ahead of the payload moves none.
+#[test]
+fn the_plan_names_the_places_of_an_nvme_volume_s_new_records_and_the_size_that_takes_the_most() {
+    let line = |kind, gib: u64| {
+        let config = Config {
+            volume_bytes: gib << 30,
+            ..configured()
+        };
+        let plan = Plan::of(&config, cpus(), Some(&mapped(kind))).expect("the volume plans");
+        plan.write_places()
+    };
+    let named = "places of the payload that take new records at once";
+    let few = |places| format!("{named}: {places}, and 8 from a payload of 48 GiB");
+    let nvme = [8, 16, 30, 40].map(|gib| line(DeviceKind::Nvme, gib));
+    assert_eq!(nvme, [1, 2, 4, 4].map(|places| Some(few(places))));
+    assert_eq!(line(DeviceKind::Nvme, 60), Some(format!("{named}: 8")));
+    assert_eq!(line(DeviceKind::Ebs, 16), None);
+    assert_eq!(line(DeviceKind::Hdd, 16), None);
+}
+
 #[test]
 fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_at_its_charge() {
     let keyed = |engine_bytes| {

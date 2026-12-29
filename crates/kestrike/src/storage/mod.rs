@@ -715,7 +715,7 @@ pub(crate) mod store_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod store_transfer_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use extent::work_bound;
+pub(crate) use extent::{SHARE_UNITS, work_bound};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod capture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

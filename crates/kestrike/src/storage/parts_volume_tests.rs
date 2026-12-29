@@ -33,25 +33,37 @@ const RESTORED_SESSION: u64 = (1 << 32) | 2;
 const WRITER: u64 = (1 << 32) | 4;
 
 fn config(units: usize, parts: u32) -> StorageConfig {
+    config_of(units, parts, SLOTS)
+}
+
+fn config_of(units: usize, parts: u32, slots: usize) -> StorageConfig {
     let mut config = StorageConfig {
         body_cap: BODY,
         lease_limit: 4 * SLOTS,
         engine_budget: 1 << 28,
-        ..storage_config(SLOTS)
+        ..storage_config(slots)
     };
-    config.volume = crate::storage::test_volume(units * IO_UNIT, SLOTS);
+    config.volume = crate::storage::test_volume(units * IO_UNIT, slots);
     assert_eq!(largest_charge(&config), 59, "premise: the largest record");
     config.volume.payload_parts = parts;
     config
 }
 
 fn storage(units: usize, parts: u32) -> Storage<TestPlatform> {
-    let (limits, fills) = ([SLOTS], [2usize]);
+    storage_of(units, parts, SLOTS)
+}
+
+fn storage_of(units: usize, parts: u32, slots: usize) -> Storage<TestPlatform> {
+    let (limits, fills) = ([slots], [2usize]);
     let index = IndexConfig {
         fills: &fills,
         ..index_config(&limits, (1, 1), 1)
     };
-    let storage = storage_from(&config(units, parts), &index, TestPlatform::heap(PAGE));
+    let storage = storage_from(
+        &config_of(units, parts, slots),
+        &index,
+        TestPlatform::heap(PAGE),
+    );
     storage.platform.ticks(&[Some(1)]);
     storage
 }
@@ -180,7 +192,7 @@ fn warm_load(
     let capture = live.capture_lock().expect("the capture lock");
     let reserve = [restored.len() as u64];
     let mut lane = tables
-        .lanes(live, &capture, SLOTS, &reserve, None)
+        .lanes(live, &capture, live.records().len(), &reserve, None)
         .next()
         .expect("one lane");
     for binding in &restored {
@@ -360,15 +372,18 @@ fn new_records_go_round_the_parts_behind_a_load_and_behind_a_warm_load() {
     assert_eq!(taken.len(), 7, "seven records take seven parts: {parts:?}");
 }
 
-/// A payload of 48 GiB takes eight parts, and so does one of 384 GiB. One unit under 48 GiB, and a configuration
-/// that asks for one part, give one part of the whole payload.
+/// A payload of 48 GiB takes eight parts, and so does one of 384 GiB. One unit under 48 GiB gives four, whose stride
+/// is one step of 512 MiB above 12 GiB, and a configuration that asks for one part gives the whole payload.
 #[test]
 fn the_configured_parts_reach_the_allocator_from_a_payload_of_48_gib() {
     let (units, last) = (UNITS as u64, UNITS as u64 - 1);
     assert_eq!(part_of(&storage(UNITS, 8), 0), (0, STRIDE - 16));
     assert_eq!(part_of(&storage(UNITS, 8), last), (7 * STRIDE - 16, units));
     assert_eq!(part_of(&storage(UNITS, 1), last), (0, units));
-    assert_eq!(part_of(&storage(UNITS - 1, 8), 0), (0, last));
+    assert_eq!(
+        part_of(&storage(UNITS - 1, 8), 0),
+        (0, 3_145_728 + 131_072 - 16)
+    );
     // A share of 48 GiB and one step of 256 MiB, less the prefix's 16 units.
     let wide = part_of(&storage(8 * UNITS, 8), 0);
     assert_eq!(wide, (0, 12_582_912 + 65_536 - 16));
@@ -430,4 +445,53 @@ fn the_low_mark_s_ceiling_is_the_placeable_units_of_the_empty_parts() {
         low_units: eight + 1,
     };
     assert_eq!(marked(8, eight + 1), Err(refused));
+}
+
+/// The count of parts stands in no record: each start works it out from the payload. A build of one part filled a volume
+/// of 40 GiB from its first unit on, and the last of its records lies across the edge between the first two of the four
+/// parts that the volume takes now. The load restores each object where it lay. Behind it each new record lies in one
+/// part, and all four parts take them.
+#[test]
+fn a_restart_over_a_volume_filled_in_one_part_restores_each_object_where_it_lay() {
+    let (units, slots) = (40 << 18, 47_104);
+    let edge = (units as u64 / 4 + (1 << 17)) - 16;
+    let from = storage_of(units, 1, slots);
+    let count = (edge / 59 + 1) as u32;
+    let filled: Vec<_> = (0..count)
+        .map(|number| (fill(&from, number).0, number))
+        .collect();
+    // The load names the last four: the rest were evicted and their units are free.
+    let members = &filled[filled.len() - 4..];
+    let held = |storage: &Storage<TestPlatform>| -> Vec<(u64, u32)> {
+        (members.iter())
+            .map(|&(id, _)| held_units(storage, id))
+            .collect()
+    };
+    let before = held(&from);
+    let (start, len) = before[3];
+    assert!(
+        start < edge && edge < start + u64::from(len),
+        "premise: {start} across {edge}"
+    );
+    let into = storage_of(units, 8, slots);
+    assert_eq!(part_of(&into, 0), (0, edge), "premise: four parts");
+    warm_load(&from, members, &into);
+    assert_eq!(held(&into), before);
+    let mut taken = [0; 4];
+    for number in count..count + 40 {
+        let (id, _) = fill(&into, number);
+        let (start, len) = held_units(&into, id);
+        let (begin, end) = part_of(&into, start);
+        assert!(
+            start + u64::from(len) <= end,
+            "record {number} crosses an edge"
+        );
+        taken[(begin / edge) as usize] += 1;
+    }
+    // By hand: the four free runs are level but for the 252 units of the four objects and the prefix, about four
+    // records, which the first two parts sit out. So 40 records are 11 for a whole part and 6 or more for part 0.
+    assert!(
+        taken.iter().all(|count| (6..=12).contains(count)),
+        "{taken:?}"
+    );
 }
