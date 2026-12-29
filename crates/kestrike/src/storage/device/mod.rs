@@ -242,19 +242,19 @@ pub use spdk::measure;
 pub(crate) use spdk::withheld;
 #[cfg(test)]
 pub(crate) use spdk::{
-    Call, Live, NextOwner, Scripted, bind_driver, calls, cell_cpus_of, grant_transfer,
-    granted_transfer, isolated, on_detach, pause, recorded_attach, recorded_serving_attach,
-    refuse_submit_as_gone, scripted_answers, scripted_attached, scripted_connect_host_id,
-    scripted_device_commanded, scripted_freed, scripted_medium, scripted_park,
-    scripted_qpair_requests, scripted_registers, scripted_registrants, scripted_reservations,
-    scripted_reserving, scripted_silent, scripted_silent_over, scripted_table, scripted_writes,
-    withdraw_with,
+    Call, Live, NextOwner, Scripted, ScriptedAdmin, bind_driver, calls, cell_cpus_of,
+    grant_transfer, granted_transfer, isolated, on_detach, pause, recorded_attach,
+    recorded_serving_attach, refuse_submit_as_gone, scripted_answers, scripted_attached,
+    scripted_connect_host_id, scripted_device_commanded, scripted_freed, scripted_medium,
+    scripted_park, scripted_qpair_requests, scripted_registers, scripted_registrants,
+    scripted_reservations, scripted_reserving, scripted_silent, scripted_silent_over,
+    scripted_table, scripted_writes, statistics_page, withdraw_with,
 };
 pub use spdk::{
-    DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,
-    LatencyHistogram, LendRefusal, Lent, LimitsError, Reading, Seat, SeatPhase, Slice,
-    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
-    StatisticsReceipt, Turn,
+    DRAIN_BOUND_US, DeviceClaim, DeviceNotes, Drive, EbsCounters, EbsStatistics, Grown,
+    HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LendRefusal, Lent, LimitsError,
+    Reading, Seat, SeatPhase, Slice, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
+    StatisticsFailure, StatisticsHandle, StatisticsReceipt, Turn,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 #[cfg(any(test, kestrike_lab))]

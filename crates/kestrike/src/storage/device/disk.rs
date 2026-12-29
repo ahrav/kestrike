@@ -407,6 +407,15 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
+    fn service_waits(&self) -> bool {
+        false
+    }
+
+    /// Any thread can use the handle to request the device's statistics page and read the latest reading.
+    fn statistics_handle(&self) -> Option<super::spdk::StatisticsHandle> {
+        None
+    }
+
     fn ring(&mut self) -> u32;
 
     /// `lost()` returns `true` while the driver runs with a latched device loss.

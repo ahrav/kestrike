@@ -203,7 +203,7 @@ pub(super) struct Script {
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
     /// The IDs the active-namespace walk returns, in order.
-    active: Vec<u32>,
+    pub(super) active: Vec<u32>,
     /// `namespace_count` models Identify Controller's `NN`. While `no_namespace` is false, the namespace lookup answers a handle for each ID in `1..=namespace_count`, active or inactive, and a null pointer for every other ID.
     pub(super) namespace_count: u32,
     /// The namespace ID each namespace lookup named, in call order.
@@ -1598,6 +1598,69 @@ pub(super) fn script_accepted() {
         (script.active, script.namespace_count) = (vec![1], 1);
         script.facts = Some(facts());
     });
+}
+
+/// `ScriptedAdmin` exposes a scripted driver's statistics path to tests.
+#[derive(Debug)]
+pub(crate) struct ScriptedAdmin(SpdkDisk<'static, Scripted>);
+
+impl ScriptedAdmin {
+    pub(crate) fn attached(address: &str, page: Option<[u8; 4096]>) -> Self {
+        SCRIPT.take();
+        let disk = SpdkDisk::scripted(address, limits(2));
+        script_accepted();
+        SCRIPT.with_borrow_mut(|script| {
+            script.connected_list_option = Some(1);
+            script.log_page_held = page.is_none();
+            script.page = page.map(Box::new);
+        });
+        Self(disk)
+    }
+
+    pub(crate) fn grown(address: &str) -> Self {
+        let mut admin = Self::attached(address, Some(statistics_tests::page(3, &[])));
+        admin.0.statistics().request();
+        admin.service();
+        Self::resize_namespace_at_next_admin_poll(|sectors| 2 * sectors);
+        admin.service();
+        admin.service();
+        admin
+    }
+
+    pub(crate) fn resize_namespace_at_next_admin_poll(sectors: fn(u64) -> u64) {
+        notice_at_next_admin_poll(move |script| {
+            let facts = script.facts.as_mut().expect("scripted facts");
+            facts.sectors = sectors(facts.sectors);
+        });
+    }
+
+    pub(crate) fn refuse_changed_list(status: u16) {
+        SCRIPT.with_borrow_mut(|script| script.list_status.push_back(status));
+    }
+
+    pub(crate) fn fail_next_page(status: u16) {
+        SCRIPT.with_borrow_mut(|script| script.admin_status.push_back(status));
+    }
+
+    pub(crate) fn refuse_next_page(rc: i32) {
+        SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(rc));
+    }
+
+    pub(crate) fn service(&mut self) {
+        self.0.service();
+    }
+
+    pub(crate) fn lost(&self) -> bool {
+        self.0.lost()
+    }
+
+    pub(crate) fn waits(&self) -> bool {
+        self.0.service_waits()
+    }
+
+    pub(crate) fn handle(&self) -> Option<super::statistics::StatisticsHandle> {
+        self.0.statistics_handle()
+    }
 }
 
 /// The two Identify pages of `raw` as the bindings the script's cache holds them in: the controller's and
