@@ -3204,19 +3204,22 @@ or two hold two each.
 A standby that probes a silent owner also asks, in each window, every host
 outside the owner's partition what that host hears itself (`Watch::asks` and
 `Watch::hear` in `crates/kestrike/src/failover/detect/host.rs`). A host
-answers HEARD while its own detector reads the owner alive on a healthy
-heartbeat at most a window and the jitter old, or, where its detector does
-not track the owner, while a verified heartbeat reached it that recently.
-One HEARD answer withholds the standby's naming of that owner for as long as
-a DEAD vote counts, and leaves its probe cycle, its votes and its count of
-suspects as they were. So no standby that such an answer reaches names an
-owner that a host outside its partition hears, also where the eight hosts it
-sent its requests to are others. The DEAD votes still decide a naming: a
-host that sends no answer holds nothing, and a quorum that forms in a
-cycle's first window counts at that window's close, which gives the first
-answers one window. A standby that is cut from every host that hears an
-owner names it on the votes it gets, and the takeover's fence keeps the
-shard to one owner. Three more limits hold. A standby asks the hosts that
+answers while its own detector reads the owner alive on a healthy heartbeat
+at most a window and the jitter old, or, where its detector does not track
+the owner, while a verified heartbeat reached it that recently. A host that
+does not hear the owner sends nothing. One answer withholds the standby's
+naming of that owner for as long as a DEAD vote counts behind the answer's
+receipt, and leaves its probe cycle, its votes and its count of suspects as
+they were; a copy of an old answer adds nothing once a window and the jitter
+have passed since its ask. So no standby that such an answer reaches names
+an owner that a host outside its partition hears, also where the eight hosts
+it sent its requests to are others. The DEAD votes still decide a naming. A
+host from which no answer arrives counts as nothing: the naming goes ahead
+on the votes, and the takeover's fence keeps the shard to one owner. That
+holds for a standby that is cut from every host that hears an owner. A
+quorum that forms in a cycle's first window counts at that window's close,
+which gives the first answers one window and can bring a naming one window
+later. Three more limits hold. A standby asks the hosts that
 its own directory version places, so it asks a host that a newer version
 adds once it holds that version. An answer that is still on its way when the
 quorum counts stops nothing. And an asked host answers by its own detector

@@ -6,7 +6,7 @@
 //!
 //! Layout, [`LEN`] bytes, big-endian at fixed offsets: the protocol version `u16` at 0, the kind `u8` at 2 (1
 //! request, 2 reply, 3 ask, 4 answer), the reading `u8` at 3 (0 in a request and in an ask; in a reply 1 ALIVE, 2
-//! DEAD silent, 3 DEAD gray, 4 UNKNOWN, 5 DEAD declared; in an answer 1 HEARD, 2 SILENT, 3 CANNOT), the sender host
+//! DEAD silent, 3 DEAD gray, 4 UNKNOWN, 5 DEAD declared), the sender host
 //! `u64` at 4, the requester's boot nonce at 12, 16 bytes, then the request fields: the
 //! suspect host `u64` at 28, its partition `u32` at 36, the observation generation `u64` at 40, the probe cycle
 //! `u64` at 48, the round `u32` at 56 and the issuing window close `u64` at 60. A 32-byte tag follows at 68.
@@ -36,7 +36,7 @@
 use sha2::block_api::compress256;
 use subtle::ConstantTimeEq;
 
-use super::host::{Hearing, ProbeRequest, Reading};
+use super::host::{ProbeRequest, Reading};
 use super::{Failure, ObservationGeneration};
 use crate::failover::arbiter::Partition;
 use crate::failover::assignment::hmac;
@@ -68,8 +68,6 @@ const REQUEST: u8 = 1;
 const REPLY: u8 = 2;
 const ASK: u8 = 3;
 const ANSWER: u8 = 4;
-/// Answer code `i + 1` represents `HEARINGS[i]`.
-const HEARINGS: [Hearing; 3] = [Hearing::Heard, Hearing::Silent, Hearing::Cannot];
 /// The readings of a reply in code order; code `i + 1` names `READINGS[i]`. A declared hold has a code of its own,
 /// so the observer's arbiter tells it from silence and from an observed stall.
 const READINGS: [Reading; 5] = [
@@ -128,10 +126,7 @@ pub enum Message {
         reading: Reading,
     },
     Ask(ProbeRequest),
-    Answer {
-        request: ProbeRequest,
-        hearing: Hearing,
-    },
+    Answer(ProbeRequest),
 }
 
 /// The first check that refused a probe message, or the receiving agent's refusal of a decoded one.
@@ -152,13 +147,9 @@ pub enum ProbeError {
 
 fn reading_code(message: &Message) -> u8 {
     match message {
-        Message::Request(_) | Message::Ask(_) => 0,
+        Message::Request(_) | Message::Ask(_) | Message::Answer(_) => 0,
         Message::Reply { reading, .. } => {
             let at = READINGS.iter().position(|r| r == reading);
-            at.map_or(0, |at| at as u8 + 1)
-        }
-        Message::Answer { hearing, .. } => {
-            let at = HEARINGS.iter().position(|h| h == hearing);
             at.map_or(0, |at| at as u8 + 1)
         }
     }
@@ -219,7 +210,7 @@ pub fn seal(
         Message::Request(request) => (REQUEST, request),
         Message::Reply { request, .. } => (REPLY, request),
         Message::Ask(request) => (ASK, request),
-        Message::Answer { request, .. } => (ANSWER, request),
+        Message::Answer(request) => (ANSWER, request),
     };
     let mut out = [0; LEN];
     put(&mut out, 0, &VERSION.to_be_bytes());
@@ -295,12 +286,7 @@ pub fn open(
     let message = match (kind, body[READING_AT]) {
         (REQUEST, 0) => Message::Request(request),
         (ASK, 0) => Message::Ask(request),
-        (ANSWER, code) => Message::Answer {
-            request,
-            hearing: *(code.checked_sub(1))
-                .and_then(|at| HEARINGS.get(usize::from(at)))
-                .ok_or(ProbeError::Field)?,
-        },
+        (ANSWER, 0) => Message::Answer(request),
         (REPLY, code) => Message::Reply {
             request,
             reading: *(code.checked_sub(1))
