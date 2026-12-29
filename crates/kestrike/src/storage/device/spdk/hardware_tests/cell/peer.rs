@@ -1,4 +1,4 @@
-//! The measuring cell's peer runs two product client sessions on a dedicated thread. Both use ports on the same owner's rings.
+//! [`Peer`] dispatches the load's planned sends to the owner over two sessions and returns one [`Answer`] per send.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};

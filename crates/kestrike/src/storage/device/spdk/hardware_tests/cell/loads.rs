@@ -1,6 +1,6 @@
-//! [`Load`] plans sends from tape rows. Each peer runs on its own thread and returns one [`Answer`] per send. [`Stated`] tallies the answers for each phase. [`tenure`] runs the phases during one owner's lifetime; [`record`] combines the phase results and the owner's report into `cell-record`.
+//! [`Load`] plans each phase's sends from the rows of the workload's tape. A [`Peer`] sends them and returns one [`Answer`] per send. [`Stated`] tallies and judges the answers of a phase, [`phased`] runs the phases of one owner's life, and [`record`] joins them with the owner's report. Each owner has its own [`Load`], peer and flags.
 //!
-//! Each owner has its own [`Load`], peers and flags.
+//! A record's `exit` is 1 if the life has a cut or any phase fails, and 0 otherwise.
 
 use std::collections::BTreeMap;
 
