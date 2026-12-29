@@ -1760,10 +1760,13 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
         known(raised),
         "shard 3, listed behind the shard whose read failed, still reaches the budget"
     );
-    let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
+    let third = [
+        Key::Volume(volume(3)),
+        Key::Replacement(Shard::new(3).unwrap()),
+    ];
     assert!(
         third.iter().all(|key| behind.contains(key)),
-        "shard 3's records are read behind the failed read: {behind:?}"
+        "shard 3's volume record and receipt are read behind the failed read: {behind:?}"
     );
     let mut fixture = made(2);
     let before = super::loss::reads(&fixture.world).len();
@@ -1884,10 +1887,13 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
         known(limit),
         "shard 3, listed behind the shard whose read failed, still reaches the budget"
     );
-    let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
+    let third = [
+        Key::Volume(volume(3)),
+        Key::Replacement(Shard::new(3).unwrap()),
+    ];
     assert!(
         third.iter().all(|key| behind.contains(key)),
-        "shard 3's records are read behind the failed read: {behind:?}"
+        "shard 3's volume record and receipt are read behind the failed read: {behind:?}"
     );
     let mut fixture = made(2);
     let before = super::loss::reads(&fixture.world).len();
