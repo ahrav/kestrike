@@ -2049,6 +2049,197 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
     );
 }
 
+/// A label whose every visibility end is excused joins the other labels of
+/// its key in one legal order.
+///
+/// The cut captured A and B of K, each from one witnessed publication, so
+/// both are live-only. T1 retries A at version three, a cover of versions
+/// two and three follows, B ends by expiry, and T1 reads A. The end of B
+/// reports the cover only where the cover landed, and the cover then took
+/// the retry of A out ahead of the hit, which is the live-only A's. With the
+/// cover refused the end selected the live-only B. So the history fails
+/// whichever way a timed-out cover went, at the later of the two rows. It
+/// fails at the hit with the cover acknowledged, and at the end with no
+/// cover. An acknowledged cover that opens ahead of the end and closes
+/// behind the hit took hold ahead of the end where the end reports it, so it
+/// stands ahead of the hit as well, and the hit fails.
+///
+/// A cover of version two alone leaves the retry, so one order lands the
+/// cover and the retry, and the history passes with no member in its
+/// account. So it does where such a cover follows a timed-out cover of both:
+/// the end may report the second with the first refused. It passes as well
+/// without the end of B, where no row asks for the cover, and without the
+/// hit of A, where no row asks for the retry.
+///
+/// In the second form T0 attempts A at version three without the witness as
+/// well, and T1 restores A in place of the retry and the hit. The restore
+/// stands on version three, which the cover of both takes out where the end
+/// of B reports it: the history fails at the restore. With a cover of
+/// version two alone, and with no end of B, it passes.
+#[test]
+fn an_excused_end_joins_the_use_of_another_label_in_one_legal_order() {
+    use super::outcome::VisibilityCause;
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    let live_only = "a recovery restored a live-only entry";
+    let both = Cover::Range { lo: 2, hi: 3 };
+    let of_b = Cover::Range { lo: 2, hi: 2 };
+    // The history where T1 restores A (`restored`) or retries and reads it,
+    // with the cover closed ahead of the end of B or behind the use of A
+    // (`across`), and with a timed-out cover of B's version alone behind it
+    // (`spare`).
+    let history = |restored: bool, cover: Option<(Cover, Outcome, bool)>, spare, ends, uses| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        if restored {
+            attempt(&mut s, 3, None);
+        }
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if !restored {
+            attempt(&mut s, 3, None);
+        }
+        let close = |s: &mut Script, cover: Open, outcome: Outcome| {
+            if outcome == ACK {
+                s.close(cover, Some(ACK));
+            } else {
+                s.close_custody(cover, outcome);
+            }
+        };
+        let mut open = None;
+        if let Some((covers, outcome, across)) = cover {
+            let mut invalidation = s.begin_invalidate(K);
+            invalidation.set_covers(covers);
+            if across {
+                open = Some((invalidation, outcome));
+            } else {
+                close(&mut s, invalidation, outcome);
+            }
+        }
+        if spare {
+            invalidate_version(&mut s, 2, TIMED_OUT);
+        }
+        if ends {
+            s.ended(K, B, VisibilityCause::Expiry);
+        }
+        if uses && restored {
+            s.restore(K, A, CUT);
+        } else if uses {
+            let read = s.begin_lookup(K, ClockSample::Seconds(1));
+            s.end_lookup(read, HIT, Some(A));
+        }
+        if let Some((invalidation, outcome)) = open {
+            close(&mut s, invalidation, outcome);
+        }
+        s.finish()
+    };
+    let hit = Some(ActionKind::Lookup);
+    let end = Some(ActionKind::VisibilityEnded);
+    let restore = Some(ActionKind::Restore);
+    let timed = |covers| Some((covers, TIMED_OUT, false));
+    let acked = |covers| Some((covers, ACK, false));
+    let across = |covers| Some((covers, ACK, true));
+    let cases = [
+        (
+            "a timed-out cover of both",
+            false,
+            timed(both),
+            true,
+            true,
+            hit,
+        ),
+        (
+            "an acknowledged cover of both",
+            false,
+            acked(both),
+            true,
+            true,
+            hit,
+        ),
+        ("no cover", false, None, true, true, end),
+        (
+            "a cover of both across the end and the hit",
+            false,
+            across(both),
+            true,
+            true,
+            hit,
+        ),
+        (
+            "a timed-out cover of B alone",
+            false,
+            timed(of_b),
+            true,
+            true,
+            None,
+        ),
+        ("no end of B", false, timed(both), false, true, None),
+        ("no hit of A", false, timed(both), true, false, None),
+        (
+            "A restored behind a timed-out cover of both",
+            true,
+            timed(both),
+            true,
+            true,
+            restore,
+        ),
+        (
+            "A restored behind a timed-out cover of B alone",
+            true,
+            timed(of_b),
+            true,
+            true,
+            None,
+        ),
+        (
+            "A restored, no end of B",
+            true,
+            timed(both),
+            false,
+            true,
+            None,
+        ),
+    ];
+    let judged = |case: &str, history: &History, shown: Option<ActionKind>| {
+        let told = |verdict: Verdict| match verdict {
+            Verdict::Violation(failed) => (failed.rule.text(), failed.op),
+            verdict => panic!("{case}: {verdict:?}"),
+        };
+        let failed = match check(history) {
+            Verdict::Pass(_) => None,
+            verdict => Some(told(verdict)),
+        };
+        let due = shown.map(|kind| {
+            let row = history.rows().iter().rfind(|row| row.kind == kind);
+            (live_only, row.expect("the row that shows the member").op)
+        });
+        assert_eq!(failed, due, "{case}");
+        let account = preserved(history).map_err(told).map(|accounts| {
+            let counts = accounts
+                .iter()
+                .map(|account| (account.members, account.served));
+            counts.collect::<Vec<_>>()
+        });
+        assert_eq!(
+            account,
+            due.map_or(Ok(vec![(0, 0)]), Err),
+            "{case}, the account"
+        );
+    };
+    for (case, restored, cover, ends, uses, shown) in cases {
+        judged(case, &history(restored, cover, false, ends, uses), shown);
+    }
+    let spared = history(false, timed(both), true, true, true);
+    judged(
+        "a timed-out cover of both, then one of B alone",
+        &spared,
+        None,
+    );
+}
+
 /// A removal of a live-only entry's label in T1, which restores nothing of
 /// its key, selects a member that T1 held.
 ///

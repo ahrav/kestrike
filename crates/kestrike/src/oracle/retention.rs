@@ -148,11 +148,15 @@
 //! What explains two labels of one key has to hold in one legal order. It
 //! covers each live-only label that the activated tenure uses, by a
 //! publication of that tenure, and each label it restores, by a publication
-//! without the witness that the cut can hold. Where
-//! no order lands such a publication for both, the later of the two rows
+//! without the witness that the cut can hold. It covers as well each
+//! live-only label whose visibility ends in the tenure are all excused, by a
+//! witnessed publication of the cut beside the refusal or the cover that the
+//! ends report. Where
+//! no order holds such an explanation for both, the later of the two rows
 //! shows a live-only entry. The rule on a dropped cut reads two hits of a
 //! later tenure in the same way ([`revived`]). A label that the tenure
-//! neither uses nor restores constrains neither.
+//! neither uses nor restores, and whose visibility no row of the tenure
+//! ends, constrains neither.
 //!
 //! A publication that takes hold above the tenure of the capture is not
 //! the one that cut captured, whether the activated tenure published it or a
@@ -215,11 +219,6 @@
 //! - A search that stops at its bound leaves the entry neither required nor
 //!   live-only. Where the class turns on its answer, its reason is the
 //!   verdict unless a judgment fails: it is Inconclusive and never a pass.
-//! - The order that excuses a label's visibility ends in the activated
-//!   tenure is asked apart from what explains a use of another label of its
-//!   key. A cover that the first lands and the second refuses lets both
-//!   pass, and a label whose ends are all excused joins no other label in
-//!   one legal order.
 //! - A mark is a cut record to the rule that admits a cold start behind a
 //!   drop ([`behind_drop`]). One that lies between another tenure's drop and
 //!   a cold start ends the admission in a group's history, where the whole
@@ -2610,6 +2609,37 @@ fn landings_of<'r>(
         .collect()
 }
 
+/// `choice` with the rows of `explanation` beside it, or `None` where the
+/// two cannot hold in one order. A row of both stands once, where both land
+/// it in one segment: it starts no earlier and ends no later than either
+/// asks, so it stays behind and ahead of what each places around it.
+fn joined<'r>(
+    choice: &[(&'r Row, Row)],
+    explanation: &[(&'r Row, Row)],
+) -> Option<Explanation<'r>> {
+    let mut joined = choice.to_vec();
+    for (row, copy) in explanation {
+        let Some((_, known)) = (joined.iter_mut()).find(|(known, _)| std::ptr::eq(*known, *row))
+        else {
+            joined.push((*row, copy.clone()));
+            continue;
+        };
+        known.invoked = [known.invoked, copy.invoked].into_iter().flatten().max();
+        known.responded = [known.responded, copy.responded]
+            .into_iter()
+            .flatten()
+            .min();
+        let empty = known
+            .invoked
+            .zip(known.responded)
+            .is_some_and(|(from, to)| to < from);
+        if known.tenure != copy.tenure || empty {
+            return None;
+        }
+    }
+    Some(joined)
+}
+
 /// Whether some legal order holds one explanation of each of `labels`
 /// together ([`lands_together`]). Each of `labels` holds the explanations of
 /// one label, all of one key.
@@ -2623,7 +2653,7 @@ fn holds_one_of_each(
     for explanations in labels {
         choices = (choices.iter())
             .flat_map(|choice| {
-                (explanations.iter()).map(|explanation| [&choice[..], &explanation[..]].concat())
+                (explanations.iter()).filter_map(|explanation| joined(choice, explanation))
             })
             .collect();
     }
@@ -3141,9 +3171,13 @@ fn judge_cut(
 /// without the witness that the cut can hold ([`held`]). An attempt behind
 /// the capture explains no restore, since the capture shows that the label
 /// had landed. Beside an acknowledged publication that the cut cannot hold,
-/// a restored label counts for nothing, since that one alone lands. Where every
-/// choice of the publications fails, the later of the two rows shows a
-/// live-only entry. A label that the tenure neither uses nor restores
+/// a restored label counts for nothing, since that one alone lands. A
+/// live-only label counts as well where every one of its ends in the tenure
+/// is excused: an order that excuses them, a witnessed publication of the
+/// cut beside the refusal or the cover, has to hold beside what explains the
+/// other label. Where every choice of the explanations fails, the later of
+/// the two labels' first rows shows a live-only entry. A label that the
+/// tenure neither uses nor restores, and whose visibility no row of it ends,
 /// constrains nothing.
 fn judge_live_only(
     live: &[&Row],
@@ -3201,11 +3235,11 @@ fn judge_live_only(
         refusals.extend(refuses.then_some(row));
     }
     let refusal = |row: &Row| refusals.iter().any(|&known| std::ptr::eq(known, row));
-    // Whether one legal order lands a witnessed publication of the cut and
-    // holds what took `entry` out ahead of all its ends in the tenure, the
-    // first of which responds at `closed`.
-    let reports = |closed: Option<Ordinal>, entry: &Row, search: KeySearch<'_>| {
-        let mut orders: Vec<Vec<(&Row, Row)>> = Vec::new();
+    // The orders that each land a witnessed publication of the cut beside
+    // what took `entry` out ahead of all its ends in the tenure, the first of
+    // which responds at `closed`.
+    let excuses = |closed: Option<Ordinal>, entry: &Row| {
+        let mut orders: Vec<Explanation<'_>> = Vec::new();
         for (published, origin) in witnessed(entry) {
             for &row in live {
                 let removals = if row.kind == ActionKind::Invalidate && row.key() == entry.key() {
@@ -3219,7 +3253,7 @@ fn judge_live_only(
                     // one of them stands behind the cover too.
                     let taken = |segment| {
                         let mut cover = taken_hold(live, log, row, segment)?;
-                        if segment == tenure {
+                        if segment == tenure && closed.is_some() {
                             cover.responded = cover.responded.min(closed);
                         }
                         Some(cover)
@@ -3250,38 +3284,69 @@ fn judge_live_only(
                 }
             }
         }
-        any_held((orders.iter()).map(|order| lands_together(live, log, order, &mut *search)))
+        orders
     };
-    let used = (live_only.iter()).map(|&entry| {
+    // For each entry, the place of its first use, or the place of its first
+    // end or refusal with the orders that excuse them all.
+    let mut used: Vec<Option<usize>> = Vec::new();
+    let mut excused: Vec<Option<(usize, Vec<Explanation<'_>>)>> = Vec::new();
+    for &entry in &live_only {
         // One order has to excuse the ends by eviction that count as
         // refusals, and every other end from its own row on.
         let refused = (refusals.iter())
             .filter(|row| row.kind == ActionKind::VisibilityEnded && names(row, entry));
         let mut closed = refused.filter_map(|end| end.responded).min();
-        live.iter().position(|&row| {
-            names(row, entry)
-                && names_label(row, entry.key(), entry.label)
-                && match row.kind {
-                    ActionKind::Restore => false,
-                    _ if refusal(row) => false,
-                    ActionKind::VisibilityEnded => {
-                        closed = [closed, row.responded].into_iter().flatten().min();
-                        let reported = reports(closed, entry, &mut *search);
-                        !reported.unwrap_or_else(|reason| {
-                            bound.set(Some(reason));
-                            true
-                        })
-                    }
-                    _ => true,
+        let (mut first, mut at, mut orders) = (None, None, None);
+        for (place, &row) in live.iter().enumerate() {
+            let named = names(row, entry) && names_label(row, entry.key(), entry.label);
+            if !named || row.kind == ActionKind::Restore {
+                continue;
+            }
+            let end = row.kind == ActionKind::VisibilityEnded;
+            if refusal(row) || end {
+                first = first.or(Some(place));
+            }
+            if refusal(row) {
+                continue;
+            }
+            if end {
+                closed = [closed, row.responded].into_iter().flatten().min();
+                let asked = excuses(closed, entry);
+                let reported = any_held(
+                    (asked.iter()).map(|order| lands_together(live, log, order, &mut *search)),
+                );
+                orders = Some(asked);
+                if reported.unwrap_or_else(|reason| {
+                    bound.set(Some(reason));
+                    true
+                }) {
+                    continue;
                 }
-        })
-    });
-    let used: Vec<Option<usize>> = used.collect();
+            }
+            at = Some(place);
+            break;
+        }
+        used.push(at);
+        let excusing = || orders.unwrap_or_else(|| excuses(closed, entry));
+        excused.push(
+            first
+                .filter(|_| at.is_none())
+                .map(|place| (place, excusing())),
+        );
+    }
     let mut lands =
         |labels: &[&[Explanation<'_>]]| holds_one_of_each(live, log, labels, &mut *search);
     let mut credited: Vec<Credited<'_>> = Vec::new();
     let mut shows: Vec<usize> = Vec::new();
-    for (&entry, at) in live_only.iter().zip(used) {
+    for ((&entry, at), excused) in live_only.iter().zip(used).zip(excused) {
+        if let Some((at, by)) = excused {
+            credited.push(Credited {
+                at,
+                entry,
+                by,
+                alone: true,
+            });
+        }
         let Some(at) = at else {
             continue;
         };
@@ -3294,12 +3359,11 @@ fn judge_live_only(
             Ok(false) => shows.push(at),
             Err(reason) => bound.set(Some(reason)),
         }
-        let restored = false;
         credited.push(Credited {
             at,
             entry,
             by,
-            restored,
+            alone: false,
         });
     }
     for (at, &restore) in live.iter().enumerate() {
@@ -3316,13 +3380,11 @@ fn judge_live_only(
         if !origins.republished {
             let candidates = origins.candidates.into_iter().map(|(row, _)| row);
             let by: Vec<&Row> = candidates.filter(|row| row.provider.is_none()).collect();
-            let by = landings_of(live, log, &by);
-            let restored = true;
             credited.push(Credited {
                 at,
                 entry,
-                by,
-                restored,
+                by: landings_of(live, log, &by),
+                alone: true,
             });
         }
     }
@@ -3332,8 +3394,9 @@ fn judge_live_only(
             return Ok(false);
         }
         // A restored label whose publications land in no order of these rows
-        // stands on another reading of them, which [`owed`] took.
-        for label in pair.iter().filter(|label| label.restored) {
+        // stands on another reading of them, which [`owed`] took. A label
+        // whose ends a stopped search excused has no order of its own either.
+        for label in pair.iter().filter(|label| label.alone) {
             if !lands(&[&label.by])? {
                 return Ok(false);
             }
@@ -3355,15 +3418,20 @@ fn judge_live_only(
     (shows.into_iter().min()).map_or(Ok(()), |at| Err(shown(live[at])))
 }
 
-/// One label of the captured entries that a publication has to explain in
-/// the activated tenure ([`judge_live_only`]).
+/// One label of the captured entries that one legal order has to explain in
+/// the activated tenure beside each other label of its key
+/// ([`judge_live_only`]).
 struct Credited<'r> {
-    /// The place of the first row that shows the label there.
+    /// The place of the first row that shows the label there, or of its first
+    /// end or refusal where every one of them is excused.
     at: usize,
     entry: &'r Row,
     /// What can explain it: a publication of the tenure for a used live-only
-    /// label, and one without the witness that the cut can hold for a
-    /// restored one.
+    /// label, one without the witness that the cut can hold for a restored
+    /// one, and for a label whose ends are all excused a witnessed publication
+    /// of the cut beside the refusal or the cover that took the label out.
     by: Vec<Explanation<'r>>,
-    restored: bool,
+    /// Whether the label counts beside another only where one of its
+    /// explanations lands by itself: a restored label and an excused one.
+    alone: bool,
 }
