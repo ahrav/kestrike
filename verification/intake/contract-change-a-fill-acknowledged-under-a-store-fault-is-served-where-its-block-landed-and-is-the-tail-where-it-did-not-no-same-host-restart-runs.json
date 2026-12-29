@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-fill-acknowledged-under-a-store-fault-is-served-where-its-block-landed-and-is-the-tail-where-it-did-not-no-same-host-restart-runs",
+  "kind": "contract-change",
+  "changed": "The invariant's list of external premises held END-self. The list no longer holds it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-fill-acknowledged-under-a-store-fault-is-served-where-its-block-landed-and-is-the-tail-where-it-did-not",
+    "reason": "END-self speaks of a restart's preempt of its own key. The history of the record takes the shard over from another host twice and restarts no tenure on its own host, and docs/storage-assumptions.md records that no claim rests on END-self. No behavior and no test changes."
+  }
+}

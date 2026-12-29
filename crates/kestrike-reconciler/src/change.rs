@@ -206,6 +206,50 @@ pub fn retired(next: &Keyed, prior: Option<&Keyed>) -> Vec<Host> {
         .collect()
 }
 
+/// Only `DirectoryState::Draining` in `prior` counts as a drain. Unlisted hosts count as undrained.
+pub fn undrained(retired: &[Host], prior: &Keyed) -> Vec<Host> {
+    let drained = |host: &Host| {
+        let listed = prior.0.host(*host);
+        listed.is_some_and(|entry| entry.state == DirectoryState::Draining)
+    };
+    let hosts = retired.iter().filter(|host| !drained(host));
+    hosts.copied().collect()
+}
+
+/// `--lost` treats `entry.instance` as terminated based on the operator's assertion.
+pub fn lost(entry: &HostEntry) -> String {
+    let (number, instance) = (entry.host.get(), entry.instance.as_str());
+    format!(
+        "host {number} is retired with no drain under `--lost {number}`, the word for a host whose instance \
+         {instance} reads terminated; this command reads no instance"
+    )
+}
+
+/// `check` accepts cross-zone additions and activations; these lines are advisory.
+pub fn outside(next: &Keyed, prior: &Keyed) -> Vec<String> {
+    let (next, prior) = (&next.0, &prior.0);
+    let zone = next.zone();
+    let mut out = Vec::new();
+    for entry in next.hosts() {
+        let act = match prior.host(entry.host) {
+            _ if entry.placement.zone == zone => continue,
+            None => "added",
+            Some(earlier)
+                if entry.state == DirectoryState::Active && earlier.state != entry.state =>
+            {
+                "set to `active`"
+            }
+            Some(_) => continue,
+        };
+        let (number, other) = (entry.host.get(), entry.placement.zone.0);
+        out.push(format!(
+            "host {number} is {act} with zone {other}, another zone than the directory file's zone {}",
+            zone.0
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "change_tests.rs"]
 mod tests;

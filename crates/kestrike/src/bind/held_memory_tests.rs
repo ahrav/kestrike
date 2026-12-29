@@ -229,7 +229,7 @@ fn a_start_s_directory_too_long_for_the_native_library_is_refused_with_its_lengt
     }
     pool.push("p".repeat(4_040 - pool.as_os_str().len() - 1));
     assert_eq!(pool.as_os_str().len(), 4_040);
-    fs::create_dir_all(&pool).unwrap();
+    crate::bind::fixture::owner_dir(&pool).unwrap();
     let start = place.lock.held_start(&pool).unwrap();
     let refused = start.directory().unwrap_err();
     assert_eq!(
