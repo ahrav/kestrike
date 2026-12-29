@@ -4,12 +4,26 @@ A deploy controller is the program that runs a deploy wave in a zone. It mints t
 
 This tree ships no such program. `ZoneLoop::command` has no production caller, and the reconciler service opens no deploy phase. The controller's contract is open work: the rollout runbooks name it O-12 and mark each command and each read that waits for it `TBD - BLOCKS EXECUTION`.
 
-This document is for whoever writes that contract and builds the controller. It holds two things:
+This document is for whoever writes that contract and builds the controller. It holds three things:
 
+- [A first result on this tree](#a-first-result-on-this-tree): the commands that run the cases this document names, the case that goes a controller's first way, and what a program outside the crate cannot make.
 - [What a controller has to show](#what-a-controller-has-to-show): the premises that no built part of this tree refuses, each with what breaks without it and the case that shows it.
 - [The controller's rules by step](#the-controllers-rules-by-step): the rules that the rollout runbooks state for the controller's own record, reads, waits and sends.
 
 The runbooks [RB-wave](../runbooks/failover/RB-wave.md), [RB-rollback](../runbooks/failover/RB-rollback.md) and [RB-emergency-stop](../runbooks/failover/RB-emergency-stop.md) keep what a person reads, waits for, decides, records, sends and escalates, with the condition of each act. A sentence whose actor is the controller, its record, its log or its queue stands here under its step, except where a person of that step reads, waits, decides, records or escalates by it: such a sentence stays in the step, and [the passages that stay in step 3](#the-passages-that-stay-in-step-3) names each one of step 3 with its reason. What the code does at a step stands in the runbook's section "What the code does", under the heading "The code at step" with the step's number. So read a step's rules here beside the step and beside that heading.
+
+## A first result on this tree
+
+A builder's first result on this tree is a case of the crate `kestrike`: on a default build, no program outside the crate's test builds opens a deploy phase.
+
+- **The cases this document names.** Each is a unit test of `kestrike`. A case whose file stands under `crates/kestrike/src/failover/` runs in the test target `failover_unit`, and the one whose file stands under `crates/kestrike/src/net/` runs in `net_unit`. With the case's function name as `CASE`: `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike --test failover_unit -- CASE`, and the same command with `--test net_unit`. A run that held the case prints `1 passed`. The library's own target, `--lib`, holds none of these cases, and a run whose filter matches no case ends `ok` with `0 passed` and exits 0, so read the count.
+- **A first phase.** `a_request_leaves_only_on_a_tick_after_the_one_whose_outcome_returned_its_admission` in `crates/kestrike/src/failover/zone_loop_tests/deploy.rs` goes a controller's first way: it opens a phase, rebuilds the gate from an empty log, queues a `Handoff`, and reads the admission in `ZoneLoop::deployed` behind one tick and the request behind the next. `Zone` of that file is its fixture, and a builder's own first case starts from it.
+- **A program outside the crate.** The calls of a controller are public, with the types they take: `ZoneLoop::open_deploy`, `ZoneLoop::rebuild_deploy`, `ZoneLoop::command`, `ZoneLoop::actuate`, `ZoneLoop::deployed`, `ZoneLoop::unreleased` and `ZoneLoop::handover`. A program that makes them still opens no phase on a default build:
+  - `ZoneLoop::open_deploy` and `ZoneLoop::actuate` take a `StandbyGate`, and a default build compiles no constructor of one (STANDBY-GATE in `crates/kestrike/src/failover/reconcile.rs`). [What production use still needs](hosted-client.md#what-production-use-still-needs) states which builds compile one.
+  - The reconciler service builds its loop under `Controller::Absent` (`crates/kestrike-reconciler/src/config.rs`), and such a loop refuses each open `Unserved`. A build with a controller sets `ZoneConfig::controller` (`crates/kestrike/src/failover/zone_loop/config.rs`) to `Controller::Serves`.
+  - The store, the sources and the effects that the cases give a loop are doubles of the crate's test builds: `Fixture` in `crates/kestrike/src/failover/zone_loop_tests/observe.rs` and `World` in `crates/kestrike/src/failover/zone_loop_tests/world.rs`.
+
+  A case gives `ZoneLoop::rebuild_deploy` an `Option` for the record, `None` or a reading of `ZoneLoop::handover`, through a conversion that test builds alone compile. A controller passes a `Handover`: the record it kept, or `Handover::default()` where it holds none.
 
 ## What a controller has to show
 
