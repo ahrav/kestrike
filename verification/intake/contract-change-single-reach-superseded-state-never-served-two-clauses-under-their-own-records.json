@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-superseded-state-never-served-two-clauses-under-their-own-records",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-superseded-state-never-served in verification/obligations.json drops two clauses that none of its cases holds; no code, test or model changes. The clause 'evidence about the superseded tenure retains the successor' goes: the rule stands in single-reach-generation-rule-closed-evidence, whose invariant retains a record that differs from the evidence in shard, generation, active volume, owner, attempt or committed label, with its cases failover::loss::tests::single_reach::the_rule_retains_a_record_that_moved_since_the_survey_read_it and host::serve::record_tests::label_tests::generation_tests::an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of_the_owner. The clause on a returning holder of the superseded volume, which ends Deposed at its record read with no device command and no write, moves with its words to single-reach-successor-write-exact-version, whose case failover::supersede_tests::a_returning_holder_of_the_superseded_volume_issues_no_device_command holds it. The reference of the record names the callers as they are: the zone loop's Replace step calls Reconciler::supersede under a StandbyGate, and the loop's survey builds the evidence in every build.",
+  "property_action": {
+    "action": "none",
+    "reason": "Both properties stood before and stand after, each now under the record that lists its case, so no property is added or dropped."
+  }
+}

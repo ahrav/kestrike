@@ -44,13 +44,15 @@
 //! - NEXT-INCARNATION: a start carries [`Incarnation::next`] of the last incarnation the core assigned and the
 //!   tick's time. The last incarnation lives in memory alone; a core built with none still orders its starts after
 //!   an earlier supervisor's of the same boot, as [`Incarnation::next`] states.
-//! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Terms::backoff_us`], which a policy
-//!   holds above zero, counted from the reading the child's end carries, or from the tick that started the child
+//! - BACKOFF-FIRST: each restart follows a backoff: zero after a planned end of a child that ran
+//!   [`ROLL_LEAST_US`] or longer, where the tick at that end's reading starts the next incarnation, and at least
+//!   [`Terms::backoff_us`], which a policy holds above zero, after any other end. The backoff counts from the
+//!   reading the child's end carries, or from the tick that started the child
 //!   where that reading is earlier; the core corrects no other reading. No count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
-//!   `u64::MAX`. A planned end or the end of an incarnation that published `Serving` resets the streak to
-//!   zero.
+//!   `u64::MAX`. `Core::end` sets the streak to zero for a planned end, for the end of an incarnation that published a
+//!   status for which [`Status::served`] holds, or when `held` is true.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
@@ -82,9 +84,8 @@
 //!   as it was. The final status of a hold on a `collided` or `metadata-failed` load latches at the agent and
 //!   leaves the agent's count as it stood. The run-behind bound covers ends whose silence the agent counts. The
 //!   agent exempts a `Parked`
-//!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold. The agent's count ends at
-//!   the successor's first status only among the first eight starts since the shard's last `Serving` status
-//!   (HOST-HEALTH), so the sum bounds the silence of those restarts. The sum holds for one restart: a
+//!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold.
+//!   The sum holds for one restart: a
 //!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
 //!   child ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first
 //!   tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns
@@ -94,6 +95,7 @@
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
+use super::plan::ROLL_LEAST_US;
 use super::time_namespace;
 use crate::failover::report::Ended;
 
@@ -104,10 +106,20 @@ pub const BACKOFF_CAP_US: u64 = 8_000_000;
 /// Three publish tries a hand-over.
 pub const PUBLISH_TRIES: u32 = 3;
 
+/// The environment name under which a launch gives its child the start's `spaced` bit.
+pub const SPACED_NAME: &str = "KESTRIKE_OWNER_SPACED";
+
+/// `launch` encodes `spaced` as `"1"` for `true` and `"0"` for `false`.
+pub(crate) const SPACED_WORDS: [&str; 2] = ["1", "0"];
+
+pub fn spaced_of(word: Option<&std::ffi::OsStr>) -> bool {
+    word.is_some_and(|word| word == SPACED_WORDS[0])
+}
+
 /// The values a [`Policy`] is built from. Every time is in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Terms {
-    /// The first backoff, which is also the backoff after an incarnation that published `Serving`.
+    /// The backoff for a streak of zero or one ([`Policy::backoff_us`]).
     pub backoff_us: u64,
     /// The longest backoff.
     pub cap_us: u64,
@@ -256,7 +268,8 @@ pub enum State {
     Backoff {
         /// The time the backoff ends: the child's end, or the tick that started the child where the end reads
         /// earlier, plus [`Policy::backoff_us`], and `None` where that passes `u64::MAX`, a backoff no reading of
-        /// the clock ends.
+        /// the clock ends. A planned end incurs the first backoff only if the child ran for less than
+        /// [`ROLL_LEAST_US`].
         until_us: Option<u64>,
     },
     /// A stop was requested while `incarnation` runs, and was forwarded to it.
@@ -362,6 +375,7 @@ pub enum Output {
         /// Behind a start the caller could not carry out, which it answers with an end under the label that
         /// start carried, it is that label again.
         ended: Option<Ended>,
+        unsettled: bool,
     },
     /// Make one try to publish into the volume's cell the final status that the child of `incarnation` returned
     /// unpublished, which [`Unpublished::status`] hands out, and answer with [`Event::Published`].
@@ -465,11 +479,11 @@ enum Arm {
     Keep,
     /// A tick with no incarnation running: start the next one once it is due.
     Start,
-    /// A status while an incarnation runs: note a `Serving` status of that incarnation.
+    /// Record a status from the running incarnation when [`Status::served`] holds for that status.
     Note,
     /// An end while the state holds a child. The end that names that child takes the exit behind a forwarded
     /// stop request, and otherwise the hand-over of its final status or the backoff. A planned end uses the
-    /// first backoff, and an end that names
+    /// first backoff only if the child ran for less than [`ROLL_LEAST_US`], and an end that names
     /// another incarnation changes nothing.
     End,
     /// The answer to a publish try: close the hand-over, or try again.
@@ -551,6 +565,15 @@ pub struct Core {
     last: Option<Incarnation>,
     streak: u32,
     ended: Option<Ended>,
+    carry: Carry,
+}
+
+/// `Core` sets `Start::unsettled` to `true` for `Takeover` and `Unknown`, and to `false` for `Settled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    Settled,
+    Takeover,
+    Unknown,
 }
 
 impl Core {
@@ -568,7 +591,12 @@ impl Core {
             last,
             streak: 0,
             ended: None,
+            carry: Carry::Unknown,
         })
+    }
+
+    pub const fn carry(&self) -> Carry {
+        self.carry
     }
 
     pub const fn state(&self) -> &State {
@@ -580,7 +608,6 @@ impl Core {
         self.last
     }
 
-    /// The count of ends since the last planned end or end of an incarnation that published `Serving`.
     pub const fn streak(&self) -> u32 {
         self.streak
     }
@@ -590,6 +617,13 @@ impl Core {
     /// carried, so that label stands behind it.
     pub const fn ended(&self) -> Option<Ended> {
         self.ended
+    }
+
+    /// `spaced` returns `true` for the first start. For later starts, `now_us` must exceed the last incarnation
+    /// by at least [`ROLL_LEAST_US`]. Call `spaced` before `step(Event::Tick { now_us })` to compare against the
+    /// previous incarnation; a start updates `self.last`.
+    pub fn spaced(&self, now_us: u64) -> bool {
+        (self.last).is_none_or(|last| now_us.saturating_sub(last.get()) >= ROLL_LEAST_US)
     }
 
     /// Takes one event and returns what the caller does for it. The arm is the one the transition table lists
@@ -659,6 +693,7 @@ impl Core {
         Some(Output::Start {
             incarnation,
             ended: self.ended,
+            unsettled: self.carry != Carry::Settled,
         })
     }
 
@@ -673,14 +708,15 @@ impl Core {
             && *running == incarnation
         {
             *noted |= served;
+            if served {
+                self.carry = Carry::Settled;
+            }
         }
     }
 
     /// Ends the child the state holds, where the end names it; an end that names another incarnation is a late
-    /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records
-    /// the exit label, resets the streak on a planned end or the end of an incarnation that published
-    /// `Serving` and counts each other end,
-    /// and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
+    /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records the
+    /// exit label and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
     /// end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final status the child returned unpublished gets
     /// its first publish try (HAND-OVER-FIRST); one that carries another incarnation is not handed over
     /// (STALE-DROPPED).
@@ -704,15 +740,32 @@ impl Core {
                 return None;
             }
         };
-        self.streak = if served || planned {
+        let ran_us = now_us.saturating_sub(started_us);
+        let held = ran_us > RESTART_GRACE_US;
+        let moved = label == Some(Ended::RoleChanged) && self.ended != Some(Ended::RoleChanged);
+        self.streak = if served || planned || held {
             0
+        } else if moved {
+            self.streak
         } else {
             self.streak.saturating_add(1)
         };
-        self.ended = label;
-        let until_us = now_us
-            .max(started_us)
-            .checked_add(self.policy.backoff_us(self.streak));
+        self.carry = match (label, self.carry) {
+            (Some(Ended::RoleChanged), _) => Carry::Settled,
+            (Some(Ended::Takeover), _) => Carry::Takeover,
+            (None | Some(Ended::Rerun), Carry::Settled) if !served => Carry::Unknown,
+            (_, carry) => carry,
+        };
+        self.ended = match (self.carry, label) {
+            (Carry::Takeover, None | Some(Ended::Rerun)) => Some(Ended::Takeover),
+            _ => label,
+        };
+        let backoff_us = if planned && ran_us >= ROLL_LEAST_US {
+            0
+        } else {
+            self.policy.backoff_us(self.streak)
+        };
+        let until_us = now_us.max(started_us).checked_add(backoff_us);
         if unpublished != Some(incarnation) {
             return self.back_off(until_us);
         }

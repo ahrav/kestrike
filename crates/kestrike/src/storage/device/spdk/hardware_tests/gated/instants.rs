@@ -218,7 +218,7 @@ impl Given {
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
     /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
-    /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
+    /// `MAX_PACE_MS`.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
@@ -266,8 +266,7 @@ impl Given {
     ///
     /// # Errors
     ///
-    /// `recording` returns the variable's name with the word it admits, for another word, and the name alone
-    /// for a value that is not UTF-8.
+    /// For a nonempty UTF-8 value other than `record`, `recording` returns an error containing the variable's name and `record`.
     pub(crate) fn recording(self, var: Var<'_>) -> Result<Self, String> {
         let endings = match Reader(var).set(ENDINGS)?.as_deref() {
             None | Some("") => false,
@@ -394,11 +393,20 @@ thread_local! {
     /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
     /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
     pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
+
+    /// `BETWEEN` runs in [`earlier`] between its two listings of the state directory, with the reader's name,
+    /// `earlier`. It holds nothing unless a case installed a hook on the reading thread.
+    pub(super) static BETWEEN: RefCell<Option<Listed>> = const { RefCell::new(None) };
 }
 
 /// `listed` runs the calling thread's [`LISTED`] hook for the reader `reader`, where one is installed.
 pub(super) fn listed(reader: &str) {
-    LISTED.with(|hook| {
+    hooked(&LISTED, reader);
+}
+
+/// `hooked` runs the calling thread's hook `at` for the reader `reader`, where one is installed.
+fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &str) {
+    at.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook(reader);
         }
@@ -412,12 +420,31 @@ pub(super) fn listed(reader: &str) {
 /// no ordinal and is neither a staging name nor a removal name, refuse the lookup at any ordinal, as the cell's
 /// scan of its own records does. Between the listing and its first read it runs the thread's [`LISTED`] hook.
 ///
+/// A start whose open record is gone leaves the lookup nothing to read, and an older start or none would answer
+/// for it. The endings record tells such a start: a gated owner creates it behind its accepted open, at the
+/// first fill or invalidation it ends, and no other command writes one. So the lookup lists the endings records
+/// beside the open records, by their names alone, and refuses an entry of a start below `ordinal` that holds no
+/// open record and that is later than the start it would answer, or where it would answer none. An entry beside
+/// an open record of its start, and one of a start below the start the lookup answers, refuse nothing. A start
+/// that left no open record and no endings record is passed over, whatever other record of its owner stands: a
+/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open.
+///
+/// The lookup lists the endings records first and the open records second, and runs the thread's [`BETWEEN`]
+/// hook between the two listings. A `start` reads the lookup under no lock that holds an owner off, and an owner
+/// publishes its open record ahead of its endings record. Listed in the other order, the open records can miss
+/// the open of a start below `ordinal` whose owner then publishes it and its endings record ahead of the second
+/// listing, and the lookup would refuse a directory that lost no record. In this order an endings entry that the
+/// first listing holds had its open record published ahead of that listing, so the second listing holds that
+/// record wherever no entry was removed meanwhile. The order claims nothing against a removal beside the lookup:
+/// an open record that leaves the directory between the two listings is read as one that was gone ahead of both.
+///
 /// # Errors
 ///
 /// `earlier` returns the failure of the directory's scan and the refusal of an open record below `ordinal` that
 /// the cell's reader refuses. It returns an error for an open record that the listing named and that is absent at
 /// its read: an older start would then answer for a start whose open the lookup never read. An open record that
-/// stands and reads refused is passed over.
+/// stands and reads refused is passed over. It returns an error that names the endings entry that stands with no
+/// open record of its start, as stated above.
 pub(crate) fn earlier(
     dir: &Path,
     base: &Base,
@@ -427,10 +454,27 @@ pub(crate) fn earlier(
         launch: None,
         ..base.clone()
     };
-    let mut opens =
-        ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
+    let listed_of = |kind: &str| {
+        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
+    };
+    // Where both listings fail, the lookup returns the open records' failure: its answer on a directory that
+    // no command changes meanwhile does not follow the order of the two listings.
+    let endings = listed_of("endings");
+    hooked(&BETWEEN, "earlier");
+    let mut opens = listed_of("open")?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
+    let unopened = endings?
+        .into_iter()
+        .filter(|start| *start < ordinal && opens.binary_search(start).is_err())
+        .max();
+    let opened_above = |answer: Option<u64>| match unopened {
+        Some(start) if answer.is_none_or(|before| before < start) => Err(format!(
+            "{} stands with no open record of its start",
+            record_name("endings", start)
+        )),
+        _ => Ok(()),
+    };
     listed("earlier");
     for before in opens.into_iter().rev() {
         let Some((opening, _)) = opening(dir, before, &any_launch)? else {
@@ -440,9 +484,11 @@ pub(crate) fn earlier(
             ));
         };
         if opening.open != Opened::Refused {
+            opened_above(Some(before))?;
             return Ok(Some((before, opening)));
         }
     }
+    opened_above(None)?;
     Ok(None)
 }
 
@@ -910,6 +956,11 @@ pub(crate) fn watching(watch: Watch) -> Watching {
     assert!(!held, "the thread already holds a watch");
     WATCH.set(Some(watch));
     Watching(std::marker::PhantomData)
+}
+
+#[cfg(test)]
+pub(super) fn watched() -> Option<u64> {
+    WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.ordinal))
 }
 
 /// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and

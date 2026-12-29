@@ -6,6 +6,7 @@
 //! The block's last eight bytes hold the root's history generation, the generation of the journal its range names, written as zero when it equals the root's generation; a root whose history generation differs from its generation is a continuation root.
 //! The decoder returns the range and the contract bytes as written and admits `S <= D`; `S == D` is empty.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use super::super::coverage::FEED_LEN;
@@ -539,19 +540,91 @@ pub(crate) enum Labeled {
     Committed(FormatId),
 }
 
-impl Labeled {
-    pub(crate) fn reads_twice(self) -> bool {
-        matches!(self, Self::Unlabeled | Self::Pending(_))
+/// Ranges after the first use `HeadSlots` to classify the split drive's first two root slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadSlots {
+    Zeros,
+    Roots(FormatId, Option<FormatId>),
+    Other,
+}
+
+impl HeadSlots {
+    #[cfg(test)]
+    pub(crate) fn of(a: &Probed, b: &Probed) -> Self {
+        let blank = |probed: &Probed| matches!(probed, Some(Err(Undecodable::Blank)));
+        match (a, b, valid(a), valid(b)) {
+            (None, _, _, _) | (_, None, _, _) => Self::Other,
+            (_, _, Some((x, _)), Some((y, _))) => Self::Roots(*x, Some(*y)),
+            (_, _, Some((x, _)), None) | (_, _, None, Some((x, _))) => Self::Roots(*x, None),
+            _ if blank(a) && blank(b) => Self::Zeros,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Head {
+    pub slots: HeadSlots,
+    pub(crate) first: Labeled,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Under {
+    label: Labeled,
+    head: Option<Head>,
+}
+
+impl From<Labeled> for Under {
+    fn from(label: Labeled) -> Self {
+        Self { label, head: None }
+    }
+}
+
+impl From<(Labeled, Option<Head>)> for Under {
+    fn from((label, head): (Labeled, Option<Head>)) -> Self {
+        Self { label, head }
+    }
+}
+
+fn displaced(a: &Probed, b: &Probed, under: Under) -> Option<MetadataOutcome> {
+    let Head { slots, first } = under.head?;
+    let read = |probed: &Probed| matches!(probed, Some(Err(_)));
+    if !(read(a) && read(b)) {
+        return None;
+    }
+    let known = |x: FormatId, y: Option<FormatId>| match first {
+        Labeled::Pending(id) | Labeled::Committed(id) => Some(x == id || y == Some(id)),
+        Labeled::Shared | Labeled::Unlabeled => None,
+    };
+    let other = MetadataOutcome::OtherDevice;
+    match (under.label, slots) {
+        (Labeled::Committed(_), HeadSlots::Zeros) => {
+            matches!(first, Labeled::Committed(_)).then_some(MetadataOutcome::BlankDevice)
+        }
+        (Labeled::Committed(_), HeadSlots::Roots(x, y)) => {
+            (known(x, y) == Some(false)).then_some(other)
+        }
+        (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Roots(x, y)) => {
+            (known(x, y) != Some(true)).then_some(other)
+        }
+        _ => None,
     }
 }
 
 /// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
-pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision {
+pub(crate) fn decide_under(
+    a: &Probed,
+    b: &Probed,
+    session: &Session,
+    label: impl Into<Under>,
+) -> Decision {
+    let headed: Under = label.into();
+    let label = headed.label;
     #[cfg(test)]
     if planted(Plant::IgnoreLabel) {
         return decide(a, b, session);
     }
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, Some(session));
     let decided = decide(a, b, session);
     let refused = matches!(
         decided,
@@ -559,6 +632,9 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     );
     if refused {
         return decided;
+    }
+    if let Some(outcome) = displaced(a, b, headed) {
+        return Decision::Refused(outcome);
     }
     match (label, first_format(a, b)) {
         (Labeled::Shared, _) => decided,
@@ -573,7 +649,13 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     }
 }
 
-pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
+pub(crate) fn warm_gate_under(
+    a: &Probed,
+    b: &Probed,
+    label: impl Into<Under>,
+) -> Option<MetadataOutcome> {
+    let headed: Under = label.into();
+    let label = headed.label;
     let gated = warm_gate(a, b);
     #[cfg(test)]
     if planted(Plant::IgnoreLabel) {
@@ -589,14 +671,14 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
         }
         Labeled::Committed(id) => id,
     };
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, None);
     let own = [a, b].map(|probed| valid(probed).map(|(format, _)| *format == id));
     if own.contains(&Some(true)) && !own.contains(&Some(false)) {
         return None;
     }
     Some(match validate(a, b) {
         Err(outcome) if outcome != MetadataOutcome::TiedRoots => outcome,
-        _ => unowned(a, b, id),
+        _ => displaced(a, b, headed).unwrap_or_else(|| unowned(a, b, id)),
     })
 }
 
@@ -621,26 +703,51 @@ pub(crate) fn unowned(a: &Probed, b: &Probed, id: FormatId) -> MetadataOutcome {
 /// Under `Committed`, when both slots hold valid roots, exactly one carries the label's format ID and its
 /// `(generation, root sequence)` is strictly greater than the other's, `under` returns `Invalid` for the other
 /// slot. [`decide_under`] passes the adjusted pair to [`decide`]. [`warm_gate_under`] checks the adjusted pair
-/// after [`warm_gate`] accepts the original pair. For every other pair and every other label `under` returns
-/// `(a, b)`.
-fn under<'p>(a: &'p Probed, b: &'p Probed, label: Labeled) -> (&'p Probed, &'p Probed) {
+/// after [`warm_gate`] accepts the original pair.
+///
+/// Under `Shared` with `tenure` set to `Some(session)`, when both slots hold valid roots of two format IDs, each
+/// root's generation has `session.generation().get()` in its upper 32 bits and is less than `session.get()`, and
+/// the two generations differ, `under` returns `Invalid` for the slot of the lower generation. [`decide_under`]
+/// passes its session as `tenure`; [`warm_gate_under`] and [`warm_format`] pass `None`.
+///
+/// Otherwise, `under` returns `(a, b)`.
+fn under<'p>(
+    a: &'p Probed,
+    b: &'p Probed,
+    label: Labeled,
+    tenure: Option<&Session>,
+) -> (&'p Probed, &'p Probed) {
     const STALE: Probed = Some(Err(Undecodable::Invalid));
-    let Labeled::Committed(id) = label else {
-        return (a, b);
-    };
     let (Some((f, x)), Some((g, y))) = (valid(a), valid(b)) else {
         return (a, b);
     };
-    let outranks = |own: &Root, other: &Root| {
-        #[cfg(test)]
-        if planted(Plant::AnyOrder) {
-            return true;
+    match (label, tenure) {
+        (Labeled::Committed(id), _) => {
+            let outranks = |own: &Root, other: &Root| {
+                #[cfg(test)]
+                if planted(Plant::AnyOrder) {
+                    return true;
+                }
+                ordinal(Some(own)) > ordinal(Some(other))
+            };
+            match (*f == id, *g == id) {
+                (true, false) if outranks(x, y) => (a, &STALE),
+                (false, true) if outranks(y, x) => (&STALE, b),
+                _ => (a, b),
+            }
         }
-        ordinal(Some(own)) > ordinal(Some(other))
-    };
-    match (*f == id, *g == id) {
-        (true, false) if outranks(x, y) => (a, &STALE),
-        (false, true) if outranks(y, x) => (&STALE, b),
+        (Labeled::Shared, Some(session)) if f != g => {
+            let earlier = |root: &Root| {
+                root.generation >> 32 == session.generation().get()
+                    && root.generation < session.get()
+            };
+            match x.generation.cmp(&y.generation) {
+                _ if !(earlier(x) && earlier(y)) => (a, b),
+                Ordering::Greater => (a, &STALE),
+                Ordering::Less => (&STALE, b),
+                Ordering::Equal => (a, b),
+            }
+        }
         _ => (a, b),
     }
 }
@@ -652,7 +759,7 @@ fn first_format(a: &Probed, b: &Probed) -> Option<FormatId> {
 }
 
 pub(crate) fn warm_format(a: &Probed, b: &Probed, label: Labeled) -> Option<FormatId> {
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, None);
     first_format(a, b)
 }
 
@@ -676,21 +783,22 @@ fn committed(session: u64, root: u64) -> bool {
 }
 
 /// Whether `kept` owns every valid root of the pair, or `None` for a pair with no valid root. `Pending` and
-/// `Committed` own a root of their format ID, and `Unrecorded` owns a root whose generation is [`committed`].
+/// `Committed` own a root of their format ID.
 fn owned(a: &Probed, b: &Probed, session: &Session, kept: StoreLabel) -> Option<bool> {
     let mut roots = [a, b].into_iter().filter_map(valid).peekable();
-    roots.peek()?;
+    let &(first, _) = roots.peek()?;
     Some(roots.all(|(format, root)| match kept {
         StoreLabel::Unstated => true,
-        StoreLabel::Unrecorded => committed(session.get(), root.generation),
+        StoreLabel::Unrecorded => format == first && committed(session.get(), root.generation),
         StoreLabel::Nothing => false,
         StoreLabel::Pending(id) | StoreLabel::Committed(id) => *format == id,
     }))
 }
 
 /// Applies the store's label to `decided`, the cold decision over the same pair. A refusal other than
-/// `StaleSession` stands. A valid root that `kept` does not own yields `OtherDevice`, except that `Unrecorded`
-/// keeps a `StaleSession` refusal.
+/// `StaleSession` stands. A valid root that `kept` does not own yields the refusal of [`validate`] over `(a, b)`,
+/// `FormatMismatch` for two format IDs, and `OtherDevice` for a pair that [`validate`] accepts, except that
+/// `Unrecorded` keeps a `StaleSession` refusal.
 pub(crate) fn decide_kept(
     decided: Decision,
     (a, b): (&Probed, &Probed),
@@ -700,7 +808,9 @@ pub(crate) fn decide_kept(
     let stale = decided == Decision::Refused(MetadataOutcome::StaleSession);
     match (decided, owned(a, b, session, kept)) {
         (Decision::Refused(_), _) if !stale || kept == StoreLabel::Unrecorded => decided,
-        (_, Some(false)) => Decision::Refused(MetadataOutcome::OtherDevice),
+        (_, Some(false)) => {
+            Decision::Refused(validate(a, b).err().unwrap_or(MetadataOutcome::OtherDevice))
+        }
         _ => decided,
     }
 }

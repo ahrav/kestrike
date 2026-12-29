@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-replay-reads-a-followed-suffix-only-below-its-certified-end-controls-read-the-load",
+  "kind": "contract-change",
+  "changed": "One clause of a-replay-reads-a-followed-suffix-only-below-its-certified-end says how the control of the eviction's history judges: it reads the third load's end under the planted OpenTail, where it read the text of the assertion that its witness failed. The five controls of crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs under that plant now compare the load's outcome, its report and the keys it serves, so a reworded assertion changes none of them and a load that ends otherwise fails each. Their violation texts change with them, here and in a-warm-load-holds-its-unit-total-to-the-entries-it-restores. No product code changes. With the plant left out, each of the five fails.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-replay-reads-a-followed-suffix-only-below-its-certified-end",
+    "reason": "That record states what a replay that reads past the certified end applies, which its controls show."
+  }
+}

@@ -313,9 +313,12 @@ pub(crate) fn lock_refusal(error: TryLockError) -> String {
     }
 }
 
+/// `Link` places a failure of [`Book::created`] against its link of the ledger's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Link {
+    /// The failure stands ahead of the link or is the link's own, and the call added no entry.
     Ahead,
+    /// The name was linked, so the call's file can stand there.
     Behind,
 }
 
@@ -360,6 +363,8 @@ impl Book {
         Self::created(dir, header).map_err(|(_, reason)| reason)
     }
 
+    /// `created` makes the book as [`Book::create`] does and returns each error with its place against the link, so
+    /// a caller can tell a call that added nothing from one whose ledger may stand.
     pub(crate) fn created(dir: &Path, header: &Header) -> Result<Self, (Link, String)> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         let ahead = |reason: String| (Link::Ahead, reason);

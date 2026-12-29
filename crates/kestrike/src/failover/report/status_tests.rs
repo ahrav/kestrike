@@ -10,6 +10,7 @@ use crate::failover::report::tests::{hex, kebab, paths, unhex};
 use crate::failover::report::{Members, ReportError, ReportKey, SealError};
 use crate::failover::sim::host;
 use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::Shard;
 use crate::storage::LSN_LIMIT;
@@ -163,7 +164,6 @@ pub(crate) fn tables() -> Value {
     let blockers = Blocker::ALL;
     use crate::failover::loss::Health;
     use crate::failover::standbys::{Closed, Need};
-    use crate::failover::zone_loop::evidence::HostEvidence;
     let positions = [
         [need_at(Need::Standby), need_at(Need::Fresh)].to_vec(),
         [
@@ -512,6 +512,7 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
         (7, 627),
         (8, 631),
         (9, 639),
+        (10, 640),
     ] {
         let fixture = &contract["refusals"][format!("schema-{found}")];
         let bytes = unhex(fixture["bytes"].as_str().unwrap());
@@ -550,7 +551,7 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_9_reader_refuses_the_hold_alarm_by_schema_and_a_schema_10_reader_reads_it() {
+fn a_schema_10_reader_refuses_the_status_by_schema_and_a_schema_11_reader_reads_the_hold_alarm() {
     use crate::failover::rollout::{Reason, State};
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9, 11];
@@ -559,9 +560,9 @@ fn a_schema_9_reader_refuses_the_hold_alarm_by_schema_and_a_schema_10_reader_rea
     part.gate_hold_alarm = HoldAlarm::Raised;
     let bytes = sealed(core::slice::from_ref(&part));
     let calls = std::cell::Cell::new(0);
-    let nine = crate::failover::report::authenticated(
+    let ten = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", (9, 9), b"ebs-recon-status"),
+        (b"RSTS", (10, 10), b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);
@@ -569,8 +570,8 @@ fn a_schema_9_reader_refuses_the_hold_alarm_by_schema_and_a_schema_10_reader_rea
         },
     );
     assert_eq!(
-        (nine.err(), calls.get()),
-        (Some(ReportError::Schema { found: 10 }), 0)
+        (ten.err(), calls.get()),
+        (Some(ReportError::Schema { found: 11 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -915,7 +916,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11] {
+    for found in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -1097,11 +1098,77 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     );
     assert!(refused(|z| z[0].enrolling_past -= 1).is_ok());
     assert_eq!(
-        refused(|z| z[0].owners_lost_unfenced = 4097),
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 4097;
+            z[0].owners_lost_unfenced = 4097;
+        }),
         field,
         "a count of lost owners at unfenced generations past MAX_SLOTS"
     );
-    assert!(refused(|z| z[0].owners_lost_unfenced = 4096).is_ok());
+    assert!(
+        refused(|z| {
+            z[0].classes = [0; CLASSES.len()];
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 4096;
+            z[0].owners_lost_unfenced = 4096;
+        })
+        .is_ok()
+    );
+    assert_eq!(sample(1, 3).classes.iter().sum::<u32>(), 28);
+    assert_eq!(
+        refused(|z| z[0].classes[at_code(CLASSES, Class::Fresh)] = 4076),
+        field,
+        "classes that sum to one shard more than MAX_SLOTS"
+    );
+    assert!(refused(|z| z[0].classes[at_code(CLASSES, Class::Fresh)] = 4075).is_ok());
+    const LOST: HostEvidence = HostEvidence::Lost;
+    assert_eq!(
+        refused(|z| z[0].hosts.verdicts[verdict_at(LOST)] = 0),
+        field,
+        "a lost owner at an unfenced generation beside no host that reads lost"
+    );
+    assert!(refused(|z| z[0].hosts.verdicts[verdict_at(LOST)] = 1).is_ok());
+    assert!(
+        refused(|z| {
+            z[0].hosts.verdicts[verdict_at(LOST)] = 0;
+            z[0].owners_lost_unfenced = 0;
+            z[0].owners_lost_unfenced_replaced = 0;
+        })
+        .is_ok(),
+        "no lost host beside no counted shard"
+    );
+    let classed = |part: &ZonePart| {
+        part.classes[at_code(CLASSES, Class::Fresh)]
+            + part.classes[at_code(CLASSES, Class::Blocked)]
+    };
+    assert_eq!(classed(&sample(1, 3)), 11);
+    assert_eq!(
+        refused(|z| z[0].owners_lost_unfenced = 12),
+        field,
+        "more lost owners at unfenced generations than fresh and blocked shards together"
+    );
+    assert!(refused(|z| z[0].owners_lost_unfenced = 11).is_ok());
+    assert_eq!(
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 0;
+            z[0].classes[at_code(CLASSES, Class::Blocked)] = 0;
+            z[0].owners_lost_unfenced = 1;
+            z[0].owners_lost_unfenced_replaced = 0;
+        }),
+        field,
+        "a counted shard in a part with no fresh and no blocked shard"
+    );
+    assert!(
+        refused(|z| {
+            z[0].classes[at_code(CLASSES, Class::Fresh)] = 0;
+            z[0].owners_lost_unfenced = 4;
+        })
+        .is_ok(),
+        "a blocked shard carries a count"
+    );
+    assert!(
+        refused(|z| z[0].classes[at_code(CLASSES, Class::Blocked)] = 0).is_ok(),
+        "a fresh shard carries a count"
+    );
     let counted = sample(1, 3).owners_lost_unfenced;
     assert!(sample(1, 3).owners_lost_unfenced_replaced < counted);
     assert_eq!(
@@ -1162,11 +1229,43 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 38] = [
+    let fresh = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Fresh);
+    let blocked = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Blocked);
+    let lost = unnamed + 9 + 4 * verdict_at(HostEvidence::Lost);
+    let cases: [Edit<'_>; 42] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
+            "classes that sum to one shard more than the census bound",
+            &[(fresh + 2, 0x0F), (fresh + 3, 0xEC)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "a lost owner at an unfenced generation beside no host that reads lost",
+            &[(lost + 3, 0)],
+            0,
+            ReportError::Field,
+        ),
+        (
             "a count of lost owners at unfenced generations past the census bound",
-            &[(unfenced + 2, 0x10), (unfenced + 3, 0x01)],
+            &[
+                (fresh + 2, 0x10),
+                (fresh + 3, 0x01),
+                (unfenced + 2, 0x10),
+                (unfenced + 3, 0x01),
+            ],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "one more lost owner at an unfenced generation than fresh and blocked shards together",
+            &[(unfenced + 3, 12)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "a lost owner at an unfenced generation in a part with no fresh and no blocked shard",
+            &[(fresh + 3, 0), (blocked + 3, 0)],
             0,
             ReportError::Field,
         ),
@@ -1461,9 +1560,40 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let all =
         edited(&[(unfenced + 7, 5)], 0).expect("every counted shard behind a replacement accepts");
     assert_eq!(all.zones[0].owners_lost_unfenced_replaced, 5);
-    let most = edited(&[(unfenced + 2, 0x10), (unfenced + 3, 0x00)], 0)
-        .expect("a count at the census bound accepts");
+    let others = CLASSES.iter().filter(|class| **class != Class::Fresh);
+    let mut bound: Vec<(usize, u8)> = others
+        .map(|class| (part + 2 + 8 + 1 + 4 * at_code(CLASSES, *class) + 3, 0))
+        .collect();
+    bound.extend([(fresh + 2, 0x10), (fresh + 3, 0x00)]);
+    bound.extend([(unfenced + 2, 0x10), (unfenced + 3, 0x00)]);
+    let most = edited(&bound, 0).expect("a count at the census bound accepts");
     assert_eq!(most.zones[0].owners_lost_unfenced, 4096);
+    assert_eq!(
+        bytes[fresh..fresh + 4],
+        7u32.to_be_bytes(),
+        "the fresh class"
+    );
+    let classes = sample(1, 3).classes.iter().sum::<u32>();
+    assert_eq!(classes, 28, "the sample's shards");
+    let full = edited(&[(fresh + 2, 0x0F), (fresh + 3, 0xEB)], 0)
+        .expect("classes that sum to the census bound accept");
+    assert_eq!(full.zones[0].classes.iter().sum::<u32>(), 4096);
+    assert_eq!(
+        bytes[lost..lost + 4],
+        20u32.to_be_bytes(),
+        "the lost verdicts"
+    );
+    let one = edited(&[(lost + 3, 1)], 0).expect("one lost host carries the count");
+    assert_eq!(one.zones[0].owners_lost_unfenced, 5);
+    let none = edited(&[(lost + 3, 0), (unfenced + 3, 0), (unfenced + 7, 0)], 0)
+        .expect("no lost host beside no counted shard accepts");
+    assert_eq!(none.zones[0].owners_lost_unfenced, 0);
+    let every =
+        edited(&[(unfenced + 3, 11)], 0).expect("a count of every fresh and blocked shard accepts");
+    assert_eq!(every.zones[0].owners_lost_unfenced, 11);
+    let held = edited(&[(fresh + 3, 0), (unfenced + 3, 4)], 0)
+        .expect("a count of every blocked shard accepts beside no fresh shard");
+    assert_eq!(held.zones[0].owners_lost_unfenced, 4);
 }
 
 /// WRITER-SEQUENCE: a seal the decoder refuses advances nothing. The writer's next status carries sequence 1, the
@@ -1699,4 +1829,23 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         }
     }
     assert_eq!(sealed, 45, "the 44 pairs and the closed phase");
+}
+
+const TABLES: (u16, &str) = (
+    11,
+    "0be4f67d7b2df60a77f507b601c045370581a4eb6778a7b66ee3cc054220b99f",
+);
+
+#[test]
+fn the_status_s_label_tables_and_wire_table_change_only_with_its_schema() {
+    use crate::failover::report::tests::tables_digest;
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    assert!(contract["label_first_code"].is_null());
+    let digest = tables_digest(&contract);
+    assert_eq!(
+        (SCHEMA, digest.as_str()),
+        TABLES,
+        "a label table or a wire row of the status changed: the schema's number moves with it, and this pin moves \
+         with the schema"
+    );
 }

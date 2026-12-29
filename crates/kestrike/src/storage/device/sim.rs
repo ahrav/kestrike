@@ -23,7 +23,7 @@
 //! a misdirected write writes ordinarily, copies the produced bytes to a distinct target, restores the intended preimage and keeps the target damage attributed;
 //! sector damage changes whole covered 512-byte sectors through the raw media and keeps the damage attributed;
 //! an omission moves every byte and never reports, keeping the command pending until a reset, classed as an ordinary episode or as hostile.
-//! A torn write lands a 512-byte sector prefix ([`Fault::TornWrite`]); an unqualified landing leaves each 512-byte sector of a write old, new or seeded garbage ([`Fault::UnqualifiedLanding`]).
+//! A torn write lands a 512-byte sector prefix ([`Fault::TornWrite`]); an unqualified landing leaves each 512-byte sector of a write old, new or seeded garbage ([`Fault::UnqualifiedLanding`]); a landed status moves every byte of a write and reports a status that classifies as other than success ([`Fault::LandedStatus`]).
 //! [`SimControl::cut`] preserves flush-covered writes. For writes still in the journal, a cut leaves each profile-qualified write wholly old or wholly new and applies unqualified landing to each remaining write.
 //! Each fault acts on media, a command, or its completion.
 //!
@@ -36,6 +36,7 @@
 //! | Kind | Symbol | Tag |
 //! | --- | --- | --- |
 //! | Error status, no bytes | [`Fault::Status`] | Honest; lying for a status that classifies as success |
+//! | Error status, all new bytes | [`Fault::LandedStatus`] | Honest |
 //! | Short count | [`Fault::Short`] | Honest |
 //! | Torn write | [`Fault::TornWrite`] | Honest |
 //! | Partial read failure | [`Fault::PartialReadFailure`] | Honest |
@@ -47,14 +48,16 @@
 //! | Misaligned command | [`DeviceRangeError`](super::DeviceRangeError) and [`CommandTable`](super::CommandTable) refusals; the submit's panic on a length that is no multiple of the block | Honest |
 //! | Dead device | [`SimControl::set_gone`]; [`QuiesceMode::Reset`] | Honest |
 //! | Power cut | [`SimControl::cut`] | Honest; lying on a device that hides its cache or under the early setting |
-//! | Sticky read-only | none | Honest |
+//! | Sticky read-only | [`SimControl::set_read_only`] | Honest |
 //! | Driver unwind | [`Unwind`] | Honest |
 //! | Stop answers | [`QuiesceMode`] | Honest; [`QuiesceMode::FalseStopped`] lying |
 //! | Unproduced completion; replayed write | [`SimControl::try_inject`]; [`Attempt::land`] | Lying |
 //!
-//! A device built by [`sim_attached`] carries scripted [`AttachFacts`] and the [`PersistenceProfile`] derived from them at construction; `attach_facts` returns those facts for the device's life. On a profile-bearing device a write whose range the profile qualifies lands whole or not at all: it moves every byte by an ordinary execution, a `DropCompletion` or an `Omit`, or none by a `DropCommand`, a failure status or a reset of a waiting command, and admission refuses every fault that would land part of it or report success over bytes other than the write's. An injected completion carries no range, so a success injected for a lost token is a containment control outside the profile; a misdirected write's target damage, like control-half sector damage, is a media control outside the profile too.
+//! A device built by [`sim_attached`] carries scripted [`AttachFacts`] and the [`PersistenceProfile`] derived from them at construction; `attach_facts` returns those facts for the device's life. On a profile-bearing device a write whose range the profile qualifies lands whole or not at all: it moves every byte by an ordinary execution, a `DropCompletion`, an `Omit` or a `LandedStatus`, or none by a `DropCommand`, a `Status` that classifies as other than success or a reset of a waiting command, and admission refuses every fault that would land part of it or report success over bytes other than the write's. An injected completion carries no range, so a success injected for a lost token is a containment control outside the profile; a misdirected write's target damage, like control-half sector damage, is a media control outside the profile too.
 //! A misdirection snapshots the intended media into scratch reserved at construction, and damage and omission records ride on capacity reserved at construction, so faults allocate nothing.
 //! These bounds hold for a device that records no write attempts: after [`SimControl::record_attempts`] the device also copies the lasting bytes of every write it executes into an unbounded record, faulted writes included, which [`SimControl::footprint`] does not count.
+//!
+//! [`sim_on`] and [`sim_attached_on`] expose `config.capacity` bytes of the medium starting at `base`. [`Slice::place`] checks the submitted range against `config.capacity` and maps its device-relative start offset `start` to medium offset `base + start`. Commands, cache journal records, faults, damage records, cut sectors, and the control half's byte accessors use device-relative offsets. [`SimControl::shared_media`] returns the whole medium.
 //!
 //! The `fidelity_tests` table lists behavioral differences between this device and the production driver.
 
@@ -75,6 +78,7 @@ use super::disk::{
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
 use super::profile::PersistenceProfile;
+use super::spdk::Slice;
 use super::status::{Classification, DeviceStatus};
 use super::table::Operation;
 use super::write_cache::{Cache, Uncovered};
@@ -102,6 +106,8 @@ pub(crate) enum StatusForm {
 pub(crate) enum Fault {
     /// Moves nothing and reports `status`.
     Status(DeviceStatus),
+    /// A write that moves every byte and reports `status`, which classifies as other than success: the error a qualified write may post over all new bytes.
+    LandedStatus(DeviceStatus),
     /// Moves the first `units` 4 KiB units, capped at the command's length, and reports that count as a kernel result.
     Short { units: u32 },
     /// Moves every byte XORed with `0x5A`, and reports success.
@@ -136,7 +142,8 @@ impl Fault {
             | Self::MisdirectedWrite { .. }
             | Self::UnqualifiedLanding { .. } => true,
             Self::Status(status) => status.classify(len) == Classification::Success,
-            Self::DropCommand
+            Self::LandedStatus(_)
+            | Self::DropCommand
             | Self::DropCompletion
             | Self::MisdirectedRead { .. }
             | Self::Omit(_) => false,
@@ -146,6 +153,7 @@ impl Fault {
     /// The tag of this fault's kind on a command of `len` bytes, by the module's definitions: [`Report::Lying`] for a kind under which the device reports success over bytes other than the command's, [`Report::Honest`] otherwise.
     /// The fault variant, the status a `Status` carries and `len` determine the tag: a misdirection stays lying when its two ranges hold equal bytes.
     /// A `Status` moves no byte, so it lies exactly when its status classifies as success for `len`.
+    /// A `LandedStatus` moves every byte of its write, so no status it reports claims success over other bytes.
     pub(crate) fn report(self, len: u32) -> Report {
         match self {
             Self::Status(status) => match status.classify(len) {
@@ -156,6 +164,7 @@ impl Fault {
                 Report::Lying
             }
             Self::Short { .. }
+            | Self::LandedStatus(_)
             | Self::TornWrite { .. }
             | Self::PartialReadFailure { .. }
             | Self::DropCommand
@@ -233,6 +242,10 @@ impl crate::storage::ServingClock for Sampled {
 
     fn clear_suspend(&mut self) {
         self.clock.clear_suspend();
+    }
+
+    fn suspended(&self) -> bool {
+        self.clock.suspended()
     }
 }
 
@@ -356,6 +369,8 @@ pub(crate) enum ScriptReason {
     Operation(CommandToken),
     /// The device's persistence profile qualifies the write's range, and the fault would land part of it or report success over changed media.
     Qualified(CommandToken),
+    /// The fault moves every byte of the write and its status classifies as success for the command's length, which is the command's ordinary completion.
+    Success(CommandToken),
 }
 
 /// The simulator's refusal of the test's own scripted input or selection; the device's state is unchanged.
@@ -625,12 +640,23 @@ pub(crate) struct HeldCommand {
     pub posted: bool,
 }
 
+#[derive(Clone)]
+struct AtLossQuery(Rc<dyn Fn()>);
+
+impl std::fmt::Debug for AtLossQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AtLossQuery")
+    }
+}
+
 #[derive(Debug)]
 struct Core {
     config: SimConfig,
     rng: SplitMix64,
     /// The media bytes, shared with every device built over the same handle.
     store: Media,
+    /// The device serves `slice.length` bytes of `store` from byte `slice.base`.
+    slice: Slice,
     host: Vec<u8>,
     pending: Vec<Command>,
     posted: VecDeque<Posted>,
@@ -644,6 +670,8 @@ struct Core {
     unwind_skips: usize,
     halted: bool,
     gone: bool,
+    /// [`SimControl::set_read_only`] sets this flag for the rest of the device's life.
+    read_only: bool,
     /// [`Core::turn_gone`] publishes the device's `gone` transition through the word returned by [`Disk::loss_word`].
     loss: super::disk::LossLatch,
     latch: bool,
@@ -651,6 +679,7 @@ struct Core {
     /// The next refused submit marks the device gone before returning the original refusal.
     latch_refusal: bool,
     latch_read: Option<usize>,
+    at_loss_query: Option<AtLossQuery>,
     /// The act `at_sample` scripted, and whether a pick delivered a device completion after the script.
     at_sample: Option<(AtSample, bool)>,
     /// The last pick delivered every open posted completion.
@@ -703,6 +732,26 @@ struct Core {
     statement_reads: usize,
     /// `admissions` counts every [`Disk::admit_medium`] call over the device's lifetime.
     admissions: usize,
+    /// The volume carries its configured attach rule and timing state across controllers.
+    attach: Option<Attach>,
+}
+
+/// [`SimControl::host_id_wait_us`] returns `None` for `attach == None`. With a rule, it returns `Some(u64::MAX)`
+/// if `doublings > first_us.leading_zeros()`; otherwise it evaluates `first_us << doublings` for the wait. With an
+/// attach rule, a [`QuiesceMode::Reset`] quiesce that drops more than `open_max` pending writes increments
+/// `doublings` up to `u32::MAX`. Once the device clock stands `lasts_us` past that quiesce, the wait is `first_us`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AttachRule {
+    pub(crate) first_us: u64,
+    pub(crate) open_max: u32,
+    pub(crate) lasts_us: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Attach {
+    rule: AttachRule,
+    doublings: u32,
+    disabled_us: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -982,6 +1031,29 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         store.borrow().len() as u64 >= config.capacity,
         "the media covers the device's capacity"
     );
+    built(config, store, Slice::whole(config.capacity))
+}
+
+/// The device exposes `config.capacity` bytes and maps device byte `n` to `store` byte `base + n`.
+///
+/// # Panics
+///
+/// `sim_on` panics if [`Slice::on`] rejects the range against `store`'s length or if `built` rejects `config`.
+pub(crate) fn sim_on(config: SimConfig, store: Media, base: u64) -> (SimDisk, SimControl) {
+    let slice = Slice {
+        base,
+        length: config.capacity,
+    };
+    let medium = store.borrow().len() as u64;
+    assert_eq!(
+        slice.on(medium, |_| None),
+        Ok(slice),
+        "the range is whole 4 KiB units of the medium"
+    );
+    built(config, store, slice)
+}
+
+fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl) {
     assert!(
         config.form == StatusForm::Nvme || config.max_transfer <= i32::MAX as u32,
         "a kernel result encodes every transfer length"
@@ -999,6 +1071,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
     let core = Rc::new(RefCell::new(Core {
         rng: SplitMix64::new(config.seed),
         store,
+        slice,
         host,
         pending,
         posted,
@@ -1009,14 +1082,15 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         unwind_skips: 0,
         halted: false,
         gone: false,
+        read_only: false,
         loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
         latch_refusal: false,
         latch_read: None,
+        at_loss_query: None,
         at_sample: None,
         drained: false,
-        // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
         events: VecDeque::with_capacity(RING),
@@ -1049,6 +1123,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         reach: Reach::Unstated,
         statement_reads: 0,
         admissions: 0,
+        attach: None,
         config,
     }));
     (SimDisk(Rc::clone(&core), None), SimControl(core))
@@ -1071,11 +1146,48 @@ pub(crate) fn sim_attached(
     store: Media,
     facts: AttachFacts,
 ) -> (SimDisk, SimControl) {
-    let identity = &facts.identity;
     assert_eq!(
-        identity.capacity, config.capacity,
+        facts.identity.capacity, config.capacity,
         "the identity's capacity is the device's"
     );
+    attached(config, store, facts, None)
+}
+
+/// The device serves `config.capacity` bytes of `store` starting at `base` and reports `facts`. `facts.identity.capacity` describes the whole namespace.
+///
+/// # Panics
+///
+/// `sim_attached_on` panics if [`Slice::on`] rejects the range against `facts.identity.capacity`, if [`sim_on`] rejects the range against the length of `store`, or if `attached` rejects `config` or `facts`. A nonzero `base` requires `PersistenceProfile::derive(&facts)` to succeed and `profile.off_grain(base)` to return `None`.
+pub(crate) fn sim_attached_on(
+    config: SimConfig,
+    store: Media,
+    facts: AttachFacts,
+    base: u64,
+) -> (SimDisk, SimControl) {
+    let slice = Slice {
+        base,
+        length: config.capacity,
+    };
+    let profile = PersistenceProfile::derive(&facts);
+    let off_grain = |base| match &profile {
+        Ok(profile) => profile.off_grain(base),
+        Err(_) => Some(0),
+    };
+    assert_eq!(
+        slice.on(facts.identity.capacity, off_grain),
+        Ok(slice),
+        "the range lies on the identity's namespace at a base its write grain divides"
+    );
+    attached(config, store, facts, Some(base))
+}
+
+fn attached(
+    config: SimConfig,
+    store: Media,
+    facts: AttachFacts,
+    base: Option<u64>,
+) -> (SimDisk, SimControl) {
+    let identity = &facts.identity;
     assert!(
         identity.sector_size.is_power_of_two() && (512..=4096).contains(&identity.sector_size),
         "the identity's sector size is a power of two from 512 to 4096 bytes"
@@ -1084,7 +1196,10 @@ pub(crate) fn sim_attached(
         facts.identify.transfer().command <= config.max_transfer,
         "the Identify's command limit fits the device's maximum transfer"
     );
-    let (SimDisk(core, _), control) = sim_over(config, store);
+    let (SimDisk(core, _), control) = match base {
+        Some(base) => sim_on(config, store, base),
+        None => sim_over(config, store),
+    };
     {
         let mut core = core.borrow_mut();
         core.block_size = identity.sector_size;
@@ -1236,7 +1351,7 @@ impl Core {
     }
 
     /// Admits `fault` on the pending command at `at`: it must be the command's first fault, before its bytes move, and a misdirection must name its own operation and another range of the intended range's length, inside the device and apart from the intended range.
-    /// An unqualified landing names a write; on a write the device's profile qualifies, a fault that [`breaks_whole_landing`](Fault::breaks_whole_landing) is refused `Qualified`.
+    /// An unqualified landing and a landed status name a write, and a landed status carries a status that classifies as other than success; on a write the device's profile qualifies, a fault that [`breaks_whole_landing`](Fault::breaks_whole_landing) is refused `Qualified`.
     /// The scratch holds the maximum transfer, so it fits every intended range; a misdirected write also needs a free damage record.
     fn admit_fault(&self, at: usize, fault: Fault) -> Result<(), ScriptReason> {
         let command = &self.pending[at];
@@ -1246,8 +1361,17 @@ impl Core {
         if command.fault.is_some() {
             return Err(ScriptReason::Faulted(command.token));
         }
-        if matches!(fault, Fault::UnqualifiedLanding { .. }) && command.op != Operation::Write {
+        if matches!(
+            fault,
+            Fault::UnqualifiedLanding { .. } | Fault::LandedStatus(_)
+        ) && command.op != Operation::Write
+        {
             return Err(ScriptReason::Operation(command.token));
+        }
+        if let Fault::LandedStatus(status) = fault
+            && status.classify(command.device.byte_len()) == Classification::Success
+        {
+            return Err(ScriptReason::Success(command.token));
         }
         if command.op == Operation::Write
             && fault.breaks_whole_landing(command.device.byte_len())
@@ -1280,6 +1404,19 @@ impl Core {
             Some(end) if end <= self.config.capacity => Ok(()),
             _ => Err(ScriptReason::OutOfBounds { start, len }),
         }
+    }
+
+    /// `span` maps device byte offsets `start..start + len` to the corresponding range in `store`.
+    ///
+    /// # Panics
+    ///
+    /// `span` panics if the range ends past the device's capacity.
+    fn span(&self, start: usize, len: usize) -> std::ops::Range<usize> {
+        let placed = start
+            .checked_add(len)
+            .and_then(|end| self.slice.place(start as u64, end as u64));
+        let at = usize::try_from(placed.expect("a range inside the device")).unwrap();
+        at..at + len
     }
 
     /// Keeps `damage` attributed and raises its high-water mark; [`damage_room`](Self::damage_room) reserved its record.
@@ -1394,7 +1531,7 @@ impl Core {
                 self.turn_gone();
             }
             Some((scripted, Origin::Script))
-        } else if device.end() > self.config.capacity
+        } else if self.slice.place(device.start(), device.end()).is_none()
             || device.byte_len() > self.config.max_transfer
             || device.byte_len() != memory.byte_len()
         {
@@ -1484,10 +1621,11 @@ impl Core {
         let command = &self.pending[at];
         let (op, token, memory) = (command.op, command.token, command.memory);
         let start = usize::try_from(command.device.start()).unwrap();
+        let span = self.span(start, len);
         let offset = memory.offset();
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
-        let store = &mut media[start..start + len];
+        let store = &mut media[span];
         let moved = match (op, self.config.mode) {
             (Operation::Read, Mode::Modeled { .. }) => {
                 let host = &mut self.host[offset..offset + len];
@@ -1574,7 +1712,7 @@ impl Core {
         let mut changed = None;
         for index in 0..sectors {
             let mut choice = sector_draw(seed, index);
-            let sector = &mut media[start + index * SECTOR..start + (index + 1) * SECTOR];
+            let sector = &mut media[self.span(start + index * SECTOR, SECTOR)];
             match choice.below(3) {
                 0 => {
                     if let Some(first) = changed.take() {
@@ -1625,9 +1763,10 @@ impl Core {
         while let Some(token) = self.cache.as_mut()?.write_back_for(write.len) {
             self.log(Event::WrittenBack(token));
         }
+        let span = self.span(write.start, write.len);
         let media = self.store.borrow();
         let cache = self.cache.as_mut()?;
-        Some(cache.take(write, &media[write.start..write.start + write.len], number))
+        Some(cache.take(write, &media[span], number))
     }
 
     fn unmoved(&mut self, op: Operation) -> Option<u64> {
@@ -1736,7 +1875,7 @@ impl Core {
         let before: Vec<Vec<u8>> = {
             let media = self.store.borrow();
             (caught.iter())
-                .map(|write| media[write.start..write.start + write.len].to_vec())
+                .map(|write| media[self.span(write.start, write.len)].to_vec())
                 .collect()
         };
         let mut settled = BTreeSet::new();
@@ -1750,9 +1889,10 @@ impl Core {
         let mut sectors: Vec<u64> = (caught.iter().zip(&before))
             .flat_map(|(write, old)| {
                 let start = write.start;
+                let at = self.span(start, write.len).start;
                 (0..write.len / SECTOR)
                     .filter(move |index| {
-                        media[start + index * SECTOR..][..SECTOR] != old[index * SECTOR..][..SECTOR]
+                        media[at + index * SECTOR..][..SECTOR] != old[index * SECTOR..][..SECTOR]
                     })
                     .map(move |index| (start + index * SECTOR) as u64)
             })
@@ -1781,7 +1921,7 @@ impl Core {
             let mut choice = sector_draw(seed, write.first + index);
             let drawn = Landing::drawn(choice.below(3));
             let landing = if write.qualified { whole } else { drawn };
-            let sector = &mut media[at..at + SECTOR];
+            let sector = &mut media[self.span(at, SECTOR)];
             let bytes = index * SECTOR..(index + 1) * SECTOR;
             match (landing, write.lands) {
                 (Landing::Old, Lands::Waiting(_)) => continue,
@@ -1816,6 +1956,10 @@ impl Core {
         }
         let (token, len, op) = (command.token, command.device.byte_len(), command.op);
         let (delay, fault) = (command.delay.take(), command.fault.take());
+        let fault = match (self.read_only, op) {
+            (true, Operation::Write) => Some(Fault::Status(self.failure())),
+            _ => fault,
+        };
         if let Some(delay) = delay {
             let elapsed = self.now - delay.set;
             self.log(Event::Delayed { token, elapsed });
@@ -1830,6 +1974,10 @@ impl Core {
                 (status, self.unmoved(op))
             }
             Some(Fault::Status(status)) => (status, None),
+            Some(Fault::LandedStatus(status)) => {
+                let number = self.transfer(at, full, false);
+                (status, number)
+            }
             Some(Fault::Short { units }) => {
                 let moved = (units as usize * UNIT).min(full);
                 let number = self.transfer(at, moved, false);
@@ -1899,11 +2047,12 @@ impl Core {
         let start = usize::try_from(command.device.start()).unwrap();
         let len = command.device.byte_len() as usize;
         let other = usize::try_from(other).unwrap();
-        let restore = Restore::snapshot(&self.store, &self.scratch, start, len);
+        let (intended, misdirected) = (self.span(start, len), self.span(other, len));
+        let restore = Restore::snapshot(&self.store, &self.scratch, intended.start, len);
         let number = if op == Operation::Read {
             self.store
                 .borrow_mut()
-                .copy_within(other..other + len, start);
+                .copy_within(misdirected, intended.start);
             self.move_bytes(at, len, false);
             None
         } else {
@@ -1917,8 +2066,8 @@ impl Core {
                 attempt.start = other as u64;
             }
             let mut media = self.store.borrow_mut();
-            media.copy_within(start..start + len, other);
-            let digest = Sha256::digest(&media[other..other + len]).into();
+            media.copy_within(intended, misdirected.start);
+            let digest = Sha256::digest(&media[misdirected]).into();
             drop(media);
             self.attribute(Damage {
                 start: other as u64,
@@ -2110,6 +2259,10 @@ unsafe impl Disk for SimDisk {
     }
 
     fn lost(&self) -> bool {
+        let act = self.0.borrow().at_loss_query.clone();
+        if let Some(AtLossQuery(act)) = act {
+            act();
+        }
         let mut core = self.0.borrow_mut();
         core.loss_queries += 1;
         core.unwind_at(Unwind::LossQuery);
@@ -2166,6 +2319,18 @@ unsafe impl Disk for SimDisk {
                 QuiesceStatus::Stopped
             }
             QuiesceMode::Reset => {
+                let writes = core
+                    .pending
+                    .iter()
+                    .filter(|held| held.op == Operation::Write);
+                let open = writes.count();
+                let now = core.now;
+                if let Some(attach) = &mut core.attach
+                    && open > attach.rule.open_max as usize
+                {
+                    attach.doublings = attach.doublings.saturating_add(1);
+                    attach.disabled_us = now;
+                }
                 core.reset();
                 QuiesceStatus::Stopped
             }
@@ -2186,6 +2351,10 @@ impl SimDisk {
         for command in &mut self.0.borrow_mut().pending {
             command.unrung = false;
         }
+    }
+
+    pub(crate) fn count_model_refusal(&mut self) {
+        self.0.borrow_mut().refused[origin_slot(Origin::Model)] += 1;
     }
 }
 
@@ -2409,13 +2578,53 @@ impl SimControl {
     /// `reattach` drops every pending or posted command on the old controller. Pending commands may already have
     /// moved bytes. `reattach` flushes any write cache before returning a device under `config` over the same medium.
     pub(crate) fn reattach(&self, config: SimConfig) -> (SimDisk, SimControl) {
-        let store = {
+        let (store, attach, now, base) = {
             let mut core = self.0.borrow_mut();
             core.reset();
             core.quiesce = QuiesceMode::Reset;
-            Rc::clone(&core.store)
+            (
+                Rc::clone(&core.store),
+                core.attach,
+                core.now,
+                core.slice.base,
+            )
         };
-        sim_over(config, store)
+        let (disk, control) = match base {
+            0 => sim_over(config, store),
+            base => sim_on(config, store, base),
+        };
+        if attach.is_some() {
+            let mut core = control.0.borrow_mut();
+            core.attach = attach;
+            core.now = now;
+        }
+        (disk, control)
+    }
+
+    pub(crate) fn set_attach_rule(&self, rule: AttachRule) {
+        self.0.borrow_mut().attach = Some(Attach {
+            rule,
+            doublings: 0,
+            disabled_us: 0,
+        });
+    }
+
+    pub(crate) fn attach_anew(&self) {
+        if let Some(attach) = &mut self.0.borrow_mut().attach {
+            attach.doublings = 0;
+        }
+    }
+
+    pub(crate) fn host_id_wait_us(&self) -> Option<u64> {
+        let core = self.0.borrow();
+        let attach = core.attach?;
+        let first_us = attach.rule.first_us;
+        let ended = core.now.saturating_sub(attach.disabled_us) >= attach.rule.lasts_us;
+        Some(match (ended, attach.doublings > first_us.leading_zeros()) {
+            (true, _) => first_us,
+            (false, true) => u64::MAX,
+            (false, false) => first_us << attach.doublings,
+        })
     }
 
     /// Pending commands whose bytes already moved.
@@ -2575,7 +2784,7 @@ impl SimControl {
     ///
     /// # Errors
     ///
-    /// `try_fault` returns `NotPending` when `token` identifies no pending command, `Executed` when the command's bytes have moved, or `Faulted` when the command already carries a fault. For misdirection, it returns `Operation` when the fault targets a different operation, `OutOfBounds` when the redirected range exceeds the device bounds, or `Overlap` when that range overlaps the intended range. For a misdirected write, it returns `Full` when existing damage records plus reservations for pending misdirected writes reach or exceed `config.script.damage`. It returns `Operation` for an unqualified landing on a read, and `Qualified` when the device's profile qualifies the write's range and the fault [`breaks_whole_landing`](Fault::breaks_whole_landing).
+    /// `try_fault` returns `NotPending` when `token` identifies no pending command, `Executed` when the command's bytes have moved, or `Faulted` when the command already carries a fault. For misdirection, it returns `Operation` when the fault targets a different operation, `OutOfBounds` when the redirected range exceeds the device bounds, or `Overlap` when that range overlaps the intended range. For a misdirected write, it returns `Full` when existing damage records plus reservations for pending misdirected writes reach or exceed `config.script.damage`. It returns `Operation` for an unqualified landing or a landed status on a read, `Success` for a landed status whose status classifies as success for the write's length, and `Qualified` when the device's profile qualifies the write's range and the fault [`breaks_whole_landing`](Fault::breaks_whole_landing).
     pub(crate) fn try_fault(&self, token: CommandToken, fault: Fault) -> Result<(), ScriptRefusal> {
         let mut core = self.0.borrow_mut();
         let at = core.pending_at(ScriptKind::Fault, token)?;
@@ -2681,7 +2890,10 @@ impl SimControl {
             kind: ScriptKind::Damage,
             reason,
         })?;
-        let range = usize::try_from(start).unwrap()..usize::try_from(start + len).unwrap();
+        let range = core.span(
+            usize::try_from(start).unwrap(),
+            usize::try_from(len).unwrap(),
+        );
         let mut media = core.store.borrow_mut();
         for byte in &mut media[range.clone()] {
             *byte ^= DAMAGE_XOR;
@@ -2861,6 +3073,11 @@ impl SimControl {
         self.0.borrow().gone
     }
 
+    /// `set_read_only` makes the device read-only for the rest of its life. Each write executed after the call transfers zero bytes and reports the device's failure status regardless of its assigned fault. Reads execute as on a writable device.
+    pub(crate) fn set_read_only(&self) {
+        self.0.borrow_mut().read_only = true;
+    }
+
     /// The next submit the device accepts also marks it gone; its command stays outstanding.
     pub(crate) fn latch_gone_at_accept(&self) {
         self.0.borrow_mut().latch = true;
@@ -2878,6 +3095,10 @@ impl SimControl {
     /// Scripts `act` for the first call to [`sampled_now`](Self::sampled_now) after a pick delivers a device completion; a call before that pick leaves it scripted.
     pub(crate) fn at_sample(&self, act: AtSample) {
         self.0.borrow_mut().at_sample = Some((act, false));
+    }
+
+    pub(crate) fn at_loss_query(&self, act: Option<Rc<dyn Fn()>>) {
+        self.0.borrow_mut().at_loss_query = act.map(AtLossQuery);
     }
 
     pub(crate) fn sampled(&self, clock: Box<dyn crate::storage::ServingClock>) -> Sampled {
@@ -2987,14 +3208,17 @@ impl SimControl {
 
     pub(crate) fn write_device(&self, start: usize, bytes: &[u8]) {
         let mut core = self.0.borrow_mut();
-        core.store.borrow_mut()[start..start + bytes.len()].copy_from_slice(bytes);
+        let at = core.slice.base as usize + start;
+        core.store.borrow_mut()[at..at + bytes.len()].copy_from_slice(bytes);
         if let Some(cache) = core.cache.as_mut() {
             cache.overwrite(start, bytes.len());
         }
     }
 
     pub(crate) fn device(&self, start: usize, len: usize) -> Vec<u8> {
-        self.0.borrow().store.borrow()[start..start + len].to_vec()
+        let core = self.0.borrow();
+        let at = core.slice.base as usize + start;
+        core.store.borrow()[at..at + len].to_vec()
     }
 
     /// Copies the device bytes of `range` into `out`, passively: `false`
@@ -3008,7 +3232,9 @@ impl SimControl {
         let Ok(media) = core.store.try_borrow() else {
             return false;
         };
-        let Some(bytes) = media.get(range) else {
+        let base = core.slice.base as usize;
+        let range = (base.checked_add(range.start)).zip(base.checked_add(range.end));
+        let Some(bytes) = range.and_then(|(start, end)| media.get(start..end)) else {
             return false;
         };
         out.clear();
@@ -3028,7 +3254,12 @@ impl SimControl {
 
     /// Starts recording every write the device executes as an [`Attempt`].
     pub(crate) fn record_attempts(&self) {
-        self.0.borrow_mut().attempts.get_or_insert_default();
+        let mut core = self.0.borrow_mut();
+        assert_eq!(
+            core.slice.base, 0,
+            "an attempt names a medium byte, which is the device's byte at base 0 alone"
+        );
+        core.attempts.get_or_insert_default();
     }
 
     /// The writes the device executed since [`record_attempts`](Self::record_attempts), in execution order.

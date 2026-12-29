@@ -9,6 +9,8 @@ use super::super::owner::Storage;
 use super::super::readiness::{Event, ReadinessError, State};
 use super::attach::Volume;
 use super::report::RecoveryPhase;
+use crate::failover::records::{Label, LabelState, ShardRecord};
+use crate::storage::store::Read;
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `readiness` reads the volume's recovery readiness.
@@ -29,7 +31,35 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// `begin_replay` checks for latched device loss before applying `BeginReplay`. A latched loss yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`. Otherwise, `begin_replay` returns `NotReady` while the load is incomplete, `AlreadyLive` after replay begins, or `Ended` when readiness is withheld or closed.
-    pub fn begin_replay(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
+    /// Labeled volumes begin replay through [`begin_replay_under`](Self::begin_replay_under). For these volumes, `begin_replay` preserves the volume state and returns `Err(ReadinessError::NotReady)`.
+    pub(crate) fn begin_replay(
+        &mut self,
+        feed: FeedContract,
+        from: u64,
+    ) -> Result<State, ReadinessError> {
+        if !self.shared() {
+            return Err(ReadinessError::NotReady);
+        }
+        self.replay_from(feed, from)
+    }
+
+    /// A committed label from `stated(read)` with `self.format_id() == Some(label.id)` admits the volume to the replay transitions described by [`begin_replay`](Self::begin_replay).
+    pub(crate) fn begin_replay_under(
+        &mut self,
+        read: &Read<ShardRecord>,
+        feed: FeedContract,
+        from: u64,
+    ) -> Result<State, ReadinessError> {
+        let committed = self
+            .stated(read)
+            .filter(|label| label.state == LabelState::Committed);
+        match committed {
+            Some(Label { id, .. }) if self.format_id() == Some(id) => self.replay_from(feed, from),
+            _ => self.begin_replay(feed, from),
+        }
+    }
+
+    fn replay_from(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
         self.observe_loss_between_ticks();
         let rows = self.restored_rows();
         let matches = feed == self.storage.feed && from == 0;

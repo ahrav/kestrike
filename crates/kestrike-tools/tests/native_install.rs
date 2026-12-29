@@ -101,8 +101,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     assert_eq!(
         declared,
         BTreeSet::from([
-            "apply", "cleared", "command", "digest", "outputs", "prefix", "register", "scratch",
-            "sums"
+            "answer", "apply", "cleared", "command", "digest", "outputs", "prefix", "register",
+            "scratch", "sums"
         ])
     );
     for module in declared {
@@ -132,6 +132,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
 fn a_command_line_of_another_form_exits_2_with_the_usage() {
     for words in [
         &[][..],
+        &["answer"],
+        &["answer", "/a"],
         &["arm-part"],
         &["prefix"],
         &["arm-part", "/a", "/b"],
@@ -238,6 +240,148 @@ fn digest_prefixes_prints_the_record_s_prefix_or_raw_on_one_line() {
     assert_eq!(ran(&words), (Some(1), String::new(), refusal.to_owned()));
     let words = ["digest-prefixes", install, "/opt", &line].map(OsStr::new);
     assert_eq!(ran(&words), (Some(0), "raw\n".to_owned(), String::new()));
+}
+
+/// What the word `answer` gives for the query `query` over the metadata path `/metadata`, where
+/// `path` is the tool's `PATH`.
+fn answered_under(path: &OsStr, query: &[&str]) -> (Option<i32>, String, String) {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .args(["native-install", "answer", "/metadata"]);
+    command.args(query).env("PATH", path);
+    let output = bounded(command, LIMIT);
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// [`answered_under`] a `PATH` that `bin`, a directory that holds a stand-in `pkg-config`, leads.
+fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
+    answered_under(&crate::rust_lane::led_by(bin), query)
+}
+
+/// `answer METADATA ARGUMENT...` starts `pkg-config` with the ARGUMENTs and with both of its
+/// search path variables set to METADATA, and prints the words of the answer one a line: the
+/// flags' four, parted in the answer by one space and by two, and the one word of a value. The
+/// `--exists` query answers by its exit status, so the word prints nothing at exit 0 whatever the
+/// stand-in printed. The word reads both streams at once and standard error no further than the
+/// bound: a stand-in whose child writes 4 MiB to standard error ahead of its answer meets the
+/// closed pipe, the child leaves no mark of a whole write, and the word prints the answer.
+/// Every other outcome is one line on standard error at exit 1, with nothing on standard
+/// output: a query that printed its line and exited 3, by the query, the status and what the
+/// stand-in wrote to standard error; a stand-in that itself writes past the bound to standard
+/// error ahead of its answer, which the closed pipe ends, by the bound and that stream's name;
+/// an answer that holds a tab, by the query, the byte and its offset; a stand-in that writes an
+/// answer of 4 MiB, by the bound, with no mark of a whole write, so the word read no further
+/// than the bound; a query outside the reader's lists, for which the word starts no
+/// `pkg-config`, with a line feed and bytes above ASCII of such a query written escaped on the
+/// refusal's one line; and a `PATH` that holds no `pkg-config`, by the query and the error of
+/// its start.
+#[test]
+fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_every_other() {
+    const TABLE: &str = "of the table of an answer in crates/spdk-sys/native/answer.rs)";
+    let case = Case::new();
+    let started = case.0.join("started");
+    let stand_in = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "printf '%s %s\\n' \"$PKG_CONFIG_PATH\" \"$PKG_CONFIG_LIBDIR\" >> {}\n",
+            "case \"$*\" in\n",
+            "  '--cflags libdpdk spdk_nvme spdk_env_dpdk')",
+            " echo '-I/x/include  -include rte_config.h -mcpu=stub ' ;;\n",
+            "  '--variable=prefix libdpdk') echo /x ;;\n",
+            "  '--variable=includedir libdpdk')",
+            " head -c 4194304 /dev/zero >&2 && : > \"$0.said\"; echo /x/include ;;\n",
+            "  '--print-errors --exists libdpdk') echo 25.03.0 ;;\n",
+            "  '--static --libs libdpdk') echo '-L/x/lib -lm'; echo gone >&2; exit 3 ;;\n",
+            "  '--variable=libdir libdpdk') printf '/x\\tlib\\n' ;;\n",
+            "  '--libs-only-L spdk_nvme')",
+            " head -c 4194304 /dev/zero | tr '\\0' a && : > \"$0.answered\" ;;\n",
+            "  '--modversion libdpdk')",
+            " for _ in {{1..512}}; do printf '%08191d\\n' 0 >&2; done; echo 25.03.0 ;;\n",
+            "esac\n",
+        ),
+        crate::restart::shell_word(&started)
+    );
+    crate::restart::executable(&case.0.join("pkg-config"), &stand_in);
+    let printed = |lines: &str| (Some(0), lines.to_owned(), String::new());
+    let flags = ["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"];
+    let four = "-I/x/include\n-include\nrte_config.h\n-mcpu=stub\n";
+    assert_eq!(answered(&case.0, &flags), printed(four));
+    let prefix = ["--variable=prefix", "libdpdk"];
+    assert_eq!(answered(&case.0, &prefix), printed("/x\n"));
+    let exists = ["--print-errors", "--exists", "libdpdk"];
+    assert_eq!(answered(&case.0, &exists), printed(""));
+    let starts = fs::read_to_string(&started).unwrap();
+    assert_eq!(starts, "/metadata /metadata\n".repeat(3));
+    let includedir = ["--variable=includedir", "libdpdk"];
+    assert_eq!(answered(&case.0, &includedir), printed("/x/include\n"));
+    assert!(
+        !case.0.join("pkg-config.said").exists(),
+        "the word read 4 MiB of standard error"
+    );
+    let refused = |what: &str| (Some(1), String::new(), format!("native-install: {what}\n"));
+    assert_eq!(
+        answered(&case.0, &["--modversion", "libdpdk"]),
+        refused(&format!(
+            "pkg-config --modversion libdpdk wrote more than 65536 bytes to standard error, \
+             which the reader closes at that bound, and did not exit 0 (row A2 {TABLE}"
+        ))
+    );
+    assert_eq!(
+        answered(&case.0, &["--static", "--libs", "libdpdk"]),
+        refused(&format!(
+            "pkg-config --static --libs libdpdk ended with status 3 (row A1 {TABLE}: gone"
+        ))
+    );
+    assert_eq!(
+        answered(&case.0, &["--variable=libdir", "libdpdk"]),
+        refused(&format!(
+            "pkg-config --variable=libdir libdpdk answered the byte 0x09 at offset 2, which is \
+             neither a space nor a byte of a word, 0x21 to 0x7e without the backslash (row A4 \
+             {TABLE}"
+        ))
+    );
+    assert_eq!(
+        answered(&case.0, &["--libs-only-L", "spdk_nvme"]),
+        refused(&format!(
+            "pkg-config --libs-only-L spdk_nvme answered more than 65536 bytes (row A2 {TABLE}"
+        ))
+    );
+    assert!(
+        !case.0.join("pkg-config.answered").exists(),
+        "the word read 4 MiB behind the byte above the bound"
+    );
+    fs::remove_file(&started).unwrap();
+    assert_eq!(
+        answered(&case.0, &["--variable=prefix", "spdk_nvme"]),
+        refused(&format!(
+            "pkg-config --variable=prefix spdk_nvme is no query of the reader (row A1 {TABLE}"
+        ))
+    );
+    assert_eq!(
+        answered(&case.0, &["--variable=prefix", "lib\ndpdk\u{e9}"]),
+        refused(&format!(
+            "pkg-config --variable=prefix lib\\ndpdk\\xc3\\xa9 is no query of the reader (row A1 \
+             {TABLE}"
+        ))
+    );
+    assert!(
+        !started.exists(),
+        "the word started pkg-config for a query outside the reader's lists"
+    );
+    let empty = case.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let (code, output, said) = answered_under(empty.as_os_str(), &prefix);
+    let unstarted = "native-install: pkg-config --variable=prefix libdpdk gave no answer: ";
+    assert_eq!((code, output.as_str()), (Some(1), ""), "{said}");
+    assert!(
+        said.starts_with(unstarted) && said.ends_with(&format!(" (row A1 {TABLE}\n")),
+        "{said}"
+    );
 }
 
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside

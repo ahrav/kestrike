@@ -1490,6 +1490,7 @@ fn a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeove
     let mut writer = host_client(cell.store());
     let read = writer.read::<ShardRecord>(key).unwrap();
     let session = Session::activate(writer.bump(&read).unwrap()).unwrap();
+    cell.tick();
     let read = writer.read::<ShardRecord>(key).unwrap();
     let transfer = move || {
         let outgoing = Outgoing::of(&session);

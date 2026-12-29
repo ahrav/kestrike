@@ -81,6 +81,9 @@ impl ReservationLimits {
         self.registrants == bounds.registrant_max()
             && self.report_timeout == bounds.report_deadline()
     }
+    pub fn reported_by(self, driver: Option<Self>) -> bool {
+        driver == Some(self)
+    }
 }
 
 /// The reservation operations the cache issues, each over Exclusive Access (type 2) where a type applies. The type

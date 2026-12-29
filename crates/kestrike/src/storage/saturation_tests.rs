@@ -457,7 +457,7 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         let current = read(&mut host);
         let recorded = suffix(SESSION, 0, 0, reserved_end);
         let current =
-            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded).unwrap();
+            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded, None).unwrap();
         let floor = settled_floor(&possible, current.value()).expect("the publish settled the set");
         let limits = SuffixLimits {
             flush_ns: 1,
@@ -1117,7 +1117,7 @@ fn suffix_blocks_drain_one_per_interval_under_the_recovery_io_share() {
     let mut written = Vec::new();
     for now in 0..60 {
         let mut bytes = [0; BLOCK_LEN];
-        match log.take_within(&mut share, now, &mut bytes) {
+        match (log.take_within(&mut share, now, &mut bytes)).map(|(lsn, _)| lsn) {
             Some(lsn) => {
                 assert_eq!(now % 10, 0, "one block per interval");
                 let (expected, block) = take(&mut twin).map(|(lsn, block)| (lsn, *block)).unwrap();

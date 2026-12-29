@@ -126,9 +126,10 @@ fn a_halted_gate_pages_wave_halted_and_the_refused_wave_pages_hold_device_first(
         assert!(seen.halted, "root {root}");
         for form in 0..seen.forms.len() {
             let pages = seen.pages(form);
-            assert_eq!(pages.len(), 3, "root {root} form {form}");
+            assert_eq!(pages.len(), 4, "root {root} form {form}");
             assert_eq!(pages[0].row, "hold-device", "root {root} form {form}");
             assert_eq!(seen.count(form, "wave-halted"), 1, "root {root}");
+            assert_eq!(seen.count(form, "moved-unserved"), 1, "root {root}");
         }
     }
     for config in root_1() {
@@ -156,6 +157,7 @@ fn a_healthy_wave_and_a_released_handoff_fire_their_stated_rows_on_three_roots()
         assert!(!seen.halted, "{run:?} root {root}");
         assert_eq!(seen.alarms, Verdict::Pass, "{run:?} root {root}");
         let missing = match (run, root) {
+            (Scenario::Wave { .. }, 1) => 4,
             (Scenario::Wave { .. }, _) => 5,
             (_, 1) => 1,
             _ => 0,

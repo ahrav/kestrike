@@ -6,7 +6,7 @@
 //! - A [`PacketLease`] holds one arena buffer exclusively, stays on its pool's thread, cannot outlive its pool and returns its buffer to that pool when dropped, so leases outlive an endpoint's polling and close safely. Data leases never take the receive pool's control reserve.
 //! - A [`RequestId`] names a 16-bit slot and a 48-bit generation; within one table a released request's handle never names its successor, and a slot whose generation is exhausted retires. Live requests are active or draining, and both count against their peer's share and the table's total until released.
 //! - A [`FragmentGeometry`] exists only for a storage geometry under which every 8192-byte fragment intersects at most two consecutive backing buffers.
-//! - A [`Datagrams`] implementation handles bounded, nonblocking batches and reports a send's accepted prefix. It copies a datagram's header and inline pieces before the call returns; for a [`Payload::Retained`] piece it takes a [`NicHold`](crate::storage::NicHold) on the source's buffer incarnation before publishing the datagram to a device and releases every hold of a datagram it refused before returning, so a retained buffer returns to its free stack only after the device's last reference. A receive yields leases over buffers the device finished writing.
+//! - A [`Datagrams`] implementation handles bounded, nonblocking batches and reports the prefix of a send it took from its caller. It copies a datagram's header and inline pieces before the call returns; for a [`Payload::Retained`] piece it takes a [`NicHold`](crate::storage::NicHold) on the source's buffer incarnation before publishing the datagram to a device and releases every hold of a datagram it refused before returning, so a retained buffer returns to its free stack only after the device's last reference. A receive yields leases over buffers the device finished writing.
 //! - Every received frame is authenticated per principal by a [`KeyRing`] before [`Sessions`] or any request state reads it; sessions bootstrap through HELLO, CHALLENGE, CONFIRM and READY, drop replays per direction, and re-key only while quiescent.
 //! - An [`Owner`] consumes one cache facade, one registration and one volume of a single storage, serves each GET with a fresh lookup and one volume read bound to its request, releases a request only once its read drained, and writes each PUT from a principal its PUT grant names into a fill it publishes.
 //! - A [`Client`] runs to completion on its caller's thread: it drives one session and its GETs through one bounded poll per call and reports its earliest timer deadline through [`Client::next_deadline_us`].
@@ -71,7 +71,7 @@ pub(crate) mod ena_hardware_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
-mod host_pair_tests;
+pub(crate) mod host_pair_tests;
 #[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
@@ -151,6 +151,8 @@ mod composed_held_turn_tests;
 #[cfg(test)]
 mod composed_tests;
 #[cfg(test)]
+mod composed_uncertain_reply_tests;
+#[cfg(test)]
 mod confirm_repeat_tests;
 #[cfg(test)]
 mod coverage_room_tests;
@@ -188,8 +190,6 @@ mod fetch_lease_reserve_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
-mod fill_claim_tests;
-#[cfg(test)]
 mod former_core_lease_tests;
 mod frame;
 #[cfg(any(test, fuzzing))]
@@ -216,6 +216,8 @@ mod geometry_tests;
 #[cfg(test)]
 mod get_bound_tests;
 #[cfg(test)]
+mod get_deadline_tests;
+#[cfg(test)]
 mod get_retry_wait_tests;
 #[cfg(test)]
 mod held_get_retry_tests;
@@ -227,6 +229,8 @@ mod history_tests;
 mod host_loss_recovery_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hot_cold_tests;
+#[cfg(test)]
+mod late_chunk_tests;
 #[cfg(test)]
 mod left_tests;
 #[cfg(test)]
@@ -355,6 +359,8 @@ mod put_attempt_serials_tests;
 #[cfg(test)]
 mod put_buffer_wait_tests;
 #[cfg(test)]
+mod put_claim_wait_tests;
+#[cfg(test)]
 mod put_command_quota_tests;
 #[cfg(test)]
 mod put_conflict_tests;
@@ -362,6 +368,8 @@ mod put_conflict_tests;
 mod put_expired_clock_tests;
 #[cfg(test)]
 mod put_fragment_length_tests;
+#[cfg(test)]
+mod put_newest_member_tests;
 #[cfg(test)]
 mod put_permission_rekey_tests;
 #[cfg(test)]
@@ -436,6 +444,8 @@ mod serving_sigterm_tests;
 mod serving_terminal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_words_tests;
 mod session;
 #[cfg(test)]
 mod session_bootstrap_floor_tests;
@@ -454,6 +464,8 @@ mod sha_lanes;
 pub(crate) mod sha_one;
 #[cfg(test)]
 mod shaper_held_count_tests;
+#[cfg(test)]
+mod short_request_pass_tests;
 mod slot_index;
 #[cfg(test)]
 mod sources_refusal_tests;
@@ -518,6 +530,9 @@ mod upload_tests;
 mod upload_unknown_tests;
 #[cfg(test)]
 mod upload_untaken_begin_tests;
+mod walk;
+#[cfg(test)]
+mod walk_tests;
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]
@@ -566,7 +581,8 @@ pub use geometry::{
     GeometryRefusal,
 };
 pub use memory::{
-    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig, sources,
+    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
+    sources, sources_charge,
 };
 pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
