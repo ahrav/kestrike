@@ -49,24 +49,27 @@
 //! generation and outcome in the line. At the end of its passes it waits the owner's capture ceiling
 //! ([`CAPTURE_CEILING_NS`]) behind the last PUT and passes; the wait lets a capture pass fall due and
 //! proves no checkpoint. And at `SIGTERM` it stops itself: the case installs one handler, which sets a
-//! flag and does nothing else. Behind the flag the load starts no further PUT and keeps no wait, lets the
-//! PUT in flight end inside the case's patience, and passes with a line that names the signal, the last
-//! pass and that PUT as the load's last. The handler's path stands behind every timed part: no figure is
-//! taken between the signal and the exit.
+//! flag and does nothing else. Behind the flag the load starts no further PUT, lets the PUT in flight end
+//! inside the case's patience and ends the wait it keeps behind its last pass, which reads the flag
+//! between slices of at most 100 ms ([`SLICE_US`]); it passes with a line that names the signal, the last
+//! pass and the load's last PUT. The handler's path stands behind every timed part: no figure is taken
+//! between the signal and the exit.
 //!
 //! These are the ends of a load whose session opened. Where none opens, the case takes its transport
 //! back, stops its port and fails with the closing line of a fill that opened no session. Ahead of the
 //! bring-up, an input that is refused fails the case as the module's other client cases fail theirs,
 //! with no port to stop.
 //!
-//! The handler stands from the case's start to the load's end: a `SIGTERM` during the bring-up or the
-//! opening of the session ends the load ahead of its first PUT, behind the same close and stop. A
-//! `SIGTERM` that arrives behind the load's end, a second one among them, meets the action the process
-//! started with, by default its end; a `SIGKILL` ends it at any point, and so does an end the handler
-//! cannot serve. Such an end is a kill of a process that holds a card's queues: the card can go on
-//! writing into memory that was the process's and can send such memory to the other host. So `fill` runs
-//! on a host that carries no other measured owner, no other job and no process whose memory matters, and
-//! no counted run is taken on that host behind such an end ahead of a boot.
+//! The handler stands from the case's first act until its port's stop has returned: a `SIGTERM` during
+//! the bring-up or the opening of the session ends the load ahead of its first PUT, behind the same close
+//! and stop, and a `SIGTERM` anywhere in that span, a second one among them, sets the flag and ends
+//! nothing by itself. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
+//! process that holds a card's queues: the card can go on writing into memory that was the process's and
+//! can send such memory to the other host. So `fill` runs on a host that carries no other measured owner,
+//! no other job and no process whose memory matters, and no counted run is taken on that host behind such
+//! an end ahead of a boot. A process whose port's stop has not returned inside the case's patience is
+//! ended by no signal either: the plan of its run names a stop of the run there, the host is held, and
+//! its restoration is a boot.
 //!
 //! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
 //! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
@@ -199,6 +202,9 @@ const KEY_MAX: u32 = 255;
 const FIRST_EPOCH: u32 = 2;
 /// The wait of `fill` behind its last PUT, in microseconds: the owner's capture ceiling.
 const SETTLE_US: u64 = CAPTURE_CEILING_NS / 1_000;
+/// The longest a load idles between two readings of a request inside the wait behind its last pass, in
+/// microseconds.
+const SLICE_US: u64 = 100_000;
 
 /// What a load writes and a check reads: the keys by their numbers, an object's length, the generation
 /// and, for a load, the count of its passes.
@@ -340,15 +346,18 @@ enum Ended {
     /// Every pass was written, and the wait behind the last pass was kept.
     Written,
     /// A stop was asked for, and no PUT was started behind the request. `last` is the pass, the key and
-    /// the generation of the load's last PUT, the one in flight at the request, which ended published;
-    /// `None` where the request stood ahead of the first PUT.
+    /// the generation of the load's last PUT, which ended published: the one in flight at the request, or
+    /// the last pass's last where the request ended the wait behind it; `None` where the request stood
+    /// ahead of the first PUT.
     Asked { last: Option<(u32, u8, u64)> },
 }
 
 /// Writes `load` through `client`: each pass PUTs each key at the pass's generation, and `passed` is told
-/// each pass that ended, with the pump's clock at its end. Behind the last pass it idles `settle_us`.
-/// `asked` is read ahead of each PUT and ahead of that wait: once it reads true the load starts no
-/// further PUT and keeps no wait, so the PUT in flight at a request is the load's last.
+/// each pass that ended, with the pump's clock at its end. Behind the last pass it waits `settle_us`,
+/// idle in slices of at most [`SLICE_US`]. `asked` is read ahead of each PUT, ahead of that wait and
+/// behind each of its slices. Once it reads true the load starts no further PUT, and a request ends a
+/// wait the load keeps: the load's last PUT is then the one in flight at the request or, for a request
+/// inside the wait, the last pass's last.
 ///
 /// # Errors
 ///
@@ -377,11 +386,16 @@ fn loaded<'m, D: Datagrams<'m>>(
         }
         passed(pass, pump.now_us());
     }
-    if asked() {
-        return Ok(Ended::Asked { last });
+    let mut left_us = settle_us;
+    while !asked() {
+        if left_us == 0 {
+            return Ok(Ended::Written);
+        }
+        let slice_us = left_us.min(SLICE_US);
+        pump.idle(slice_us);
+        left_us -= slice_us;
     }
-    pump.idle(settle_us);
-    Ok(Ended::Written)
+    Ok(Ended::Asked { last })
 }
 
 /// The closing line of a fill, and whether its case passes: how the load ended, with the signal `signal`
@@ -730,8 +744,9 @@ fn carried_client<'m, D: Datagrams<'m>>(
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS and the KESTRIKE_EXERCISE_* values of the module's text"]
 fn fill() {
-    // The handler stands from here to the load's end, so a `SIGTERM` during the bring-up or the opening of
-    // the session ends the load ahead of its first PUT; behind the load the signal's earlier action is back.
+    // The handler stands from here until the port's stop has returned, so a `SIGTERM` during the bring-up
+    // or the opening of the session ends the load ahead of its first PUT; behind that stop the signal's
+    // earlier action is back.
     let handler = Serving::installed_on(libc::SIGTERM).expect("SIGTERM accepts the handler");
     let load = stated();
     let (mappings, lock) = mappings();
@@ -742,8 +757,8 @@ fn fill() {
     });
 }
 
-/// The body of `fill` over the bound port, with the case's `handler` of `SIGTERM`, which it drops behind
-/// the load, or ahead of the port's stop where no session opened.
+/// The body of `fill` over the bound port, with the case's `handler` of `SIGTERM`, which it drops once
+/// the port's stop has returned, behind a load and where no session opened alike.
 fn fill_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     load: &Load,
@@ -774,16 +789,15 @@ fn fill_the_keys<'e>(
                 Serving::requested,
                 |pass, _| eprintln!("fill: pass {pass} published"),
             );
-            drop(handler);
             finished(client, pump.now_us(), &ended, Serving::asked(), stop)
         }
         // No session opened: the transport comes back, and the port is stopped as at a load's end.
         Err(burst) => {
-            drop(handler);
             let unopened = Err("fill: no session opened".to_owned());
             closed(&unopened, Serving::asked(), stop(*burst))
         }
     };
+    drop(handler);
     eprintln!("{line}");
     assert!(passed, "{line}");
     stopped.expect("the port, behind its stop")
@@ -1171,7 +1185,13 @@ fn a_load_ends_at_its_first_put_that_is_not_published_with_that_put_on_one_line(
 /// two keys, a request that reads true from its fourth reading on ends the load behind three PUTs, with
 /// the third, key 0 of the second pass, named as its last; the test owner answered three PUTs and no
 /// more, and the pump's clock stays below the wait. A request that stands ahead of the first PUT ends the
-/// load with none named and none made. The closing line says how the load ended and, in words, whether
+/// load with none named and none made. A request ends a wait the load keeps: over one pass of two keys,
+/// whose third reading stands ahead of the wait, a request that reads true from the fifth reading on,
+/// inside the wait, ends the load as asked with the pass's second PUT named as its last, and the pump's
+/// clock has moved behind the pass's end, by less than the wait; a request that reads true at the third
+/// reading ends the load the same way with the clock where the pass's end left it. A wait that read no
+/// request would end the first of these as written, and a wait that idled ahead of its first reading
+/// would move the second's clock. The closing line says how the load ended and, in words, whether
 /// the port's DMA stop was proven: a stop that was not proven fails the case whatever the load did, and a
 /// load that failed a PUT, or a fill whose session did not open, fails it behind a proven stop.
 #[test]
@@ -1179,18 +1199,22 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
     let third = Ok(Ended::Asked {
         last: Some((1, 0, 8)),
     });
+    // A request that reads true from its `nth` reading on.
+    let from = |nth: u32| {
+        let readings = std::cell::Cell::new(0);
+        move || {
+            readings.set(readings.get() + 1);
+            readings.get() >= nth
+        }
+    };
     over_the_simulated_owner(1, |client, pump| {
         let load = Load {
             passes: 3,
             ..load_of(0, 2)
         };
-        let (began, readings) = (pump.now_us(), std::cell::Cell::new(0));
-        let asked = || {
-            readings.set(readings.get() + 1);
-            readings.get() > 3
-        };
+        let began = pump.now_us();
         let waits = (SIM_WAIT_US, SIM_SETTLE_US);
-        let ended = loaded(client, pump, &load, waits, asked, |_, _| ());
+        let ended = loaded(client, pump, &load, waits, from(4), |_, _| ());
         assert_eq!(ended, third);
         assert_eq!(pump.owner.answered(), 3);
         assert!(
@@ -1200,6 +1224,18 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
         let ahead = loaded(client, pump, &load, waits, || true, |_, _| ());
         assert_eq!(ahead, Ok(Ended::Asked { last: None }));
         assert_eq!(pump.owner.answered(), 3);
+        for (first, nth, waited) in [(2, 5, true), (4, 3, false)] {
+            let mut pass_us = 0;
+            let once = load_of(first, 2);
+            let ended = loaded(client, pump, &once, waits, from(nth), |_, at_us| {
+                pass_us = at_us;
+            });
+            let last = Some((0, first as u8 + 1, 7));
+            assert_eq!(ended, Ok(Ended::Asked { last }), "from reading {nth}");
+            let moved_us = pump.now_us() - pass_us;
+            assert_eq!(moved_us > 0, waited, "{moved_us} from reading {nth}");
+            assert!(moved_us < SIM_SETTLE_US, "{moved_us} from reading {nth}");
+        }
     });
     let refused = "fill: key 2 generation 7: Failed(PermissionDenied)";
     let rows = [
@@ -1653,11 +1689,11 @@ fn a_load_that_no_run_ends_stops_itself_on_sigterm_and_ends_at_0() {
                     }
                 },
             );
-            drop(handler);
             let (line, passed) = finished(client, pump.now_us(), &ended, Serving::asked(), |_| {
                 exact_child::report("the port stopped");
                 Ok(())
             });
+            drop(handler);
             exact_child::report(&line);
             assert!(passed, "{line}");
             pump.idle(SIM_WAIT_US);
