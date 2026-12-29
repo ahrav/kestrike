@@ -183,8 +183,23 @@ struct Creation {
     tls: u64,
 }
 
+/// The flags of a creation that copies the caller's memory: the child returns on a copy of the calling
+/// thread's stack.
+#[cfg(not(target_arch = "aarch64"))]
 const CREATION: libc::c_int =
     libc::CLONE_PIDFD | libc::CLONE_PARENT_SETTID | libc::CLONE_CHILD_SETTID;
+
+/// The flags of a creation that shares the caller's memory (`CLONE_VM`) and suspends the calling thread
+/// until the child executes its program or exits (`CLONE_VFORK`). The kernel copies no page table of the
+/// parent and write-protects none of its pages, so a creation costs the same in a parent that holds
+/// gigabytes resident under a hundred running threads as in a small one, and the parent's other threads
+/// take no page fault for it. The child keeps a descriptor table and signal actions of its own.
+#[cfg(target_arch = "aarch64")]
+const CREATION: libc::c_int = libc::CLONE_PIDFD
+    | libc::CLONE_PARENT_SETTID
+    | libc::CLONE_CHILD_SETTID
+    | libc::CLONE_VM
+    | libc::CLONE_VFORK;
 
 /// `create` creates the child with `clone3` and reports the creation
 /// separately from the restore of the caller's signal mask.
@@ -266,12 +281,47 @@ fn create(
     // `executes` makes async-signal-safe calls alone and ends in `execve` or
     // `_exit`; and among what the two processes share, the child writes the
     // report pipe alone.
+    #[cfg(not(target_arch = "aarch64"))]
     let created = unsafe {
         called(
             libc::SYS_clone3,
             [(&raw const creation) as usize as Word, size, 0, 0, 0, 0],
         )
     };
+    // SAFETY: `clone3` reads `creation`, whose size the second word gives,
+    // and writes the three words it names, each storage for one `c_int`.
+    // All four live through the call. `CREATION` holds `CLONE_VM` and
+    // `CLONE_VFORK` and `creation.stack` is 0, so the child runs in the
+    // caller's memory on this stack while the kernel keeps this thread
+    // suspended, until the child's `execve` or `_exit`. The call stands in
+    // this frame with no frame of this crate between it and the C
+    // library's `syscall`, which on AArch64 holds no frame of its own and
+    // returns through the link register: the child returns into this
+    // frame, calls `executes` below it and never returns from it, so what
+    // the child writes above its stack pointer is what this thread writes
+    // again at the same instructions once it runs on. `masked` blocked
+    // every blockable signal across the call, and before the child
+    // restores the mask `executes` replaces each handler of the parent in
+    // the child's own signal actions: `defaults` gives each signal in
+    // `RESERVED` the action `SIG_IGN` and each other handled signal its
+    // default action; the child's path through `executes` allocates
+    // nothing, takes no lock, makes async-signal-safe calls alone and ends
+    // in `execve` or `_exit`; the child changes its own descriptor table;
+    // and of what the two share, the child writes the report pipe, the
+    // word `in_child`, the stack below this frame and this thread's
+    // `errno`, which this thread reads for no result at or above 0.
+    #[cfg(target_arch = "aarch64")]
+    let created = decoded(unsafe {
+        libc::syscall(
+            libc::SYS_clone3,
+            (&raw const creation) as usize as Word,
+            size,
+            0 as Word,
+            0 as Word,
+            0 as Word,
+            0 as Word,
+        )
+    });
     // SAFETY: `in_child` is a live, initialized `c_int` of this frame. The
     // volatile read checks for a kernel write through the address that
     // `creation.child_tid` held as an integer.
@@ -535,10 +585,13 @@ unsafe fn defaults() -> libc::c_int {
 /// # Safety
 ///
 /// The caller is the single thread of a process that `clone3` just
-/// created with a copy of its parent's memory, with all blockable signals
-/// blocked. `executes` allocates
+/// created, with all blockable signals blocked: with a copy of its
+/// parent's memory or, on AArch64, in its parent's memory, on the stack of
+/// the thread that launched it, which stays suspended until this call's
+/// `execve` or `_exit`. `executes` allocates
 /// nothing and takes no lock, since a lock that another thread of the
-/// parent held at the creation stays held in the child.
+/// parent held at the creation stays held in a copy and is that thread's
+/// own in shared memory.
 unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: Signals) -> ! {
     let thread = thread.to_ne_bytes();
     // SAFETY: `thread.as_ptr()` remains valid for reads of `thread.len()`
@@ -1849,8 +1902,10 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 ///
 /// A `clone3` that creates a process returns twice: in the calling
 /// process, to its caller on the calling thread, and in the created
-/// process, on that process's one thread. Its caller must also meet these
-/// rules:
+/// process, on that process's one thread. A caller that reaches `clone3`
+/// through `called` must also meet these rules; `create` on AArch64 calls
+/// the C library's `syscall` itself, for a child that shares its memory,
+/// and states its own rules there:
 ///
 /// - The creation keeps the `CLONE_VM` and `CLONE_SETTLS` bits clear and
 ///   the `clone3` stack field null, so the child returns on a copy of the
