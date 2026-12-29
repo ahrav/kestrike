@@ -8,7 +8,7 @@ use super::IO_UNIT;
 use super::attempt_tests::{begin, invalidate};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
-use super::evict::{Admit, Commit};
+use super::evict::{Admit, Commit, HAND_PASS};
 use super::extent::HeldPhase;
 use super::layout::record_len;
 use super::lookup::LookupError;
@@ -926,7 +926,7 @@ fn a_slot_reused_behind_the_pass_closes_the_positions_over_its_unit() {
     );
     let victims = [(); 2].map(|()| {
         let stepped = storage
-            .removal_step(&mut generous(), |_, _| Admit::Place(KEPT as u32))
+            .removal_step(&mut generous(), HAND_PASS, |_, _| Admit::Place(KEPT as u32))
             .unwrap();
         match stepped.commit {
             Some(Commit::Evicted { victim, .. }) => victim.slot().0,
@@ -959,7 +959,7 @@ fn a_claim_into_a_window_lets_its_victims_go_and_costs_one_window_more() {
     );
     refuse_four(&storage);
     let first = storage
-        .removal_step(&mut generous(), |_, _| Admit::Place(KEPT as u32))
+        .removal_step(&mut generous(), HAND_PASS, |_, _| Admit::Place(KEPT as u32))
         .unwrap();
     assert!(
         matches!(first.commit, Some(Commit::Evicted { victim, .. }) if victim.slot().0 == 9),
@@ -1046,7 +1046,7 @@ fn a_window_whose_commit_meets_a_poisoned_shard_rests_and_tries_no_resident_of_i
     let storage = filled(&[11, 12, 21, 26]);
     refuse_four(&storage);
     let first = storage
-        .removal_step(&mut generous(), |_, _| Admit::Place(KEPT as u32))
+        .removal_step(&mut generous(), HAND_PASS, |_, _| Admit::Place(KEPT as u32))
         .unwrap();
     assert!(
         matches!(first.commit, Some(Commit::Evicted { .. })),

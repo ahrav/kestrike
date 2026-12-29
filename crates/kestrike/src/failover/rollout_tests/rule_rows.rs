@@ -357,39 +357,66 @@ fn run_failures() -> Vec<String> {
 }
 
 #[test]
-fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_this_build()
+fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_the_reader_of_longer_commands()
  {
-    let this = run_row((0, 3), 2);
+    let reads = (0, 4);
+    let writes = (2, 3);
+    let this = with_row(FormatSet::current(), RUN, Versions { reads, writes });
     assert_eq!(
         FormatSet::current(),
         this,
-        "this build reads run forms 0 to 3 and writes form 2"
+        "this build reads run forms 0 to 4 and writes forms 2 and 3"
     );
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
     for (name, less) in run_readers() {
-        for rollback in [false, true] {
-            assert_eq!(
-                compatible(&long, &less, rollback),
-                Err(FormatRefusal::TargetReads(RUN)),
-                "{name} as target, rollback {rollback}"
-            );
-            assert_eq!(
-                compatible(&less, &long, rollback),
-                Err(FormatRefusal::PresentReads(RUN)),
-                "{name} as present, rollback {rollback}"
-            );
+        for (writer, written) in [(long, "form 3"), (this, "forms 2 and 3")] {
+            for rollback in [false, true] {
+                assert_eq!(
+                    compatible(&writer, &less, rollback),
+                    Err(FormatRefusal::TargetReads(RUN)),
+                    "{written}: {name} as target, rollback {rollback}"
+                );
+                assert_eq!(
+                    compatible(&less, &writer, rollback),
+                    Err(FormatRefusal::PresentReads(RUN)),
+                    "{written}: {name} as present, rollback {rollback}"
+                );
+            }
         }
     }
     assert_eq!(run_failures(), Vec::<String>::new());
-    let [(_, landed), (_, reader), ..] = run_readers();
+    let padding = run_row((0, 4), 4);
+    let reader = run_row((0, 3), 2);
+    for rollback in [false, true] {
+        assert_eq!(
+            compatible(&padding, &reader, rollback),
+            Err(FormatRefusal::TargetReads(RUN)),
+            "a reader of run forms 0 to 3 as the target of a writer of pads, rollback {rollback}"
+        );
+        assert_eq!(
+            compatible(&reader, &padding, rollback),
+            Err(FormatRefusal::PresentReads(RUN)),
+            "a reader of run forms 0 to 3 as present under a writer of pads, rollback {rollback}"
+        );
+    }
     let pairs = [
         (this, long, "this build under the writer of run form 3"),
         (long, this, "the writer of run form 3 under this build"),
-        (this, landed, "this build under the landed writer"),
-        (landed, this, "the landed writer under this build"),
-        (this, reader, "this build under the landed reader"),
-        (reader, this, "the landed reader under this build"),
+        (
+            this,
+            reader,
+            "this build under the reader of longer commands",
+        ),
+        (
+            reader,
+            this,
+            "the reader of longer commands under this build",
+        ),
+        (long, reader, "the writer of run form 3 under that reader"),
+        (reader, long, "that reader under the writer of run form 3"),
+        (this, padding, "this build under the writer of pads"),
+        (padding, this, "the writer of pads under this build"),
     ];
     for (present, target, pair) in pairs {
         for (command, kind) in commands() {

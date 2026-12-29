@@ -2022,6 +2022,7 @@ struct Owing {
         Option<crate::storage::HeldCause>,
     )>,
     taken: Option<bool>,
+    waits: Option<(String, u64, Option<u64>)>,
 }
 
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
@@ -2044,7 +2045,7 @@ fn owed_on(
     let (storage, store) = (stage.storage, stage.store.clone());
     let mut entries = Vec::new();
     let mut closed = false;
-    let (mut held, mut taken) = (None, None);
+    let (mut held, mut taken, mut waits) = (None, None, None);
     let (served, _) = stage.serve_until(
         |_, _, _| {},
         |owner, now| {
@@ -2058,6 +2059,13 @@ fn owed_on(
             let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
             if duties.open_again && !open && held.is_none() {
                 held = Some((fill().err(), owner.fills_held().map(|held| held.cause)));
+                let ended = (owner.recovery_report())
+                    .phase(crate::storage::RecoveryPhase::Initialization)
+                    .end;
+                waits = crate::host::serve::fills_wait(owner).map(|wait| {
+                    let units = owner.fills_held().map_or(0, |held| held.units);
+                    (wait.to_string(), units, ended)
+                });
             }
             if closed && open && taken.is_none() {
                 taken = Some(fill().is_ok());
@@ -2103,6 +2111,7 @@ fn owed_on(
         ),
         held,
         taken,
+        waits,
     }
 }
 
@@ -2222,6 +2231,19 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
             None
         ),
         "{refused:?}: behind an open that settled with the log closed a FILL is refused its reservation"
+    );
+    let (line, units, ended) = stuck
+        .waits
+        .clone()
+        .expect("the held tenure states its hold");
+    let tick = ended.expect("the load ended");
+    assert!(
+        units > 0
+            && line
+                == format!(
+                    "fills: {units} units held until the log opens, since the load ended at tick {tick}"
+                ),
+        "{refused:?}: {line}"
     );
     assert_eq!(entries.len(), limit, "{refused:?}");
     plateau(entries);
