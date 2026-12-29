@@ -1,5 +1,6 @@
-//! The eleven calls whose form differs between the two trees that the module is built in, in this tree's form.
-//! `host_form.start.rs` holds the same functions in the start commit's form.
+//! The thirteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases: of the
+//! literal outcome that `mismatched` answers here, and of what `classes` and `reported` give of this tree's owner.
 
 use std::io::Write;
 use std::thread::Scope;
@@ -11,11 +12,11 @@ use super::super::gated::owner::BOUNDS;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
-use crate::host::serve::{Attachment, Handover};
+use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, Owner, PutConfig};
+use crate::net::{Datagrams, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -118,6 +119,29 @@ pub(super) fn attachment(
     }
 }
 
+/// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`. The tenure names no
+/// CPU in it, so the owner checks each body on its own thread, as the start commit's does.
+pub(super) fn endpoint<'k, 'm, 'a, T>(
+    (config, keys): (OwnerConfig, Keys<'k>),
+    transport: T,
+    receive: &'m PacketPool<'a>,
+) -> Endpoint<'k, 'm, 'a, T> {
+    Endpoint {
+        config,
+        keys,
+        transport,
+        receive,
+        body_check_cpus: Vec::new(),
+    }
+}
+
+/// The kind of the frame that ends a get which hits, where it is the last of its request's frames of that kind. The
+/// start commit's owner sends a frame of its own behind the object's last DATA frame, and this tree's ends the get with
+/// that DATA frame.
+pub(super) fn hit_end() -> Kind {
+    Kind::Data
+}
+
 /// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a
 /// byte. The start commit's cell has no outcome of its own for it. Over either tree the io2 module's count takes it for a
 /// failed get.
@@ -140,7 +164,7 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
     (put.small_puts, put.peer_small_puts) = (small, small);
     let small = Some(u64::from(small));
-    [small, small, Some(BOUNDS.limits.rest_ns)]
+    [small, small, Some(u64::from(BOUNDS.limits.rest_ns))]
 }
 
 /// The figures of the owner's report that `RECORD` states, by name: `refused_class`, the fills that the owner refused for

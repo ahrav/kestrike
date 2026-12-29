@@ -118,6 +118,10 @@ unsafe impl<D: Disk> Disk for Lent<'_, D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     fn lost(&self) -> bool {
         self.disk.lost()
     }

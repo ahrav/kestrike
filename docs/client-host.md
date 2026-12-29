@@ -137,8 +137,10 @@ the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
 
-On a host with no guest IOMMU nothing pins these pages, and the network
-device keeps the physical address of each. Such a host runs with two
+On a host with no guest IOMMU the network device keeps the physical address
+of each of these pages. A running client pins each page, and the kernel ends
+every pin where the process ends: behind a kill the pages keep their frames
+by the host's two settings alone. Such a host runs with two
 settings, under which its kernel moves no huge page by itself. A start
 refuses the host without them, at exit status 1 and ahead of every stage.
 The program writes the refusal on standard error as one line, which starts
@@ -407,6 +409,11 @@ ran.
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
 
+`kestrike-client --version` prints the frame version that the program reads
+and writes, in its line `family=Frame reads=<low>-<high> writes=<low>-<high>`,
+and the client and an owner whose build reads and writes another frame
+version take no frame of each other.
+
 ## Requests across an owner's restart
 
 A client's requests meet each restart of its owner. The hosted client's
@@ -438,7 +445,23 @@ recovery"). Three of them shape a caller that reads at a low rate:
   ends `Failed` with status 20. The caller reads each as a miss and submits
   again.
 
-An INVALIDATE keeps out the versions of its interval and no other. A caller
-who sends `v..=v` behind the PUT of `v` can read version `v-1` behind a cut
-while that PUT's block rested; to keep every earlier version out through a
-crash it sends `0..=high`.
+What a caller can count on from an INVALIDATE that the owner acknowledged:
+
+- **`0..=high` keeps every version up to `high` out,** through a crash, a
+  restart and a takeover. A caller who sends `v..=v` behind the PUT of `v`
+  can read version `v-1` behind a cut while that PUT's block rested; to keep
+  every earlier version out through a crash it sends `0..=high`.
+- **An interval keeps out every version it names, and it can keep out
+  more.** One interval of a key keeps out version 0 of that key as well. A
+  coverage page holds 4 intervals of one key: a fifth that neither meets nor
+  touches the four makes the page hold one interval from their lowest
+  version to their highest, which keeps out the versions between them too.
+  A coverage page that is full keeps out every version of every key on it,
+  the keys that no INVALIDATE named among them
+  ([Invalidated keys](sizing.md#invalidated-keys)).
+- **So a PUT of a version that no INVALIDATE named can be refused,** for the
+  shard's life: it ends `Failed` with status 30, and with status 27 where the
+  owner knows the page full when the PUT begins
+  (`docs/agents/hosted-client.md`, "Status and endpoint"). The same version
+  sent again is refused again. A version above every interval that was sent
+  for its key meets that refusal on a full page alone.

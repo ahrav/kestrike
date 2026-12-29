@@ -65,14 +65,14 @@ fn each_kind_is_granted_its_own_shape_where_the_transfer_holds_its_buffer_and_th
         below(32_768),
         below(16_384),
     ];
-    let mut hdd = by_grant;
-    hdd[0] = AttachShape {
+    let mut joined = by_grant;
+    joined[0] = AttachShape {
         write_join: 262_144,
         ..EBS
     };
     for (kind, shapes) in [
-        (Some(DeviceKind::Ebs), by_grant),
-        (Some(DeviceKind::Hdd), hdd),
+        (Some(DeviceKind::Ebs), joined),
+        (Some(DeviceKind::Hdd), joined),
         (
             Some(DeviceKind::Nvme),
             [
@@ -107,7 +107,7 @@ fn a_record_chunk_longer_than_the_nvme_buffer_is_refused_or_takes_the_262_144_by
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme] {
         let at = |granted| AttachShape::granted(&device(Some(kind), granted), chunk);
         assert_eq!(at(131_072), Err(refusal), "{kind:?}");
-        let write_join = if kind == DeviceKind::Hdd { 262_144 } else { 0 };
+        let write_join = if kind == DeviceKind::Nvme { 0 } else { 262_144 };
         let shape = AttachShape { write_join, ..EBS };
         assert_eq!(at(262_144), Ok(shape), "{kind:?}");
     }
@@ -148,6 +148,7 @@ fn host(operations: Option<u64>, bytes: Option<u64>) -> HostGrant {
         extents: 1,
         open_writes: None,
         free_slots: None,
+        owners: 1,
     }
 }
 
@@ -212,15 +213,9 @@ fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() 
     assert_eq!(by_bytes, gp3);
 }
 
-/// What the rule gives `nvme` and `hdd` once their rows follow their grants, each worked by hand, beside what it
-/// gives them while they do not. A local drive has no Reports, so its queue is its table. With commands of
-/// 131,072 bytes an extent has two, so a read holds one ahead and three of the 512 read buffers back a GET: 170.
-/// A queue of 192 leaves 191 slots beside the metadata command, 47 for the writes and 144 for the reads, a GET
-/// for each. A queue of 896, a qpair of 1,024 entries less its headroom of 128, leaves 895: the 170 GETs hold
-/// 340 read commands, and of the 555 left the writes take the 160 write buffers that 32 PUTs leave of 192, so
-/// the table is 340 + 1 + 160 = 501. A rotating disk's row holds 8 reads at the device: under a queue of 192 the
-/// disk takes 8 GETs of one command each, and of the 183 slots left the writes take the 64 write buffers that 32
-/// PUTs leave of 96, so the table is 8 + 1 + 64 = 73.
+/// The test compares the requested row with the rows derived from driver grants. Each extent spans two
+/// 131,072-byte commands, and each large GET reads one command ahead. A driver queue of 192 adds 96 slots to the
+/// 96-slot row, raising the read-command budget from 72 to 168.
 #[test]
 fn the_rows_of_nvme_and_hdd_enter_the_rule_as_data_and_keep_their_shape_until_they_follow() {
     let unstated = host(None, None);
@@ -229,11 +224,30 @@ fn the_rows_of_nvme_and_hdd_enter_the_rule_as_data_and_keep_their_shape_until_th
         AttachShape::derive_by(Some(&facts), Some(kind), &driver, CHUNK, &unstated)
     };
     let nvme = |queue| by(DeviceKind::Nvme, queue).expect("an nvme drive that follows");
-    assert_eq!(row(&nvme(192)), [192, 144, 47, 1, 144, 32]);
-    assert_eq!(row(&nvme(896)), [501, 340, 160, 1, 170, 32]);
+    assert_eq!(
+        row(&nvme(192)),
+        [192, 168, 23, 1, 168, 23],
+        "the row's 96 leave 95 slots beside the metadata command, 23 for the writes and 72 for the reads, \
+         with 23 PUTs; the 96 commands beyond the row's are read commands, with a GET for each of the 168"
+    );
+    assert_eq!(
+        row(&nvme(896)),
+        [536, 512, 23, 1, 512, 23],
+        "800 commands beyond the row's 96: the 512 read buffers hold 512 GETs of one command, so the \
+         table is 512 + 1 + 23"
+    );
+    assert_eq!(
+        (nvme(192).get_bytes, nvme(896).get_bytes),
+        (Some(7_300_000), Some(7_300_000))
+    );
     assert_eq!(nvme(896).shape.buffer_bytes, 131_072);
     let hdd = by(DeviceKind::Hdd, 192).expect("a rotating disk that follows");
-    assert_eq!(row(&hdd), [73, 8, 64, 0, 8, 32]);
+    assert_eq!(
+        row(&hdd),
+        [73, 8, 64, 0, 8, 32],
+        "8 reads at the device with a GET for each; of the 183 slots left the writes take the 64 write \
+         buffers that 32 PUTs leave of 96, so the table is 8 + 1 + 64"
+    );
     let joined = AttachShape {
         write_join: 262_144,
         ..EBS
@@ -390,12 +404,14 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
                     read_buffers: 64,
                     write_buffers: 8,
                     gets: 8,
+                    get_bytes: None,
                     puts: 4,
                     small_puts: 0,
                     open_writes: write_commands + 1 + lent,
                     maintain: match kind {
                         Some(DeviceKind::Nvme) => 4,
-                        Some(DeviceKind::Ebs | DeviceKind::Hdd) | None => 1,
+                        Some(DeviceKind::Hdd) => 6,
+                        Some(DeviceKind::Ebs) | None => 1,
                     },
                 };
                 assert_eq!(derived, Ok(today), "{kind:?} at {transfer} and {queue}");
@@ -409,8 +425,18 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
          queues, that of hdd at the one transfer that holds its join"
     );
     let unstated = ebs(192, &HostGrant::UNSTATED).expect("the ebs shape");
-    assert_eq!((unstated.shape, unstated.write_commands), (EBS, 5));
-    assert_eq!(unstated.shape, AttachShape::EBS);
+    let joined = AttachShape {
+        write_join: 262_144,
+        ..EBS
+    };
+    assert_eq!((unstated.shape, unstated.write_commands), (joined, 5));
+    assert_eq!(
+        unstated.shape,
+        AttachShape {
+            write_join: 262_144,
+            ..AttachShape::EBS
+        }
+    );
     // Five write slots, the metadata slot and seven of the eight read slots: the 13 the lending gives today.
     assert_eq!(unstated.open_writes, 13);
 }
@@ -420,8 +446,7 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
 /// them, and the gp3 row's 5 PUTs hold 5 of 22. A caller's bound of 20 holds 20 and changes no other member.
 /// With no rate stated the `ebs` shape keeps the 13 its lending gives, a bound of 6 holds 6 and one of 46
 /// leaves 13. A bound of zero is refused, since a PUT needs one write. A local drive writes an extent in two
-/// commands of 131,072 bytes and keeps its read slots: its 32 PUTs would hold 64 writes, of which the lending
-/// gives 47 + 1 on a queue of 192 and 64 of 160 + 1 on one of 896.
+/// commands of 131,072 bytes and keeps its read slots.
 #[test]
 fn the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_caller_s_bound() {
     let open = |host: &HostGrant| ebs(192, host).map(|shaped| shaped.open_writes);
@@ -465,7 +490,12 @@ fn the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_ca
         );
         derived.map(|shaped| shaped.open_writes)
     };
-    assert_eq!((local(192), local(896)), (Ok(48), Ok(64)));
+    assert_eq!(
+        (local(192), local(896)),
+        (Ok(24), Ok(24)),
+        "the 23 PUTs of the row's 96 commands would hold 46 writes, of which the lending gives 23 + 1 on \
+         either queue"
+    );
 }
 
 /// The maintenance buffers of a shape, each worked by hand: a buffer for each of the 16 reads a warm load keeps
@@ -534,6 +564,7 @@ fn a_smaller_queue_lowers_the_counts_and_keeps_the_buffers_and_the_read_ahead() 
             extents: 1 + stream.below(3) as u32,
             open_writes: None,
             free_slots: None,
+            owners: 1,
         };
         let (large, small) = (stream.below(1_100) as u32, stream.below(1_100) as u32);
         let (large, small) = (large.max(small), large.min(small));
@@ -605,6 +636,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             extents: stream.below(5) as u32,
             open_writes: (stream.below(4) == 0).then(|| stream.below(300) as u32),
             free_slots: None,
+            owners: 1 + stream.below(5) as u16,
         };
         let today =
             AttachShape::derive(Some(kind), &driver, CHUNK, &HostGrant::UNSTATED).expect("today");
@@ -612,7 +644,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             AttachShape::derive_by(Some(&following(kind)), Some(kind), &driver, CHUNK, &host);
         let stated = host.operations.is_some() || host.bytes.is_some();
         let most = host.open_writes.unwrap_or(u32::MAX);
-        let unjoined = kind == DeviceKind::Hdd && transfer < 262_144;
+        let unjoined = kind != DeviceKind::Nvme && transfer < 262_144;
         let shaped = match result {
             Ok(shaped) if unjoined || (report.is_some() && !stated) => {
                 let held = Shaped {
@@ -671,15 +703,28 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             "{context}"
         );
         assert_eq!(shaped.gets, shape.read_ops, "{context}");
-        assert!(
-            shaped.gets * (2 + u32::from(shape.read_ahead)) <= shaped.read_buffers,
+        let by_bytes = shaped.get_bytes.is_some();
+        assert_eq!(by_bytes, kind == DeviceKind::Nvme, "{context}");
+        if let Some(bytes) = shaped.get_bytes {
+            assert_eq!(bytes, 7_300_000 / u64::from(host.owners), "{context}");
+            assert_eq!(shaped.gets, shape.read_commands, "{context}");
+        } else {
+            assert!(
+                shaped.gets * (2 + u32::from(shape.read_ahead)) <= shaped.read_buffers,
+                "{context}"
+            );
+            assert!(shaped.gets <= shape.read_commands, "{context}");
+        }
+        assert_eq!(
+            crate::net::gets_backed(
+                shape.read_ops,
+                shaped.read_buffers,
+                shape.read_ahead,
+                by_bytes
+            ),
+            shaped.gets,
             "{context}"
         );
-        assert_eq!(
-            crate::net::read_backed(shape.read_ops, shaped.read_buffers, shape.read_ahead),
-            shaped.gets
-        );
-        assert!(shaped.gets <= shape.read_commands, "{context}");
         assert!(
             shape.read_commands <= shaped.gets * (1 + u32::from(shape.read_ahead)),
             "{context}"
@@ -711,6 +756,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         let floor = today.shape;
         let (join, reads) = match (kind, floor.buffer_bytes) {
             (DeviceKind::Hdd, 262_144) => (262_144, 8),
+            (DeviceKind::Ebs, 262_144) => (262_144, u32::MAX),
             _ => (0, u32::MAX),
         };
         assert!(shape.read_commands <= reads, "{context}");
@@ -744,7 +790,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         );
     }
     assert!(
-        derived > 10_000 && refused > 10_000,
+        derived > 10_000 && refused > 8_000,
         "{derived} derived and {refused} refused"
     );
 }
@@ -770,10 +816,11 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         read_buffers: 256,
         write_buffers: 96,
         gets: 8,
+        get_bytes: None,
         puts: 32,
         small_puts: 0,
         open_writes: 32,
-        maintain: 1,
+        maintain: 6,
     };
     for host in [host(None, None), host(Some(500), Some(500 * MIB))] {
         assert_eq!(hdd(&asked, &host), Ok(row), "{host:?}");
@@ -810,10 +857,11 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
             read_buffers: 64,
             write_buffers: 8,
             gets: 8,
+            get_bytes: None,
             puts: 4,
             small_puts: 0,
             open_writes: 8,
-            maintain: 1,
+            maintain: 6,
         };
         let lower = hdd(&driver(48, transfer, None), &host(None, None));
         assert_eq!(lower, Ok(unjoined), "{transfer}");
@@ -824,11 +872,87 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
         read_buffers: 64,
         write_buffers: 8,
         gets: 8,
+        get_bytes: None,
         puts: 4,
         small_puts: 0,
         open_writes: 6,
-        maintain: 1,
+        maintain: 6,
     };
     let under_reports = hdd(&driver(48, 262_144, REPORT), &host(None, None));
     assert_eq!(under_reports, Ok(reported));
+}
+
+#[test]
+fn a_drive_of_two_queue_pairs_holds_168_gets_and_divides_7_300_000_bytes_among_its_owners() {
+    let asked = DriverGrant::expected(DeviceKind::Nvme, None);
+    assert_eq!(asked.queue, 192, "two queue pairs of 96 commands");
+    let planned = HostGrant::planned(DeviceKind::Nvme);
+    assert_eq!(
+        planned.read_bytes / 131_072,
+        288,
+        "a buffer for each of 168 GETs and two more for each of the 55 records of more than one command \
+         that 7,300,000 bytes hold are 278"
+    );
+    let gets = |host: HostGrant, driver: &DriverGrant| {
+        AttachShape::derive(Some(DeviceKind::Nvme), driver, CHUNK, &host)
+            .map(|shaped| (row(&shaped), shaped.get_bytes))
+    };
+    let shares = [
+        (0, 7_300_000),
+        (1, 7_300_000),
+        (2, 3_650_000),
+        (3, 2_433_333),
+        (5, 1_460_000),
+    ];
+    for (owners, bytes) in shares {
+        let host = HostGrant { owners, ..planned };
+        assert_eq!(
+            gets(host, &asked),
+            Ok(([192, 168, 23, 1, 168, 23], Some(bytes))),
+            "{owners} owners: the 96 commands of the second queue pair are read commands beside the 72, \
+             with a GET for each, and the bytes are divided"
+        );
+    }
+    let fewer = HostGrant {
+        read_bytes: 20 * MIB,
+        ..planned
+    };
+    assert_eq!(
+        gets(fewer, &asked),
+        Ok(([184, 160, 23, 1, 160, 23], Some(7_300_000))),
+        "160 buffers hold 160 GETs"
+    );
+    let pair = driver(96, 131_072, None);
+    assert_eq!(
+        gets(planned, &pair),
+        Ok(([96, 72, 23, 1, 72, 23], Some(7_300_000))),
+        "one queue pair: the table of 96 with its 72 GETs, under the byte limit"
+    );
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        let report = (kind == DeviceKind::Ebs).then_some(REPORT).flatten();
+        let driver = DriverGrant::expected(kind, report);
+        let of = |owners| {
+            let host = HostGrant {
+                owners,
+                ..host(Some(16_000), None)
+            };
+            AttachShape::derive(Some(kind), &driver, CHUNK, &host)
+        };
+        let alone = of(1).expect("the kind's row under a stated rate");
+        assert_eq!(alone.get_bytes, None, "{kind}");
+        assert_eq!(
+            of(3),
+            Ok(alone),
+            "{kind}: the owners of a drive move no count"
+        );
+    }
+    let ebs = DriverGrant::expected(DeviceKind::Ebs, REPORT);
+    assert_eq!(
+        (
+            ebs.queue,
+            DriverGrant::expected(DeviceKind::Hdd, None).queue
+        ),
+        (192, 48),
+        "the rows of ebs and hdd ask their own queues"
+    );
 }

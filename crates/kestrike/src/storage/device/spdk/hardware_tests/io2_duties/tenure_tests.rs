@@ -931,11 +931,16 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     rig.watch = Some(Box::new(move |control| started.set(control.cloned())));
     let released = doubled();
     let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
-    let ended = tenure(&mut rig, &released, (&plan, records), &stop, &mut |_| {
-        let control = device.take().expect("the started driver's control");
-        control.unwind_next(Some(Unwind::Pick));
-        released.control.borrow_mut().gone_at_pick = Some((control, true));
+    let mut watched = 0;
+    let ended = tenure(&mut rig, &released, (&plan, records), &stop, &mut |turn| {
+        if turn.behind {
+            let control = device.take().expect("the started driver's control");
+            control.unwind_next(Some(Unwind::Pick));
+            released.control.borrow_mut().gone_at_pick = Some((control, true));
+        }
+        watched += 1;
     });
+    assert_eq!(watched, 2, "a call of the watch unwound");
     assert_eq!(ended, Err(Cut::unproven("the owner's release unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
 

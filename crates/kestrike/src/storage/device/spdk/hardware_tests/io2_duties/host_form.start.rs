@@ -1,4 +1,4 @@
-//! The eleven calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The thirteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -10,10 +10,10 @@ use super::super::cell::ops::Outcome;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
-use crate::host::serve::{Attachment, Handover};
+use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Datagrams, Owner, PutConfig};
+use crate::net::{Datagrams, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -129,6 +129,26 @@ pub(super) fn attachment(
         depth,
         tick,
     }
+}
+
+/// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own
+/// thread.
+pub(super) fn endpoint<'k, 'm, 'a, T>(
+    (config, keys): (OwnerConfig, Keys<'k>),
+    transport: T,
+    receive: &'m PacketPool<'a>,
+) -> Endpoint<'k, 'm, 'a, T> {
+    Endpoint {
+        config,
+        keys,
+        transport,
+        receive,
+    }
+}
+
+/// The kind of the frame that ends a get which hits: this owner sends it behind the object's last DATA frame.
+pub(super) fn hit_end() -> Kind {
+    Kind::Complete
 }
 
 /// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a

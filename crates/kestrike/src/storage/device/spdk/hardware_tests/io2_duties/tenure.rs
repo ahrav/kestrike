@@ -95,7 +95,7 @@ use crate::host::duties::{Open, Periods, Records};
 use crate::host::fencer::{Fencer, Release};
 use crate::host::link::StatusCell;
 use crate::host::recover::{Reached, Recovery, Role, Sources};
-use crate::host::serve::{Custody, Endpoint, Served, teardown};
+use crate::host::serve::{Custody, Served, teardown};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, MAX_DATAGRAM, PacketPool, owner_tests};
@@ -666,17 +666,19 @@ where
                 planner.table_depth,
                 planner.tick,
             ),
-            Endpoint {
-                config,
-                keys: Keys {
-                    principals,
-                    entries: &entries[..1],
-                    epoch: 1,
-                    put: principals,
-                },
+            host_form::endpoint(
+                (
+                    config,
+                    Keys {
+                        principals,
+                        entries: &entries[..1],
+                        epoch: 1,
+                        put: principals,
+                    },
+                ),
                 transport,
-                receive: &receive,
-            },
+                &receive,
+            ),
             &mut budget,
             None,
             || {

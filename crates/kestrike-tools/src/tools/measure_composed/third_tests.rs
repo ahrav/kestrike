@@ -60,7 +60,7 @@ fn the_golden_text_reads_to_its_run_line_its_five_phases_and_their_rows() {
     assert_eq!([steady.ended[2][ACKED], steady.ended[3][ACKED]], [3, 4]);
     let looked = [1, 3].map(|at| (read.phases[at].held, read.phases[at].absent));
     assert_eq!(looked, [(3, 0), (0, 1)], "steady and the restart");
-    assert_eq!(read.phases[3].history, 9);
+    assert_eq!(read.phases[3].history, 2);
     assert!(read.phases.iter().all(|phase| phase.elapsed_us.is_some()));
 }
 
@@ -99,20 +99,20 @@ fn a_text_of_another_form_order_or_row_is_refused_at_its_line() {
     }
     for (from, to) in [
         (
-            "{\"open\":{\"calls\":2258,\"us\":564500}}",
-            "{\"opened\":{\"calls\":2258,\"us\":564500}}",
+            "{\"open\":{\"calls\":2256,\"us\":564000}}",
+            "{\"opened\":{\"calls\":2256,\"us\":564000}}",
         ),
         (
-            "{\"open\":{\"calls\":2258,\"us\":564500}}",
-            "{\"open\":{\"calls\":0,\"us\":564500}}",
+            "{\"open\":{\"calls\":2256,\"us\":564000}}",
+            "{\"open\":{\"calls\":0,\"us\":564000}}",
         ),
     ] {
         assert_eq!(refusal(&changed(&golden, from, to)), "line 20", "{to}");
     }
     let past = changed(
         &golden,
-        "{\"open\":{\"calls\":2258,\"us\":564500}}",
-        "{\"open\":{\"calls\":2258,\"us\":2838501}}",
+        "{\"open\":{\"calls\":2256,\"us\":564000}}",
+        "{\"open\":{\"calls\":2256,\"us\":2836001}}",
     );
     assert!(
         Composed::read(sealed(&past).as_bytes()).is_ok(),
@@ -126,7 +126,7 @@ fn a_text_of_another_form_order_or_row_is_refused_at_its_line() {
     assert_eq!(refusal(unended), "the last line states no digests");
     let unsealed = Composed::read(golden.as_bytes()).map(|read| read.run);
     assert_eq!(unsealed, Err("the last line states no digests".to_owned()));
-    let null = changed(&golden, "\"elapsed_us\":2838500", "\"elapsed_us\":null");
+    let null = changed(&golden, "\"elapsed_us\":2836000", "\"elapsed_us\":null");
     let read = Composed::read(sealed(&null).as_bytes()).unwrap();
     assert_eq!(read.phases[3].elapsed_us, None);
 }

@@ -239,8 +239,8 @@ module suffix {
     ls.filter(l => whole(sfx, l)).fold(Set(), (acc, l) => acc.union(blockAt(l).recs.foldl(Set(), (t, r) => t.union(Set(r)))))
   /// The first hole of `sfx` is damage: it lies below the certified end, or a valid block of a later command stands
   /// behind it. A command starts at the durable end, so such a block shows that the hole's block was durable. Every
-  /// other first hole is the tail: a valid block of the hole's own command behind it shows a command that a host
-  /// loss tore.
+  /// other first hole is the tail: a valid block of the hole's own command behind it does not tell a torn command
+  /// from a lost block, and the load takes the hole for the tail.
   def damagedAt(sfx: Suffix): bool = {
     val hole = firstInvalid(sfx)
     hole < sfx.certified or lsns(sfx).exists(l => l > hole and valid(sfx, l) and blockAt(l).command > hole)

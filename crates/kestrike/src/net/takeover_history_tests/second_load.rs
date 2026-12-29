@@ -457,6 +457,8 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
         );
         asked
     } else {
+        // `Volume::replaced` ends the hold before the fill to simulate a premature hand-out.
+        serving.owner.replaced();
         assert!(serving.fill(world, FILLED), "premise: C publishes the fill");
         let unit = unit_of(&serving, FILLED).expect("premise: the fill is resident");
         let units: Vec<(u8, u32)> = lost.iter().map(|&n| (n, world.units(n).1)).collect();
@@ -1024,7 +1026,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
 /// outcome and of the bytes the client surfaced, which [`second_load`] runs right behind the GET's end, ahead of
 /// its other comparisons behind the GET.
 #[test]
-fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_get_hands_out_no_byte()
+fn a_second_load_installs_a_lost_entry_over_a_unit_a_planted_hand_out_gave_a_fill_and_its_get_hands_out_no_byte()
  {
     let missing = |arm: Arm| {
         move |asked: u8, outcome: Fetched, bytes: &[u8]| {
@@ -1060,7 +1062,7 @@ fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_
         (
             DeltaReplayPlant::NoExclusion,
             REMOVAL_LEAVES,
-            "omitted read (None, true, 1)",
+            "omitted read (None, false, 1)",
             "control: under the replay's plant NoExclusion `Kept` fails at what its removal leaves",
         ),
     ] {
