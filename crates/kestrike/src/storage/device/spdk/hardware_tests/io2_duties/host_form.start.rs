@@ -1,4 +1,4 @@
-//! The fourteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The thirteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -8,21 +8,22 @@ use std::thread::Scope;
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::shape::Values;
+use super::client::PACKET_LEN;
 use super::sizing::{Asked, Host};
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
 use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
+use crate::net::owner_tests::OWNER;
 use crate::net::ownership::Shard;
-use crate::net::{
-    Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, PutConfig, RequestId,
-};
+use crate::net::{Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, RequestId};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CpuSet, HostShare, IO_UNIT, NodeMask, PhysicalClock, RecordConfig, RecoveryLimits, Storage,
-    TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig, VolumeWatermarks, work_bound,
+    BufferConfig, CpuSet, HostShare, IO_UNIT, NodeMask, PhysicalClock, PoolKind, PoolSpec,
+    RecordConfig, RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig,
+    VolumeWatermarks, work_bound,
 };
 
 /// Starts the store lane in `scope` over `client`, which [`Lane::start`] takes by value here. A failed start drops
@@ -41,13 +42,28 @@ where
     Lane::start(gate, scope, client, storage, cpus)
 }
 
-/// The host's side of a plan for `shape`: the shape under its own record. This tree has no owner that starts, so nothing
-/// here plans from a rate, and `asked` is unused.
+/// The host's side of a plan for `shape`: the shape under its own record, and the pools of that record beside a packet
+/// pool of a window for each PUT and a batch, which this owner copies out of the packets. This tree has no owner that
+/// starts, so nothing here plans from a rate, and `asked` is unused.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let _ = asked;
+    let recorded = shape.pools()?;
+    let packets = PoolSpec {
+        kind: PoolKind::PacketReceive,
+        count: shape.concurrency * OWNER.put.window + OWNER.batch,
+        buffer_len: PACKET_LEN,
+    };
+    let pools = PoolKind::ALL.map(|kind| recorded.pool(kind)).into_iter();
+    let pools = pools.filter(|pool| pool.count > 0).chain([packets]);
+    let config = BufferConfig {
+        hugepage: recorded.hugepage(),
+        nodes: NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
+        pools: &pools.collect::<Vec<_>>(),
+    };
+    let arena = config.validate();
     Ok(Host {
         shape: shape.clone(),
-        arena: shape.pools()?,
+        arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
     })
 }
 
@@ -150,12 +166,6 @@ pub(super) fn attachment(
         depth,
         tick,
     }
-}
-
-/// The data packets of the owner's receive pool, beside its reserve: a window for each PUT, which this owner copies out of
-/// the packets.
-pub(super) fn data_packets(put: &PutConfig) -> u32 {
-    put.puts * put.window
 }
 
 /// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own

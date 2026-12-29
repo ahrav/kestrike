@@ -59,14 +59,21 @@ pub(super) fn now_us() -> u64 {
 /// # Panics
 ///
 /// Where `watch` has not answered true [`WAIT`] behind the first turn, or the tenure ends otherwise.
-pub(super) fn watched(
+pub(super) fn watched(sized: &(Shape, Vec<u64>), watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool) {
+    watched_on(sized, &mut |_| {}, watch);
+}
+
+/// [`watched`] over a rig that `change` is handed ahead of the tenure.
+pub(super) fn watched_on(
     (shape, residents): &(Shape, Vec<u64>),
+    change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
 ) {
     let setup = owner_setup();
     let plan = Plan::new(shape, residents, 2 * shape.keys, 32).unwrap();
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let mut rig = Sim::shaped(&arena, plan.shape());
+    change(&mut rig);
     let (stop, mut done) = (AtomicBool::new(false), false);
     let mut serving = None;
     let records = owner_records(&setup);

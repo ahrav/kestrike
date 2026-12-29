@@ -1,6 +1,7 @@
-//! The fourteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The thirteen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases, of the
-//! literal answers that `endpoint` and `mismatched` give here and of the cut of a fill that `data_packets` brings.
+//! literal answers that `endpoint` and `mismatched` give here, of the attach and the arena that `host` takes from the host's
+//! plan, and of the cut and the road of a fill over them.
 
 use std::io::Write;
 use std::ops::Range;
@@ -19,9 +20,7 @@ use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{
-    Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, PutConfig, RequestId,
-};
+use crate::net::{Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, RequestId};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -121,6 +120,14 @@ mod deployed {
 /// The host's side of a plan for `shape`: the attach that this tree's owner of the kind plans at the rates of `asked`, whole
 /// and with its join, and the pools of its arena. It takes the place of a record that `shape` states. The start commit has no owner that starts, so
 /// its form keeps the shape's own record.
+///
+/// The packets of the owner's receive pool are a pool of that arena, which the rig's driver registers and its command
+/// table takes ranges of. So a write can leave from the packets that brought its bytes, as the volume decides by the
+/// record's length: over the kind's join a record of more than half of it leaves from its packets, and a shorter one is
+/// copied and joined with others.
+///
+/// The tenure's owner is not yet the plan's in two counts. It keeps a batch of the pool's packets from data use where the
+/// plan keeps 600, and its two windows are 4 fragments where the plan's are 16.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let plan = deployed::plan(shape, asked)?;
     let rated = Rated {
@@ -228,19 +235,6 @@ pub(super) fn attachment(
     }
 }
 
-/// The data packets of the owner's receive pool, beside its reserve: the least count at which this tree's owner reports
-/// that it lends, and names a short first fragment in the READY of a fill. The start commit's owner has no such count.
-///
-/// The tenure's owner is not the product's host plan's owner of a volume of this kind. These differences stand:
-///
-/// - The host plan's pool has 1,024 packets or more, 600 of them kept from data use, and this one 256 beside a batch.
-/// - The host plan's two windows are 16 fragments, and the endpoint's are 4.
-/// - The packets stand in an arena apart from the rig's, whose command table takes no piece of it, so the volume copies each
-///   lent piece and writes none from its packet.
-pub(super) fn data_packets(put: &PutConfig) -> u32 {
-    u32::try_from(put.lent_packets()).unwrap_or(u32::MAX)
-}
-
 /// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`. The tenure names no
 /// CPU in it, so the owner checks each body on its own thread, as the start commit's does.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
@@ -258,8 +252,8 @@ pub(super) fn endpoint<'k, 'm, 'a, T>(
 }
 
 /// The bytes of fragment `index` of a fill of `len` bytes, none ahead of the owner's READY and none behind the last
-/// fragment. The READY names the length of the first fragment, which is short where the owner's pool holds
-/// [`data_packets`] or more, and the product's client takes a fragment under that cut alone.
+/// fragment. The READY names the length of the first fragment, which is short where the owner writes the fill from its
+/// packets, and the product's client takes a fragment under that cut alone.
 pub(super) fn fragment<'m, T: Datagrams<'m>>(
     client: &crate::net::Client<'m, T>,
     fill: RequestId,
@@ -325,18 +319,82 @@ mod deployed_tests {
 }
 
 mod lent_tests {
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
+    use std::rc::Rc;
 
     use super::super::super::cell::ops::{Op, Outcome};
+    use super::super::super::cell::owner::CellRig;
     use super::super::client::Objects;
-    use super::super::client_tests::{SEED, frames, mixed, now_us, request, watched};
+    use super::super::client_tests::{SEED, frames, mixed, now_us, request, watched, watched_on};
     use super::super::sizing::RECORD;
     use super::super::sizing_tests::small;
     use crate::net::Kind;
+    use crate::storage::device::sim::{Captured, SimControl};
+    use crate::storage::{Operation, PoolKind};
+
+    /// Three fills of 15,791 bytes and then three of the largest class, 241,059 bytes: the driver is given no payload of the
+    /// first from a packet and some of the second. A write is known by the place of its bytes in the rig's arena, the
+    /// packet pool's span or another pool's. Over an arena apart the command table takes no range of a packet, and the
+    /// count of the large fills is 0.
+    #[test]
+    fn a_fill_of_the_largest_class_alone_is_written_from_its_packets() {
+        let sized = mixed(12);
+        let objects = Objects {
+            seed: SEED,
+            classes: &sized.0.classes,
+        };
+        let control = Rc::new(RefCell::new(None::<SimControl>));
+        let span = RefCell::new(0..0);
+        let (mut counts, mut acked) = ([0; 2], [0; 2]);
+        watched_on(
+            &sized,
+            &mut |rig| {
+                let arena = rig.arena().config();
+                let packets = arena.pool(PoolKind::PacketReceive);
+                let start = arena.start(PoolKind::PacketReceive);
+                let bytes = packets.count as usize * packets.buffer_len as usize;
+                span.replace(start..start + bytes);
+                let control = Rc::clone(&control);
+                rig.watch = Some(Box::new(move |given| {
+                    if let Some(given) = given {
+                        control.replace(Some(given.clone()));
+                    }
+                }));
+            },
+            &mut |turn| {
+                let mut client = turn.client.borrow_mut();
+                let part = usize::from(acked[0] == 3);
+                let now = now_us();
+                if client.ready() && client.in_flight() == 0 {
+                    let key = [1, 2][part] + 4 * acked[part];
+                    let fill = request(Op::Fill, key);
+                    client.start((now, now), fill, objects).unwrap();
+                }
+                let end = &mut |_, outcome, _| {
+                    acked[part] += u64::from(outcome == Outcome::Acked);
+                    Ok(())
+                };
+                client.turn(&mut || Some(now), end).unwrap();
+                if acked[part] < 3 {
+                    return false;
+                }
+                let capture = control.borrow().as_ref().unwrap().capture();
+                assert!(!capture.overflow, "the capture holds each command");
+                let sent = capture.events.iter().filter(|event| {
+                    matches!(event, Captured::Submitted { operation: Operation::Write, host, .. }
+                        if span.borrow().contains(host))
+                });
+                counts[part] = sent.count();
+                part == 1
+            },
+        );
+        assert_eq!(counts[0], 0, "a small fill left from its packets");
+        assert!(counts[1] > 0, "no write left from its packets");
+    }
 
     /// The READY of a fill of the largest class names a first fragment that is shorter than a full one, which the owner does
-    /// where its receive pool holds [`data_packets`](super::data_packets). A pool one packet short fails here. The case ends
-    /// at the READY and shows no write of the device from a packet: the volume copies each piece, as that function says.
+    /// where it writes the fill from its packets and where its receive pool holds the packets for each PUT that it admits.
     #[test]
     fn a_large_fill_s_ready_names_a_short_first_fragment_where_the_pool_meets_the_lending() {
         let sized = mixed(4);
