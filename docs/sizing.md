@@ -1786,7 +1786,13 @@ behind such a write:
   pressed pass lets in no more than that half. On a simulated volume of 2.2 ms
   a unit command an owner of 1,532,000 objects that wrote 2,400 blocks a
   second had some 4,600 of them left at the least, about 1.9 seconds of a
-  volume that stalls beside the pass. The first pass that a tenure starts
+  volume that stalls beside the pass. Where the volume's operations or bytes a
+  second are stated, the pass is due at least as early as a pressed pass over
+  the same objects needs at the most blocks a second that those rates carry,
+  each block one command of 4,096 bytes, and at that same half at the
+  earliest: a load that steps up beside the pass then finds its room. On a
+  volume of 256,000 operations a second an owner of 1,532,000 objects at 900
+  blocks a second so starts six passes a minute in place of five. The first pass that a tenure starts
   while its log's head rises is due half the region's blocks ahead of that
   last block, where the blocks it lets in and the margin are fewer: the
   tenure has measured no pass beside its changes until that pass ends, and

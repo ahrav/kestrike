@@ -287,7 +287,7 @@ fn tenure(
                 MARGIN,
                 pass_us,
                 windows,
-                (moving, false, false),
+                (moving, false, None),
             ) {
                 pass = Some((head, now + PASS_US));
                 pace.pass_starts();
@@ -432,7 +432,7 @@ fn a_tenure_that_published_no_checkpoint_starts_its_pass_at_once_over_a_log_that
             MARGIN,
             pass_us,
             windows,
-            (true, false, false),
+            (true, false, None),
         )
     };
     assert_eq!(
@@ -463,7 +463,7 @@ fn a_moving_log_that_turns_leads_its_capacity_by_half_its_region_while_its_pass_
             MARGIN,
             10_000,
             windows,
-            (moving, half, false),
+            (moving, half, None),
         )
     };
     let (above, on) = (1_000 + SPAN - SPAN / 2 - 1, 1_000 + SPAN - SPAN / 2);
@@ -501,7 +501,7 @@ fn a_moving_log_that_turns_leads_its_capacity_by_half_its_region_while_its_pass_
             MARGIN,
             10_000,
             windows,
-            (true, half, false),
+            (true, half, None),
         )
     };
     assert_eq!(
@@ -621,7 +621,7 @@ fn a_graded_pass_leads_its_capacity_by_the_blocks_it_lets_in_and_by_half_the_reg
     // A region of 4,096 blocks whose capacity counts the floor 1,000. At 1,000 blocks a second a pass of 1 s lets in
     // 1,000 blocks, one of 3 s 3,000, over half the region, and one of 5 s 5,000, over the whole.
     const SPAN: u64 = 4_096;
-    let lead = |pass_us: u128, graded: bool| {
+    let lead = |pass_us: u128, graded: Option<u64>| {
         let due = |left: &u64| {
             let log = Ahead {
                 head: 1_000 + SPAN - left,
@@ -637,11 +637,16 @@ fn a_graded_pass_leads_its_capacity_by_the_blocks_it_lets_in_and_by_half_the_reg
     };
     let second = 1_000_000;
     assert_eq!(
-        [1, 3, 5].map(|seconds| lead(seconds * second, true)),
+        [1, 3, 5].map(|seconds| lead(seconds * second, Some(0))),
         [Some(1_000 + MARGIN), Some(SPAN / 2), Some(SPAN / 2)]
     );
     assert_eq!(
-        [1, 3, 5].map(|seconds| lead(seconds * second, false)),
+        [900, 1_500, 5_000].map(|stepped| lead(second, Some(stepped))),
+        [Some(1_000 + MARGIN), Some(1_500), Some(SPAN / 2)],
+        "the blocks of a pressed pass at the volume's stated rate hold the lead up where they are more"
+    );
+    assert_eq!(
+        [1, 3, 5].map(|seconds| lead(seconds * second, None)),
         [Some(1_000 + MARGIN), Some(3_000 + MARGIN), Some(MARGIN)],
         "a pass that runs at the counted pace leads by all it lets in, and by the margin once that is a region"
     );
