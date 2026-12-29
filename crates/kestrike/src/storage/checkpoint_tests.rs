@@ -3140,6 +3140,96 @@ fn a_damaged_slot_loads_its_intact_entries_only_through_the_guard() {
     );
 }
 
+/// A set that takes a slot again stops once a stage ends with a unit write whose result the stage never took.
+#[test]
+fn a_stage_that_ends_with_a_unit_write_out_leaves_each_slot_one_stage_and_one_that_took_its_result_does_not()
+ {
+    for out in [false, true] {
+        let mut possible = set(None).drained(true);
+        let slot = possible.free_slot().expect("a fresh set has a free slot");
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture: 1,
+        };
+        let units = vec![Box::new([0; UNIT_LEN])];
+        let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+        stage.wrote(0);
+        if !out {
+            stage.returned();
+        }
+        stage.abandon(&mut possible);
+        assert_eq!(possible.quarantined(), [slot], "{out}");
+        assert_eq!(possible.reuses(), !out, "{out}");
+        assert_eq!(
+            possible.free_slot() == Some(slot),
+            !out,
+            "{out}: the slot the ended stage wrote is free again only where no write of it is out"
+        );
+        assert!(
+            possible.free_slot().is_some(),
+            "{out}: another slot is free"
+        );
+    }
+}
+
+#[test]
+fn a_step_behind_a_stage_that_ended_with_a_unit_write_out_ends_the_log_s_ring_at_its_first_region()
+{
+    use crate::storage::LSN_LIMIT;
+    let loaded = *suffix_set(1).layout();
+    let bounds = SuffixBounds {
+        step: 6,
+        margin: 5,
+        ..open_bounds()
+    };
+    assert_eq!(delta_blocks(&loaded), 16, "premise: the region's blocks");
+    for out in [false, true] {
+        let attached = attached_as(BlockWrite::Atomic, Some((shard(), SESSION)));
+        let store = opened_record(shard(), 1);
+        let mut host = client(&store);
+        let current = read(&mut host);
+        let set = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
+        let mut possible = set.drained(true);
+        let held = (current, own());
+        let opened = open_suffix(&mut host, &mut possible, held, (&attached, &[]), bounds).0;
+        let Ok((committed, true)) = opened else {
+            panic!("{out}: the log opens: {opened:?}")
+        };
+        let ring = || attached.with_suffix(|log| (log.turning(), log.bound()));
+        assert_eq!(
+            ring(),
+            Ok((Some(40), LSN_LIMIT + 1)),
+            "premise: {out}: the open turns the log over the record's cut of 40"
+        );
+        let slot = possible.free_slot().expect("a slot beside the named one");
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture: 1,
+        };
+        let units = vec![Box::new([0; UNIT_LEN])];
+        let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+        stage.wrote(0);
+        if !out {
+            stage.returned();
+        }
+        stage.abandon(&mut possible);
+        let held = (committed, own());
+        let (stepped, _) = suffix_step(&mut host, &mut possible, held, &attached, bounds);
+        assert!(stepped.is_ok(), "{out}: {stepped:?}");
+        let left = match out {
+            true => (None, 40 + 16),
+            false => (Some(40), LSN_LIMIT + 1),
+        };
+        assert_eq!(
+            ring(),
+            Ok(left),
+            "{out}: a write left out ends the ring at the start's 40 and the region's 16"
+        );
+    }
+}
+
 /// A Publish the client refuses before sending removes the stage's slot from the set, and the slot the stage wrote
 /// is quarantined: the next reservation skips it, and a retry of the stage refuses `Superseded`.
 #[test]
@@ -3604,7 +3694,7 @@ fn a_publish_under_another_pass_proof_refuses() {
 
 /// A tenure of `attempts` attempts over a fresh store holding `chain` beside the checkpoint [`prior`] names, so the
 /// record's current session is `3·2^32 + 2·attempts`.
-fn tenure(
+pub(crate) fn tenure(
     attempts: u32,
     chain: &[crate::failover::records::Suffix],
 ) -> (Shared, Client<Shared, MemLog>, Target) {
@@ -5214,7 +5304,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             (WINDOWS, READ_LEN as usize),
         )
         .unwrap()
-            + replay_bytes(blocks).unwrap();
+            + replay_bytes(blocks, limits.extents).unwrap();
         let reader = |budget: &EngineBudget| {
             SlotReader::new(
                 Crc32c::detect(),
@@ -5246,7 +5336,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             (held, READ_LEN as usize),
         )
         .unwrap()
-            + replay_bytes(blocks).unwrap();
+            + replay_bytes(blocks, limits.extents).unwrap();
         // In order, the replay lands before any slot window; at random, between them; with destination jobs held
         // until every read landed, after every slot window, which then reach their seals unclassified.
         // Schedule 3 flips another byte of the suffix's last block on each issue of its read.
@@ -5297,7 +5387,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
                 "{what}: peak {peak} within the charge {reached} of the windows the slot spans"
             );
             assert!(
-                peak <= bare + replay_bytes(blocks).unwrap(),
+                peak <= bare + replay_bytes(blocks, limits.extents).unwrap(),
                 "{what}: peak {peak} within the replay's charge above the slot's own peak {bare}"
             );
             match schedule {
@@ -6718,7 +6808,7 @@ fn a_reserved_stage_encodes_off_the_set_as_one_built_over_it() {
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     let checkpoint = |capture| Checkpoint {
         shard: shard(),
         session: SESSION,
@@ -6829,7 +6919,7 @@ fn a_stage_takes_its_units_from_the_kept_buffers_under_the_budget_with_them() {
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     let fresh = staged_into(&cut, &mut Vec::new(), EngineBudget::unlimited()).unwrap();
     let needed = fresh.units().len();
     assert!(needed > 1);
@@ -8638,8 +8728,9 @@ fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
         (WINDOWS, READ_LEN as usize),
     );
     let slot = slot.expect("premise: the slot's charge fits");
-    let charge =
-        |blocks: u64| slot + replay_bytes(blocks).expect("premise: the replay's charge fits");
+    let charge = |blocks: u64| {
+        slot + replay_bytes(blocks, limits.extents).expect("premise: the replay's charge fits")
+    };
     assert_eq!(
         (whole, reader.bytes()),
         (charge(first.end - first.start), charge(1)),

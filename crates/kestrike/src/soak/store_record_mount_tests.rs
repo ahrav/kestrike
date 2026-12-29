@@ -1279,8 +1279,15 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
             let [swept, unmarked] =
                 ["swept", "unmarked"].map(|dir| fs::canonicalize(root.join(dir)).unwrap());
             let before = kept.each_ref().map(|path| fs::read(path).ok());
+            for path in &kept {
+                let file = OpenOptions::new().write(true).open(path).unwrap();
+                file.set_modified(staged_at()).unwrap();
+            }
             let seen = rows_of(&root, file_at_the_watermark_s_name);
             let after = kept.each_ref().map(|path| fs::read(path).ok());
+            let written = kept
+                .each_ref()
+                .map(|path| fs::metadata(path).and_then(|file| file.modified()).ok());
             let next = run_over(&root.join("other"));
             fs::remove_dir_all(&root).unwrap();
             let Some(seen) = seen else {
@@ -1320,6 +1327,12 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
             assert!(
                 before == after && before.iter().all(Option::is_some),
                 "the mounted log and the two staged watermarks keep their bytes"
+            );
+            assert_eq!(
+                written,
+                [Some(staged_at()); 3],
+                "the mounted log and the two staged watermarks keep the modification time set ahead of \
+                 the opens, which a write of equal bytes moves"
             );
             assert_eq!(
                 next,
