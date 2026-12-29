@@ -93,8 +93,9 @@
 //! units less the escrow, with the in-flight units, under half of
 //! `low_units`. Such a step takes the hand's member whatever a read marked
 //! (see the `evict` module), and [`Storage::taken_read`] counts the victims
-//! that carried a mark. A storage is not set to press until its owner sets
-//! it.
+//! that carried a mark. An ordered volume's steps read no mark, so the
+//! stage admits none of them so. A storage is not set to press until its
+//! owner sets it.
 //!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
 //! storage's tables and lives in memory alone. Three operations raise it
@@ -1183,7 +1184,9 @@ impl<P: Platform> Storage<P> {
                     admit => admit,
                 };
                 let admit = match admit {
-                    Admit::Policy if self.press && read.half_short() => Admit::Pressed,
+                    Admit::Policy if self.press && !read.ordered && read.half_short() => {
+                        Admit::Pressed
+                    }
                     admit => admit,
                 };
                 report.domain = Some(read);

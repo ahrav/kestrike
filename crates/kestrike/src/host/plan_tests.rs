@@ -9996,6 +9996,60 @@ fn a_full_owner_whose_residents_were_each_read_makes_room_at_the_least_where_it_
 }
 
 #[test]
+fn a_full_owner_on_hdd_whose_residents_were_each_read_presses_no_step() {
+    use crate::storage::{Maintained, WorkBudget};
+    let sized = |volume_bytes| Config {
+        keys_max: 65_536,
+        volume_bytes,
+        ..configured()
+    };
+    let prefix = planned_on(&sized(1 << 30), DeviceKind::Hdd)
+        .expect("the keys plan")
+        .layout()
+        .units;
+    let config = sized((prefix + 144_180) * IO_UNIT as u64);
+    let plan = planned_on(&config, DeviceKind::Hdd).expect("the sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    set_clock(&storage, &[Some(1)]);
+    let caps = plan.owner(&storage).expect("the plan's owner");
+    let budget = || WorkBudget::new(1 << 16);
+    let mut reader = storage.register().expect("a reader registers");
+    let mut laid = 0_u64;
+    while let Ok(reserved) = storage.reserve(Some(4), Some(4_096), &mut budget()) {
+        let Ok(completed) = reserved.complete(numbered(laid), u64::MAX, &mut budget()) else {
+            panic!("object {laid} binds");
+        };
+        assert!(completed.publish(4, &mut budget()).is_ok());
+        assert!(reader.lookup(&numbered(laid), 4, &mut budget()).is_ok());
+        laid += 1;
+    }
+    let full = storage.domain_report().expect("the domain reads");
+    assert!(
+        full.ordered && 2 * (full.free_slots + full.filling_slots) < full.min_free_slots,
+        "premise: an ordered volume whose free slots stand under half of their mark: {full:?}"
+    );
+    let mut evicted = 0;
+    for _ in 0..4_000 {
+        match storage.maintain(&mut WorkBudget::new(caps.maintain_work)) {
+            Ok(Maintained::Open(report)) => evicted += report.evicted,
+            other => panic!("an open report: {other:?}"),
+        }
+    }
+    assert!(
+        evicted > 0,
+        "premise: the rest evicts residents, each of which a read had marked"
+    );
+    assert_eq!(
+        storage.taken_read(),
+        0,
+        "an ordered volume's steps read no mark, so the stage admits none of them as pressed and counts no \
+         victim for the rule. The wrong form admits a pressed step on any volume under half of a mark and \
+         counts each read resident this rest evicts"
+    );
+}
+
+#[test]
 fn the_plan_asks_eight_payload_parts_for_nvme_and_one_for_each_other_kind_and_for_no_mapped_device()
 {
     let parts = |entry: Option<&NvmeBinding>| {
