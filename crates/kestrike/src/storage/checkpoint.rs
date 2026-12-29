@@ -1561,7 +1561,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     if suffix.session == 0 {
         return (Ok(read), signals);
     }
-    let step = || -> Result<Read<ShardRecord>, WriteRefused> {
+    let step = |client: &mut Client<S, L>| -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
         let ancestry = read.value().ancestry;
         if !(ancestry.as_slice().iter()).any(|kept| kept.session == suffix.session) {
@@ -1616,7 +1616,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), signals)
+    (client.asking(step), signals)
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling

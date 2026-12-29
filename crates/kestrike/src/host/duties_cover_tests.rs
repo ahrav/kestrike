@@ -2106,6 +2106,68 @@ fn a_table_of_40000_write_units_throttles_under_200_page_writes_of_400_kb_a_seco
     );
 }
 
+fn offered(answers: Answers, a_second: u64, seconds: u64) -> (Paced, u64) {
+    let every = Load::Every {
+        us: 1_000_000 / a_second,
+        most: u64::MAX,
+    };
+    let mut paced = paced(430, answers, every, seconds * 1_000_000);
+    paced.waits.sort_unstable();
+    let sent: u64 = paced.calls.iter().map(|&(_, pages)| pages as u64).sum();
+    let committed = sent - paced.throttled;
+    (paced, committed)
+}
+
+#[test]
+fn an_owner_offered_89_invalidates_a_second_on_a_table_of_1429_write_units_commits_more_entries_a_page_write_than_the_mean_page_of_a_full_held_list_holds()
+ {
+    let figure = Answers::Figure {
+        units: 1_429,
+        page: 301,
+    };
+    let (paced, committed) = offered(figure, 89, 240);
+    let acknowledged = paced.waits.len() as u64;
+    let admitted = 1_429 * (240 + 1) / 301;
+    assert_eq!(admitted, 1_144);
+    assert!(
+        (admitted - 8..=admitted).contains(&committed),
+        "{committed} page writes committed"
+    );
+    assert!(
+        acknowledged * 430 > committed * crate::net::INVALIDATIONS as u64,
+        "{acknowledged} acknowledged of {} over {committed} page writes",
+        paced.arrivals
+    );
+}
+
+#[test]
+fn three_hundred_invalidates_a_second_over_430_pages_with_one_page_write_in_a_hundred_throttled_wait_under_100_ms_at_the_99th()
+ {
+    let (paced, _) = offered(Answers::Throttled { share: 10 }, 300, 30);
+    let acknowledged = paced.waits.len();
+    assert_eq!(paced.arrivals, 9_001);
+    assert!(paced.throttled >= 50, "{} throttled", paced.throttled);
+    assert!(acknowledged >= 8_990, "{acknowledged} acknowledged");
+    let at_99th = paced.waits[acknowledged * 99 / 100];
+    assert!(at_99th < 100_000, "{at_99th} us at the 99th");
+}
+
+#[test]
+fn one_page_throttled_without_end_leaves_the_invalidates_of_the_other_429_pages_acknowledged() {
+    let (paced, _) = offered(Answers::Below { page: 1 }, 15, 60);
+    let pages = NonZeroU16::new(430).unwrap();
+    let on_page_0 = (0..paced.arrivals)
+        .filter(|&arrival| page_of(&numbered(arrival).0, pages) == 0)
+        .count();
+    let acknowledged = paced.waits.len();
+    assert_eq!(paced.arrivals, 901);
+    assert!(paced.throttled >= 100, "{} throttled", paced.throttled);
+    assert!(
+        acknowledged + on_page_0 + 2 >= 901,
+        "{acknowledged} acknowledged, {on_page_0} on page 0"
+    );
+}
+
 #[test]
 fn a_store_that_commits_one_page_write_a_call_takes_sixteen_requests_and_then_one_or_two_a_call() {
     let at_once = Load::Every { us: 0, most: 64 };

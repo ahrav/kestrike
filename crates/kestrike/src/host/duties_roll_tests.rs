@@ -2999,3 +2999,72 @@ fn the_line_of_a_roll_behind_a_failed_metadata_write_names_its_cause_and_its_sta
     );
     assert!(aged.contains("once the tenure is 50 s old"), "{aged}");
 }
+
+#[test]
+fn sixty_four_owners_that_stop_fills_in_one_turn_ask_for_their_rolls_apart_and_inside_ten_minutes()
+{
+    use super::roll::kept_wait_us;
+    const TEN_MINUTES_US: u64 = 600_000_000;
+    const MINUTE_US: u64 = 60_000_000;
+    assert_eq!(
+        kept_wait_us(7, 3 << 32 | 2),
+        36_662_638,
+        "0x0fa4_89ab_86be_2f90 * 600_000_000 / 2^64"
+    );
+    type Sessions = fn(u32) -> u64;
+    let sessions: [(&str, Sessions); 4] = [
+        ("one session for all", |_| 1 << 32 | 1),
+        ("the epoch rises with the shard", |shard| {
+            1 << 32 | u64::from(shard)
+        }),
+        ("the epoch falls with the shard", |shard| {
+            1 << 32 | u64::from(200 - shard % 100)
+        }),
+        ("the generation rises with the shard", |shard| {
+            u64::from(shard) << 32 | 1
+        }),
+    ];
+    for (name, session) in sessions {
+        for first in [1, 5_000] {
+            let mut waits: Vec<u64> = (first..first + 64)
+                .map(|shard| kept_wait_us(shard, session(shard)))
+                .collect();
+            waits.sort_unstable();
+            assert!(waits[63] < TEN_MINUTES_US, "{name} from {first}: {waits:?}");
+            assert!(
+                waits.windows(2).all(|pair| pair[0] != pair[1]),
+                "{name} from {first}"
+            );
+            let most = waits.iter().map(|at| {
+                waits
+                    .iter()
+                    .filter(|w| (*at..at + MINUTE_US).contains(w))
+                    .count()
+            });
+            let most = most.max().expect("64 owners");
+            assert!(
+                most <= 20,
+                "{name} from {first}: {most} of 64 ask inside one minute: {waits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_line_of_stopped_fills_names_its_cause_the_kept_units_and_what_ends_the_tenure() {
+    use crate::host::duties::StoppedFills;
+    for (rolls, end) in [
+        (true, "asks for its roll within 600 s"),
+        (false, "until a person or another roll ends it"),
+    ] {
+        let line = StoppedFills {
+            kept_units: 63,
+            rolls,
+        }
+        .to_string();
+        assert!(line.contains("(payload-write-failed)"), "{line}");
+        assert!(line.contains(" 63 units stay out of use"), "{line}");
+        assert!(line.contains("until the volume attaches again"), "{line}");
+        assert!(line.ends_with(end), "{line}");
+    }
+}
