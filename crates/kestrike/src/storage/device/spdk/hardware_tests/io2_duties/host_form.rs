@@ -1,4 +1,4 @@
-//! The nine calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The eleven calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds a case, of the
 //! literal outcome that `mismatched` answers here.
 
@@ -9,10 +9,11 @@ use super::super::cell::ops::Outcome;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
-use crate::host::serve::{Attachment, Handover};
+use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
+use crate::net::{Keys, Kind, OwnerConfig, PacketPool};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -112,6 +113,29 @@ pub(super) fn attachment(
         grant: HostGrant::UNSTATED,
         tick,
     }
+}
+
+/// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`. The tenure names no
+/// CPU in it, so the owner checks each body on its own thread, as the start commit's does.
+pub(super) fn endpoint<'k, 'm, 'a, T>(
+    (config, keys): (OwnerConfig, Keys<'k>),
+    transport: T,
+    receive: &'m PacketPool<'a>,
+) -> Endpoint<'k, 'm, 'a, T> {
+    Endpoint {
+        config,
+        keys,
+        transport,
+        receive,
+        body_check_cpus: Vec::new(),
+    }
+}
+
+/// The kind of the frame that ends a get which hits, where it is the last of its request's frames of that kind. The
+/// start commit's owner sends a frame of its own behind the object's last DATA frame, and this tree's ends the get with
+/// that DATA frame.
+pub(super) fn hit_end() -> Kind {
+    Kind::Data
 }
 
 /// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a

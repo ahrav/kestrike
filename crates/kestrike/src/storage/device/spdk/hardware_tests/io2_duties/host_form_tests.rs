@@ -23,6 +23,8 @@ fn the_two_forms_of_the_host_s_calls_hold_one_set_of_functions_with_one_signatur
             "watermarks",
             "owe",
             "attachment",
+            "endpoint",
+            "hit_end",
             "mismatched",
             "stray"
         ]

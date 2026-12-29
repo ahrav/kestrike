@@ -14,7 +14,7 @@ use super::client_tests::{SEED, frames, mixed, now_us, request, watched};
 use super::front::{Front, answered};
 use super::host_form;
 use crate::net::link::Net;
-use crate::net::{Kind, Status};
+use crate::net::{Header, Kind, Status};
 
 const FLIGHTS: usize = 8;
 /// The class beside those of `mixed`, and its index.
@@ -58,8 +58,13 @@ impl Ticking {
     }
 }
 
-/// The kinds of the frames that end a request.
-const ENDS: [Kind; 4] = [Kind::Complete, Kind::Error, Kind::PutResult, Kind::PutError];
+/// Whether `frame` ends its request. A get that hits ends on the last of its frames of the kind that the form names.
+fn ends(frame: &Header) -> bool {
+    match frame.kind {
+        Kind::Error | Kind::PutResult | Kind::PutError => true,
+        kind => kind == host_form::hit_end() && frame.index + 1 >= frame.count,
+    }
+}
 
 /// What the frames in the link show of a client's requests, by their wire IDs: those that it asked and those whose end
 /// the owner sent.
@@ -67,7 +72,8 @@ const ENDS: [Kind; 4] = [Kind::Complete, Kind::Error, Kind::PutResult, Kind::Put
 struct Wired {
     /// Each asked request's operation and key.
     asked: BTreeMap<u64, (Op, [u8; 32])>,
-    /// The requests that the owner has taken up: a fill by its authority, a get by its start.
+    /// The requests that the owner has taken up: a fill by its authority, and a get once its frame stands in the link no
+    /// more. An owner that has no room for a get answers it with an error frame, which fails the case.
     taken: BTreeSet<u64>,
     /// The kind of the frame that ended each answered request.
     answered: BTreeMap<u64, Kind>,
@@ -86,12 +92,17 @@ impl Wired {
     /// it, as while the log is not open, with `ObjectPressure`, and where the publication meets a hold of another thread,
     /// with `Contended`. Each status has other causes too. A refusal of any other status fails the case.
     fn ahead(&mut self, net: &RefCell<Net<'_>>) {
+        let unread = frames(net, 1);
+        let read = |id: &u64| unread.iter().all(|frame| frame.request != *id);
+        let gets = self.asked.iter().filter(|(_, (op, _))| *op == Op::Get);
+        self.taken
+            .extend(gets.map(|(id, _)| *id).filter(|id| read(id)));
         for frame in frames(net, 0) {
             let id = frame.request;
             if !self.asked.contains_key(&id) {
                 continue;
             }
-            if [Kind::PutAuthority, Kind::Start].contains(&frame.kind) {
+            if frame.kind == Kind::PutAuthority {
                 self.taken.insert(id);
             }
             let known: &[Status] = match frame.kind {
@@ -101,7 +112,7 @@ impl Wired {
             };
             let known = known.is_empty() || known.iter().any(|&known| known as u16 == frame.status);
             assert!(known, "{:?} of status {}", frame.kind, frame.status);
-            if ENDS.contains(&frame.kind) {
+            if ends(&frame) {
                 if self.answered.is_empty() {
                     self.together = self.taken.len();
                 }
@@ -131,7 +142,7 @@ impl Wired {
             Outcome::Miss => Kind::Error,
             Outcome::Acked => Kind::PutResult,
             Outcome::Refused => Kind::PutError,
-            _ => Kind::Complete,
+            _ => host_form::hit_end(),
         };
         let stands = frames(net, 0);
         let read = |id: &u64| {
