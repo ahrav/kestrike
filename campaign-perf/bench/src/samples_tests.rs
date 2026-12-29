@@ -60,6 +60,7 @@ fn a_saturation_get_that_is_no_hit_counts_as_a_get_alone() {
     );
     let found = samples(&text);
     assert_eq!((found.gets, found.hit_us.len()), (3, 2));
+    assert_eq!(found.hit_bytes, 15_743 + 15_743, "the miss's 8,192 bytes");
     assert!(found.distinct[2].contains(&("get", 0, 8192, "miss")));
 }
 
