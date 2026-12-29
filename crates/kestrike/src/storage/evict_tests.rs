@@ -2320,3 +2320,18 @@ fn a_mark_the_commit_parked_applies_at_the_call_s_end_once_the_gate_is_free() {
     assert_eq!((members, in_flight), (vec![other], 1));
     assert_eq!(victim(&evict(storage)), Some(other));
 }
+
+#[test]
+fn a_preview_follows_the_links_of_forty_read_members_to_the_eight_candidates_behind_them() {
+    let storage = ready(96);
+    for n in 1..=88 {
+        publish(&storage, n);
+    }
+    for n in (1..=40).chain(49..=88) {
+        hit(&storage, n);
+    }
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let preview = storage.candidates_fit(&mut access.tables(), 1, 8, u64::MAX);
+    assert_eq!(preview.fit, 8);
+}

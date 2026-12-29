@@ -152,3 +152,25 @@ fn a_run_named_past_the_ring_counts_until_the_ring_s_last_block_and_leaves_no_co
     assert_eq!(flying.runs, 0);
     assert!(flying.blocks.iter().all(|count| *count == 0));
 }
+
+#[test]
+fn a_quiet_of_3_500_microseconds_behind_rounds_of_100_halves_the_wanted_runs_once_for_each_whole_millisecond()
+ {
+    let mut rounds = Rounds::start();
+    let mut wanted = 0;
+    for _ in 0..7 {
+        rounds.block += 1;
+        (rounds.at.waiting, rounds.at.free) = (1, 0);
+        rounds.at.tail = position(rounds.block);
+        rounds.ahead.read(&rounds.at);
+        rounds.at.taken += 1;
+        rounds.at.now_us += 100;
+        rounds.at.under = rounds.block + 1;
+        wanted = rounds.ahead.read(&rounds.at).1;
+    }
+    assert_eq!(wanted, 64, "premise");
+    (rounds.at.waiting, rounds.at.free) = (0, 1);
+    rounds.ahead.read(&rounds.at);
+    rounds.at.now_us += 3_500;
+    assert_eq!(rounds.ahead.read(&rounds.at), (0, 8));
+}
