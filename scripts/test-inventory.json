@@ -4336,6 +4336,7 @@
             "host::incarnation::tests::held_warm::a_cause_that_clears_under_the_count_loads_the_same_checkpoint_warm_at_the_next_start",
             "host::incarnation::tests::held_warm::each_end_short_of_live_parks_at_the_count_whatever_the_fallback_s_verdict",
             "host::incarnation::tests::held_warm::the_start_behind_a_park_loads_warm_once_the_fault_cleared_and_parks_at_once_while_it_lasts",
+            "host::incarnation::tests::held_warm::at_the_count_a_drop_the_store_refused_or_never_took_reruns_and_the_next_start_judges_the_record",
             "host::incarnation::tests::held_warm::at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_no_park",
             "host::incarnation::tests::held_warm::a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_at_its_first_end",
             "host::incarnation::tests::held_warm::through_the_park_the_agent_reads_a_handed_over_hold_as_held_and_a_silent_end_as_silent",

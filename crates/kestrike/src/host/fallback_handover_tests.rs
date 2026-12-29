@@ -776,16 +776,17 @@ fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_clea
 /// and over a record at it. The fixtures' record stands three attempts past the tenure of its checkpoint and
 /// the restart's bump adds the fourth; a record raised by one beforehand stands at five. The fallback returns the
 /// stored hold in every row of a hold, and the exit parks exactly at the count, at the tenure of the bring-up. The
-/// last two pairs of rows store a verdict of drop whose drop, for certain, does not commit, which leaves the
-/// checkpoint named, so the count judges that end as it judges a hold: a load that was given no checkpoint,
-/// for which the fallback issues no drop, and a drop the store denies, since another write moved the record's
-/// version behind the tenure's read. A decision that parked for some holds alone, that chose its count by the
-/// verdict, or that reran every refused drop fails a row.
+/// last rows store a verdict of drop. A load that was given no checkpoint asks the store for no drop, so the count
+/// judges that end as it judges a hold. A drop the store refuses, since another write moved the record's version
+/// behind the tenure's read and kept its manifest, and a drop that was never sent leave the exit as the bring-up
+/// returned it on either side of the count. A decision that parked for some holds alone, that chose its count by
+/// the verdict, or that parked every drop that did not commit fails a row.
 #[test]
 fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
     use crate::failover::retire::{Stale, Target};
     use crate::failover::takeover::tests::rewrite;
     use crate::host::{Exit, Refusal};
+    use crate::storage::store::sim::Arm;
     use crate::storage::store::{Refusal as Denial, StoreError};
     assert_eq!(HELD_WARM_ENDS, 5, "the count the rows are worked for");
     let gate = HostGate::qualified();
@@ -801,10 +802,11 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
     ];
     let held = holds.map(|held| (Verdict::Hold(held), "stored", Fallback::Held(held)));
     let ungiven = Fallback::Refused(StoreError::Stale(Stale::Target));
-    let denied = Fallback::Refused(StoreError::Refused(Denial::Condition));
+    let refused = |denial| Fallback::Refused(StoreError::Refused(denial));
     let drops = [
         (Verdict::Drop, "ungiven", ungiven),
-        (Verdict::Drop, "denied", denied),
+        (Verdict::Drop, "denied", refused(Denial::Condition)),
+        (Verdict::Drop, "unsent", refused(Denial::Unsent)),
     ];
     for (verdict, drop, expected) in held.into_iter().chain(drops) {
         for past in [4, 5] {
@@ -825,6 +827,9 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
                 if drop == "denied" {
                     rewrite(&store, |record| record);
                 }
+                if drop == "unsent" {
+                    store.schedule(Arm::Unsent);
+                }
                 let given = given.filter(|_| drop != "ungiven");
                 let fallen = fall_back(
                     &gate,
@@ -841,7 +846,9 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
             assert_eq!(fallen, expected, "{row}");
             let parks = Exit::Refused(Refusal::WarmLoad(target));
             let reruns = Exit::Held { recovery: target };
-            assert_eq!(exit, if past == 5 { parks } else { reruns }, "{row}");
+            let asked = matches!(drop, "denied" | "unsent");
+            let expected = if past == 5 && !asked { parks } else { reruns };
+            assert_eq!(exit, expected, "{row}");
             let record = shard_now(&store);
             assert!(
                 record.checkpoint.is_some(),

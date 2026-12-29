@@ -4,24 +4,35 @@
 //!
 //! HELD-WARM-PARK: [`fall_back`] bounds the warm bring-ups that end short of `Live` over one checkpoint. Such an
 //! end, [`Exit::Held`] at the tenure or a turn that unwound, ends its process, and each rerun spends one epoch
-//! and one fence of every coverage page before it loads the same checkpoint. Where the attempt left the
-//! checkpoint named for certain (`Fallback::uncommitted`) and the shard read the tenure named counts
+//! and one fence of every coverage page before it loads the same checkpoint. Where the fallback asked the store
+//! for no drop (`Fallback::unasked`: a hold, a kept end, or a drop its writer refused ahead of the request) and
+//! the shard read the tenure named counts
 //! [`HELD_WARM_ENDS`] attempts or more past its manifest (`ShardRecord::attempts_past_manifest`), [`fall_back`]
 //! replaces the exit with [`Refusal::WarmLoad`] at the tenure, an exit that parks: the process releases its
 //! custody, issues role reads alone and leaves as [`Exit::parks`] states, at a changed role, at a role read
 //! that fails on a withdrawn client or unwinds, or at a stop request, and the process that follows it runs a
-//! whole next start. A stop request that ended the bring-up itself stands at the park's first reading of it,
+//! whole next start. A read of a retired role keeps the park (`serve::wait`). A stop request that ended the
+//! bring-up itself stands at the park's first reading of it,
 //! so that park ends stopped ahead of every role read. One count judges every
-//! such end: the decision reads the shard record and no field of the load's account, and it adds no field and
-//! no store write. A drop that committed or whose outcome is unknown leaves the exit as the bring-up returned
-//! it, and so does an end under the count.
+//! such end that returns its owner in custody: the decision reads the shard record and no field of the load's
+//! account, and it adds no field and
+//! no store write. Every other drop leaves the exit as the bring-up returned it, and so does an end under the
+//! count: a drop that committed cleared the checkpoint, and behind one of unknown outcome, one the store refused
+//! and one that was never sent the next start reads the record again and tries its own. A refusal of the store
+//! shows that this write did not commit, and nothing of the checkpoint the record names behind it.
 //!
 //! The bound covers none of these: a process that dies inside its load returns no exit to judge, and its next
-//! start counts that bump; an owner that serves and then dies at every start raises the same figure and parks
+//! start counts that bump; an owner that serves and then dies at every start raises the same figure, where those
+//! tenures leave no session of their own in the manifest, and parks
 //! nowhere, since the count is judged at an end short of `Live` alone; a cold start, whose record names no
-//! checkpoint, holds at every start with no bound; a caller's stop that fails ahead of the park leaves an exit
-//! that parks beside no park; tenures that served and left no capture and no certified suffix raise the
+//! checkpoint, holds at every start with no bound; a start-up that holds or unwinds ahead of an owner returns a
+//! driver or a volume in custody, which the count does not judge; an unwinding of the fallback or of the custody's
+//! release ends the incarnation [`Rerun::Unwound`], also where the count had parked it; a caller's stop that fails
+//! ahead of the park leaves an exit
+//! that parks beside no park; tenures that served and left neither a checkpoint nor a suffix of their own session
+//! raise the
 //! figure, so the first warm end behind them can park with fewer than [`HELD_WARM_ENDS`] such ends in a row;
+//! a record whose checkpoint names a session above its `E` reads a figure of zero until `E` has passed it;
 //! and a start that ends on a fault, a refused setup step among them, is no hold: it ends its process, the
 //! supervisor reruns it, and its bump raises the figure all the same.
 
@@ -71,13 +82,16 @@ pub enum Verdict {
 /// The bound of HELD-WARM-PARK: a warm bring-up that ended short of `Live` with its checkpoint still named parks
 /// where its shard record counts this many attempts or more past its manifest.
 ///
-/// The figure is a ceiling on the held warm ends in a row: every committed bump and takeover write since the
-/// manifest's newest tenure adds one. A history in which every start served and left a capture or a certified
-/// suffix reaches 2, a
+/// The figure is a ceiling on the held warm ends in a row, over a record whose manifest names no session above its
+/// `E`: every committed bump and takeover write since the
+/// manifest's newest tenure adds one. A history in which every start served and left its own session in the
+/// checkpoint or in a suffix, whatever that suffix certifies, reaches 2, a
 /// transfer's write and the target's bump, so the bound leaves the first four held warm ends of a plain restart
 /// to the supervisor's reruns. Under the supervisor core's terms, `supervise::BACKOFF_US` doubling to
-/// `supervise::BACKOFF_CAP_US`, those four reruns wait 1, 2, 4 and 8 s: 15 s of backoff beside four whole
-/// starts, with the park behind the backoff's cap. A change of those terms changes the span and leaves the
+/// `supervise::BACKOFF_CAP_US`, the reruns behind a supervision's first four ends wait 1, 2, 4 and 8 s: 15 s of
+/// backoff beside four whole
+/// starts, with the park behind the backoff's cap; behind later ends each waits 8 s. A change of those terms
+/// changes the span and leaves the
 /// bound. The span is what a cause that passes has to clear in: a read the device failed, a recovery clock its
 /// provider has not yet synchronised, a helper thread the host could not start. The bound rests on no figure
 /// for how long any of them lasts: a cause that outlasts the span
@@ -164,6 +178,13 @@ impl Fallback {
             Self::Refused(error) => !error.may_commit(),
         }
     }
+
+    /// Whether the fallback asked the store for no drop: it held or kept the checkpoint, or the drop's writer
+    /// refused it as [`Stale::Target`] ahead of its request.
+    fn unasked(&self) -> bool {
+        let stale = StoreError::Stale(Stale::Target);
+        matches!(self, Self::Held(_) | Self::Kept) || *self == Self::Refused(stale)
+    }
 }
 
 pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
@@ -191,7 +212,7 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// ahead of its write, with [`Stale::Target`] on a client it admits. Neither refusal makes a store request, and
 /// the record keeps the checkpoint it names.
 ///
-/// Behind the attempt, where it left the checkpoint named for certain and the owner's stored read counts the bound
+/// Where the attempt asked the store for no drop (`Fallback::unasked`) and the owner's stored read counts the bound
 /// of held warm ends (`counted`), `fall_back` replaces [`Unbrought::exit`] with [`Refusal::WarmLoad`] at the
 /// owner's tenure (HELD-WARM-PARK). Every other call leaves the exit as it stood.
 pub fn fall_back<'a, P, D, T, S, L>(
@@ -224,7 +245,7 @@ where
     }
     #[cfg(test)]
     let counted = counted.filter(|_| planted() != Some(Plant::JudgesNoCount));
-    if let Some(target) = counted.filter(|_| fallen.uncommitted()) {
+    if let Some(target) = counted.filter(|_| fallen.unasked()) {
         unbrought.exit = Exit::Refused(Refusal::WarmLoad(target));
     }
     fallen

@@ -523,6 +523,107 @@ fn a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_
     let (world, link) = (captured(false), Link::default());
     let seed = shard_now(&world.store);
     assert_eq!(seed.standby, Some(c_host()), "premise: a standby is named");
+/// A drop at the count that the store refused, or that was never sent, leaves its start's end to the rerun. Over
+/// the warm volume whose suffix block fails its check, with no standby named, four starts end held on the
+/// slot-job plant, and the fifth, with the plant off, refuses the load for its saved state, a verdict of a drop.
+/// Its clear does not commit: another writer clears the checkpoint behind the tenure's read, another write moves
+/// the record's version and keeps its manifest, or the request is never sent. The start ends held with no park
+/// and hands its held final status over, and the next start judges the record as it stands: with the checkpoint
+/// cleared it opens cold, and with the manifest kept its own drop commits and the start behind it opens cold. A
+/// fallback that parks every end whose drop did not commit parks the fifth start, and no start reads the record
+/// again.
+#[test]
+fn at_the_count_a_drop_the_store_refused_or_never_took_reruns_and_the_next_start_judges_the_record()
+{
+    use crate::failover::records::Ancestry;
+    use crate::storage::store::{Refusal as Denial, StoreError};
+    let cold = |world: &World, row: &str| {
+        let ran = incarnation(world, &Link::default(), Drive::plain());
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let open = ending.open;
+        assert!(matches!(open, Opening::Cold(..)), "{row}: {open:?}");
+    };
+    for (row, denial) in [
+        ("cleared", Denial::Condition),
+        ("moved", Denial::Condition),
+        ("unsent", Denial::Unsent),
+    ] {
+        let (world, link) = (captured(true), Link::default());
+        rewrite(&world.store, |record| ShardRecord {
+            standby: None,
+            ..record
+        });
+        held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
+        let _ = link.status.take();
+        let before = shard_now(&world.store);
+        let store = world.store.clone();
+        let short: Box<dyn FnMut()> = Box::new(move || match row {
+            "cleared" => rewrite(&store, |record| ShardRecord {
+                checkpoint: None,
+                cut: 0,
+                ancestry: Ancestry::default(),
+                ..record
+            }),
+            "moved" => rewrite(&store, |record| record),
+            _ => store.schedule(Arm::Unsent),
+        });
+        let drive = Drive {
+            short,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let record = shard_now(&world.store);
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        let kept = row != "cleared";
+        assert_eq!(record == bumped, kept, "{row}: {record:?}");
+        assert_eq!(record.checkpoint.is_some(), kept, "{row}");
+        assert_eq!(Target::of(&record), Target::of(&bumped), "{row}");
+        assert_eq!(bumped.attempts_past_manifest(), COUNT, "{row}: premise");
+        let held = Exit::Held {
+            recovery: Target::of(&record),
+        };
+        let refused = Fallback::Refused(StoreError::Refused(denial));
+        assert_eq!(
+            (ending.exit, ending.left, ending.fallback),
+            (held, None, Some(Fell::Back(refused))),
+            "{row}: no park"
+        );
+        assert!(ending.unpublished.is_none(), "{row}");
+        let last = link.status.take().expect("the held final status");
+        assert_eq!(
+            (last.phase, last.ended, last.target),
+            (Phase::Held, Some(Label::Held), Some(Target::of(&record))),
+            "{row}"
+        );
+        let entry = last.entry.expect("the final status's entry");
+        assert_eq!(
+            (entry.metadata, entry.load_cause),
+            (Some(Metadata::Unloadable), Some(LoadCause::Saved)),
+            "{row}"
+        );
+        if kept {
+            let ran = incarnation(&world, &link, Drive::plain());
+            let ending = ran.ending.expect("a restart role runs its sequence");
+            let record = shard_now(&world.store);
+            let held = Exit::Held {
+                recovery: Target::of(&record),
+            };
+            assert_eq!((ending.exit, ending.left), (held, None), "{row}");
+            let fallen = ending.fallback;
+            assert!(
+                matches!(fallen, Some(Fell::Back(Fallback::Dropped(_)))),
+                "{row}: {fallen:?}"
+            );
+            assert_eq!(record.checkpoint, None, "{row}: the next start's drop");
+        }
+        cold(&world, row);
+    }
+}
+
     held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
     let _ = parked_start(&world, &link, Ends::SlotJob, Drive::plain());
     let successor = World {
