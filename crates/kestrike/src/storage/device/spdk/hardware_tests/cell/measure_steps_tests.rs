@@ -125,7 +125,7 @@ fn the_rule_under_a_mark_of_this_boot_refuses_every_step_but_the_reuse_by_the_ma
 /// The well-formed id of a later boot than the sample record's.
 const LATER: &str = "7a3b0c2d-0000-4000-8000-000000000002";
 
-/// A reuse looks for a live node of its name in the `block` directory that was judged. Behind the judgment a second, empty directory takes the name `block`. The judged directory holds the node, and the probe refuses by it; a probe that looks the name up again finds no node and answers the reuse.
+/// A reuse looks for a live node of its name in the `block` directory that was judged, and does not follow the node's own link. The judged directory starts empty. Behind the judgment it gains the node, a link that leads to no file, and a second, empty directory takes the name `block`. The probe refuses by the node. A probe that looks the name up ahead of the judgment, or again behind it, finds no node and answers the reuse, and so does one that follows the node's link.
 #[test]
 fn a_reuse_looks_for_a_live_node_in_the_block_directory_that_was_judged() {
     let _quiet = super::binding::spawn_quiet();
@@ -141,7 +141,6 @@ fn a_reuse_looks_for_a_live_node_in_the_block_directory_that_was_judged() {
     let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
     super::binding_tests::on_driver(&host, nvme.bdf(), "vfio-pci");
     let listing = host.sys().join("block");
-    std::fs::create_dir(listing.join("nvme1n1")).unwrap();
     let (planted, aside) = (
         listing.with_extension("planted"),
         listing.with_extension("aside"),
@@ -151,6 +150,7 @@ fn a_reuse_looks_for_a_live_node_in_the_block_directory_that_was_judged() {
         let listing = listing.clone();
         move |judged: &Path| {
             if judged == listing && planted.exists() {
+                symlink("gone", listing.join("nvme1n1")).unwrap();
                 std::fs::rename(&listing, &aside).unwrap();
                 std::fs::rename(&planted, &listing).unwrap();
             }

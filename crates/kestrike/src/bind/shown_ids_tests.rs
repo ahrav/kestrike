@@ -78,21 +78,23 @@ fn the_instance_id_alone_is_the_text_its_mount_check_saw() {
     assert_eq!(shown, recorded);
 }
 
-/// `Host::contiguous_memory` reads the `meminfo` it pinned. A rename puts a second regular file at the name when the
-/// mount table is read, which is behind the pin and ahead of the path's judgment. The name then reads the second
-/// file's text, an area of 0, and the reading is the pinned file's 64 MiB. A reader that opens the name again behind
-/// its judgment returns 0.
+/// `Host::contiguous_memory` reads the `meminfo` it pinned. When the mount table is read, which is behind the pin and
+/// ahead of the path's judgment, the pinned file takes an area of 64 MiB in place and a second regular file, which
+/// states an area of 0, takes its name. The reading is the pinned file's 64 MiB. A reader that takes the text by the
+/// name ahead of the pin reads the file's first text, 1 kB, and one that opens the name again behind the judgment
+/// reads 0.
 #[test]
 fn a_meminfo_replaced_behind_its_pin_is_not_the_text_read() {
     let fixture = Fixture::new(512);
     let entry = fixture.host.proc.join("meminfo");
-    fs::write(&entry, "CmaTotal: 65536 kB\n").unwrap();
+    fs::write(&entry, "CmaTotal: 1 kB\n").unwrap();
     let planted = entry.with_extension("planted");
     fs::write(&planted, "CmaTotal: 0 kB\n").unwrap();
     let swap = {
         let entry = entry.clone();
         move |_: &Path| {
             if planted.exists() {
+                fs::write(&entry, "CmaTotal: 65536 kB\n").unwrap();
                 fs::rename(&planted, &entry).unwrap();
             }
         }

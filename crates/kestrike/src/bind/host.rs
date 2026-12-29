@@ -1420,19 +1420,23 @@ impl Host {
     /// ahead of their place shows no absence.
     ///
     /// The object read is the object judged. [`held`](Self::held) pins `meminfo` once and holds that pin to the
-    /// calling thread's mount table, and the text comes through a descriptor opened from the pin, so a name that
-    /// leads to another object behind the pin changes nothing of the reading. The reading is that object's text
-    /// at the read.
+    /// calling thread's mount table, and the text comes through a descriptor opened from the pin. A call that
+    /// succeeds has read the pinned object, whatever its name leads to by then. The path is judged behind the pin,
+    /// so a name that leads elsewhere by then can make the call refuse. The reading is that object's text at the
+    /// read.
     ///
     /// # Errors
     ///
     /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo`, where the mount table
-    /// cannot be read, fails its check or does not list the pin's mount, where the directory lists the name while
-    /// the name's lookup ends at no object, and where the open from the pin finds no entry. It returns `NotFound`
-    /// for an absent `meminfo`, `InvalidInput` for a directory, a FIFO or a device node in its place, and
-    /// `Interrupted` where a signal ends each attempt of the open from the pin; it propagates every other error
-    /// of the pin, of that open and of the read. It returns `InvalidData` where the file opened from the pin is
-    /// not at the pin's place or its place cannot be read, when the text exceeds [`STATUS_BYTES`] bytes or holds
+    /// cannot be read or fails its check, where the table does not list the pin's mount above the pin's path as
+    /// the pin's walk spelled it, a mount that the table prints under another spelling among them, where the
+    /// directory lists the name while the name's lookup ends at no object, and where the open from the pin finds
+    /// no entry. It returns `NotFound` for an absent `meminfo`, `InvalidInput` for a directory, a FIFO or a device
+    /// node in its place, and `Interrupted` where a signal ends each attempt of the open from the pin; it
+    /// propagates every other error of the pin, of that open and of the read. It returns `InvalidData` where the
+    /// file opened from the pin differs from the pin by device and inode, or by mount where the kernel reports
+    /// both mounts, or where a read of either's place fails; a kernel that reports no mount is taken by device
+    /// and inode alone. It returns `InvalidData` as well when the text exceeds [`STATUS_BYTES`] bytes or holds
     /// bytes outside UTF-8, when it holds a line of the areas and no single well-formed `CmaTotal` line, and when
     /// it holds neither a line of the areas nor a single well-formed `Hugepagesize` line.
     pub(crate) fn contiguous_memory(&self) -> io::Result<u64> {
