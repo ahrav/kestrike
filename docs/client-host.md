@@ -137,8 +137,10 @@ the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
 
-On a host with no guest IOMMU nothing pins these pages, and the network
-device keeps the physical address of each. Such a host runs with two
+On a host with no guest IOMMU the network device keeps the physical address
+of each of these pages. A running client pins each page, and the kernel ends
+every pin where the process ends: behind a kill the pages keep their frames
+by the host's two settings alone. Such a host runs with two
 settings, under which its kernel moves no huge page by itself. A start
 refuses the host without them, at exit status 1 and ahead of every stage.
 The program writes the refusal on standard error as one line, which starts
