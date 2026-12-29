@@ -105,7 +105,6 @@
   "mc-layout-equivalence-verified",
   "mc-proof-band-coverage",
   "metadata-layout-tiles-the-prefix-in-qualified-blocks-verified",
-  "miri-arena-rollback-releases-once",
   "miri-final-drop-releases-right-before-credit",
   "miri-lease-survives-facade-and-interval",
   "miri-publication-unwind-fixed-custody",

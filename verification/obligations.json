@@ -19249,6 +19249,7 @@
         "storage::device::arena_tests::a_failure_at_every_phase_releases_the_mapping_once"
       ],
       "controls": [],
+      "no_control": "the case's failing form is the stored plant i7-arena-rollback, a patch no crate compiles, which leaves the mapping's release out of the rollback of BufferArena::initialize and names the case as its proof: under it the case fails under Miri where it expects one unmap of the backing behind the failed call and the log holds none",
       "reference": "the heap platform's allocation log"
     },
     {
