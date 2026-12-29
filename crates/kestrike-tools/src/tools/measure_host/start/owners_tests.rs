@@ -47,7 +47,7 @@ for word in load steady saturation; do
   if ! eval "read -r held <&$go"; then echo "closed at $word"; exit 4; fi
   echo "$own $held" >> "$LOG"
 done
-if [ "$FAULT" = "$own lingers" ]; then (sleep 1; eval "echo refill >&$ready") & fi
+if [ "$FAULT" = "$own lingers" ]; then (sleep 3; eval "echo refill >&$ready") & fi
 eval "exec $ready>&-"
 if eval "read -r held <&$go"; then echo "a word behind the last: $held"; exit 7; fi
 : > "$LOG.ended.$own"

@@ -22,6 +22,7 @@ pub(super) const CPUS_BELOW: u32 = 128;
 const MASK_WORDS: usize = 128;
 const WORD_MAX_BYTES: u64 = 64;
 const LOOK: Duration = Duration::from_millis(50);
+const GATE_ENDS_WITHIN: Duration = Duration::from_secs(1);
 pub(super) const OWN: [&str; 5] = [
     "KESTRIKE_CELL_DEVICE",
     "KESTRIKE_CELL_ADMITTED_SERIAL",
@@ -346,7 +347,7 @@ impl Asked {
             for (at, owner) in started.iter_mut().enumerate() {
                 let exited = !gate.ended(at) && matches!(owner.child.try_wait(), Ok(Some(_)));
                 while exited && !gate.ended(at) {
-                    match hears.recv_timeout(LOOK) {
+                    match hears.recv_timeout(GATE_ENDS_WITHIN) {
                         Ok((at, heard)) => gate.heard(at, heard),
                         Err(_) => {
                             let open = "exited and left its gate open".to_owned();
