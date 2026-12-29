@@ -60,7 +60,7 @@ fn class_of(unit: u64) -> Class {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Bad {
+pub(super) enum Bad {
     Failed,
     Unreadable,
     Short,
@@ -83,12 +83,12 @@ impl Bad {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ReadFault {
-    unit: u64,
-    bad: Bad,
-    second: Option<Bad>,
-    times: u64,
-    skip: u64,
+pub(super) struct ReadFault {
+    pub(super) unit: u64,
+    pub(super) bad: Bad,
+    pub(super) second: Option<Bad>,
+    pub(super) times: u64,
+    pub(super) skip: u64,
 }
 
 /// [`Tap::observe`] attempts to inject `bad` into submitted commands of at least `least` units, selected by `reads` and
@@ -106,14 +106,14 @@ struct Defect {
 }
 
 #[derive(Default)]
-struct Tap {
-    reads: Vec<u64>,
+pub(super) struct Tap {
+    pub(super) reads: Vec<u64>,
     spans: Vec<(u64, u64)>,
     wrote: Vec<(u64, u64)>,
-    fault: Option<ReadFault>,
-    applied: u64,
+    pub(super) fault: Option<ReadFault>,
+    pub(super) applied: u64,
     covered: u64,
-    overflow: bool,
+    pub(super) overflow: bool,
     defect: Option<Defect>,
     failed: [u64; 2],
     missed: u64,
@@ -184,7 +184,7 @@ impl Drop for Untap {
     }
 }
 
-fn tapped<R>(tap: &Rc<RefCell<Tap>>, run: impl FnOnce() -> R) -> R {
+pub(super) fn tapped<R>(tap: &Rc<RefCell<Tap>>, run: impl FnOnce() -> R) -> R {
     let seen = Rc::clone(tap);
     ROUND_START.with(|observer| {
         *observer.borrow_mut() = Some(Box::new(move |_, control| {
@@ -196,14 +196,14 @@ fn tapped<R>(tap: &Rc<RefCell<Tap>>, run: impl FnOnce() -> R) -> R {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Rest {
+pub(super) enum Rest {
     Bit(usize),
     Xor,
     Zero,
     Swap(u64),
 }
 
-fn damage(media: &Media, unit: u64, rest: Rest) {
+pub(super) fn damage(media: &Media, unit: u64, rest: Rest) {
     let mut bytes = media.borrow_mut();
     let at = usize::try_from(unit * UNIT).unwrap();
     match rest {
@@ -236,11 +236,11 @@ enum Gets {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Plan {
+pub(super) struct Plan {
     period_us: u64,
     mutating_turns: u64,
     keys: u8,
-    fill_to: u8,
+    pub(super) fill_to: u8,
     one: Option<One>,
     periodic: bool,
     step: u64,
@@ -249,7 +249,7 @@ struct Plan {
 }
 
 impl Plan {
-    const fn of(period_us: u64, mutating_turns: u64) -> Self {
+    pub(super) const fn of(period_us: u64, mutating_turns: u64) -> Self {
         Self {
             period_us,
             mutating_turns,
@@ -354,19 +354,19 @@ fn duties_of<'w>(
     })
 }
 
-struct Mutations<'w> {
-    filling: Filling<'w>,
+pub(super) struct Mutations<'w> {
+    pub(super) filling: Filling<'w>,
     target: Option<(u8, Vec<u8>)>,
     fills: u64,
     removals: u64,
     refusals: BTreeMap<String, u64>,
     ever: BTreeSet<(u8, Vec<u8>)>,
     last: Option<u8>,
-    placed: Vec<(u8, u64)>,
+    pub(super) placed: Vec<(u8, u64)>,
 }
 
 impl<'w> Mutations<'w> {
-    fn new(held: &Held) -> Self {
+    pub(super) fn new(held: &Held) -> Self {
         Self {
             filling: None,
             target: None,
@@ -406,7 +406,7 @@ impl<'w> Mutations<'w> {
         }
     }
 
-    fn step(
+    pub(super) fn step(
         &mut self,
         owner: &mut TestOwner<'w>,
         storage: &'w Storage<TestPlatform>,
@@ -988,7 +988,7 @@ fn reissued(inc: &Inc) -> usize {
     spans.len() - distinct.len()
 }
 
-fn journal_unit(lsn: u64) -> u64 {
+pub(super) fn journal_unit(lsn: u64) -> u64 {
     layout().units - region() + lsn % region()
 }
 

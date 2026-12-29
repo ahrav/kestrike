@@ -27,6 +27,9 @@ mod writes_tests;
 #[path = "handoff_replay_tests.rs"]
 mod handoff_replay_tests;
 
+#[path = "duties_drain_crash_tests.rs"]
+mod drain_crash_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
@@ -5131,7 +5134,7 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
     use super::step_tests::{Choices, Reached, cycle, warm_objects};
     use crate::failover::report::{ExitStatus, Restart};
     use crate::host::recover::Recovery;
-    use crate::host::recover_tests::{Identity, restarted_as, restarted_over};
+    use crate::host::recover_tests::{Identity, restarted_over};
     use crate::storage::store::{Outcome, Refusal};
     let before = record_of(&warm().0);
     let c = crate::failover::takeover::tests::c_host();
@@ -5181,26 +5184,7 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
             &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
         );
         let issued = crate::host::fencer_tests::commands(&left.registry)[commands..].to_vec();
-        let restart_of = |identity: Identity| {
-            let commands = crate::host::fencer_tests::commands(&left.registry).len();
-            let (disk, _control) =
-                crate::host::serve::tests::host_over(&left.registry, &left.volume.1, identity.pair);
-            let arena = crate::storage::gate_fixture::arena_with(16, 9);
-            let clock = crate::storage::gate_fixture::Ticking::default();
-            let recovery = restarted_as(
-                identity,
-                &store,
-                (disk, &arena, &clock),
-                Box::new(crate::storage::gate_fixture::ZeroClock),
-            );
-            let exit = match recovery {
-                Recovery::Ended(ended) => Some(ended.exit),
-                Recovery::Tenure(_) => None,
-                Recovery::Waits => panic!("a restart role waits"),
-            };
-            let issued = crate::host::fencer_tests::commands(&left.registry).len() - commands;
-            (exit, issued)
-        };
+        let restart_of = |identity| restart_of(&left.volume, &left.registry, identity);
         match lands {
             Lands::BeforeTheBump => {
                 assert!(
@@ -5266,6 +5250,33 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
             }
         }
     }
+}
+
+/// The restart of `identity` over `volume` and the reservation table `registry`: the exit it ended with, or `None`
+/// where it acquired a tenure, and the reservation commands it issued.
+fn restart_of(
+    volume: &Volume,
+    registry: &crate::storage::gate_fixture::Control,
+    identity: crate::host::recover_tests::Identity,
+) -> (Option<Exit>, usize) {
+    use crate::host::recover::Recovery;
+    let commands = crate::host::fencer_tests::commands(registry).len();
+    let (disk, _control) = crate::host::serve::tests::host_over(registry, &volume.1, identity.pair);
+    let arena = crate::storage::gate_fixture::arena_with(16, 9);
+    let clock = crate::storage::gate_fixture::Ticking::default();
+    let recovery = crate::host::recover_tests::restarted_as(
+        identity,
+        &volume.0,
+        (disk, &arena, &clock),
+        Box::new(crate::storage::gate_fixture::ZeroClock),
+    );
+    let exit = match recovery {
+        Recovery::Ended(ended) => Some(ended.exit),
+        Recovery::Tenure(_) => None,
+        Recovery::Waits => panic!("a restart role waits"),
+    };
+    let issued = crate::host::fencer_tests::commands(registry).len() - commands;
+    (exit, issued)
 }
 
 /// The warm object the held-INVALIDATE history invalidates.

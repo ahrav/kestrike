@@ -570,7 +570,7 @@ pub(crate) fn staged_reading_by<R>(
 }
 
 /// `settled` reads the custody's metadata outcome, releases the custody and returns `(exit, outcome)`.
-fn settled<D: crate::storage::Disk>(shorted: Shorted<'_, D>) -> Short {
+pub(crate) fn settled<D: crate::storage::Disk>(shorted: Shorted<'_, D>) -> Short {
     let Unbrought { exit, custody, .. } = *shorted.unbrought;
     let (_, outcome) = custody_reading(&custody);
     eprintln!("the bring-up ended {exit:?} with {outcome:?}");
