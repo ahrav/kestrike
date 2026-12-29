@@ -410,7 +410,7 @@ impl DomainReport {
         self.free_slots + self.filling_slots + self.in_flight < self.min_free_slots
     }
 
-    pub(super) fn short(&self) -> bool {
+    pub(crate) fn short(&self) -> bool {
         self.members > 0 && (self.units_short() || self.slots_short())
     }
 
