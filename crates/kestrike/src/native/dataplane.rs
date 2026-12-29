@@ -40,6 +40,7 @@
 //! host's base port, addressed to the peer's base port through the next-hop
 //! MAC the inventory recorded.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
@@ -521,7 +522,8 @@ pub(crate) fn stop_allowed<R: DeviceRegisters>(
     open: impl Fn(&Host, &str) -> io::Result<Command>,
     registers: impl Fn(&str) -> io::Result<R>,
     probed: impl Fn(&str) -> bool,
-) -> Result<(), String> {
+) -> Result<(), Unstopped> {
+    let unported = Cell::new(false);
     let interface = mappings.eni.as_ref().map(|eni| eni.eni.bdf.as_str());
     let network = allowed(mappings).filter(|(bdf, _)| interface == Some(*bdf));
     let functions = network.filter_map(|(bdf, _)| {
@@ -541,14 +543,26 @@ pub(crate) fn stop_allowed<R: DeviceRegisters>(
                 let stop = match port(bdf) {
                     own if controls(&own) => registers(bdf).map(Stop::Reset),
                     PortReading::Absent if !probed(bdf) => Ok(Stop::Read),
-                    _ => return refused("its probe left no port that can reset it"),
+                    shown => {
+                        unported.set(shown == PortReading::Absent);
+                        return refused("its probe left no port that can reset it");
+                    }
                 };
                 let opened = open(host, bdf).and_then(|command| Ok((command, stop?)));
                 Some((bdf, opened))
             }
         }
     });
-    stop_functions(functions)
+    stop_functions(functions).map_err(|why| match unported.get() {
+        true => Unstopped::Unported(why),
+        false => Unstopped::Unproven(why),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unstopped {
+    Unproven(String),
+    Unported(String),
 }
 
 /// Selects how [`stop_functions`] stops one function.

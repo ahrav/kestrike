@@ -37,7 +37,15 @@ use crate::bind::HeldStart;
 /// Mempool ops register next, before any pool exists, because a pool
 /// resolves its ops by name when it is created and cannot change them
 /// afterward.
-const PRE_INIT: &[fn() -> Result<(), i32>] = &[super::log::install, super::mempool::register];
+const PRE_INIT: &[fn() -> Result<(), i32>] =
+    &[super::log::install, super::mempool::register, keep_pages];
+
+fn keep_pages() -> Result<(), i32> {
+    match sys::spdk_sys_keep_pages() {
+        0 => Ok(()),
+        rc => Err(rc),
+    }
+}
 
 /// A PCI address, `domain:bus:device.function`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,6 +428,22 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 const PROBE_LOG_LEVEL: &std::ffi::CStr =
     c"--log-level=pmd.net.ena.driver:info --log-level=bus.pci:info";
 
+pub(crate) fn probe_words(log: &str, bdf: &str) -> String {
+    let device = format!("device: {bdf} ");
+    let behind = log.lines().skip_while(|line| !line.contains(&device));
+    let words = behind
+        .skip(1)
+        .take_while(|line| !line.contains("Probe PCI driver: "));
+    let words: Vec<&str> = words
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    match words.is_empty() {
+        true => "it wrote no line".to_owned(),
+        false => words.join(" | "),
+    }
+}
+
 /// `probed` treats an empty log as inconclusive and returns `true`.
 pub(crate) fn probed(log: &str, bdf: &str) -> bool {
     let device = format!("device: {bdf} ");
@@ -491,7 +515,8 @@ impl Captured {
             flockfile(self.stream);
             libc::fflush(self.stream);
             let (buf, len) = *self.cell;
-            let read = read(buf, len);
+            let whole = libc::ferror(self.stream) == 0;
+            let read = read(buf, if whole { len } else { 0 });
             funlockfile(self.stream);
             read
         }

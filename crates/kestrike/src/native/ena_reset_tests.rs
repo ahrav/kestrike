@@ -1,14 +1,15 @@
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{
-    DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register, reset_behind,
-    reset_shown,
+    DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register, kernel_reset_behind,
+    reset_behind, reset_shown,
 };
 use crate::native::ReleaseStage;
-use crate::native::pci::Command;
+use crate::native::pci::{Command, Function};
 use crate::native::pci_tests::Dir;
 
 const VERSION: u32 = 0x0000_000a;
@@ -31,6 +32,9 @@ pub(crate) struct Card {
     receives: Cell<bool>,
     resetting: Cell<bool>,
     pub(crate) resets: Cell<bool>,
+    pub(crate) kernel: RefCell<Option<PathBuf>>,
+    asked: Cell<bool>,
+    ones: Cell<usize>,
     ends: Cell<bool>,
     pub(crate) deletes: Cell<bool>,
     acts: RefCell<Vec<Act>>,
@@ -45,6 +49,9 @@ impl Default for Card {
             receives: Cell::new(false),
             resetting: Cell::new(false),
             resets: Cell::new(true),
+            kernel: RefCell::default(),
+            asked: Cell::new(false),
+            ones: Cell::new(0),
             ends: Cell::new(true),
             deletes: Cell::new(true),
             acts: RefCell::default(),
@@ -79,7 +86,16 @@ impl Card {
         }
     }
 
+    fn kernel_reset(&self) -> bool {
+        let written = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|file| file.len() == 1);
+        self.kernel.borrow().as_ref().is_some_and(written)
+    }
+
     pub(crate) fn writes(&self) -> bool {
+        if self.kernel_reset() {
+            self.events.set(false);
+            self.receives.set(false);
+        }
         self.events.get() || self.receives.get()
     }
 
@@ -106,19 +122,27 @@ impl Card {
 
 impl DeviceRegisters for Card {
     fn read(&self, register: Register) -> io::Result<u32> {
+        let kernel = self.kernel_reset();
+        if kernel && self.ones.get() > 0 {
+            self.ones.set(self.ones.get() - 1);
+            return Ok(u32::MAX);
+        }
         Ok(match register {
             Register::Version => VERSION,
             Register::ControllerVersion => CONTROLLER,
             Register::Caps => CAPS,
-            Register::DevSts if self.resetting.get() => READY | RESET_IN_PROGRESS,
+            Register::DevSts if self.resetting.get() || kernel && self.asked.get() => {
+                READY | RESET_IN_PROGRESS
+            }
             Register::DevSts => READY,
-            address if QUEUE_ADDRESSES.contains(&address) && self.events.get() => 0x7f40_1000,
+            address if QUEUE_ADDRESSES.contains(&address) && self.writes() => 0x7f40_1000,
             _ => 0,
         })
     }
 
     fn control(&self, value: u32) -> io::Result<()> {
         self.act(Act::Control(value));
+        self.asked.set(value == DEV_RESET);
         if !self.resets.get() {
             return Ok(());
         }
@@ -280,5 +304,33 @@ fn each_wait_lasts_the_reset_timeout_the_device_states() {
         assert!(shown.is_err(), "premise: the reset is not shown");
         let stated = Duration::from_millis(100);
         assert!(took >= stated, "{waits} waits took {took:?}");
+    }
+}
+
+/// The kernel's own reset over a function file whose bus-master bit reads `command`, on a card that reads all ones `ones` times behind it.
+fn kernel_reset(command: u16, ones: usize) -> (io::Result<()>, bool) {
+    let files = Dir::new(command, Some(true));
+    let dir = files.path();
+    let card = Card::default();
+    card.resets.set(false);
+    card.asked.set(true);
+    card.ones.set(ones);
+    *card.kernel.borrow_mut() = Some(dir.join("reset"));
+    let function = Function::file_backed(dir).unwrap();
+    let shown = kernel_reset_behind(&function, &card);
+    (shown, function.register().command().unwrap() == QUIET)
+}
+
+#[test]
+fn the_kernel_s_reset_is_shown_by_values_alone_and_leaves_bus_mastering_clear() {
+    for command in [QUIET, LIVE] {
+        for ones in [0, 1, 5] {
+            let (shown, clear) = kernel_reset(command, ones);
+            assert!(shown.is_ok(), "{command:#x} {ones}: {shown:?}");
+            assert!(clear, "{command:#x} {ones}");
+        }
+        let (shown, _) = kernel_reset(command, usize::MAX);
+        let refused = shown.expect_err("all ones is no answer").to_string();
+        assert!(refused.contains("DEV_STS reads all ones"), "{refused}");
     }
 }
