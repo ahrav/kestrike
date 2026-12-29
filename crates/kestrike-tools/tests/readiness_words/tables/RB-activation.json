@@ -873,7 +873,7 @@
           "const CHANGES_A_KEY: u64 = 4;",
           "const JOURNAL_MAX: u64 = 16_384;",
           "Self::regioned(config, recovery, mapped, above)",
-          "let limits = [AttachShape::delta_region(kind), JOURNAL_MAX];",
+          "let limits = [region, JOURNAL_MAX, JOURNAL_LONG];",
           "let journal = (keys.saturating_mul(CHANGES_A_KEY))",
           ".min(most)",
           ".max(JOURNAL_MIN);",
