@@ -45,7 +45,7 @@ fn a_wave_admits_no_restart_beside_an_unplanned_withdrawal_of_the_owner_its_rest
 
     withdrawn(&mut world, 3);
     assert_eq!(
-        pairs(host(1), &world.observation()),
+        pairs(host(1), &|_| false, &world.observation()),
         Pairs::Withdrawn(shard(3))
     );
     let beside = tick(&mut gate, &mut world, Vec::new());
@@ -246,7 +246,10 @@ fn a_retirement_that_the_pair_s_owner_requested_holds_the_wave_until_its_owner_s
         Some(Blocker::RetirementRequested),
     );
     world.states.insert(shard(3), row);
-    assert_eq!(pairs(host(1), &world.observation()), Pairs::Whole);
+    assert_eq!(
+        pairs(host(1), &|_| false, &world.observation()),
+        Pairs::Whole
+    );
     let first = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (first.state, admitted_pairs(&first)),

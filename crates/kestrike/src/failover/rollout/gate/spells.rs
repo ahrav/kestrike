@@ -15,6 +15,7 @@ use crate::net::ownership::{Shard, ShardGeneration};
 struct Spell {
     host: Host,
     generation: ShardGeneration,
+    began_us: u64,
     ran_us: u64,
     heard_us: Option<u64>,
 }
@@ -43,7 +44,15 @@ impl Spells {
 
     /// Whether the owner of `record` has read out of service for longer than `bound_us`.
     pub(super) fn owner_outlasts(&self, record: &ShardRecord, bound_us: u64) -> bool {
-        spell(&self.owners, record, record.owner).is_some_and(|spell| spell.ran_us > bound_us)
+        self.owner_ran_us(record) > Some(bound_us)
+    }
+
+    pub(super) fn owner_ran_us(&self, record: &ShardRecord) -> Option<u64> {
+        spell(&self.owners, record, record.owner).map(|spell| spell.ran_us)
+    }
+
+    pub(super) fn owner_began_us(&self, record: &ShardRecord) -> Option<u64> {
+        spell(&self.owners, record, record.owner).map(|spell| spell.began_us)
     }
 
     /// Whether the standby of `record` has read short of its wait entry for longer than `bound_us`.
@@ -88,6 +97,7 @@ fn heard(
             (_, None) => Spell {
                 host,
                 generation: record.generation,
+                began_us: now_us,
                 ran_us: 0,
                 heard_us: Some(now_us),
             },
