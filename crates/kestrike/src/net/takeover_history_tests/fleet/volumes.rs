@@ -559,7 +559,8 @@ impl Fleet<'_> {
         live: &mut Live<'_>,
         at: usize,
     ) -> Result<(), Stopped> {
-        let mut asked = std::collections::BTreeSet::new();
+        let waited = "an answered GET ahead of the volume's loss";
+        let mut asked_in_round = std::collections::BTreeMap::new();
         let mut resends = SWEEP_RESENDS;
         let tenure = live[at].as_ref().map(|serving| serving.tenure);
         while let Some(tenure) = tenure
@@ -571,18 +572,22 @@ impl Fleet<'_> {
                 .map(|(_, n)| n)
                 .collect();
             let mut listed = world.objects.iter().map(|object| object.n);
-            let unasked = listed.clone().find(|n| !asked.contains(n));
+            let unasked = (listed.clone()).find(|n| !asked_in_round.contains_key(n));
             let unread = listed.find(|n| !read.is_empty() && !read.contains(n));
             let Some(n) = unasked.or(unread) else {
                 break;
             };
-            if !asked.insert(n) {
+            if let Some(&round) = asked_in_round.get(&n) {
                 if resends == 0 {
-                    let waited = "an answered GET ahead of the volume's loss";
                     return Err(self.stalled(Some(at), waited));
+                }
+                if round == self.round {
+                    self.turns_while(live, (Some(at), waited), |fleet, _| fleet.round == round)?;
+                    continue;
                 }
                 resends -= 1;
             }
+            asked_in_round.insert(n, self.round);
             self.send(live, at, n, super::Purpose::Sweep);
             self.drain(live)?;
         }
