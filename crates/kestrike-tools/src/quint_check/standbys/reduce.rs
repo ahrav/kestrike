@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io;
+use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,10 @@ use crate::quint_check::forms::mutated;
 use crate::quint_check::{Case, Command, FIXTURE_LIMIT, Refusal};
 use crate::text::strip_str;
 
+#[cfg(test)]
+#[path = "reduce_tests.rs"]
+mod tests;
+
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
         r"\A  (pure val|pure def|action|def|val|type|var|const) ({}+)",
@@ -29,10 +34,6 @@ static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:pure[ \t]+(?:val|def)|action|def|val|type|var|const|run|temporal|assume|import|export)\b",
     )
 });
-static WORD: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(&format!("[A-Za-z_]{}*", *python::WORD)));
-static QUOTED: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r#"(?s)"[^"]*"|//[^\n]*|/\*.*?\*/|"|/\*"#));
 
 const PRUNABLE: [&str; 4] = ["action", "def", "val", "pure def"];
 
@@ -60,8 +61,41 @@ fn refused(case: &str, reason: &str, line: &str) -> Refusal {
     ))
 }
 
+/// `words` yields each longest run of [`python::is_word`] characters that opens with an ASCII letter or `_`,
+/// the first such opening behind the run before it.
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    WORD.find_iter(text).map(|m| m.as_str())
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let opens = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_';
+        let word = &rest[rest.bytes().position(opens)?..];
+        let end = word.find(|c| !python::is_word(c)).unwrap_or(word.len());
+        let (word, behind) = word.split_at(end);
+        rest = behind;
+        Some(word)
+    })
+}
+
+/// `quoted` finds the first string or comment of `text` that opens at `from` or behind it: a string through its
+/// closing quote, a line comment up to its line break, a block comment through its first `*/`. A string or a
+/// block comment that has no end gives its opening alone, `"` or `/*`.
+fn quoted(text: &str, from: usize) -> Option<Range<usize>> {
+    let mut start = from;
+    loop {
+        let opens = |byte: u8| matches!(byte, b'"' | b'/');
+        start += text[start..].bytes().position(opens)?;
+        let span = &text[start..];
+        let len = if span.starts_with('"') {
+            span[1..].find('"').map_or(1, |end| end + 2)
+        } else if span.starts_with("//") {
+            span.find('\n').unwrap_or(span.len())
+        } else if span.starts_with("/*") {
+            span[2..].find("*/").map_or(2, |end| end + 4)
+        } else {
+            start += 1;
+            continue;
+        };
+        return Some(start..start + len);
+    }
 }
 
 /// `entries` supplies the roots for reachability. It roots `init` unless `case.fields().extra` holds the marker
@@ -95,12 +129,12 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
         )));
     }
     let (mut end, mut counted, mut at) = (0, 0, 0);
-    for m in QUOTED.find_iter(text) {
-        let span = m.as_str();
+    while let Some(found) = quoted(text, end) {
+        let span = &text[found.clone()];
         let open = span == "\"" || span == "/*";
         if open || span.contains('\n') {
-            at += text[counted..m.start()].matches('\n').count();
-            counted = m.start();
+            at += text[counted..found.start].matches('\n').count();
+            counted = found.start;
             if open {
                 let reason = "a string or a block comment that has no end";
                 return Err(refused(case, reason, lines[at]));
@@ -113,12 +147,12 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
                 return Err(refused(case, reason, line));
             }
         }
-        out.push_str(&text[end..m.start()]);
+        out.push_str(&text[end..found.start]);
         out.extend(
             span.bytes()
                 .map(|byte| if byte == b'\n' { '\n' } else { ' ' }),
         );
-        end = m.end();
+        end = found.end;
     }
     out.push_str(&text[end..]);
     Ok(out)
@@ -213,10 +247,19 @@ pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Ite
             opened = opening;
             closed = false;
         }
-        let mut declarations = DECLARATION.find_iter(plain).peekable();
+        // A blank line changes no count below, and a line that opens inside a brace and closes none holds no
+        // declaration of the module's level.
+        let plain = if plain.bytes().all(|byte| byte == b' ') {
+            ""
+        } else {
+            plain
+        };
+        let level_reached = !plain.is_empty() && (depth == 0 || plain.contains('}'));
+        let mut declarations = level_reached.then(|| DECLARATION.find_iter(plain).peekable());
         for (offset, byte) in plain.bytes().enumerate() {
             let starts_declaration = declarations
-                .next_if(|item| item.start() == offset)
+                .as_mut()
+                .and_then(|found| found.next_if(|item| item.start() == offset))
                 .is_some();
             if starts_declaration
                 && depth == 0
@@ -315,20 +358,20 @@ pub(in crate::quint_check) fn prune(
         }
     }
     let prunable = |item: &Item<'_>| PRUNABLE.contains(&item.kind);
-    let named: HashMap<&str, HashSet<&str>> = found
+    let named: HashMap<&str, &[&str]> = found
         .iter()
         .filter(|item| prunable(item))
-        .map(|item| (item.name, code(&item.lines)))
+        .map(|item| (item.name, item.lines.as_slice()))
         .collect();
     let kept_kinds = found.iter().filter(|item| !prunable(item));
     let mut frontier: Vec<&str> = keep.iter().map(String::as_str).collect();
     frontier.extend(kept_kinds.flat_map(|item| code(&item.lines)));
     let mut reached = HashSet::new();
     while let Some(name) = frontier.pop() {
-        if let Some(words) = named.get(name)
+        if let Some(lines) = named.get(name)
             && reached.insert(name)
         {
-            frontier.extend(words.iter().copied());
+            frontier.extend(code(lines));
         }
     }
     let kept = found
