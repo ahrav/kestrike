@@ -8811,6 +8811,42 @@ fn the_directory_check_holds_the_saved_path_s_own_entry_to_the_locked_directory_
     );
 }
 
+/// The directory check holds the owner and mode that the lock's own descriptor reported when the check began
+/// to the rule, beside those of the directory its walk opened. The locked directory has mode 0750 when the
+/// check reads the lock's descriptor, and an act ahead of the walk sets it to 0700. The walk opens a private
+/// directory, which is the lock's by device and inode, and the check refuses by the reading of the lock's own
+/// descriptor. A check that judged owner and mode on the walk's descriptor alone would admit. With the
+/// directory private throughout, the check admits.
+#[test]
+fn the_directory_check_judges_the_mode_that_the_lock_s_own_descriptor_reported() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let private_throughout = setup.lock.check_authority_directory();
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let (acted, state) = (std::rc::Rc::clone(&ran), setup.state.clone());
+    let ahead = super::replay_control::ahead_of("directoryWalk", move || {
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        acted.set(acted.get() + 1);
+    });
+    let checked = setup.lock.check_authority_directory();
+    drop(ahead);
+    let behind = fs::metadata(&setup.state).unwrap().mode() & 0o777;
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        (private_throughout, ran.get(), behind),
+        (Ok(owner), 1, 0o700),
+        "the premise: (the check of the private locked directory, the runs of the act ahead of the walk, \
+         the directory's mode behind the act)"
+    );
+    assert_eq!(
+        checked,
+        Err(AdmissionError::StateDirectory),
+        "the check of a locked directory whose mode was 0750 when the check read the lock's descriptor \
+         and 0700 by its walk"
+    );
+}
+
 /// The path rule refuses an entry that is no directory though it meets the rule's owner and mode. The walk ends
 /// at a regular file as at any entry that is no link, and the rule takes the walk's descriptor as a held
 /// directory alone. A rule that took that descriptor with no reading of its kind would admit a private file

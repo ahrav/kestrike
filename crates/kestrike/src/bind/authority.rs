@@ -598,9 +598,12 @@ impl OwnerLock {
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
     /// the file system type from the held descriptor and walks two paths, links as written. It walks the
     /// canonical path the acquisition saved ([`state_dir`](Self::state_dir)) and requires that walk to end at
-    /// the directory the lock holds, by device and inode. The walk holds the directory it ends at, so the owner
-    /// and mode it judged there are the held directory's, and the comparison is of that descriptor with the
-    /// lock's: it resolves no name. The walk follows a link the saved path ends at, so behind the comparison the
+    /// the directory the lock holds, by device and inode. The walk holds the directory it ends at and judges
+    /// owner and mode on that descriptor, and the comparison is of that descriptor with the lock's: it
+    /// resolves no name. Device and inode show that the two descriptors hold one directory and no more: a
+    /// mount that maps IDs can report another owner through one of them. So the check holds the owner and mode
+    /// that the lock's own descriptor reported at the check's start to the same rule, the calling thread's user
+    /// and mode 0700. The walk follows a link the saved path ends at, so behind the comparison the
     /// saved path's own entry, read as `lstat` reads it, must be that directory as well: the locked directory
     /// moved aside with a link to it at its saved path is refused. That reading compares an identity, judges
     /// nothing and can only refuse. Ahead of the walk the check judges the path the lock was given by
@@ -649,7 +652,8 @@ impl OwnerLock {
         let (owner, walked) = admitted_directory(self.state_dir())?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryIdentity");
-        if !walked.is(&held).map_err(refused)? {
+        let private = held.uid() == owner && held.mode() & 0o777 == 0o700;
+        if !private || !walked.is(&held).map_err(refused)? {
             return Err(AdmissionError::StateDirectory);
         }
         let saved = fs::symlink_metadata(self.state_dir()).map_err(refused)?;
