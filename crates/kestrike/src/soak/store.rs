@@ -1073,6 +1073,188 @@ fn lab_wait(write: bool) {
     }
 }
 
+/// The measured pair's store: the table in the place of the directory's files, with each call's time written to
+/// `KESTRIKE_PAIR_TIMES`. It states the file store's namespace, which the seeded records name.
+#[cfg(kestrike_lab)]
+pub struct Measured<R> {
+    real: R,
+    out: Option<File>,
+    lines: Vec<u8>,
+}
+
+#[cfg(kestrike_lab)]
+impl<R: Store> Measured<R> {
+    fn over(real: R) -> Self {
+        let out = std::env::var_os("KESTRIKE_PAIR_TIMES").and_then(|path| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+        });
+        Self {
+            real,
+            out,
+            lines: Vec::new(),
+        }
+    }
+
+    fn timed<T>(&mut self, what: &str, count: usize, call: impl FnOnce(&mut R) -> T) -> T {
+        use std::io::Write as _;
+        let began = std::time::Instant::now();
+        let answered = call(&mut self.real);
+        let _ = writeln!(self.lines, "{what} {count} {}", began.elapsed().as_micros());
+        if self.lines.len() > 4096 {
+            self.flushed();
+        }
+        answered
+    }
+
+    fn flushed(&mut self) {
+        use std::io::Write as _;
+        if let Some(out) = self.out.as_mut() {
+            let _ = out.write_all(&self.lines);
+        }
+        self.lines.clear();
+    }
+
+    fn copied(&mut self, files: &mut LocalStore, dir: &Path) -> Result<(), String> {
+        use std::os::unix::ffi::OsStrExt as _;
+        let mut keys = Vec::new();
+        for entry in std::fs::read_dir(dir).map_err(|error| format!("pair table: {error}"))? {
+            let entry = entry.map_err(|error| format!("pair table: {error}"))?;
+            keys.extend(key_of(entry.file_name().as_bytes()));
+        }
+        for key in keys {
+            let held = self
+                .real
+                .read(&key)
+                .map_err(|_| format!("pair table: {} did not read", name_of(&key)))?;
+            if held.is_some() {
+                continue;
+            }
+            let read = files.read(&key);
+            let Some(item) =
+                read.map_err(|_| format!("pair files: {} did not read", name_of(&key)))?
+            else {
+                continue;
+            };
+            for version in 1..=item.version.get() {
+                let value = item.value.clone();
+                let write = match Version::new(version - 1) {
+                    None => Write::Create(value),
+                    Some(expect) => Write::Exact { expect, value },
+                };
+                match self.real.write(&key, &write) {
+                    Outcome::Committed(at) if at.get() == version => {}
+                    other => {
+                        return Err(format!(
+                            "pair table: {} at {version}: {other:?}",
+                            name_of(&key)
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(kestrike_lab)]
+impl<R> Drop for Measured<R> {
+    fn drop(&mut self) {
+        use std::io::Write as _;
+        if let Some(out) = self.out.as_mut() {
+            let _ = out.write_all(&self.lines);
+        }
+    }
+}
+
+#[cfg(kestrike_lab)]
+impl<R: Store> Store for Measured<R> {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.timed("read", 1, |real| real.read(key))
+    }
+
+    fn read_cause(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<Item>, crate::storage::store::ReadFailure> {
+        self.timed("read", 1, |real| real.read_cause(key))
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.timed("reads", keys.len(), |real| real.read_all(keys))
+    }
+
+    fn read_all_cause(
+        &mut self,
+        keys: &[Key],
+    ) -> Vec<Result<Option<Item>, crate::storage::store::ReadFailure>> {
+        self.timed("reads", keys.len(), |real| real.read_all_cause(keys))
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.timed("write", 1, |real| real.write(key, write))
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.timed("writes", writes.len(), |real| real.write_all(writes))
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.real.pause(us)
+    }
+
+    fn at_once(&self) -> usize {
+        self.real.at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.real.call_bytes()
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.real.limit(key)
+    }
+
+    fn namespace(&self) -> Namespace {
+        NAMESPACE
+    }
+}
+
+/// [`lab_client`] over `real` in the place of the directory's files, whose records it copies there where the table
+/// holds none.
+#[cfg(kestrike_lab)]
+pub fn lab_client_over<'l, R: Store + Send>(
+    lock: &'l mut OwnerLock,
+    nvme: &NvmeBinding,
+    real: R,
+) -> Result<
+    (
+        &'l OwnerLock,
+        Client<Measured<R>, impl WatermarkLog + Send + use<'l, R>>,
+        Named,
+    ),
+    String,
+> {
+    let lock: &'l OwnerLock = lock;
+    if reach(nvme) != Reach::Shared {
+        return Err("pair table: the mapping is not of shared reach".to_owned());
+    }
+    attachable(nvme)?;
+    let (dir, owner) = store_dir(lock)?;
+    let mut files = LocalStore::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
+    let (log, _) = seeded(&files).map_err(Unopened::text)?;
+    let dir = log.dir.clone();
+    let mut store = Measured::over(real);
+    store.copied(&mut files, &dir.shown())?;
+    let shard = Shard::new(SHARD).expect("nonzero shard");
+    let host = Host::new(HOST).expect("nonzero host");
+    let client = Client::open(store, log).map_err(|error| unopened(error, &dir.shown()).text())?;
+    Ok((lock, client, (shard, host, NAMESPACE)))
+}
+
 impl Store for LocalStore {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         #[cfg(kestrike_lab)]
