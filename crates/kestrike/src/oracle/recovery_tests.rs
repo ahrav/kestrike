@@ -2240,6 +2240,118 @@ fn an_excused_end_joins_the_use_of_another_label_in_one_legal_order() {
     );
 }
 
+/// An end by eviction that counts as the recovery's refusal joins the other
+/// labels of its key in one legal order as well.
+///
+/// The cut captured A and B of K, each from one witnessed publication, and
+/// T1 reads A behind a publication of A at version three. Where T1 restores
+/// nothing, an end of B by eviction is the recovery's refusal of B. It
+/// shares no row with the publication that supplies the hit, so one order
+/// holds both, and the history passes. It passes as well with a timed-out
+/// cover of versions two and three ahead of the end: one order refuses the
+/// cover, evicts B and lands the publication.
+///
+/// In the second form the cut captured C of another key too. T1 restores C
+/// and serves it while the end of B is open, and the timed-out cover of both
+/// versions stands ahead of the end. Where the publication of A is made
+/// ahead of the cover, one order refuses the cover and evicts B ahead of the
+/// restore, so the history passes. Where A's fill is made ahead of the cover
+/// and its publication behind the restore, no order holds both labels. With
+/// the cover landed, the end reports it, and the cover took version three
+/// from the fill, so the hit is the live-only A's. With the cover refused,
+/// the eviction waited for the fill past the restore, so it selected the
+/// live-only B. The history fails at the hit, the later of the two rows.
+#[test]
+fn a_refusal_by_eviction_joins_the_use_of_another_label_in_one_legal_order() {
+    use super::outcome::VisibilityCause::Eviction;
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    // The captures of A and of B, and of C where T1 restores it, behind
+    // T1's activation from the cut.
+    let captured = |with_c: bool| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        s.untrusted_next(K);
+        attempt_of_b(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        if with_c {
+            s.publish(J, C, BODY);
+            s.captured(RECOVERED, (J, C), CUT, (0, 3));
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s
+    };
+    let cover_both = |s: &mut Script| {
+        let mut invalidation = s.begin_invalidate(K);
+        invalidation.set_covers(Cover::Range { lo: 2, hi: 3 });
+        s.close_custody(invalidation, TIMED_OUT);
+    };
+    // T1 restores nothing.
+    let refused = |covered: bool| {
+        let mut s = captured(false);
+        attempt(&mut s, 3, None);
+        if covered {
+            cover_both(&mut s);
+        }
+        s.ended(K, B, Eviction);
+        hit_at(&mut s, 1);
+        s.finish()
+    };
+    // The end of B is open across T1's restore of C.
+    let across = |filled_ahead: bool| {
+        let mut s = captured(true);
+        let fill = filled_ahead.then(|| s.fill(K, A, BODY));
+        if fill.is_none() {
+            attempt(&mut s, 3, None);
+        }
+        cover_both(&mut s);
+        let end = s.begin_ended(K, B, Eviction);
+        restore_c(&mut s);
+        let served = s.lookup(J, HIT, Some(C));
+        s.deliver(served, J, C, BODY, Outcome::Complete, bytes(J, C, BODY));
+        if let Some(fill) = fill {
+            let mut publication = s.open(fill, ActionKind::Publish, K, Some(A));
+            publication.set_version(3);
+            s.close_custody(publication, TIMED_OUT);
+        }
+        s.close(end, None);
+        hit_at(&mut s, 1);
+        s.finish()
+    };
+    let account = |history: &History| {
+        let told = |verdict| match verdict {
+            Verdict::Violation(failed) => (failed.rule.text(), failed.op),
+            verdict => panic!("{verdict:?}"),
+        };
+        preserved(history).map_err(told).map(|accounts| {
+            let counts = accounts
+                .iter()
+                .map(|account| (account.members, account.served));
+            counts.collect::<Vec<_>>()
+        })
+    };
+    let passes = [
+        ("refused, no cover", refused(false), (0, 0)),
+        ("refused, a timed-out cover of both", refused(true), (0, 0)),
+        ("refused across the restore of C", across(false), (1, 1)),
+    ];
+    for (case, history, counts) in passes {
+        judges(case, &history, Due::Passes);
+        assert_eq!(account(&history), Ok(vec![counts]), "{case}, the account");
+    }
+    let held = across(true);
+    let case = "held behind the restore of C by A's fill";
+    judges(case, &held, Due::LiveOnly(ActionKind::Lookup));
+    let hit =
+        (held.rows().iter()).rfind(|row| row.kind == ActionKind::Lookup && row.label == Some(A));
+    let shown = (
+        "a recovery restored a live-only entry",
+        hit.expect("the hit of A").op,
+    );
+    assert_eq!(account(&held), Err(shown), "{case}, the account");
+}
+
 /// A removal of a live-only entry's label in T1, which restores nothing of
 /// its key, selects a member that T1 held.
 ///
