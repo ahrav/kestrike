@@ -461,10 +461,10 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
 
 /// The front under a clock that the case sets, over a client whose session stands and that the owner answers nothing
 /// meanwhile. A row starts at the first step that reads its intended time and not a microsecond ahead of it. A front of no
-/// flight or of nine, a front over another one's flights, a clock that goes back and a load's fill that failed are each a
-/// cut. A front that was cut answers its cut from then on, also where no flight of its own is left. A caller that turns
-/// the client until it holds no flight goes on with another front. The last start whose deadline the clock can read is
-/// taken, and one a microsecond later is a cut that starts nothing.
+/// flight or of nine, a front that has fewer flights standing than the client holds, one that has more, a clock that goes
+/// back and a load's fill that failed are each a cut. A front that was cut answers its cut from then on, also where no
+/// flight of its own is left. A caller that turns the client until it holds no flight goes on with another front. The last
+/// start whose deadline the clock can read is taken, and one a microsecond later is a cut that starts nothing.
 #[test]
 fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
     fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<bool, Cut> {
@@ -509,9 +509,15 @@ fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
         }
 
-        let at = u64::MAX - WAIT_US - 10;
         let drop = &mut |_, _, _| Ok(());
+        let at = at + 10 + WAIT_US;
         client.turn(&mut || Some(at), drop).unwrap();
+        let mut left = Front::tape((&rows, at), objects, FLIGHTS);
+        assert_eq!(step(&mut left, client, at + 10), Ok(false));
+        let at = u64::MAX - WAIT_US - 10;
+        client.turn(&mut || Some(at), drop).unwrap();
+        let why = Cut::new("front: the client's count of flights is 0 and the front's 1");
+        assert_eq!(step(&mut left, client, at), Err(why));
         let rows = [get(10, 0), get(11, 1)];
         let mut tape = Front::tape((&rows, at), objects, FLIGHTS);
         assert_eq!(step(&mut tape, client, at + 10), Ok(false));
