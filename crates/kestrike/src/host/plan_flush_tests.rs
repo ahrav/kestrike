@@ -135,12 +135,11 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
     }
 }
 
-/// The row of `nvme` is 2,048 blocks above the certified end and 128 blocks not yet durable; its step is the first
-/// and its margin half of it, so the region it needs is `2 * (2,048 + 1,024) + 2,048` blocks. A layout holds four
-/// delta blocks a key and three more, so 2,048 keys are the fewest whose region holds the row. A volume keeps 256
-/// and 8 and a rotating disk 256 and 144 over every region of 1,024 blocks or more.
+/// A row of 2,048 uncertified blocks has a step of 2,048 blocks and a margin of 1,024 blocks and requires a region
+/// of at least `2 * (2,048 + 1,024) + 2,048` blocks. `delta_blocks` returns `4 * keys_max + 3`, so 2,048 keys is
+/// the minimum for a region of at least 8,192 blocks.
 #[test]
-fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queue_128_and_144_and_a_volume_keeps_256_and_8()
+fn each_kind_s_plan_holds_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queues_128_on_nvme_144_on_hdd_and_8_on_a_volume()
  {
     assert_eq!(2 * (2_048 + 1_024) + 2_048, 8_192);
     let nvme = Some(DeviceKind::Nvme);
@@ -154,9 +153,11 @@ fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_81
     assert_eq!(sized(2_048, hdd), (8_195, row, 1));
     let queued = (WIDE.0, 144, WIDE.2, WIDE.3);
     assert_eq!(sized(2_047, hdd), (8_191, queued, 1));
+    let row = (2_048, 8, 2_048, 1_024);
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
-        assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(4_096, kind), (16_387, row, 1), "{kind:?}");
+        assert_eq!(sized(2_048, kind), (8_195, row, 1), "{kind:?}");
+        assert_eq!(sized(2_047, kind), (8_191, WIDE, 1), "{kind:?}");
     }
 }
 

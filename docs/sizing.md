@@ -143,8 +143,8 @@ the run, it reads the slots that start in one stretch of the volume, at most
 writes of the evicted objects come on top.
 
 Maintenance runs once in each turn of the owner, and a turn's call takes at
-most 4 times the storage's least work on `nvme`, 6 times on `hdd` and the least on
-`ebs`. A call with nothing to do spends nothing. The figure matters where
+most 4 times the storage's least work on `nvme` and on `ebs` and 6 times on
+`hdd`. A call with nothing to do spends nothing. The figure matters where
 readers come back to most of what is stored. A get marks the object it
 reads. The eviction hand clears a mark and passes on, so an object that was
 read since the hand's last round stays for one more round, and the hand
@@ -932,15 +932,15 @@ every reach:
   `crates/kestrike/src/host/plan.rs`): the blocks a tenure stands above its
   certified end, and the blocks that wait for their write at once. A step
   reserves as many blocks as the first, and the store steps and the roll
-  are asked half as many ahead of each bound. An EBS volume holds 256 and 8:
-  it reserves 256 blocks at a step, and its roll is
-  due 128 blocks ahead of the last. An NVMe device holds 2,048 and 128
+  are asked half as many ahead of each bound. An NVMe device holds 2,048 and 128
   where its delta region holds 8,192 blocks or more, a sizing of 2,048 keys
   or more: it reserves 2,048 blocks at a step, asks its store steps 1,024
   blocks ahead of each bound, and its roll is due 1,024 blocks ahead of the
   last. A rotating disk holds 2,048 and 144 over such a region, with the
   step and the margin of an NVMe device, and 256 and 144 over a smaller one
-  of 1,024 blocks or more. A region that does not hold its kind's row keeps
+  of 1,024 blocks or more. An EBS volume holds 2,048 and 8 over such a
+  region, with the step and the margin of an NVMe device, and 256 and 8 over
+  a smaller one of 1,024 blocks or more. A region that does not hold its kind's row keeps
   256, 256 and 128 from 1,024 blocks (`SUFFIX`), with a queue of 8 and on a
   rotating disk of 144, and 64, 64 and 32 below,
   a sizing of fewer than 256 keys (`SUFFIX_SMALL`), so
@@ -949,8 +949,8 @@ every reach:
   restart may read as the unflushed tail: a block there that the device
   lost, with no whole block of a later write command behind it, costs the tenure's
   records from that block on and holds no load, so a plan can lose the
-  records of 2,048 blocks that way on an NVMe device and a rotating disk,
-  of 256 on an EBS volume
+  records of 2,048 blocks that way where its region holds its kind's row,
+  of 256 over a smaller region of 1,024 blocks or more
   and of 64 in the smallest region. A start reads those blocks beside
   its replay: 2,048 blocks are 8,388,608 bytes, 42 ms of an NVMe device's
   recovery share of 200 MB a second. On a rotating disk the same 2,048

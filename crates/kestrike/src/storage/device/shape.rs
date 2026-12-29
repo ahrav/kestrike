@@ -608,7 +608,7 @@ impl AttachShape {
                 queue: 192,
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
-                maintain: 1,
+                maintain: 4,
                 reads: None,
                 best_fit: true,
                 hold_full: true,
@@ -729,8 +729,7 @@ impl AttachShape {
     /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
     pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Nvme | DeviceKind::Hdd => 2_048,
-            DeviceKind::Ebs => 256,
+            DeviceKind::Nvme | DeviceKind::Ebs | DeviceKind::Hdd => 2_048,
         }
     }
 

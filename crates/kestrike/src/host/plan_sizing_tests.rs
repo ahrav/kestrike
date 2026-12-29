@@ -878,12 +878,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(work),
-        [1, 4, 6],
+        [4, 4, 6],
         "a turn's maintenance work on each kind, in multiples of the storage's least"
     );
     page.states(&format!(
         "Maintenance runs once in each turn of the owner, and a turn's call takes at most {} times the \
-         storage's least work on `nvme`, {} times on `hdd` and the least on `ebs`.",
+         storage's least work on `nvme` and on `ebs` and {} times on `hdd`.",
         work(DeviceKind::Nvme),
         work(DeviceKind::Hdd)
     ));
@@ -1420,9 +1420,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("On an EBS volume and a rotating disk that age is one nanosecond");
     let ebs = bounds(Some(Ebs));
     assert_eq!(bounds(None), ebs);
+    let volume = bounds_at(Some(Ebs), 4096);
+    assert_eq!(bounds_at(None, 4096), volume);
     assert_eq!(
-        [None, Some(Ebs)].map(|kind| bounds_at(kind, 4096)),
-        [ebs; 2]
+        (volume.limits.flush_ns, volume.limits.rest_ns),
+        (ebs.limits.flush_ns, ebs.limits.rest_ns)
     );
     assert_eq!((ebs.limits.flush_ns, ebs.limits.rest_ns), (1, 0));
     let nvme = bounds(Some(Nvme));
@@ -1498,10 +1500,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let queue = SUFFIX.limits.queue_blocks;
     let hdd = bounds(Some(Hdd));
     let waiting = hdd.limits.queue_blocks;
-    page.states(&format!(
-        "An EBS volume holds {above} and {queue}: it reserves {step} blocks at a step, and its roll is due \
-         {ahead} blocks ahead of the last."
-    ));
     // The row of an NVMe device, where the region holds it: a sizing of 2,048 keys is the least.
     let row = bounds_at(Some(Nvme), 4096);
     let held = 2 * (row.step + row.margin) + row.limits.uncertified;
@@ -1551,6 +1549,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (hdd.limits.uncertified, hdd.step, hdd.margin),
         (above, step, ahead)
     );
+    assert_eq!(bounds_at(Some(Ebs), 2048), volume);
+    assert_eq!(bounds_at(Some(Ebs), 2047), ebs);
+    assert_eq!(
+        (volume.limits.uncertified, volume.step, volume.margin),
+        (row.limits.uncertified, row.step, row.margin)
+    );
+    assert_eq!(
+        (
+            ebs.limits.uncertified,
+            ebs.limits.queue_blocks,
+            ebs.step,
+            ebs.margin
+        ),
+        (above, queue, step, ahead)
+    );
+    assert_eq!(volume.limits.queue_blocks, queue);
+    page.states(&format!(
+        "An EBS volume holds {} and {queue} over such a region, with the step and the margin of an NVMe device, \
+         and {above} and {queue} over a smaller one of {} blocks or more.",
+        grouped(volume.limits.uncertified),
+        grouped(threshold)
+    ));
     let run = crate::storage::device::AttachShape::suffix_run(Hdd);
     let held = crate::storage::device::AttachShape::suffix_wait_ns(Hdd) / 1_000_000;
     page.states(&format!(
@@ -1589,9 +1609,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (row.step - 1) / span
     ));
     page.states(&format!(
-        "so a plan can lose the records of {} blocks that way on an NVMe device and a rotating disk, of \
-         {above} on an EBS volume and of {} in the smallest region",
+        "so a plan can lose the records of {} blocks that way where its region holds its kind's row, of \
+         {above} over a smaller region of {} blocks or more and of {} in the smallest region",
         grouped(row.limits.uncertified),
+        grouped(threshold),
         small.limits.uncertified
     ));
     let share = crate::storage::AttachShape::free_slot_share(Nvme);

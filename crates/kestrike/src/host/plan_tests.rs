@@ -180,19 +180,19 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let owner = plan.owner(&storage);
     let owner = owner.expect("the plan's caps over its own storage");
     assert!(storage.maintain_minimum() > 0);
-    assert_eq!(plan.shaped().maintain, 1, "the row of `ebs`");
+    assert_eq!(plan.shaped().maintain, 4, "the row of `ebs`");
     assert_eq!(
         owner.maintain_work,
-        storage.maintain_minimum(),
+        4 * storage.maintain_minimum(),
         "the caps fund a turn with the row's multiple of the storage's least"
     );
-    let mut fourfold = plan.clone();
-    fourfold.shaped.maintain = 4;
-    let funded = fourfold.owner(&storage).expect("the caps of a row of four");
+    let mut single = plan.clone();
+    single.shaped.maintain = 1;
+    let funded = single.owner(&storage).expect("the caps of a row of one");
     assert_eq!(
         funded.maintain_work,
-        4 * storage.maintain_minimum(),
-        "caps that took the least whatever the shape states would fund one under a row of four"
+        storage.maintain_minimum(),
+        "caps that took four times the least whatever the shape states would fund four under a row of one"
     );
     drop(storage);
     let dataplane = plan.dataplane();
@@ -961,7 +961,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_that_states_a
         puts: 4,
         small_puts: 0,
         open_writes: 13,
-        maintain: 1,
+        maintain: 4,
     };
     let ebs = mapped(DeviceKind::Ebs);
     for entry in [None, Some(&ebs)] {
