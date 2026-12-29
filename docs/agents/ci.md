@@ -424,7 +424,7 @@ Pull requests and pushes to `main` run, in dependency order:
    that holds 1.8 times the step's build in the record of 2026-12-28
    below; the lane's
    deadlines stand
-   58 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   85 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -586,9 +586,9 @@ Pull requests and pushes to `main` run, in dependency order:
    three times its run, and that of clippy, 36 minutes, is the least whole minute that
    holds twice its run. With them and with the deadlines of the steps
    behind the suite, which the end of this item states, the lane's
-   deadlines stand 58 minutes
+   deadlines stand 85 minutes
    above the workflow's step of 303, as the paragraph on
-   the sum below states, and the suite's watchdog keeps its minutes.
+   the sum below states.
    Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -649,7 +649,7 @@ Pull requests and pushes to `main` run, in dependency order:
    has 1 minute for the same check and the start of
    `classify-atomics --help`; it gave the step `campaign-perf` 2 of the 3
    minutes it had.
-   The suite runs under a watchdog of 123 minutes. In a run on
+   The suite runs under a watchdog of 150 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
    four test threads and from built test binaries, the suite took
@@ -658,21 +658,10 @@ Pull requests and pushes to `main` run, in dependency order:
    the supervisor library's 376, `net_unit` 339, the simulation worker
    197 and the simulation host's `host` executable 189. The `tools`
    executable alone took 1,595, 1,607 and 1,633 seconds in three runs
-   there. The watchdog holds 1.84 times the suite's 3,990 seconds, where
-   it held 140 minutes and twice them: when it was cut to 123, the
-   workflow's step held 303
-   minutes, its file changed by the chaos contract's route alone, the
-   lab steps behind `lab-doc` took 6 of those minutes, the step
-   `measure` 1, and the step
-   `build-cell` and the build steps at 1.8 times their builds took 13
-   more. The watchdog had every minute the listings, `clippy` and the
-   build steps left of the 298 minutes that the lane's deadlines summed
-   to until 2026-12-26, and it keeps its 123 minutes where the deadlines
-   of that day take the sum above the workflow's step. On 2026-12-19, on such a host
+   there. On 2026-12-19, on such a host
    and in such a cgroup, on four test threads and from the built test
    binaries of the first of the two runs of that day, the lane's suite
-   command took 5,453 seconds outside the lane, and the watchdog holds
-   1.35 times that run. On 2026-12-28, at `main`'s commit `499f1ac11c`,
+   command took 5,453 seconds outside the lane. On 2026-12-28, at `main`'s commit `499f1ac11c`,
    on an aarch64 host of 64 CPUs with other work beside it, in the
    frame of 18 GiB and on four test threads, it took 6,625 seconds,
    `net_unit` 1,115 of them. One case there builds the tools twice from
@@ -682,8 +671,11 @@ Pull requests and pushes to `main` run, in dependency order:
    `net_unit` took 791 seconds in that frame, whose processes held
    11,587 MiB of anonymous memory at the most. On 2026-12-29, over the
    train that brought that change to `main` as `d22a50472d`, the suite
-   took 6,864 seconds in that frame, 516 under the watchdog. Its `tools`
-   executable took 2,191 of them on four test threads and used about two
+   took 6,864 seconds in that frame, where the watchdog then held 7,380. It
+   holds 9,000 since, 1.31 times that run: it bounds a hang, and it was
+   raised once and does not follow the suite's growth. Where the suite
+   reads above 7,500 seconds, cut the cost of its cases. In that run the `tools`
+   executable took 2,191 seconds on four test threads and used about two
    of the four CPUs, since its cases wait on children and clocks. On
    eight test threads it took 1,641 seconds in the same frame, with every
    case passed, so the lane names `tools=8` in `PEAK_RSS_THREADS` and the
@@ -696,7 +688,7 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 361 minutes, 58 minutes above the
+   `same_features` among them, sum to 388 minutes, 85 minutes above the
    workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
    to 60 seconds, stand outside that sum. The job holds
    323. The workflow's file stays as it is while the workflow is switched
@@ -721,7 +713,7 @@ Pull requests and pushes to `main` run, in dependency order:
    so does a workflow step that moves without it. Until 2026-12-26 the
    case also held five minutes of margin between the sum and the step;
    it holds none now. When the workflow is switched on again, its step
-   takes the 58 minutes that the sentence states, and five more where
+   takes the 85 minutes that the sentence states, and five more where
    the margin is kept, and the job's `timeout-minutes` moves with the
    step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
    holds the job ten minutes above the budgets of its steps. The row
@@ -778,12 +770,12 @@ Pull requests and pushes to `main` run, in dependency order:
    a job's log holds of a step's time on the runner that ran it. In
    this lane `step` writes the line, and the build of the census tool
    ahead of `clippy` writes its own. The suite runs from `judge`
-   under its 123-minute watchdog, and `judge` writes the suite's line
-   behind it, as `suite took 3990 s of its 123m watchdog`, in this lane
+   under its 150-minute watchdog, and `judge` writes the suite's line
+   behind it, as `suite took 3990 s of its 150m watchdog`, in this lane
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 361 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 388 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -960,7 +952,7 @@ Pull requests and pushes to `main` run, in dependency order:
    measured. The `took` lines of the first `workspace` job on each
    class are the figures these five deadlines are judged by: a step
    whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 361 minutes of deadlines.
+   to hold is rebalanced inside the lane's 388 minutes of deadlines.
 
    The steps behind the suite have a record in the lane's present
    frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
