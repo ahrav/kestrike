@@ -287,7 +287,7 @@ impl Stand {
         let misplaced = self.form == Form::Misplaced
             && write.is_none()
             && self.ranges[at].pasts.len() > 1
-            && own.turns % 5 == 0;
+            && own.turns.is_multiple_of(5);
         if let Some(version) = write {
             let old = match self.ledger[at][unit] {
                 Kept::Known(old) => old,
@@ -389,7 +389,10 @@ impl Stand {
             self.offer(at, &mut own, None, unit);
         }
         let unwritten = |unit: &usize| self.ledger[at][*unit] == Kept::None;
-        let rewrite = (own.turns % 4 == 0).then_some((own.turns / 4) as usize % RECORDS);
+        let rewrite = own
+            .turns
+            .is_multiple_of(4)
+            .then_some((own.turns / 4) as usize % RECORDS);
         let written = match (0..RECORDS).find(|unit| unwritten(unit) && free(&own, unit)) {
             Some(unit) => Some((unit, 1)),
             None => rewrite.and_then(|unit| match self.ledger[at][unit] {

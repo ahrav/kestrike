@@ -106,6 +106,7 @@ fn kills(lines: &[Value]) -> Vec<usize> {
 }
 
 type Plant = (&'static str, fn(&mut Vec<Value>), &'static str);
+type Refused = (fn(&mut Vec<Value>), &'static str);
 
 fn planted(plant: fn(&mut Vec<Value>)) -> Value {
     let mut lines = whole();
@@ -146,7 +147,7 @@ fn a_whole_record_passes_by_every_criterion() {
     }
 }
 
-fn stops_half_at(lines: &mut Vec<Value>, p99_us: u64) {
+fn stops_half_at(lines: &mut [Value], p99_us: u64) {
     for at in acts(lines, Kind::Stop).into_iter().step_by(2) {
         lines[at]["serving"]["behind"]["p99_us"] = json!(p99_us);
     }
@@ -358,12 +359,11 @@ fn each_criterion_has_a_record_that_shows_nothing_of_it_and_reads_no_evidence() 
 
 fn lenient(strict: bool) {
     let judgement = planted(|lines| {
-        for at in 0..lines.len() {
-            if lines[at]["line"] == "act" {
-                lines[at]["serving"]["ahead"]["compared"] = json!(0);
-                lines[at]["serving"]["behind"]["compared"] = json!(0);
-                lines[at]["again"]["compared"] = json!(0);
-            }
+        let acts = lines.iter_mut().filter(|line| line["line"] == "act");
+        for act in acts {
+            act["serving"]["ahead"]["compared"] = json!(0);
+            act["serving"]["behind"]["compared"] = json!(0);
+            act["again"]["compared"] = json!(0);
         }
     });
     let failed = |one: &Value| one["verdict"] == "fail";
@@ -499,7 +499,7 @@ fn a_record_outside_its_form_is_refused_by_its_line() {
         plant(&mut lines);
         judged(&text(&lines)).unwrap_err()
     };
-    let plants: [(fn(&mut Vec<Value>), &str); 13] = [
+    let plants: [Refused; 13] = [
         (
             |lines| lines[1]["weather"] = json!("fine"),
             "line 2: weather: the key is unknown",

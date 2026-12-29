@@ -40,13 +40,15 @@ use crate::storage::device::DeviceAcceptance;
 /// The bound of a range's stop, in microseconds of the clock that [`Drive::turn`] receives.
 pub const DRAIN_BOUND_US: u64 = 30_000_000;
 
+type Kept = Mutex<Vec<(u64, DeviceLease)>>;
+
 #[derive(Debug)]
 pub struct Shared {
     lost: Arc<AtomicBool>,
     disabled: AtomicBool,
     /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
     phases: Box<[AtomicU64]>,
-    leases: Box<[Mutex<Vec<(u64, DeviceLease)>>]>,
+    leases: Box<[Kept]>,
 }
 
 impl Shared {
