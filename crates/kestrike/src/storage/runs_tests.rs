@@ -85,6 +85,17 @@ fn a_round_that_took_three_runs_with_none_waiting_and_a_free_run_throughout_lets
 }
 
 #[test]
+fn one_upload_whose_wait_spans_two_rounds_leaves_one_run_wanted() {
+    let mut rounds = Rounds::start();
+    assert_eq!(rounds.round(1, 0, 0), 1);
+    rounds.at.tail = position(2);
+    rounds.ahead.read(&rounds.at);
+    (rounds.at.waiting, rounds.at.taken) = (0, rounds.at.taken + 1);
+    (rounds.at.now_us, rounds.at.under) = (rounds.at.now_us + 500, 3);
+    assert_eq!(rounds.ahead.read(&rounds.at).1, 1);
+}
+
+#[test]
 fn a_dry_round_with_no_upload_waiting_leaves_the_wanted_runs() {
     let mut rounds = Rounds::start();
     (0..5).for_each(|_| {
