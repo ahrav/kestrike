@@ -1,10 +1,33 @@
 //! Headroom reserves whole runs for uploads.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+
 use super::recovery::{LSN_SHIFT, reusable};
 
 pub(super) const BLOCKS: usize = 4096;
 
 const ROUND_LEAST_US: u64 = 1_000;
+
+#[derive(Debug)]
+pub(super) struct RunWords {
+    pub(super) waiters: AtomicU32,
+    pub(super) awaited_us: AtomicU64,
+    pub(super) refused_run: AtomicU64,
+    pub(super) pressed: AtomicBool,
+    pub(super) taken: AtomicU64,
+}
+
+impl RunWords {
+    pub(super) const fn none() -> Self {
+        Self {
+            waiters: AtomicU32::new(0),
+            awaited_us: AtomicU64::new(0),
+            refused_run: AtomicU64::new(0),
+            pressed: AtomicBool::new(false),
+            taken: AtomicU64::new(0),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Flying {
