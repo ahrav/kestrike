@@ -7417,7 +7417,7 @@ struct Batch {
 }
 
 /// The replay window's size in sequences under the owner's caps.
-fn replay_window() -> u64 {
+pub(super) fn replay_window() -> u64 {
     super::session::Sessions::words(OWNER.caps.window) as u64 * 64
 }
 

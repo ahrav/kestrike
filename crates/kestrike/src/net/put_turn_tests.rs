@@ -9,8 +9,8 @@ use super::owner::{
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads};
 use super::put_tests::{
-    Scene, cancel, lending_storage, prepare, request, scene_roomy, scene_roomy_capped,
-    scene_roomy_over,
+    Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
+    scene_roomy_capped, scene_roomy_over,
 };
 use super::serve::ServeConfig;
 use super::session::Caps;
@@ -176,56 +176,62 @@ pub(super) const THREE: OwnerConfig = OwnerConfig {
 
 #[test]
 fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes() {
-    scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
-        let (first, second, third) = (
-            payload(12_000, 4202),
-            payload(12_000, 4203),
-            payload(12_000, 4204),
-        );
-        let (late, _) = ready(&mut scene, PEER, request(0, 1), 7, &third);
-        let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
-        let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
-        upload_held(&mut scene, one, &first, count);
-        upload_held(&mut scene, two, &second, count);
-        assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
-        scene.replies(PEER);
-        scene.replies(OTHER);
-        let get = scene.get(OTHER, request(0, 1), 9);
-        scene.inject(OTHER, &get);
-        let (header, body) = piece(&mut scene, late, &third, 0);
-        scene.inject_edited(PEER, &header, &body, |_| {});
-        let before = scene.owner.serve_report().requests;
-        record();
-        scene.turns(1);
-        let steps = recorded();
-        assert_eq!(
-            steps,
-            [
-                Step::Turn,
-                Step::Published,
-                Step::Looked,
-                Step::Offered,
-                Step::Handed,
-                Step::Published,
-                Step::Received,
-                Step::Verdicts,
-                Step::Hits,
-                Step::Progress
-            ],
-            "the look between the two publishes takes the offer and leaves the GET to the receive step"
-        );
-        assert_eq!(scene.owner.put_report().published, 2);
-        assert_eq!(
-            scene.owner.serve_report().requests - before,
-            1,
-            "the receive step takes the GET the look left"
-        );
-        let (header, body) = piece(&mut scene, late, &third, 1);
-        scene.inject_edited(PEER, &header, &body, |_| {});
-        scene.turns(6);
-        assert_eq!(scene.owner.put_report().published, 3);
-        assert!(scene.visible(7), "the offer the look took publishes");
-    });
+    for (offers, asks) in [(PEER, OTHER), (OTHER, PEER)] {
+        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+            let (first, second, third) = (
+                payload(12_000, 4202),
+                payload(12_000, 4203),
+                payload(12_000, 4204),
+            );
+            let (late, _) = ready(&mut scene, offers, request(0, 1), 7, &third);
+            let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
+            let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
+            upload_held(&mut scene, one, &first, count);
+            upload_held(&mut scene, two, &second, count);
+            assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
+            scene.replies(PEER);
+            scene.replies(OTHER);
+            let (header, body) = piece(&mut scene, late, &third, 0);
+            scene.inject_edited(offers, &header, &body, |_| {});
+            let get = scene.get(asks, request(0, 1), 9);
+            scene.inject(asks, &get);
+            let before = (
+                scene.owner.serve_report().requests,
+                scene.owner.report().dropped,
+            );
+            record();
+            scene.turns(1);
+            let steps = recorded();
+            assert_eq!(
+                steps,
+                [
+                    Step::Turn,
+                    Step::Published,
+                    Step::Looked,
+                    Step::Offered,
+                    Step::Handed,
+                    Step::Published,
+                    Step::Received,
+                    Step::Verdicts,
+                    Step::Hits,
+                    Step::Progress
+                ],
+                "the look between the two publishes takes the offer and leaves the GET to the receive step"
+            );
+            assert_eq!(scene.owner.put_report().published, 2);
+            assert_eq!(
+                scene.owner.serve_report().requests - before.0,
+                1,
+                "the receive step takes the GET the look left"
+            );
+            assert_eq!(scene.owner.report().dropped, before.1);
+            let (header, body) = piece(&mut scene, late, &third, 1);
+            scene.inject_edited(offers, &header, &body, |_| {});
+            scene.turns(6);
+            assert_eq!(scene.owner.put_report().published, 3);
+            assert!(scene.visible(7), "the offer the look took publishes");
+        });
+    }
 }
 
 #[test]
@@ -289,6 +295,61 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
             );
         },
     );
+}
+
+#[test]
+fn a_look_leaves_an_offer_one_replay_window_above_a_frame_it_left_before() {
+    let window = replay_window();
+    for (distance, looked) in [(window - 1, true), (window, false)] {
+        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+            let (first, second, third) = (
+                payload(12_000, 4212),
+                payload(12_000, 4213),
+                payload(12_000, 4214),
+            );
+            let (late, _) = ready(&mut scene, PEER, request(0, 1), 7, &third);
+            let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
+            let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
+            upload_held(&mut scene, one, &first, count);
+            upload_held(&mut scene, two, &second, count);
+            assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
+            scene.replies(PEER);
+            scene.replies(OTHER);
+            let again = scene.frame(
+                PEER,
+                Kind::PutPrepare,
+                late.at,
+                7,
+                prepare(late.serial, third.len() as u32, 60_000),
+            );
+            let (data, body) = piece(&mut scene, late, &third, 0);
+            let data = Header {
+                sequence: again.sequence + distance,
+                ..data
+            };
+            scene.inject(PEER, &again);
+            scene.inject_edited(PEER, &data, &body, |_| {});
+            let dropped = scene.owner.report().dropped;
+            record();
+            scene.turns(1);
+            let steps = recorded();
+            let at = |step| steps.iter().position(|taken| *taken == step);
+            assert!(
+                at(Step::Offered).is_some(),
+                "the turn takes the offer: {steps:?}"
+            );
+            assert_eq!(
+                at(Step::Offered) < at(Step::Received),
+                looked,
+                "{distance} above the PREPARE the look left: {steps:?}"
+            );
+            assert_eq!(
+                scene.owner.report().dropped,
+                dropped,
+                "neither frame ages the other out"
+            );
+        });
+    }
 }
 
 #[test]
