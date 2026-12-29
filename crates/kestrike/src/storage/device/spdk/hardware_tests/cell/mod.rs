@@ -111,6 +111,10 @@ pub(super) mod seconds;
 mod seconds_tests;
 pub(super) mod shape;
 #[cfg(test)]
+pub(super) mod shipped;
+#[cfg(test)]
+mod shipped_tests;
+#[cfg(test)]
 mod shape_tests;
 #[cfg(test)]
 pub(super) mod sim;
