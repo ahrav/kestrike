@@ -30,7 +30,7 @@ pub(super) struct Upload {
     pub(super) at: u64,
     pub(super) serial: u64,
     name: u8,
-    first: usize,
+    pub(super) first: usize,
 }
 
 pub(super) fn ready(
@@ -112,7 +112,7 @@ fn writes_out(scene: &Scene<'_, '_>) -> u64 {
     report.writes_submitted - report.writes_done
 }
 
-fn results(replies: &[Header]) -> usize {
+pub(super) fn results(replies: &[Header]) -> usize {
     let published = replies.iter().filter(|reply| reply.kind == Kind::PutResult);
     published.count()
 }
@@ -870,7 +870,7 @@ fn the_fragments_of_one_burst_behind_the_first_are_lent_in_one_offer() {
     });
 }
 
-fn forged(frame: &[u8]) -> Vec<u8> {
+pub(super) fn forged(frame: &[u8]) -> Vec<u8> {
     let mut copy = frame.to_vec();
     let last = copy.len() - 1;
     copy[last] ^= 1;
@@ -922,7 +922,7 @@ fn a_copy_with_a_changed_body_ahead_of_the_genuine_frame_leaves_the_upload_to_en
     });
 }
 
-fn errors(replies: &[Header]) -> Vec<u16> {
+pub(super) fn errors(replies: &[Header]) -> Vec<u16> {
     let errors = replies.iter().filter(|reply| reply.kind == Kind::PutError);
     errors.map(|reply| reply.status).collect()
 }

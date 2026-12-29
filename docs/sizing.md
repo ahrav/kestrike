@@ -501,7 +501,9 @@ each takes:
 - one CPU that its thread polls on, and a second permitted CPU for its
   recovery helpers and its store lane; an owner of a local `nvme` drive
   asks three permitted CPUs more, one for each of its body-check threads
-  ([On a local NVMe device](#on-a-local-nvme-device));
+  ([On a local NVMe device](#on-a-local-nvme-device)), and an owner of an
+  `ebs` volume with a stated rate above 2,980,000,000 bytes a second asks
+  one more ([Under a stated rate](#under-a-stated-rate));
 - an attachment of the shard's volume, a Multi-Attach io2 volume that both
   hosts attach;
 - memory: an engine charge inside the engine budget; a start budget of
@@ -781,6 +783,20 @@ arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
 maintenance buffers and 1,624 receive buffers: 125,829,120 bytes, 60 pages of
 2 MiB.
 
+An owner whose file states more than 2,980,000,000 bytes a second checks the
+bodies of its uploads and of its hits on one thread beside its own, bound to
+a CPU on which it polls without rest (`AttachShape::body_checkers` in
+`crates/kestrike/src/storage/device/shape.rs`). An owner's thread that checks
+each body itself was read to carry 2,980 MB of fills a second on a full
+volume, so a lower rate asks no thread. One thread checks 10,600 MB a second,
+and 4,194,304,000 bytes a second take 0.40 of it. Permit such an owner three
+CPUs: its own, one for recovery and one for the checks. An owner with two
+checks each body on its own thread, starts as before, and its plan names what
+it lacks, as on `nvme` ([On a local NVMe device](#on-a-local-nvme-device)).
+Owners that start under one set of permitted CPUs plan their body-check
+threads on the same CPU, so give each such owner a set that no other owner is
+permitted.
+
 It keeps free what its stated bytes fill in 80 ms, the time in which a removed
 object's units and its slot return behind one journal write, the wait for the
 store and one store step at 20 ms a call: 335,544,320 bytes, which are 81,920
@@ -980,7 +996,7 @@ take one body-check thread each (`checking` in
 CPUs: its own, one for recovery and three for the checks. Three such owners on
 one host take nine CPUs for their checks. An owner with four CPUs runs two
 body-check threads, one with three runs one, and one with two runs none and
-checks each body on its own thread, as an owner of `ebs` or `hdd` does. By a count with
+checks each body on its own thread, as an owner of `hdd` does. By a count with
 real threads and no drive, at nine tenths of the kind's greatest rate, the last
 verdict of a fill stands 12 us behind the hand-over at the 99th percentile with
 three threads, 17 us with two and 40 to 48 us with one. An owner with fewer CPUs

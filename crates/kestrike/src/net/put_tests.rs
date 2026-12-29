@@ -252,6 +252,27 @@ pub(super) fn scene_roomy_windowed(
     );
 }
 
+/// [`scene_roomy`] over a volume on the attach shape `shape`, whose largest object is one whole extent.
+pub(super) fn scene_roomy_on(
+    shape: AttachShape,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let drawn = Drawn {
+        nonces: [1, 2, 3].map(|actor| [16 + actor; 16]),
+        draws: &draws,
+        links: [5, 6],
+    };
+    let storage = crate::storage::owner_fixture::storage_of_extents(shape);
+    ROOMY.set(true);
+    scenes_drawn(vec![(storage, Some(shape), drawn)], config, put, |scenes| {
+        ROOMY.set(false);
+        body(scenes.next().expect("the one scene"));
+    });
+}
+
 /// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records.
 pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     let storage = crate::storage::owner_fixture::storage_windowed(4, 8);

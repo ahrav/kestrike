@@ -824,6 +824,41 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "At most {} writes stand open at the device at once, one for each put.",
         shaped.open_writes
     ));
+    let threads = |bytes: u64| {
+        let stated = Config {
+            clients: rated.clients.clone(),
+            volume_iops: rated.volume_iops,
+            volume_bytes_per_sec: Some(bytes),
+            ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
+        };
+        let mapped = crate::host::recover_reach_tests::mapped(DeviceKind::Ebs);
+        let cpus = CpuSet::from_cpus(&[1, 2]).expect("two CPUs beside the owner's");
+        let plan = Plan::starting(&stated, cpus, Some(&mapped)).expect("the rates plan");
+        plan.body_check_cpus().len()
+    };
+    let (unaided, checked) = (2_980_u64, 10_600_u64);
+    assert_eq!(
+        [unaided * 1_000_000, unaided * 1_000_000 + 1, rates.1].map(threads),
+        [0, 1, 1]
+    );
+    page.states(&format!(
+        "an owner of an `ebs` volume with a stated rate above {} bytes a second asks one more",
+        grouped(unaided * 1_000_000)
+    ));
+    page.states(&format!(
+        "An owner whose file states more than {} bytes a second checks the bodies of its uploads and of its \
+         hits on one thread beside its own",
+        grouped(unaided * 1_000_000)
+    ));
+    page.states(&format!(
+        "An owner's thread that checks each body itself was read to carry {} MB of fills a second on a full \
+         volume, so a lower rate asks no thread. One thread checks {} MB a second, and {} bytes a second take \
+         0.{} of it.",
+        grouped(unaided),
+        grouped(checked),
+        grouped(rates.1),
+        (rates.1 * 100).div_ceil(checked * 1_000_000)
+    ));
     let marks = raised.storage.volume().maintenance;
     let marks = marks.expect("the rated plan's watermarks");
     let waited = rates.1 * 80 / 1_000;

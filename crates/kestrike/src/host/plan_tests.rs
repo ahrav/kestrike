@@ -638,7 +638,8 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
 }
 
 #[test]
-fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_it_lacks() {
+fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_says_what_it_lacks()
+{
     let set = |cpus: &[usize]| CpuSet::from_cpus(cpus).expect("CPUs inside the set's width");
     let planned = |recovery: &[usize], kind: Option<DeviceKind>| {
         let entry = kind.map(mapped);
@@ -679,6 +680,34 @@ fn an_nvme_plan_takes_its_body_check_cpus_out_of_the_recovery_set_and_says_what_
             "{other:?}"
         );
     }
+    let stated = |recovery: &[usize], bytes: u64| {
+        let rated = Config {
+            volume_iops: Some(256_000),
+            volume_bytes_per_sec: Some(bytes),
+            ..configured()
+        };
+        let entry = mapped(DeviceKind::Ebs);
+        let plan = Plan::starting(&rated, set(recovery), Some(&entry)).expect("the rates plan");
+        let left: Vec<usize> = plan.storage.volume().recovery.cpus.cpus().collect();
+        let lacks = plan.body_check_shortfall();
+        (plan.body_check_cpus().to_vec(), left, lacks)
+    };
+    let most = 4_194_304_000;
+    assert_eq!(stated(&[3, 5, 9], most), (vec![9], vec![3, 5], None));
+    assert_eq!(stated(&[3, 5], most), (vec![5], vec![3], None));
+    assert_eq!(
+        stated(&[3, 5, 9], 2_980_000_000),
+        (vec![], vec![3, 5, 9], None),
+        "a rate the owner's thread carries with its checks"
+    );
+    assert_eq!(
+        stated(&[3, 5, 9], 2_980_000_001),
+        (vec![9], vec![3, 5], None)
+    );
+    let (checks, left, lacks) = stated(&[3], most);
+    assert_eq!((checks, left), (vec![], vec![3]));
+    let lacks = lacks.expect("no thread of one");
+    assert!(lacks.starts_with("body checks: 0 of 1 threads"), "{lacks}");
     let two = |recovery: &[usize]| {
         let (left, checks) = checking(set(recovery), 2);
         (checks.cpus, left.cpus().collect::<Vec<usize>>())

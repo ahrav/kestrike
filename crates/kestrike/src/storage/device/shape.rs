@@ -779,11 +779,13 @@ impl AttachShape {
         }
     }
 
-    /// An owner of a drive of `kind` asks for this many body-check threads; the recovery CPUs of its node bound what the plan assigns.
-    pub(crate) const fn body_checkers(kind: DeviceKind) -> usize {
-        match kind {
-            DeviceKind::Nvme => 3,
-            DeviceKind::Ebs | DeviceKind::Hdd => 0,
+    /// `bytes` gives the configured volume throughput in bytes per second.
+    pub(crate) const fn body_checkers(kind: DeviceKind, bytes: Option<u64>) -> usize {
+        const CARRIED_ALONE: u64 = 2_980_000_000;
+        match (kind, bytes) {
+            (DeviceKind::Nvme, _) => 3,
+            (DeviceKind::Ebs, Some(bytes)) if bytes > CARRIED_ALONE => 1,
+            (DeviceKind::Ebs | DeviceKind::Hdd, _) => 0,
         }
     }
 
