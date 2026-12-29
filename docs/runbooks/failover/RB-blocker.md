@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 221 |
+| Revision | 222 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -3395,7 +3395,7 @@ record the entry and escalate to `{escalation_owner}` with it.
 
 ## An owner that no rollback restarts
 
-Three owners stay on a wave's build behind a `Rollback`, or ahead of its turn for them, and this section holds the one
+Two owners stay on a wave's build behind a `Rollback`, or ahead of its turn for them, and this section holds the one
 act for each.
 
 The first does not serve. A wave's restart can leave an owner that does not serve on the wave's build: each start
@@ -3409,18 +3409,18 @@ build in the file that the host's owner units start
 [RB-wave](RB-wave.md) step 5 sends here for a halt of `progress-unverified` or `takeover`, and the Global abort of
 [RB-rollback](RB-rollback.md) names step B1 as its one exception.
 
-The second serves, and its report shows a roll that does not end: one serving tenure with `entries.roll_active`
-true on two reports of the host sealed more than 10 s apart, which is the cap of a roll (`ROLL_US`), inside which
-a roll withdraws its tenure or resumes it in place. The gate counts that owner's host in flight while the flag
-reads true, so the owner's own restart waits `busy`, a wave waits `Verifying` with `busy` or `host-cap`, no
-alarm fires, and a `Rollback` restarts that owner no more than a `Start` does ([RB-wave](RB-wave.md) step 3's
-Deviation sends here). Step B1 takes this owner on the same proofs but the first, and its price is the shard's
-restart: the owner serves, so the file reaches it behind a restart of its unit alone.
-
-The third serves and ends, and serves again. No reading of the gate stops a wave for it, and a `Rollback` restarts it in
+The other serves and ends, and serves again, more than once. No reading of the gate stops a wave for it, and a `Rollback` restarts it in
 its turn, one host behind another, while each end until then leaves its shard with no owner until the next start. The file
 makes the start behind the owner's next end the earlier build's. [RB-wave](RB-wave.md)'s Verification row holds the two reads
-that show it.
+that show one changed tenure, which stops the wave's advance and opens no act here: step B1 asks for ends that repeat on
+this host with service between them.
+
+An owner that serves with `entries.roll_active` true on two reports of its host sealed more than 10 s apart, at one
+`entries.tenure`, is neither. The gate counts that owner's host in flight while the flag reads true, so the owner's own restart waits `busy`, a wave waits `Verifying` with `busy` or `host-cap`, no
+alarm fires, and a `Rollback` restarts that owner no more than a `Start` does. The two samples show the host busy at
+both, and they can be two rolls: a roll resumes in place, keeps its tenure and starts again behind a view of the record,
+and a requested restart shows the same flag under its own deadline. Leave `{wave_hosts}` as it
+is, stop no serving owner for it, and escalate to `{escalation_owner}` with the host, the shard and both reports.
 
 The file is the host's and no unit's own. On this tree the owner's unit is
 `crates/kestrike-aws/kestrike-owner@.service`, a lab build's
@@ -3445,26 +3445,29 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
 ### Step B1: Put the earlier build in the file that the host's owner units start
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** one of the section's three cases. For the first, a wave restarted the host that the shard
+- **Precondition:** one of the section's two cases. For the first, a wave restarted the host that the shard
   record names as owner, and the gate reads `Halted` with `progress-unverified` or `takeover`, or a `Rollback`'s
-  wave reads `Held` with `owner-not-serving`, `no-standby` or `enrolling` for the shard's owner. For the second, a
-  wave has admitted no restart for `{wave_progress_us}` under `busy` or `host-cap` ([RB-wave](RB-wave.md) step
-  3's Deviation). For the third, the return by [RB-rollback](RB-rollback.md) is decided. For each: the earlier artifact is the one that
+  wave reads `Held` with `owner-not-serving`, `no-standby` or `enrolling` for the shard's owner. For the other, the return by [RB-rollback](RB-rollback.md) is decided. For each: the earlier artifact is the one that
   [RB-rollback](RB-rollback.md) returns the zone to; no other host of the zone stands inside this step;
   `{approver}`, not the requester, agrees.
 - **Target proof:** five reads of one host, all made right before the act.
   1. A fresh report of the host ([reading a host report](README.md#reading-a-host-report)) shows the shard's owner
-     out of service: no entry of it for the shard reads `entries.serving` `serving`. For the second case this
-     proof reads otherwise: two reports of the host sealed more than 10 s apart, the later one fresh, show the
-     shard's entry at one `entries.tenure` with `entries.serving` `serving` and `entries.roll_active` true in both.
-     For the third case it is the two reads of the shard's record in [RB-wave](RB-wave.md)'s Verification row: a
-     tenure that changed with no planned roll, takeover or handoff to explain it. That owner may serve at the act.
+     out of service: no entry of it for the shard reads `entries.serving` `serving`. For the other case this
+     proof reads otherwise: shard-record reads ([reading a store record](README.md#reading-a-store-record)) name the
+     host as owner at one generation while `attempts:` rises twice or more with no planned roll, takeover or handoff
+     to explain a rise, and a report of the host sealed between two rises shows the shard's entry `entries.serving`
+     `serving` at the tenure then recorded, with `entries.phase` neither `held` nor `parked`. One changed tenure is no such proof. That owner may serve at the act.
   2. A shard-record read made behind that report ([reading a store record](README.md#reading-a-store-record))
      still names that host as the shard's owner. Where it names another host, the standby has the shard: do
      nothing on this host.
   3. The comparison and each stop of [RB-rollback](RB-rollback.md) step 1 pass for the earlier artifact, for this
      shard and its volume and for every other shard whose record names the host, as owner or as standby, with its
-     volume: list those shards first. Between the two builds on the host, the earlier artifact's set passes
+     volume: list those shards first. None of them stands on the park list of that step, accepted or not: the gate
+     leaves the owner of such a shard on its build, and the renamed file starts the earlier build at that owner's
+     next end, where it parks. Until each owner process of the host has started the earlier build, one hold keeps a
+     listed record in its format, the controller's hold of [RB-rollback](RB-rollback.md) step 2's Action, which
+     reads `TBD - BLOCKS EXECUTION`, and none keeps another record from naming the host: where that hold is not
+     shown to stand, make no act. Between the two builds on the host, the earlier artifact's set passes
      [the comparison of two builds](RB-rollback.md#the-comparison-of-two-builds) as PRESENT with the set of the
      build that the host's supervisors and its agent run as TARGET: they stay on their build and read the earlier
      build's child.
@@ -3481,38 +3484,41 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
   Required access: on every build but a lab build it reads `TBD - BLOCKS EXECUTION`. Stop and start no unit of
   another owner, and give no unit an `ExecStart` of its own. An owner whose every start ends takes the file at its
   supervisor's next start of a child, within the supervisor's backoff of 8 s at the most
-  ([RB-activation](RB-activation.md) step 1). An owner that parked does not end, and neither does the serving
-  owner of the second case: its supervisor waits on it, for a park's life or a tenure's, and the file reaches it
-  behind a restart of its unit alone, which leaves the second case's shard unserved until the next start serves.
+  ([RB-activation](RB-activation.md) step 1). An owner that parked does not end: its supervisor waits on it for
+  the park's life, and the file reaches it behind a restart of its unit alone.
   That restart is a stop and a start of an owner process: on a lab host the unit's restart that
   [RB-activation](RB-activation.md) states, and for a production owner `TBD - BLOCKS EXECUTION`, as the stop of
-  [step T2](#step-t2-stop-the-stalled-owner-process).
+  [step T2](#step-t2-stop-the-stalled-owner-process). An owner of the other case that serves takes the file at its
+  next end: restart no unit for it.
 - **Expected invariant:** the rename ends no process. The shard's owner starts the earlier build at its next start
-  and serves: a shard-record read names the host as owner at the same generation and a higher attempt counter, and
-  a report of the host issued behind that read shows in its entry for the shard `entries.serving` `serving` at the
-  record's tenure. Under a latched halt those two reads are proof 5 of [RB-wave](RB-wave.md) step 7 for the
-  `Abandon` of an unreleased restart of the shard, which that step sends under its own approval. In the second
-  case the report of the next start's tenure shows `entries.roll_active` false once it serves. Every other
+  and serves, which two proofs show. The child that runs is the earlier artifact's: on the host, `sha256sum /proc/PID/exe`
+  with the supervisor's child for `PID`, read as root or as the unit's user, prints the SHA-256 of the earlier
+  artifact's owner executable; `build.digest` of a report is the agent's and shows no owner's build. And the owner's
+  entry passes the two reads of proof 5 of [RB-wave](RB-wave.md) step 7 in full, at a higher attempt counter than
+  proof 2 read: the record's tenure and active
+  volume, `entries.serving` `serving`, `entries.phase` neither `held` nor `parked`, nothing withheld and no refusal.
+  Under a latched halt those two reads are proof 5 of [RB-wave](RB-wave.md) step 7 for the
+  `Abandon` of an unreleased restart of the shard, which that step sends under its own approval. Every other
   owner process of the host keeps its build and its tenure until its next end.
-- **Timeout:** `{restart_wait}` from the rename, or from the unit's restart for an owner that parked or that
-  served.
-- **Deviation:** the owner does not serve on the earlier build by the timeout: leave the file, read the owner's
+- **Timeout:** `{restart_wait}` from the rename, or from the unit's restart for an owner that parked.
+- **Deviation:** the owner does not serve on the earlier build by the timeout, or a proof of the Expected invariant
+  is not shown: leave the file, restart no unit for an owner that served, take this step for no next host, read the owner's
   entry by [step 2](#step-2-read-the-owners-recovery-fields), and escalate to `{escalation_owner}`. The shard's unit
-  reads ended with status 2: the earlier build's `run` refused a word or a value that the standing supervisor gave
-  it, the supervisor ended with that status, and the unit starts no next one
-  ([RB-activation](RB-activation.md) step 1). Its next start is the blocked start of the Action: escalate with
-  the unit's status. Another owner of the host ended and does not serve on the earlier build: take its shard by
+  reads ended with status 2: the status bars the unit's restart and names neither the process that refused nor its
+  input, the supervisor's own configuration or a word, a file or a value of its child
+  ([RB-activation](RB-activation.md) step 1). Read the supervisor's and the child's lines, and escalate with
+  them and the unit's status. Another owner of the host ended and does not serve on the earlier build: take its shard by
   [step 1](#step-1-find-the-blocked-shard) and escalate. The gate halts `digest` or `incompatible` on the host's
   report behind the act: [RB-wave](RB-wave.md) step 5 holds the act for those two reasons.
 - **Retry or reconcile:** a second rename of the same file changes nothing. Take this step for another host only
-  once this host's shard reads served or its escalation is acknowledged.
+  once this host shows both proofs of the Expected invariant.
 - **Rollback or roll-forward:** rename the kept file back into place, under the same proofs and approval: each
   owner process of the host then starts the wave's build behind its next end. A start that committed on the
   earlier build stands, with its attempt counter and its writes. Roll forward: the `Rollback` of
   [RB-rollback](RB-rollback.md) goes on over the zone, and its wave restarts each owner of the host that serves.
 - **Evidence:** the requester and the approver, the host, the report and the record of proofs 1 and 2, the list
   of the host's shards with step 1's result for each, the SHA-256 of the file put in place and of the file kept,
-  `build.digest` of the host's report ahead of the act and behind it, the time of the rename, and the record and
+  `build.digest` of the host's report ahead of the act and behind it, the time of the rename, the read of the running child's executable, and the record and
   the report that show the shard served.
 
 ## A single-reach device that is not the recorded one
