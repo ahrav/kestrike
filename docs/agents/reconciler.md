@@ -3712,12 +3712,27 @@ made again: keep the unit stopped and take the zone to the escalation that
 step W1 names.
 
 The table is the zone. A loop that starts over a table that holds records
-takes them for its own zone's, whatever its directory lists and over an
-empty watermark too: the key of a shard record holds the shard's number and
+takes them for its own zone's, over an empty watermark too, once one live
+attach entry of a shard's active volume binds an instance that its
+directory lists, in any state, or once none of those entries binds an
+instance: the key of a shard record holds the shard's number and
 no zone, and a record made in the table that the loop opened passes the
 client's `Namespace` check
 ([Store restore](../runbooks/failover/RB-store-degraded.md#store-restore)).
 A zone that shall begin empty needs a table of its own.
+
+A loop whose table binds instances, and none that its directory lists,
+holds every step: its warm-up hold stays on, `warm-up-unended` fires,
+`shard-unserved` pages for each shard whose owner's report it reads and
+finds not serving, and the journal reads once
+`tick <n>: no live attach entry in store table "<table>" names an instance of directory file <path>, so the loop holds every step`.
+The `table` or `region` word then names another fleet's table, or the
+directory file is another zone's or was written anew without the zone's
+retired hosts. A zone's own directory passes, since each later version
+keeps every host with its instance. The hold ends in the same run at a
+directory that lists one of those instances, and a retired host counts.
+Stop the unit and set the word right where the table is another fleet's:
+the watermark then holds that table's marks, as below.
 
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
@@ -4411,8 +4426,9 @@ reads `Silent`, or `Fresh` where its owner reads `Lost`. An owner that
 holds or parks therefore does not make its shard's row read `Blocked`.
 While the admitted directory lists a host in the zone,
 `complete` never lists `reports`. The warm-up hold ends once the settle
-time has passed and each source has read complete on some tick of the run
-(the store: answered, as below), so it stays on for a run whose every
+time has passed, each source has read complete on some tick of the run
+(the store: answered, as below) and one such tick read the table's records
+as this zone's ([State directory](#state-directory)), so it stays on for a run whose every
 admitted directory listed a host in the zone. An admitted directory with no host in the zone counts as a
 complete report read, and a later directory that adds hosts does not
 restore the hold.
