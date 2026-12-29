@@ -1990,13 +1990,15 @@ impl<K: Kernel> Binder<K> {
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
     /// routes. The capture reads its listings of routes and rules again until
-    /// two runs in a row
-    /// agree and hold each line of the runs before them
+    /// two runs that count agree, with no run that counts between them,
+    /// and hold each line of the runs before them
     /// ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
-    /// both, and a route that one run of the read printed and the runs that
-    /// agree lack, as a route that leaves the table between two runs is,
-    /// refuses the bind with `"ip"`: a route that every run of the read
+    /// both. Two runs that agree and lack a route that a run of the read
+    /// before them printed, as a route that leaves the table between two
+    /// runs is, do not settle the read, which
+    /// refuses the bind with `"ip"` where no two later runs agree and hold
+    /// that route: a route that every run of the read
     /// leaves out, one that left ahead of every run's listing of it among
     /// them, and a route
     /// that another program writes, pass the capture. An acquisition that

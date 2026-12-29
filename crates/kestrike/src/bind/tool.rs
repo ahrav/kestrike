@@ -30,8 +30,10 @@
 //! may lack an entry. The kernel flags no listing of routes, of rules or
 //! of proxy neighbor entries, so a read of one is a settled listing run
 //! ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)),
-//! which runs the program again until two runs in a row agree and hold
-//! each line or element of the runs before them. A tool past either bound is killed, then awaited for
+//! which runs the program again until two runs that count, with no run
+//! that counts between them, agree and hold
+//! each line or element of the runs before them; every run counts but one
+//! that a census of its caller's moved across. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.

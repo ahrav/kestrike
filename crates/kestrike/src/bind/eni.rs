@@ -151,13 +151,19 @@
 //! programs is a settled listing run (`Kernel::start_settled_listing`): the
 //! kernel flags no listing of routes or of rules whose table changed
 //! between two of its replies, so the capture runs each of the two again
-//! until two runs in a row agree and hold each line or element of the runs before
+//! until two runs that count agree, with no run that counts between them,
+//! and hold each line or element of the runs before
 //! them, six runs at the most that share the first run's deadline for
 //! their input, output and exit waits, and refuses with `"ip"` where
-//! none do, as it does for a route that one run printed and the two that
-//! agree lack, which a route that leaves a table between two runs of the
-//! capture is; a route that left ahead of every run's listing of it
-//! stands in no run and refuses nothing. No one change of a table hides a route from both of those
+//! none do. Every run of the IPv4 program counts, and a run of the IPv6
+//! program counts under the census below. Two runs that agree and lack a
+//! route that a run before them printed, which a route that leaves a
+//! table between two runs of the capture is, do not settle the read: it
+//! runs on, and fails where no two later runs agree and hold that route
+//! inside the six. A route that left ahead of every run's listing of it
+//! stands in no run, so no later run has to hold it; the deletion of such
+//! an IPv6 route can still move the census below and keep a run from
+//! counting. No one change of a table hides a route from both of those
 //! runs, and two listings that agree are no snapshot of a table
 //! (`HostRoutes` states what they can still leave
 //! out). On a host with IPv6 the capture also holds the runs of its IPv6
@@ -323,8 +329,10 @@ const IP_DEVICE: [&str; 5] = ["-json", "-details", "-N", "-batch", "-"];
 /// flag or protocol member takes 69
 /// to 77 bytes by the length of its address, so a table of about 13,600
 /// to 15,000 such entries fits the ordinary listing, fewer where entries
-/// hold more members, and a larger one
-/// refuses each bind with `neighbors`.
+/// hold more members. The ordinary listing names the ENI's device, so one
+/// that prints more refuses each bind of that ENI with `neighbors`; the
+/// proxy listing names no device, so one that prints more refuses each
+/// bind of an ENI in the network namespace.
 const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses, and
@@ -463,18 +471,22 @@ const READS: [Duration; 4] = [
 /// read feeds and finishes. The first two, which list routes and rules,
 /// are each a settled listing run
 /// ([`Kernel::start_settled_listing`]): a listing beside which `ip` wrote
-/// to its standard error fails its run, a listing of which no two runs in
-/// a row agree and hold each line or element of the runs before them fails it as
+/// to its standard error fails its run, a listing of which no two runs
+/// that count, with no run that counts between them, agree and hold each
+/// line or element of the runs before them fails it as
 /// well, and the read refuses as
 /// it refuses a failed run. The kernel flags no listing of routes or of
 /// rules whose table changed between two of its replies, so each of the
 /// two programs
-/// is run again until two runs in a row agree and hold each line or element of the
-/// runs before them: a route that one run printed and the two runs that
-/// agree lack, as a route that leaves a table between two runs of its
-/// program is, refuses the read with `"ip"`, and a route that left
-/// ahead of every run's listing of it stands in no run and refuses
-/// nothing. A run of the IPv6 program counts toward that agreement only under
+/// is run again until two such runs agree and hold each line or element of the
+/// runs before them. Two runs that agree and lack a route that a run
+/// before them printed, as a route that leaves a table between two runs
+/// of its program is, do not settle the read, which refuses with `"ip"`
+/// where no two later runs agree and hold that route inside its bound. A
+/// route that left ahead of every run's listing of it stands in no run,
+/// so no later run has to hold it; the deletion of such an IPv6 route can
+/// still move the census and keep a run from counting. Every run of the
+/// IPv4 program counts. A run of the IPv6 program counts toward that agreement only under
 /// a still census of the IPv6 route tables ([`Host::shown_census`]), which the
 /// read takes ahead of the first run and behind each run, as it takes
 /// one of all seven counts around each listing of the address table: two runs that each lost
@@ -1457,7 +1469,11 @@ impl Host {
     /// which takes a route's deletion, and each deletion raises the
     /// seventh count, a count of 32 bits that wraps. The reading shows
     /// nothing of a route that every run lacks with no change on the
-    /// host, as [`Kernel::start_settled_listing`] names one.
+    /// host. [`Kernel::start_settled_listing`] names two causes: a route
+    /// that stands between two siblings of a multipath route, and, by a
+    /// reading of the kernel's source and no run of a host, each route
+    /// behind a multipath record that fits no reply of the kernel's dump,
+    /// on a kernel that then ends the dump as complete.
     /// The three counts left out move with traffic while no route
     /// is deleted, at a destination entry the kernel allocates and at a
     /// cached exception's insert or removal ([`route_census`]), so a
@@ -1762,7 +1778,8 @@ impl Host {
         // bound (`Drop for Running` in `tool.rs`); no further run has
         // started by then. The finish of each of those two runs its program
         // again, one run behind
-        // the end of the one before, until two runs in a row agree and hold
+        // the end of the one before, until two runs that count agree, with
+        // no run that counts between them, and hold
         // each line or element of the runs before them; the runs of one program share
         // the first run's deadline for their input, output and exit waits.
         // The IPv6 program's settled run also takes the route census at
@@ -2190,9 +2207,11 @@ impl Host {
 /// listing. The listing is one array, which a settled listing run
 /// compares by its entries (`compared` in `host.rs`), so the read takes it
 /// only where two runs in a row print the same entries in the same order
-/// and hold each entry a run before them printed, at whatever place: a
-/// proxy entry of the namespace, of whatever device, that one run of the
-/// read prints and the two runs that agree lack refuses the read, one
+/// and hold each entry a run before them printed, at whatever place. Two
+/// runs that agree and lack a proxy entry of the namespace, of whatever
+/// device, that a run of the read before them printed do not settle the
+/// read, which refuses where no two later runs agree and hold that entry
+/// inside the bound; an entry
 /// that an earlier run lacked and those two print is read with them, and
 /// two runs that each lost the same entry agree. Proxy entries that leave
 /// in another network namespace can make two runs lose the same entry

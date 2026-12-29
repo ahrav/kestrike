@@ -38,7 +38,8 @@
 //! rules, a release's route read and the proxy listing of a bind's
 //! neighbor read are
 //! therefore settled listing runs ([`Kernel::start_settled_listing`]),
-//! which run the program again until two runs in a row agree and hold each
+//! which run the program again until two runs that count, with no run
+//! that counts between them, agree and hold each
 //! line or element of the runs before them. Cases of this file put
 //! such a listing run through a [`TORN`]
 //! stand-in, which the tool runner starts itself, once for each run: it
@@ -251,7 +252,8 @@ enum Ended {
     /// stand-in wrote to its standard error.
     Flagged,
     /// A settled listing run ended behind the most runs it takes with no
-    /// two runs in a row that agree and hold each line or element of the runs before
+    /// two runs that count, with no run that counts between them, that
+    /// agree and hold each line or element of the runs before
     /// them: it failed as `InvalidData` in the settled read's own line.
     Unsettled,
     /// The run's error carries the runner's [`Stopped`] record for this
@@ -278,9 +280,8 @@ impl Ended {
                     Self::Flagged
                 }
                 None if error.kind() == io::ErrorKind::InvalidData
-                    && (error.to_string()).starts_with(
-                        "the settled listing run printed no two outputs in a row that agree",
-                    ) =>
+                    && (error.to_string())
+                        .starts_with("no two runs of the settled listing run that count") =>
                 {
                     Self::Unsettled
                 }
@@ -3057,8 +3058,8 @@ fn a_link_whose_state_changes_between_the_first_run_and_the_second_settles_on_th
     });
 }
 
-/// A link that leaves while the read runs fails the read, as a route that
-/// leaves does. The first run of a capture's IPv6 program lists a third
+/// A link that one run listed and the later runs lack fails the read, as
+/// such a route does. The first run of a capture's IPv6 program lists a third
 /// device and every later run lists the fixture's two alone. Each pair of
 /// later runs agrees, and none holds a link at the third device's
 /// `ifindex`: the run fails behind six runs. A read that held no link
@@ -3105,7 +3106,8 @@ fn a_route_that_joins_between_the_first_run_and_the_second_settles_on_the_third_
     });
 }
 
-/// A route that leaves while the read runs fails the read. The first run
+/// A route that one run listed and the later runs lack fails the read.
+/// The first run
 /// of a capture's IPv6 program lists a route of another device and every
 /// later run lists the kernel's own entries alone. Each pair of later
 /// runs agrees, and none holds the first run's route: the run fails

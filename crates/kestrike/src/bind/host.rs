@@ -67,8 +67,9 @@ pub trait Kernel {
     /// process starts it at once, with a pipe as its standard input that
     /// holds no input yet: the program runs from its start, and only what
     /// it does with its standard input waits for [`Started::feed`], which
-    /// gives it that input, so a program that acts by its arguments acts
-    /// ahead of the feed.
+    /// gives it that input. A program that acts by its arguments may act
+    /// ahead of the feed, and the return of `start` does not show whether
+    /// it has.
     ///
     /// # Errors
     ///
@@ -212,9 +213,12 @@ pub trait Kernel {
     /// until two of its listings do. Its
     /// [`finish`](Fed::finish) runs the program again on the same input,
     /// each run started behind the end of the one before, until two runs
-    /// in a row agree and hold each line or element that a run before them printed,
+    /// that count agree, with no run that counts between them, and hold
+    /// each line or element that a run before them printed,
     /// in `TABLE_LISTINGS` runs at the most, the bound `settled_table`
-    /// has, and returns the later one's output as that run printed it. Two
+    /// has, and returns the later one's output as that run printed it.
+    /// Every run counts where the caller gives no `census`, so those two
+    /// are then two runs in a row. Two
     /// runs agree where they print the same bytes but for two things that
     /// move with no write to a table: the count of seconds of a countdown,
     /// the number `ip` prints behind `expires`, which falls with the clock
@@ -239,16 +243,23 @@ pub trait Kernel {
     /// counts and its digits do not, as a bridge's timers in a link's
     /// element, which move on every run, need. The count and the kind of
     /// the arrays are read from the input's lines, one command a line, as
-    /// the binder writes each input: an input that holds a blank line, a
-    /// comment or a continued line is compared as printed lines. Every other output is compared as its printed
+    /// the binder writes each input, and a line is read for no comment
+    /// and no continuation: an output that holds another count of arrays
+    /// than the input holds lines is compared as printed lines, as the
+    /// output of an input with a blank line is, and one that holds that
+    /// count is compared element for element, also where a comment stands
+    /// behind a command on its line. Every other output is compared as its printed
     /// lines, one that leaves that form at any byte among them: no part
     /// of an output is passed over because it could not be read. A link's
     /// element counts whole between the two runs that agree, so a link
     /// whose state changes between two runs costs one more run. Against a
     /// run before those two a link is held by its `ifindex`: the later
     /// run holds the link's element where it holds an element with the
-    /// same `ifindex`, so a link that a run before those two listed and
-    /// that left ahead of them fails the read, as such a route does. An
+    /// same `ifindex`, so two runs that agree and lack the `ifindex` of a
+    /// link that a run before them listed do not settle the read, as two
+    /// that lack such a route do not. The index alone is compared:
+    /// another device that took a freed index holds the earlier link's
+    /// element as well. An
     /// element of a link
     /// listing that holds no member `ifindex` that is a number is held
     /// whole.
@@ -271,10 +282,13 @@ pub trait Kernel {
     /// listing run as well. No one change of
     /// the table hides an entry from both of the two runs that agree, and
     /// the listing handed out lacks no line that any run of the read
-    /// printed, and no element but an earlier state of a link it still
-    /// holds: an entry that one run listed and the two that agree lack
-    /// fails the read, whether the entry left the table or both of them
-    /// lost it. Two runs that agree are no snapshot of the table. An entry
+    /// printed, and no element but an earlier state of a link whose
+    /// `ifindex` it still holds: two runs that agree and lack an entry
+    /// that a run before them listed do not settle the read, whether the
+    /// entry left the table or both of them lost it, and the read runs
+    /// on. It fails where no two later runs agree and hold that entry
+    /// inside the bound, as where the entry stays away. Two runs that
+    /// agree are no snapshot of the table. An entry
     /// that every run lost is left out, and `HostRoutes` in `eni.rs`
     /// names two ways: two removals where the main and the local table
     /// share one trie, and, with no change at all, an `ip -batch` listing
@@ -292,8 +306,8 @@ pub trait Kernel {
     /// reading that fails ends the read with its error. A census is valid
     /// only for a program that takes every listing command on its standard
     /// input and reads the kernel behind its feed: a program that lists by
-    /// its arguments reads the kernel from its start, ahead of the first
-    /// reading, and must not be started with one. An input of zero bytes
+    /// its arguments can read the kernel ahead of the first
+    /// reading, which the feed takes, and must not be started with one. An input of zero bytes
     /// is the one form that means no command: such a run lists nothing,
     /// and no reading is taken around it. Every other input takes the
     /// readings. With
@@ -303,9 +317,9 @@ pub trait Kernel {
     /// replies and passes over as many of the tree's nodes that hold routes
     /// as it had finished, so that restart loses a route that
     /// stood throughout only where a node ahead of it left the
-    /// tree meanwhile, which takes a route's deletion, and the kernel's
-    /// route delete raises a count of that census, a count of 32 bits
-    /// that no deletion lowers and that wraps. Two
+    /// tree meanwhile, which takes a route's deletion, and each deletion
+    /// raises the seventh count of that census by one, a count of 32 bits
+    /// that wraps. Two
     /// equal readings show equal counts and no more: other changes between
     /// them can cancel, as the siblings a replaced multipath route takes
     /// with it, which lower the count of routes with no deletion counted,
@@ -317,9 +331,13 @@ pub trait Kernel {
     /// goes on behind the last of them, so a route of that prefix and
     /// metric that stands between two of the siblings in the node's
     /// chain, as a route with no gateway that was appended between two
-    /// routes through gateways does, is in no run. Every run lacks such a route alike, so
-    /// the runs agree without it, and the census, which counts changes,
-    /// shows nothing of it. The census counts the routes of the IPv6 tables
+    /// routes through gateways does, is in no run. A second cause stands
+    /// on a reading of the kernel's source and on no run of a host: on
+    /// some kernels a multipath record that fits no reply of the kernel's
+    /// dump ends the dump as complete, so every route behind that record
+    /// is in no run. Every run lacks such routes alike, so
+    /// the runs agree without them, and the census, which counts changes,
+    /// shows nothing of them. The census counts the routes of the IPv6 tables
     /// and no link or rule, so it shows no lost link or rule; it still decides whether a
     /// run of the IPv6 program counts, with that program's listings of links and of rules.
     /// The IPv4 program's listings are settled by the agreement alone.
@@ -330,7 +348,8 @@ pub trait Kernel {
     /// census, which runs on the calling thread under no bound of the tool
     /// runner's. A run that fails,
     /// by the rules a plain listing run fails by, ends the read with its
-    /// error, and no further run is started. Where no two runs in a row
+    /// error, and no further run is started. Where no two runs that count,
+    /// with no run that counts between them,
     /// agree and hold each line or element of the runs before them, the read fails:
     /// it returns no listing.
     ///
@@ -556,7 +575,8 @@ pub trait Fed {
     /// or its refusal of a listing beside which `ip` wrote to its standard
     /// error, for a program started as
     /// a listing run ([`Kernel::start_listing`]), or of a listing of which
-    /// no two runs in a row agree and hold each line or element of the runs before
+    /// no two runs that count, with no run that counts between them, agree
+    /// and hold each line or element of the runs before
     /// them, for one started as a
     /// settled listing run ([`Kernel::start_settled_listing`]). A settled
     /// listing run starts each further run inside this call, so it also
@@ -762,7 +782,7 @@ impl Fed for SettledListing<'_> {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "the settled listing run printed no two outputs in a row that agree and hold each line or element of the runs before them, in {TABLE_LISTINGS} runs"
+                "no two runs of the settled listing run that count, with no run that counts between them, agree and hold each line or element of the runs before them, in {TABLE_LISTINGS} runs"
             ),
         ))
     }
@@ -906,9 +926,12 @@ fn ifindex(link: &Value) -> Option<u64> {
 
 /// What a settled listing run compares of one run's output, which answered
 /// the commands of `input`, one on a line: the output's units, in their
-/// order. An output is read in one of two forms.
+/// order. An output is read in one of two forms. The count and the kind
+/// of the arrays are taken from the lines of `input` as they stand, each
+/// line as one command, told by its first two words: a line is read for
+/// no comment and no continuation.
 ///
-/// An output that reads as one array for each command of `input`, in the
+/// An output that reads as one array for each line of `input`, in the
 /// closed form of [`listing`], gives one unit for each element of an
 /// array, in its array's place, as the three arrays of a capture's IPv6
 /// program do. An element of the array that answers a `route show`
@@ -925,8 +948,9 @@ fn ifindex(link: &Value) -> Option<u64> {
 /// carries its `ifindex` where that member is a number: two runs that
 /// agree hold the same element for each link, and the later of them
 /// holds a link of a run before them by that number ([`Unit::held`]), so
-/// a link whose state changed since stands and a link that left does
-/// not. An element of every other array, as a rule's, counts whole. In
+/// a link whose state changed since stands and a link whose `ifindex` the
+/// two lack does not; another device at that index stands for the earlier
+/// link as well. An element of every other array, as a rule's, counts whole. In
 /// every array a number with a sign, a fraction or an exponent, or past
 /// 64 bits, counts as one value wherever it stands, since the closed
 /// form reads it as one (`Value::OtherNumber`): its presence counts and
@@ -936,8 +960,12 @@ fn ifindex(link: &Value) -> Option<u64> {
 ///
 /// Every other output gives one unit for each of its lines: an output of
 /// printed lines, and one that leaves the closed form at any byte or
-/// holds another count of arrays than `input` holds commands, so no part
-/// of an output is passed over because it could not be read. Each line
+/// holds another count of arrays than `input` holds lines, as the output
+/// of an input with a blank line, a line of a comment alone or a
+/// continued line does, so no part
+/// of an output is passed over because it could not be read. An output
+/// that holds that count of arrays is read by its elements also where a
+/// comment stands behind a command on its line. Each line
 /// counts as the run printed it but for the count of seconds of
 /// a countdown and the two flags of a link's state. `ip` prints a route's
 /// expiry behind `expires`, as a count
