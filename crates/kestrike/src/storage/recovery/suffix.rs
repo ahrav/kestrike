@@ -1009,7 +1009,7 @@ impl SuffixLog {
         let whole = self.sent as usize;
         if whole > 0 {
             // RESEND-WHOLE: one charge admits the failed command's blocks together.
-            let bytes = whole as u64 * UNIT_LEN as u64;
+            let bytes = share.journal_charge(whole as u64 * UNIT_LEN as u64);
             let held = whole <= units.len().min(self.sealed.len());
             if !held || !share.admit(now, bytes, super::IoClass::Suffix) {
                 return None;
@@ -1019,6 +1019,7 @@ impl SuffixLog {
             0 => self.run.0.clamp(1, COMMAND_BLOCKS as usize),
             failed => failed,
         };
+        let block = share.journal_charge(UNIT_LEN as u64);
         let mut taken = 0;
         for unit in units.iter_mut().take(most) {
             let opens = taken == self.sealed.len();
@@ -1027,7 +1028,7 @@ impl SuffixLog {
             }
             let turns = taken > 0 && j > 0 && (first + taken as u64).is_multiple_of(j);
             let behind = taken >= whole;
-            if behind && (turns || !share.admit(now, UNIT_LEN as u64, super::IoClass::Suffix)) {
+            if behind && (turns || !share.admit(now, block, super::IoClass::Suffix)) {
                 break;
             }
             if opens {

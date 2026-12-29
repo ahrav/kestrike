@@ -655,7 +655,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             ),
             Pass::Proving { counter, staged } => self.prove(owner, counter, staged),
             Pass::Publishing { counter } => Pass::Publishing { counter },
-            Pass::Finishing { counter } => self.finish(owner, counter, now),
+            Pass::Finishing { counter } => {
+                let next = self.finish(owner, counter, now);
+                self.price_units(owner);
+                next
+            }
         };
         self.counts().pass = next;
         None

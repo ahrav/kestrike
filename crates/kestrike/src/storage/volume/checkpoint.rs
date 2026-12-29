@@ -177,7 +177,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|command| u64::from(command.recorded.range.byte_len()))
             .sum::<u64>();
         let bytes = u64::from(units) * UNIT_LEN as u64 + waiting;
-        let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
+        let bytes = super::super::recovery::priced(self.metadata.unit_price, bytes);
         let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
         let facts = self.table.attach_facts();
         let blocks = facts.map_or(0, |facts| {
@@ -187,8 +187,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
     }
 
+    /// Prices the unit commands staged from now on, and with a `paired` pass the journal's blocks (JOURNAL-PRICE).
     pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
         (self.metadata.unit_price, self.metadata.paired) = (price, paired);
+        self.recovery_io.price_journal(price.filter(|_| paired));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn journal_block_charge(&self) -> u64 {
+        self.recovery_io.journal_charge(UNIT_LEN as u64)
     }
 
     /// `unit_share_span` returns the ticks the recovery I/O share needs to admit `units` checkpoint units while the
