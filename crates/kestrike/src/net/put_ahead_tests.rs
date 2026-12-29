@@ -242,13 +242,13 @@ fn a_second_flagged_prepare_of_other_lengths_is_refused_and_the_first_one_s_gran
         );
         assert_eq!(
             kinds(&replies[1..]),
-            [Kind::PutReady, Kind::PutAck, Kind::PutResult],
-            "{replies:?}"
+            [Kind::PutResult],
+            "the upload that sent its fragment ahead draws its result alone: {replies:?}"
         );
         assert_eq!(
-            (replies[1].flags, replies[1].offset, replies[1].grant),
-            (PUT_AHEAD, 0, 1),
-            "the first PREPARE's grant and cut"
+            replies[1].body_len,
+            object.len() as u32,
+            "the first PREPARE's lengths"
         );
         let put = scene.owner.put_report();
         assert_eq!(
