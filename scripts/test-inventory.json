@@ -541,6 +541,8 @@
             "failover::rollout::tests::owner_ends::the_count_runs_over_the_release_s_colors_and_ends_at_an_accepted_resume_and_at_another_release",
             "failover::rollout::tests::owner_ends::the_label_of_the_restart_s_own_first_tenure_is_no_end_of_the_release",
             "failover::rollout::tests::refused::a_refused_tick_that_reads_a_displacement_halts_takeover_on_that_tick_and_once",
+            "failover::rollout::tests::refused::a_refused_tick_advances_the_baseline_of_a_record_under_the_same_owner",
+            "failover::rollout::tests::refused::an_owner_change_that_a_refused_tick_reads_beside_another_halt_halts_as_a_takeover_behind_the_resume",
             "host::agent::tests::a_sealed_account_keeps_its_counts_and_grades_its_omitted_entry_as_load_damage",
             "failover::rollout::tests::ended::a_displacement_read_past_the_progress_bound_halts_takeover_ahead_of_the_bound_s_halt",
             "failover::rollout::tests::ended::a_sealed_exit_that_lost_to_a_takeover_is_read_against_its_transfer",

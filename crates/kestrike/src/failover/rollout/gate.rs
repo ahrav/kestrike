@@ -2880,6 +2880,7 @@ impl Gate {
             self.last_read.insert(shard, owner);
         }
         self.read_ends(observation);
+        let taken = self.changes(observation);
         if self.seeded.is_some() && self.halt.is_none() {
             self.halt = self.passing(observation);
             let told = self.halt.is_none_or(|reason| reason == Reason::Takeover);
@@ -2888,7 +2889,17 @@ impl Gate {
             }
         }
         // A refused tick records a watched row's reported takeover so resume can act on it.
-        self.note(observation, &BTreeSet::new());
+        self.note(observation, &taken);
+        for fact in &observation.shards {
+            let Some(record) = fact.record else { continue };
+            let read = (record.owner, record.generation, record.attempts);
+            let later = |&(owner, generation, attempts): &(Host, ShardGeneration, u32)| {
+                owner == read.0 && (generation, attempts) < (read.1, read.2)
+            };
+            if self.owners.get(&fact.shard).is_some_and(later) && !self.awaited(fact.shard) {
+                self.owners.insert(fact.shard, read);
+            }
+        }
         self.settle(observation);
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
