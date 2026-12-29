@@ -875,7 +875,7 @@ enum Opens {
 /// blocked that long. The client's upload ends `Published` and the tenure `Rerun::Planned`. Returns each check that
 /// failed.
 fn roll_beside_a_queued_result(publish: bool, opens: Opens, cap_us: u64) -> Vec<String> {
-    roll_beside_a_queued_result_left(publish, opens, cap_us).0
+    roll_beside_a_queued_result_left(publish, opens, cap_us, 0).0
 }
 
 /// The first turn after a roll started on which the authority left `Serving`: that turn's clock reading less the
@@ -884,11 +884,14 @@ type LeftServing = (i128, bool, Option<Cause>);
 
 /// [`roll_beside_a_queued_result`] with the first turn after the roll started on which the authority left `Serving`:
 /// that turn's clock reading less the roll's deadline, whether a first PUT RESULT waited before that turn's duties
-/// ran, and the withdrawal's cause.
+/// ran, and the withdrawal's cause. Each turn of the running roll that samples the clock less than `pause_us` ahead
+/// of the roll's deadline pauses for `pause_us` between its sample and its steps, and the next turn samples the
+/// clock behind that pause; with `pause_us` zero no turn pauses.
 fn roll_beside_a_queued_result_left(
     publish: bool,
     opens: Opens,
     cap_us: u64,
+    pause_us: u64,
 ) -> (Vec<String>, Option<LeftServing>) {
     use crate::net::link::Faults;
     use crate::net::{DrainStage, SessionState, UploadOutcome};
@@ -901,6 +904,7 @@ fn roll_beside_a_queued_result_left(
     let failures = RefCell::new(Vec::<String>::new());
     let fail = |failure: String| failures.borrow_mut().push(failure);
     let upload = Cell::new(None);
+    let skipped = Cell::new(0);
     let (prepared, open, outcome) = (Cell::new(false), Cell::new(false), Cell::new(None));
     let blocked = Faults {
         would_block: 100,
@@ -916,6 +920,7 @@ fn roll_beside_a_queued_result_left(
         let mut left_serving = None;
         let (served, _) = stage.serve_until(
             |rounds, turn, _| {
+                rounds.skip.set(rounds.skip.get() + skipped.take());
                 let now = turn * crate::host::serve::loop_tests::ROUND_US;
                 let mut client = rounds.client.borrow_mut();
                 if upload.get().is_none() && client.state() == SessionState::Active {
@@ -949,7 +954,13 @@ fn roll_beside_a_queued_result_left(
                     before = raised.then(|| (owner.tenure().target(), epochs));
                 }
                 let owed_before = owner.put_results_queued();
-                let exit = duties.turn(owner, now);
+                let paused_us = match started_at {
+                    Some(at) if now + pause_us >= at + cap_us => pause_us,
+                    _ => 0,
+                };
+                let (exit, _) =
+                    super::tests::turn_behind_a_pause(&mut duties, owner, now, paused_us);
+                skipped.set(paused_us);
                 if duties.roll_active() {
                     started_at.get_or_insert(now);
                     first = first.or(STARTED.with(Cell::get));
@@ -998,11 +1009,15 @@ fn roll_beside_a_queued_result_left(
                         ));
                     }
                     // The machine's deadline is the roll's start plus the cap; the resume comes on the first turn
-                    // at or past it.
+                    // whose reading at the roll's step, its sample plus its pause, is at or past it.
                     let due = started_at.map(|at| at + cap_us);
                     let round = crate::host::serve::loop_tests::ROUND_US;
-                    if !due.is_some_and(|due| (due..due + round).contains(&now)) {
-                        fail(format!("the resume came at {now}; the deadline is {due:?}"));
+                    let read = now + paused_us;
+                    if !due.is_some_and(|due| (due..due + round).contains(&read)) {
+                        fail(format!(
+                            "the resume came in the turn sampled at {now}, whose step read the clock at {read}; \
+                             the deadline is {due:?}"
+                        ));
                     }
                     started_at = None;
                     open.set(opens == Opens::AfterTheResume);
@@ -1080,6 +1095,22 @@ fn a_roll_whose_queued_put_result_outlasts_the_deadline_resumes_in_place() {
     }
 }
 
+/// A roll with no capture holds its stage 1 beside a queued first PUT RESULT only while the clock at the roll's
+/// step reads short of the roll's deadline. The turn here that samples the clock less than the pause ahead of the
+/// deadline pauses past it before its steps, with the result still queued: the roll resumes `deadline` in that
+/// turn, in place. An owner that judges that hold on the turn's sample would keep the step's reading from the
+/// machine in that turn and resume in a later one, behind the deadline.
+#[test]
+fn a_roll_held_by_a_queued_result_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
+    let (failures, _) = roll_beside_a_queued_result_left(
+        false,
+        Opens::AfterTheResume,
+        STAGE_ONE_CAP_US,
+        HELD_PAUSE_US,
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// The control: a driver that withdraws where the machine resumes for the deadline ends the tenure with the result
 /// unsent and no resume. The authority leaves `Serving` for `Cause::Planned` on the first turn at or past the roll's
 /// deadline, with the result queued before that turn's duties ran, and the tenure ends `Rerun::Planned`.
@@ -1088,7 +1119,7 @@ fn control_a_roll_that_withdraws_at_the_deadline_abandons_the_queued_result() {
     let round = i128::from(crate::host::serve::loop_tests::ROUND_US);
     for publish in [true, false] {
         let (failures, left) = with_plant(Plant::DeadlineWithdraws, || {
-            roll_beside_a_queued_result_left(publish, Opens::AfterTheResume, STAGE_ONE_CAP_US)
+            roll_beside_a_queued_result_left(publish, Opens::AfterTheResume, STAGE_ONE_CAP_US, 0)
         });
         let (late, owed, cause) = left.expect("the authority left Serving");
         assert!(
@@ -3015,7 +3046,8 @@ struct HeldRoll {
     reads: (u32, u32),
 }
 
-/// The pause of [`roll_held_to_its_deadline`], a tenth of its roll's cap.
+/// The pause of [`roll_held_to_its_deadline`] and of the roll that pauses beside a queued result, a tenth of the
+/// roll's cap.
 const HELD_PAUSE_US: u64 = STAGE_ONE_CAP_US / 10;
 
 /// A bound roll under a cap of [`STAGE_ONE_CAP_US`] whose capture's Publish the lane holds, so the roll stands in
