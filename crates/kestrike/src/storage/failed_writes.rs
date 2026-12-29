@@ -1,5 +1,5 @@
 //! When `record` claims an entry, `FailedWrites` retains the failed write's unit range until service returns an overlapping extent.
-//! When a read command fails twice the same way, `record_read` retains its unit range until service returns an overlapping extent.
+//! When a read command fails twice the same way, a successful `record_read` marks its object for eviction. For [`ReadFault::Check`] and [`ReadFault::Place`] it also records the command's unit range, which `take_read` clears when service returns an overlapping extent.
 //!
 //! The writer holds the slot's counted write right through `record`, and the reader holds its counted read right through `record_read`. After service observes a zero count, it holds the pool gate during `take` and `take_read`. This synchronization must make the recorder's relaxed stores visible to `take` and `take_read`.
 //!
@@ -18,9 +18,20 @@ pub(crate) const FAILED_WRITE_LIMIT: usize = HOLD_LIMIT;
 const READ: u64 = 1 << 37;
 /// Marks an object whose last eviction met an upload that replaces its key.
 const RESTS: u64 = 1 << 38;
+/// Marks a read range of a [`ReadFault::Place`]. An object's entry uses the same bit as [`RESTS`].
+const PLACE: u64 = 1 << 38;
 const OBJECT: u64 = 1 << 39;
 const SLOT: u64 = (1 << 37) - 1;
 pub(crate) const INCARNATION: u32 = (1 << 23) - 1;
+
+/// The second failed read of one command determines how the pool handles the command's units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadFault {
+    /// The second read returns the same bytes that failed the first read's check. The pool offers the units to the hold set.
+    Check,
+    /// The device ended the second read with Unrecovered Read Error. The pool keeps the units out of the free set while the volume stays attached.
+    Place,
+}
 
 #[derive(Debug)]
 pub(crate) struct FailedWrites {
@@ -51,7 +62,7 @@ impl FailedWrites {
     ///
     /// The caller holds the pool gate and returns `extent` from a slot whose count is zero.
     pub(crate) fn take(&self, extent: ExtentLocator) -> bool {
-        self.take_where(extent, 0)
+        self.take_where(extent, 0).is_some()
     }
 
     /// Records the range `span` of a read and its `object` in two entries, and returns whether both stand.
@@ -59,11 +70,19 @@ impl FailedWrites {
     /// A failed pairing preserves preexisting entries. `record_read` clears the range only if the call inserted it and then failed to record `object`.
     ///
     /// The caller holds a counted read right of `object` through the call.
-    pub(crate) fn record_read(&self, span: ExtentLocator, object: AllocationId) -> bool {
+    pub(crate) fn record_read(
+        &self,
+        span: ExtentLocator,
+        object: AllocationId,
+        fault: ReadFault,
+    ) -> bool {
         let slot = object.slot().0 as u64;
         let low = u64::from(object.incarnation() & INCARNATION);
         let named = OBJECT | (slot & SLOT) | (1 << 63) | (low << 40);
-        let place = span.bits() | READ;
+        let place = match fault {
+            ReadFault::Check => span.bits() | READ,
+            ReadFault::Place => span.bits() | READ | PLACE,
+        };
         let stood = self.stands(place);
         if slot > SLOT || !(stood || self.record(ExtentLocator::from_bits(place))) {
             return false;
@@ -88,8 +107,17 @@ impl FailedWrites {
         }
     }
 
-    pub(crate) fn take_read(&self, extent: ExtentLocator) -> bool {
-        self.take_where(extent, READ)
+    /// `take_read` clears each recorded read range that shares a unit with `extent`. It returns `None` if it clears none, `Some(ReadFault::Place)` if any cleared range carries `PLACE`, and `Some(ReadFault::Check)` otherwise.
+    ///
+    /// The caller holds the pool gate and returns `extent` from a slot whose count is zero.
+    pub(crate) fn take_read(&self, extent: ExtentLocator) -> Option<ReadFault> {
+        self.take_where(extent, READ).map(|bits| {
+            if bits & PLACE != 0 {
+                ReadFault::Place
+            } else {
+                ReadFault::Check
+            }
+        })
     }
 
     pub(crate) fn leaving(&self, from: usize) -> Option<(usize, u64, usize, u32)> {
@@ -119,9 +147,10 @@ impl FailedWrites {
         }
     }
 
-    fn take_where(&self, extent: ExtentLocator, tagged: u64) -> bool {
+    /// Returns the union of the bits of the ranges it clears. Each cleared range shares a unit with `extent` and carries `tagged`.
+    fn take_where(&self, extent: ExtentLocator, tagged: u64) -> Option<u64> {
         let (start, end) = bounds(extent);
-        let mut taken = false;
+        let mut taken = None;
         for entry in &self.ranges {
             let bits = entry.load(Ordering::Relaxed);
             if bits == 0 || bits & OBJECT != 0 || bits & tagged != tagged {
@@ -130,7 +159,7 @@ impl FailedWrites {
             let (low, high) = bounds(ExtentLocator::from_bits(bits));
             if low < end && start < high {
                 entry.store(0, Ordering::Relaxed);
-                taken = true;
+                taken = Some(taken.unwrap_or(0) | bits);
             }
         }
         taken
@@ -200,31 +229,37 @@ mod tests {
         for unit in 1..FAILED_WRITE_LIMIT as u64 {
             assert!(failed.record(span(unit, 1)), "{unit}");
         }
-        assert!(!failed.record_read(span(100, 2), object(7)));
+        assert!(!failed.record_read(span(100, 2), object(7), ReadFault::Check));
         assert_eq!(failed.leaving(0), None, "no object is asked to leave");
         assert!(
             failed.record(span(200, 1)),
             "the free entry takes a failed write's range: a table that keeps the read's range alone drops it"
         );
-        assert!(!failed.take_read(span(100, 2)), "no entry holds the read");
+        assert!(
+            failed.take_read(span(100, 2)).is_none(),
+            "no entry holds the read"
+        );
         assert!(failed.take(span(1, 2)), "two entries clear");
-        assert!(failed.record_read(span(100, 2), object(7)));
+        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check));
         let (_, _, slot, low) = failed.leaving(0).expect("the object asks to leave");
         assert_eq!((slot, low), (7, 1));
-        assert!(failed.take_read(span(101, 1)), "the read's range holds 101");
+        assert!(
+            failed.take_read(span(101, 1)).is_some(),
+            "the read's range holds 101"
+        );
     }
 
     #[test]
     fn a_read_s_range_that_stands_alone_takes_its_object_s_entry_at_the_next_failure() {
         let failed = FailedWrites::new();
-        assert!(failed.record_read(span(100, 2), object(7)));
+        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check));
         let (at, bits, ..) = failed.leaving(0).expect("the object asks to leave");
         failed.left(at, bits);
         for unit in 1..FAILED_WRITE_LIMIT as u64 {
             assert!(failed.record(span(unit, 1)), "{unit}");
         }
         assert!(
-            !failed.record_read(span(100, 2), object(7)),
+            !failed.record_read(span(100, 2), object(7), ReadFault::Check),
             "the range stands and no entry is free for the object"
         );
         assert!(
@@ -232,14 +267,17 @@ mod tests {
             "the refused read left its range in its entry"
         );
         assert!(failed.take(span(1, 1)));
-        assert!(failed.record_read(span(100, 2), object(7)));
+        assert!(failed.record_read(span(100, 2), object(7), ReadFault::Check));
         assert!(failed.leaving(0).is_some(), "the object asks to leave");
         assert!(
             !failed.record(span(200, 1)),
             "the object took the one entry"
         );
-        assert!(failed.take_read(span(100, 2)));
-        assert!(!failed.take_read(span(100, 2)), "one entry held the range");
+        assert!(failed.take_read(span(100, 2)).is_some());
+        assert!(
+            failed.take_read(span(100, 2)).is_none(),
+            "one entry held the range"
+        );
     }
 
     /// `left` models eviction and frees the object entry. `take_read` models extent return and frees the range entry.
@@ -247,12 +285,12 @@ mod tests {
     fn behind_a_storm_of_failed_reads_each_object_whose_read_fails_twice_leaves() {
         let failed = FailedWrites::new();
         let place = |n: u64| span(1_000 + n, 1);
-        let fails = |n: u64| failed.record_read(place(n), object(n));
+        let fails = |n: u64| failed.record_read(place(n), object(n), ReadFault::Check);
         let leaves = |between: Option<u64>| {
             let (at, bits, slot, _) = failed.leaving(0)?;
             failed.left(at, bits);
             between.map(fails);
-            assert!(failed.take_read(place(slot as u64)), "{slot}");
+            assert!(failed.take_read(place(slot as u64)).is_some(), "{slot}");
             Some(slot as u64)
         };
         let mut storm = 0..;
@@ -280,16 +318,22 @@ mod tests {
     fn a_failed_write_s_range_takes_the_entry_that_a_read_could_not_pair() {
         let failed = FailedWrites::new();
         for n in 0..31 {
-            assert!(failed.record_read(span(1_000 + n, 1), object(n)), "{n}");
+            assert!(
+                failed.record_read(span(1_000 + n, 1), object(n), ReadFault::Check),
+                "{n}"
+            );
         }
         assert!(failed.record(span(10, 4)));
-        assert!(!failed.record_read(span(2_000, 1), object(40)));
+        assert!(!failed.record_read(span(2_000, 1), object(40), ReadFault::Check));
         assert!(
             failed.record(span(20, 4)),
             "a table that keeps the read's range in its last entry drops this write's range"
         );
         for n in 41..50 {
-            assert!(!failed.record_read(span(2_000 + n, 1), object(n)), "{n}");
+            assert!(
+                !failed.record_read(span(2_000 + n, 1), object(n), ReadFault::Check),
+                "{n}"
+            );
         }
         assert!(failed.take(span(10, 4)), "the first write's range stands");
         assert!(failed.take(span(20, 4)), "the second write's range stands");

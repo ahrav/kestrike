@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 94 |
+| Revision | 95 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1129,11 +1129,12 @@
       equals the file at `{config}` in `state`, `region`, `table`, `zone`, `name`, `directory`,
       `status_key` and `writer` goes back: a copy of it at `{config}.kept`, the installed executable's
       `verdict --config {config}.kept` as `{reconciler_user}`, under the sudo rule that the Required access
-      row names for that name, and a rename over `{config}` only where that run exits 0 or 5. The run
+      row names for that name, and a rename over `{config}` only where that run exits 0 or 5 and its first
+      line prints as `name=<name>` the zone in which the instances of `{directory_file}` run. The run
       needs no document of step 2, since the unit is stopped, and gives leave for this rename alone; its
       standard error takes step 2's capture. Every other exit renames nothing, that of a `sudo` that
-      started no run among them: keep the unit stopped and escalate to `{escalation_owner}` with the exit
-      status. Each other field in which the copy differs from the file at `{config}`, `format` and
+      started no run among them, and so does a first line that prints another zone: keep the unit stopped and
+      escalate to `{escalation_owner}` with the exit status and that line. Each other field in which the copy differs from the file at `{config}`, `format` and
       `replacement` apart, is a change made since the copy was kept, as a `population_cap` that
       [RB-census step 3](RB-census.md#step-3-raise-the-cap) raised: `{approver}` rules for each whether
       the copy at `{config}.kept` takes it ahead of the `verdict`. Where none is at hand and the installed
@@ -1532,13 +1533,18 @@
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start. First read the line
-    `store table "<table>" at <endpoint>: opened, TableId <id>` of the stopped run and of each run that the
+    `store table "<table>" at <endpoint>: opened, TableId <id>, state <path>` of the stopped run and of each run that the
     journal holds ahead of it, with each run's line of the times in force
     (`journalctl -u kestrike-reconciler --no-pager | grep -E 'times in force|opened, TableId'`), and record
     them. A run prints the line once, directly behind its line of the times in force, and it is the one read
     of the table that run opened ([the reconciler guide](../../agents/reconciler.md#configuration-file)); a
     line of the times in force with no such line behind it is the run of a build that prints none, and its
-    table is unread.
+    table is unread. A line with no `state` behind its `<id>` is an earlier build's.
+    Where one of those lines names another `<path>` than the others, the `state` word of `{config}` changed
+    between two runs, and the run under it held `{store_table}` to the marks of another service or of an
+    earlier time. A withdrawal of that run alone shows no store that went back. Keep the unit stopped, open no
+    step of the store restore on it, and escalate to `{escalation_owner}` with the lines and the `state` word of
+    `{config}`.
     Where one of those lines names another `<table>` or `<endpoint>` than the others, the `table` or the
     `region` word of `{config}` changed between two runs, and the run under the other words read another
     table: it raised the watermark to each record of that table that passed the watermark's checks, also where

@@ -1279,14 +1279,23 @@ where
     T: Datagrams<'a>,
 {
     let mut recorded = false;
+    let mut held = false;
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {
         loop {
             let at = now();
+            let unwritten = !recorded;
             let line = (&mut recorded, &mut *record);
             if let Some(exit) = turn(gate, &mut owner, stop, at, &mut duties, line) {
                 break exit;
+            }
+            if held || (unwritten && recorded) {
+                let holds = owner.holds_fills();
+                if held && !holds {
+                    fills_open(&owner, at, &mut *record);
+                }
+                held = holds;
             }
         }
     });
@@ -1393,6 +1402,18 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         // go through `write_all`, which offers the line again for as long as the sink answers `Interrupted`.
         let _ = record.write(line.as_bytes());
     }
+}
+
+#[cold]
+fn fills_open<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    at: u64,
+    record: &mut dyn std::io::Write,
+) {
+    let (generation, epoch) = owner.authority_report().tenure;
+    let (g, a) = (generation.get(), epoch.get());
+    let line = format!("fills-open g {g} a {a} at {at}\n");
+    let _ = record.write(line.as_bytes());
 }
 
 /// The exit a serving turn shows, if any. The rows apply in order:
