@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -610,7 +610,23 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     // paths' numbers. The answer holds the files and not their names: a file that takes the key file's name
     // behind it is another file, and the held one reads as it did.
     let numbers = |path: &Path| identity(path).unwrap();
+    crate::bind::CALLS.set(0);
     let held = provision.kept().unwrap();
+    let opens = crate::bind::CALLS.replace(0);
+    let pins = [&config, &keys].map(|path| {
+        let flags = crate::bind::fixture::flags_at(path);
+        flags
+            .iter()
+            .map(|flags| flags & libc::O_PATH != 0)
+            .collect()
+    });
+    assert_eq!(
+        (opens, pins),
+        (2, [vec![true], vec![true]]),
+        "(the bind module's bounded opens the answer made, whether each descriptor that names [the \
+         configuration, the key file] holds `O_PATH`): an open through the standard library's options counts \
+         nothing there"
+    );
     let named: Vec<_> = (held.iter())
         .map(|(_, numbers, what)| (*numbers, *what))
         .collect();
@@ -672,10 +688,104 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     fs::write(store.join("watermark"), b"a record").unwrap();
     assert_eq!(reset(&mut lock), Ok(1));
     assert_eq!(fs::read(&keys).unwrap(), b"a key file");
+    for (file, what) in [
+        (&config, "the configuration"),
+        (&keys, "the principal key file"),
+    ] {
+        fs::write(&record, b"a retained refusal").unwrap();
+        let before = rig.entries();
+        let at = file.display().to_string();
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            (asked == "fstat" && opened.to_string() == at).then_some(libc::ENOENT)
+        })));
+        let ended = reset(&mut lock);
+        crate::bind::STAND_IN_READ.set(None);
+        let absent = io::Error::from_raw_os_error(libc::ENOENT);
+        let unread = format!(
+            "{what} cannot be read, and nothing is removed: fstat of {} behind its open: {absent}",
+            file.display()
+        );
+        assert_eq!(ended, Err(unread), "{what}");
+        assert_eq!(rig.entries(), before, "{what}: nothing is removed");
+    }
+    assert_eq!(reset(&mut lock), Ok(1));
     // A key file that does not stand is not compared, and the reset goes on.
     fs::remove_file(&keys).unwrap();
     assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
     assert_eq!(reset(&mut lock), Ok(0));
+}
+
+/// A reset empties the supervisor's record and the open file in place and counts neither as removed: each
+/// keeps its name and its inode, so a supervisor that holds the record appends on from its new end, and a
+/// state directory that holds neither gains neither. Ahead of the first removal each of the two names is held
+/// to a regular file with one link that is no kept file: under the key file's own file at the open file's
+/// name, under a record that has a second name, and under a directory at the record's name, the reset ends
+/// with its line, the store's entry stands and no file is emptied, the file behind the second name among
+/// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
+/// links, and one that emptied a file with a second name would lose the bytes that name holds.
+#[test]
+fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
+ {
+    use std::io::Write;
+    let rig = Rig::new();
+    let keys = rig.files.path("principals.1");
+    fs::write(&keys, b"a key file").unwrap();
+    let (provision, _) = rig.provision();
+    let store = rig.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let (record, open) = (rig.state.path("supervisor"), rig.state.path("open"));
+    let mut lock = rig.lock();
+    assert_eq!(provision.reset(&mut lock), Ok(0));
+    let stand = |path: &Path| fs::exists(path).unwrap();
+    assert_eq!((stand(&record), stand(&open)), (false, false));
+
+    let mut supervisor = fs::OpenOptions::new();
+    let mut supervisor = supervisor.append(true).create(true).open(&record).unwrap();
+    supervisor.write_all(b"start volume=vol-0a\n").unwrap();
+    fs::write(&open, b"open volume=vol-0a\n").unwrap();
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    let numbers = [identity(&record).unwrap(), identity(&open).unwrap()];
+    assert_eq!(
+        provision.reset(&mut lock),
+        Ok(1),
+        "the store's entry alone is removed"
+    );
+    assert_eq!(fs::read(&record).unwrap(), b"");
+    assert_eq!(fs::read(&open).unwrap(), b"");
+    assert_eq!(
+        [identity(&record).unwrap(), identity(&open).unwrap()],
+        numbers
+    );
+    supervisor.write_all(b"end volume=vol-0a\n").unwrap();
+    assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
+
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    fs::remove_file(&open).unwrap();
+    fs::hard_link(&keys, &open).unwrap();
+    let before = rig.entries();
+    let refused = "supervisor's records: the entry \"open\" of the state directory is the principal key \
+                   file under another name, which a reset keeps; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+
+    fs::remove_file(&open).unwrap();
+    let copy = rig.files.path("supervisor.kept");
+    fs::hard_link(&record, &copy).unwrap();
+    let before = rig.entries();
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory has more than one \
+                   link, and a reset empties it in place; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(&copy).unwrap(), b"end volume=vol-0a\n");
+    fs::remove_file(&copy).unwrap();
+
+    fs::remove_file(&record).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&record).unwrap();
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory is no regular \
+                   file, and a reset empties records alone; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
 }
 
 /// A reset refuses where the configuration no longer stands at its path. The loader read it there ahead of
@@ -811,6 +921,16 @@ fn a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_own
         let lock = OwnerLock::acquire(Path::new(&env(CUT_STATE))).expect("the state lock");
         // SAFETY: `umask` reads no memory, and this child runs this one case.
         unsafe { libc::umask(0o400) };
+        let witness = Path::new(&env(CUT_STATE)).join("mask-witness");
+        let mut create = fs::OpenOptions::new();
+        create.write(true).create_new(true).mode(0o600);
+        let made = create.open(&witness).expect("the witness is created");
+        let narrowed = made.metadata().expect("the witness's mode").mode() & 0o7777;
+        fs::remove_file(&witness).expect("the witness is removed");
+        assert_eq!(
+            narrowed, 0o200,
+            "a create at mode 0600 in the state directory under the mask, with no change of mode behind it"
+        );
         let mut renames = 0;
         let observe = move |step| {
             renames += usize::from(step == RecordStep::Rename);
@@ -1361,6 +1481,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "authority",
         "mappings",
         "soak-store",
+        "supervisor",
+        "open",
         "cell-unstopped",
         "CELL-UNSTOPPED.4242.aside",
         "Cell-UnstoppedBackup",
@@ -2113,5 +2235,45 @@ fn a_host_key_that_fails_to_read_ends_the_provision_unremoved_over_a_staged_assi
         provision.written(&lock, HOST, draws()),
         Ok([false, false, true]),
         "control: with the host key readable the whole staged assignment is removed and written again"
+    );
+}
+
+/// REMOVES-RECORDS-ALONE: the provision does nothing of its own at a record's displaced name. A whole host
+/// key of the calling thread's user with one link stands under `host.key.displaced`, the name an exchanging
+/// write of the host key would leave a displaced entry under, in a state directory that holds no staged
+/// entry. The provision writes its three files, as it does in a state directory that holds no such file. A
+/// watch on the file, read ahead of the case's own read, shows that the provision opens it for no data. The
+/// file holds its bytes, and its name links the file laid there, by a descriptor the case holds across the
+/// provision, with its one name.
+#[test]
+fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_without_it() {
+    use crate::bind::fixture::{data_opened, laid};
+    let [beside, plain] = [Rig::new(), Rig::new()];
+    let displaced = beside.state.file("host.key.displaced", &[7; 32], 0o600);
+    let held = fs::File::open(&displaced).unwrap();
+    let provisioned = |rig: &Rig| {
+        let (provision, _) = rig.provision();
+        provision.written(&rig.lock(), HOST, draws())
+    };
+    let mut ended = None;
+    let opened = data_opened(&displaced, || ended = Some(provisioned(&beside)));
+    let control = provisioned(&plain);
+    assert_eq!(
+        (ended, control),
+        (Some(Ok([true; 3])), Ok([true; 3])),
+        "(beside the file, without it): the three files are written"
+    );
+    assert_eq!(
+        (fs::read(&displaced).ok(), laid(&displaced, &held)),
+        (Some(vec![7; 32]), Some((true, 1))),
+        "the displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    let watched = data_opened(&displaced, || drop(fs::read(&displaced)));
+    assert_eq!(
+        (opened, watched),
+        (false, true),
+        "(whether the provision opened the displaced name's file for data, control: whether the watch \
+         reports a read of the file)"
     );
 }

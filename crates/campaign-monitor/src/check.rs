@@ -6,7 +6,9 @@ use std::io::Write;
 
 use serde_json::{Value, json};
 
-use crate::cli::{EXIT_CRITICAL, EXIT_HISTORY, EXIT_SNAPSHOT, EXIT_WARNING, Mode, Options};
+use crate::cli::{
+    EXIT_CRITICAL, EXIT_HISTORY, EXIT_OUTPUT, EXIT_SNAPSHOT, EXIT_WARNING, Mode, Options,
+};
 use crate::history::{History, Sample};
 use crate::model::totals;
 use crate::signals::{Severity, Signal, detect};
@@ -16,19 +18,19 @@ use crate::snapshot::Snapshot;
 /// [`json_failure`].
 pub const REPORT_FORMAT: u64 = 1;
 
-/// Writes `text`, ignoring a write error such as a pipe whose reader exited,
-/// so the exit code still reports the signals.
-fn emit(out: &mut dyn Write, text: &str) {
-    let _ = out.write_all(text.as_bytes());
+fn emit(out: &mut dyn Write, text: &str) -> std::io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.flush()
 }
 
 /// Reports `error` on `err`, and for `check --json` also as the
-/// [`json_failure`] object on `out`.
+/// [`json_failure`] object on `out`. The caller retains its exit code
+/// when either write fails.
 pub fn fail(mode: Mode, error: &str, out: &mut dyn Write, err: &mut dyn Write) {
     if mode == (Mode::Check { json: true }) {
-        emit(out, &format!("{}\n", json_failure(error)));
+        let _ = emit(out, &format!("{}\n", json_failure(error)));
     }
-    emit(err, &format!("campaign-monitor: {}\n", printable(error)));
+    let _ = emit(err, &format!("campaign-monitor: {}\n", printable(error)));
 }
 
 /// Opens the history `options` names, in memory when it names none.
@@ -62,6 +64,10 @@ pub fn open_history(
 /// fetch prints the failure through [`fail`] and returns [`EXIT_SNAPSHOT`];
 /// a failed record prints the full report and returns [`EXIT_HISTORY`]
 /// instead of the signals' code.
+///
+/// When writing the report to `out` fails, `check` writes one line to
+/// `err`, preserves a nonzero exit code, and returns [`EXIT_OUTPUT`] when the
+/// exit code is 0.
 pub fn check(
     options: &Options,
     mut history: History,
@@ -77,15 +83,16 @@ pub fn check(
     };
     let recorded = history.record(Sample::of(&snapshot));
     let signals = detect(&snapshot, history.samples());
-    if options.mode == (Mode::Check { json: true }) {
-        emit(out, &format!("{}\n", json_report(&snapshot, &signals)));
+    let report = if options.mode == (Mode::Check { json: true }) {
+        format!("{}\n", json_report(&snapshot, &signals))
     } else {
-        emit(out, &text_report(&signals));
-    }
-    match recorded {
+        text_report(&signals)
+    };
+    let written = emit(out, &report);
+    let code = match recorded {
         Ok(()) => exit_code(&signals),
         Err(error) => {
-            emit(
+            let _ = emit(
                 err,
                 &format!(
                     "campaign-monitor: history not recorded: {}\n",
@@ -94,6 +101,17 @@ pub fn check(
             );
             EXIT_HISTORY
         }
+    };
+    let Err(error) = written else {
+        return code;
+    };
+    let _ = emit(
+        err,
+        &format!("campaign-monitor: standard output: {error}\n"),
+    );
+    match code {
+        0 => EXIT_OUTPUT,
+        code => code,
     }
 }
 

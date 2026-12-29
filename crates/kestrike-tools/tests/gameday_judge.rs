@@ -580,7 +580,11 @@ fn changed(path: &Path, change: impl FnOnce(&mut Value)) {
 /// start, so they differ only in whether the seal names `injection/restoration.json`.
 fn restored_before_the_start(to: &Path, sealed: bool) {
     copied(&held(), to);
-    let mut unnamed = vec!["injection/stop.json", "injection/stopped.json"];
+    let mut unnamed = vec![
+        "injection/stop.json",
+        "injection/stopped.json",
+        "injection/watch.json",
+    ];
     for mark in &unnamed {
         fs::remove_file(to.join(mark)).expect("the mark is removed");
     }

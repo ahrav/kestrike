@@ -253,6 +253,10 @@ fn the_fis_campaign_budget_is_what_the_build_left_of_the_step() {
     let fis = Fis::new(&format!(
         "[ \"$1 $2\" != 'fis-controller --help' ] || {{ sleep 2; exit 0; }}\nprintf '%s\\n' \"$*\" >> \"$STUB_AT_CAMPAIGN\"\n[ \"${{2:-}}\" != campaign ] || {date} +%s > \"$STUB_AT_CAMPAIGN.second\"\n",
     ));
+    let launcher = fis.root.join("scripts/tool.sh");
+    let text = fs::read_to_string(&launcher).unwrap();
+    let delayed = format!("[ \"$1 $2\" != 'lane-read evidence' ] || sleep 3\n{text}");
+    fs::write(&launcher, delayed).unwrap();
     let (_, cargo) = STUB_CARGO.split_once('\n').unwrap();
     executable(
         &fis.lane.bin().join("cargo"),
@@ -277,8 +281,8 @@ fn the_fis_campaign_budget_is_what_the_build_left_of_the_step() {
     let [budget] = numbers(r"--budget-seconds (\d+)", &campaign);
     let allowance = step_seconds.checked_sub(120).unwrap();
     assert!(
-        budget <= allowance.checked_sub(4).unwrap(),
-        "both builds consume two seconds: {campaign}"
+        budget <= allowance.checked_sub(7).unwrap(),
+        "the evidence check consumes three seconds and both builds two: {campaign}"
     );
     let reached: i128 = fis.lane.read("at-campaign.second").trim().parse().unwrap();
     let spent = reached.checked_sub(began).unwrap();
@@ -305,7 +309,7 @@ fn the_platform_check_and_both_builds_share_the_builds_allowance() {
     let allowance = step_seconds - 120 - least;
     let sleep = shell_word(&which("sleep"));
     let supervised = format!(
-        "if [ \"$1\" = lane-supervise ]; then\n  printf '%s\\n' \"$2\" >> \"$STUB_LIMITS\"\n  \
+        "if [ \"$1\" = lane-supervise ]; then\n  [ \"$3\" = git ] || printf '%s\\n' \"$2\" >> \"$STUB_LIMITS\"\n  \
          exec {} . \"$@\"\nfi\n",
         shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
     );
@@ -448,7 +452,7 @@ fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
         let log = fis.lane.read_path(&fis.root.join("evidence/fis.txt"));
         assert_eq!(step.code, Some(i32::from(stray)), "{step:?}; {log:?}");
         let expected = if stray {
-            "stray [evidence/fis-build.txt\nevidence/fis.txt\nevidence/toolchains.txt]\n"
+            "stray [evidence/commit.txt\nevidence/fis-build.txt\nevidence/fis.txt\nevidence/toolchains.txt]\n"
         } else {
             "stray []\n"
         };

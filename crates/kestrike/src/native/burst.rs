@@ -10,6 +10,10 @@
 //!   Packet paths rely on that single check. A refused construction returns
 //!   the untouched port and its addressing to the caller, who chooses how the
 //!   port stops.
+//! - [`Burst::over`] refuses, ahead of that check, a recovery watch whose
+//!   worker did not start, since no recovery of it could arm its watchdog.
+//!   [`Burst::new`] takes such a watch as it is: the first recovery of a
+//!   burst built so is refused at its arm and loses the link.
 //! - A transmit chain is one header mbuf from the header pool, holding the
 //!   wire headers, the frame headers and any inline pieces, followed by at
 //!   most two payload descriptors, each holding one device reference to a
@@ -37,11 +41,19 @@
 //!   before it returns releases every chain the device definitely did not
 //!   accept, so an unaccepted datagram holds no header buffer and no device
 //!   reference. A chain the device may have kept after a failed native post
-//!   is quarantined instead of released, and the transport refuses later
-//!   sends with `EIO` while the link stays up, until a proven stop settles
-//!   the chain. Quarantine records the chain's segments and its header's
+//!   is quarantined instead of released, and the transport takes nothing of
+//!   a later send while the link stays up, which it answers with
+//!   [`DatagramError::RecoveryDue`], until a proven stop settles the chain.
+//!   Quarantine records the chain's segments and its header's
 //!   armed token. A post that unwinds instead of returning loses the link,
 //!   so every chain it was offered stays held.
+//! - A send returns the length of the prefix it took from its caller: the
+//!   datagrams the device accepted and, behind them, the one datagram whose
+//!   chain it quarantined. The quarantined datagram counts as taken from the
+//!   caller with its transmission unconfirmed, since the device may not have
+//!   sent it; the caller covers it as it covers a datagram lost on the link.
+//!   Every datagram behind the count stays with the caller and holds no
+//!   header buffer and no device reference.
 //! - A send separates pressure from refusal: a full ring or empty pools stop
 //!   the accepted prefix, and a leading datagram that meets them yields an
 //!   empty prefix the caller resends; a datagram no send can carry, or one
@@ -279,12 +291,13 @@ pub unsafe trait Port {
 /// Counters of the burst logic.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BurstReport {
+    /// Datagrams the device accepted. A send's returned count also holds the datagram it quarantined, which this counter leaves out, so the returned counts sum to `sent` plus `quarantined`.
     pub sent: u64,
     /// Prepared datagrams the ring did not take, which stayed with the caller.
     pub ring_full: u64,
     /// Datagrams the device's prepare refused.
     pub prepare_refused: u64,
-    /// Chains the device may hold after an uncertain post, each kept off every free stack until a proven stop settles it as `quarantine_returned` or `quarantine_released`.
+    /// Chains the device may hold after an uncertain post, counted at the post, each counted in its send's returned prefix as taken from the caller. A chain's record stays pending until a proven stop settles it as `quarantine_returned` or `quarantine_released`, also where the device returned the chain's buffers ahead of that stop.
     pub quarantined: u64,
     /// Quarantined chains a proven stop found the device returned through the pools' ops.
     pub quarantine_returned: u64,
@@ -318,14 +331,11 @@ struct Route {
     headers: [u8; FRAME_OVERHEAD],
 }
 
-/// Consecutive DATA fragments of one request that leave from one source port
-/// before the request moves to the next port: 512 KiB of payload. A path that
-/// bounds the rate of each flow carries a longer request over the host's
-/// source ports in turn, so the request's rate can exceed one flow's bound.
-/// A request of at most one stripe leaves on one flow, in order; a longer one
-/// changes flows once per stripe, so its fragments can pass each other only
-/// where two stripes meet.
-pub(super) const STRIPE_FRAGMENTS: u32 = 64;
+/// DATA fragments of one request that leave from one source port before the
+/// request moves to the next port. A request of `n` fragments leaves over
+/// `min(n, ports)` flows, and the sum of those flows' rate limits bounds the
+/// request's rate.
+pub(super) const STRIPE_FRAGMENTS: u32 = 1;
 
 /// The offset from the base port of the source port a datagram leaves from,
 /// modulo the host's `ports`: its first frame's wire slot, the high 16 bits of
@@ -346,8 +356,18 @@ fn source_offset(header: &[u8], ports: u16) -> u16 {
         }
         _ => 0,
     };
-    // A slot is below 2^16 and a stripe below 2^26, so the sum stays inside a `u32`.
-    ((u32::from(slot) + stripe) % u32::from(ports.max(1))) as u16
+    // A slot is below 2^16 and a stripe below 2^32, so the sum stays inside a `u64`.
+    ((u64::from(slot) + u64::from(stripe)) % u64::from(ports.max(1))) as u16
+}
+
+/// When `ports >= 2`, positive `resend` values cycle through the `ports - 1` offsets following `first` in wraparound order.
+#[inline(always)]
+fn resent_offset(first: u16, resend: u8, ports: u16) -> u16 {
+    if resend == 0 || ports < 2 {
+        return first;
+    }
+    let moved = 1 + (u32::from(resend) - 1) % (u32::from(ports) - 1);
+    ((u32::from(first) + moved) % u32::from(ports)) as u16
 }
 
 /// Writes the source port and the IPv4 and UDP lengths of a datagram of `payload_len` UDP payload bytes into a [`Route`]'s headers; `build` bounds the payload below the IPv4 limit.
@@ -375,6 +395,8 @@ enum Unbuilt {
 /// Why burst logic was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BurstError {
+    /// The recovery watch's worker did not start, so no recovery could arm its watchdog.
+    Watch,
     /// The port holds no device lease, or its lease is not the device the header pool serves.
     Port,
     /// A pool is not of the role its argument names or of its siblings' device, the device is not `registration`'s lease, or the header pool's stride has no packet layout.
@@ -466,6 +488,8 @@ pub struct Burst<'a, P: Port> {
     quarantine: Option<Quarantined>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
+    /// Whether the latest service, the reclaim's first half, ran a recovery that left the link up: true exactly where that service added one to the report's `recoveries`. Such a recovery held its caller for its pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
+    recovered: bool,
     report: BurstReport,
 }
 
@@ -488,6 +512,8 @@ impl<'a, P: Port> Burst<'a, P> {
     /// [`BurstRefusal`], holding the port and `wire`, before anything is
     /// allocated, with:
     ///
+    /// - [`BurstError::Watch`] when `watch`'s worker did not start, ahead of
+    ///   every other check.
     /// - [`BurstError::Port`] when the port holds no lease or its lease is
     ///   not the header pool's device.
     /// - [`BurstError::Pools`] when the payload or receive pool serves another
@@ -509,7 +535,9 @@ impl<'a, P: Port> Burst<'a, P> {
     ) -> Result<Self, BurstRefusal<'a, P>> {
         let [header, payload, receive] = pools;
         let device = header.device();
-        let error = if port.device_lease().map(DeviceLease::device) != Some(device) {
+        let error = if !watch.started() {
+            Some(BurstError::Watch)
+        } else if port.device_lease().map(DeviceLease::device) != Some(device) {
             Some(BurstError::Port)
         } else if payload.device() != device
             || receive.device() != device
@@ -540,6 +568,8 @@ impl<'a, P: Port> Burst<'a, P> {
     ///
     /// The caller vouches that the pools and `registration` serve the port's
     /// leased device; [`Burst::over`] is the entry point that checks it.
+    /// `new` reads nothing of `watch`: where its worker did not start, the
+    /// burst's first recovery is refused at its arm.
     ///
     /// # Errors
     ///
@@ -565,8 +595,9 @@ impl<'a, P: Port> Burst<'a, P> {
         let [header, payload, receive] = pools;
         let roles = [header.role(), payload.role(), receive.role()]
             == [Role::Header, Role::Payload, Role::Receive];
+        let (kind, stride) = header.served();
         let layout = if roles {
-            PacketLayout::of(header.served().1)
+            PacketLayout::of(stride, PacketLayout::private(kind))
         } else {
             None
         };
@@ -613,6 +644,7 @@ impl<'a, P: Port> Burst<'a, P> {
             posted: iter::repeat_n(0, batch).collect(),
             quarantine: None,
             watch,
+            recovered: false,
             report: BurstReport::default(),
         };
         *budget = staged;
@@ -721,11 +753,13 @@ impl<'a, P: Port> Burst<'a, P> {
     /// left them, so it can reach a port whose pending reset no service has
     /// read yet, as a send of the same poll does.
     pub(crate) fn service(&mut self) -> bool {
+        self.recovered = false;
         if self.link != Link::Up {
             return false;
         }
         if self.port.service() == Health::Reset || self.poisoned() {
             self.recover();
+            self.recovered = self.link == Link::Up;
             return false;
         }
         true
@@ -833,14 +867,17 @@ impl<'a, P: Port> Burst<'a, P> {
         Some(outcome)
     }
 
-    fn transmit(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+    fn transmit(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
         if self.link != Link::Up {
             return Err(DatagramError::Closed);
         }
         if self.poisoned() {
-            return Err(DatagramError::Failed {
-                code: Some(libc::EIO),
-            });
+            // The quarantined chain waits for the recovery of the next reclaim; nothing of this call was taken or failed.
+            return Err(DatagramError::RecoveryDue);
         }
         // The cached translations are the registration's only while it is verified.
         if !self.registration.ready() {
@@ -850,8 +887,9 @@ impl<'a, P: Port> Burst<'a, P> {
         }
         let limit = batch.len().min(self.chains.len());
         let mut built = 0;
-        for datagram in &batch[..limit] {
-            match self.build(datagram) {
+        for (at, datagram) in batch[..limit].iter().enumerate() {
+            let resend = resends.get(at).copied().unwrap_or(0);
+            match self.build(datagram, resend) {
                 Ok(chain) => {
                     self.chains[built] = chain;
                     built += 1;
@@ -911,11 +949,16 @@ impl<'a, P: Port> Burst<'a, P> {
                 code: prepared.error.or(Some(libc::EINVAL)),
             });
         }
-        Ok(accepted)
+        // The prefix taken from the caller ends where the released chains begin: it holds the accepted chains and the quarantined one.
+        Ok(first)
     }
 
     /// Builds one datagram's chain, or the reason with nothing held.
-    fn build(&mut self, datagram: &Outgoing<'_, 'a>) -> Result<*mut sys::rte_mbuf, Unbuilt> {
+    fn build(
+        &mut self,
+        datagram: &Outgoing<'_, 'a>,
+        resend: u8,
+    ) -> Result<*mut sys::rte_mbuf, Unbuilt> {
         if self.wire.peer(datagram.peer).is_none() {
             return Err(Unbuilt::Unsendable);
         }
@@ -977,10 +1020,11 @@ impl<'a, P: Port> Burst<'a, P> {
             total,
             segments: retained + 1,
         };
-        self.head(buffer, datagram, shape, tail).inspect_err(|_| {
-            // SAFETY: as above.
-            unsafe { self.release(tail) };
-        })
+        self.head(buffer, (datagram, resend), shape, tail)
+            .inspect_err(|_| {
+                // SAFETY: as above.
+                unsafe { self.release(tail) };
+            })
     }
 
     /// One payload descriptor over `source`, holding its device reference, chained before `next`.
@@ -1035,7 +1079,7 @@ impl<'a, P: Port> Burst<'a, P> {
     fn head(
         &mut self,
         mut buffer: Buffer<'a>,
-        datagram: &Outgoing<'_, 'a>,
+        (datagram, resend): (&Outgoing<'_, 'a>, u8),
         shape: Shape,
         next: *mut sys::rte_mbuf,
     ) -> Result<*mut sys::rte_mbuf, Unbuilt> {
@@ -1058,7 +1102,8 @@ impl<'a, P: Port> Burst<'a, P> {
             .ok_or(Unbuilt::Unsendable)?;
         let local = self.wire.local();
         *wire = route.headers;
-        let offset = source_offset(datagram.header, local.ports);
+        let first = source_offset(datagram.header, local.ports);
+        let offset = resent_offset(first, resend, local.ports);
         stamp(wire, local.port + offset, (total - FRAME_OVERHEAD) as u16);
         let mut at = FRAME_OVERHEAD + datagram.header.len();
         // A lone frame header, `HEADER_LEN` bytes long, copies as one fixed-size block; a packed or short header copies by its length.
@@ -1338,6 +1383,11 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
         self.port.rx_ring()
     }
 
+    /// The report's count of the frames the port returned, which a receive raises ahead of its checks of the frames. A receive that the link, the view or the registration refuses asks the port for none and leaves the count.
+    fn rx_drawn(&self) -> u64 {
+        self.report.received
+    }
+
     fn egress_exceeded(&mut self) -> Option<u64> {
         self.port.egress_exceeded()
     }
@@ -1346,15 +1396,30 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     /// a reset is pending or a post was uncertain. Otherwise, while the device
     /// holds a transmit segment, a header buffer or a payload descriptor, asks
     /// it to return finished transmits within one turn's budget, whose returns
-    /// release their tokens through the ops.
+    /// release their tokens through the ops. A reclaim whose recovery left the
+    /// link up reads as [`recovered`](Datagrams::recovered) until the next
+    /// reclaim; one whose recovery left the link down or lost does not, since
+    /// its receive and its sends return the transport closed.
     fn reclaim(&mut self) {
         if self.service() {
             self.cleanup();
         }
     }
 
+    fn recovered(&self) -> bool {
+        self.recovered
+    }
+
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        self.transmit(batch)
+        self.transmit(batch, &[])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'a>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
+        self.transmit(batch, resends)
     }
 }
 
@@ -1417,7 +1482,7 @@ mod expiry_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{STRIPE_FRAGMENTS, source_offset};
+    use super::{STRIPE_FRAGMENTS, resent_offset, source_offset};
     use crate::net::{HEADER_LEN, INDEX_AT, KIND_AT, Kind, REQUEST_AT};
 
     /// The source port's offset reads a wire slot only from a header long enough to hold one and wraps it to the
@@ -1451,6 +1516,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_resent_datagram_leaves_from_another_port_than_its_first_send() {
+        let moved: Vec<u16> = (0..=9).map(|resend| resent_offset(1, resend, 8)).collect();
+        assert_eq!(
+            moved,
+            [1, 2, 3, 4, 5, 6, 7, 0, 2, 3],
+            "resends 0 to 9 of a datagram whose first send leaves from port 1 of eight"
+        );
+        for ports in 2..=8u16 {
+            for first in 0..ports {
+                for resend in 1..=u8::MAX {
+                    let port = resent_offset(first, resend, ports);
+                    assert!(
+                        port < ports && port != first,
+                        "resend {resend} from port {first} of {ports}"
+                    );
+                    if ports > 2 && resend < u8::MAX {
+                        assert_ne!(
+                            port,
+                            resent_offset(first, resend + 1, ports),
+                            "resends {resend} and the next from port {first} of {ports}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            [0, 1, 200].map(|resend| resent_offset(0, resend, 1)),
+            [0; 3],
+            "a host with one source port has one flow"
+        );
+        assert_eq!(resent_offset(65_534, 1, u16::MAX), 0, "the last port wraps");
+    }
+
     /// A header of `len` bytes of kind `kind` whose wire slot is `slot` and whose index field holds `index`.
     fn header(len: usize, kind: Kind, slot: u16, index: u32) -> Vec<u8> {
         let mut header = vec![0; len];
@@ -1467,40 +1566,44 @@ mod tests {
     /// stripe `ports` later returns to the first. The index field moves a frame of another kind nowhere, and
     /// neither does a DATA header that ends before its index.
     #[test]
-    fn a_data_fragment_leaves_one_port_further_for_each_stripe_before_it() {
+    fn a_data_fragment_leaves_one_port_further_for_each_fragment_before_it() {
         const SLOT: u16 = 6;
         let offset = |index: u32| source_offset(&header(HEADER_LEN, Kind::Data, SLOT, index), 8);
-        let stripe = STRIPE_FRAGMENTS;
+        assert_eq!(STRIPE_FRAGMENTS, 1, "each fragment is a stripe");
         let own = SLOT % 8;
         assert_eq!(
-            [0, 1, stripe - 1].map(offset),
-            [own; 3],
-            "the first stripe leaves from the request's own port"
+            [0, 1, 2, 7, 8, 9].map(offset),
+            [own, own + 1, 0, own - 1, own, own + 1],
+            "each fragment leaves one port further, wrapping at eight ports"
+        );
+        let mut left = [0u32; 8];
+        for index in 0..31 {
+            left[usize::from(offset(index))] += 1;
+        }
+        assert_eq!(
+            left,
+            [4, 4, 4, 4, 4, 3, 4, 4],
+            "the 31 fragments of 253,888 bytes by source port, from the port of slot 6 on"
         );
         assert_eq!(
-            [stripe, 2 * stripe - 1, 2 * stripe, 7 * stripe].map(offset),
-            [own + 1, own + 1, (own + 2) % 8, (own + 7) % 8],
-            "each later stripe leaves one port further, wrapping at eight ports"
+            offset(u32::MAX),
+            ((u64::from(SLOT) + u64::from(u32::MAX)) % 8) as u16,
+            "the last index a header can carry wraps too"
         );
         assert_eq!(
-            [8 * stripe, u32::MAX].map(offset),
-            [own, (own + ((u32::MAX / stripe) % 8) as u16) % 8],
-            "the stripe eight later shares the first one's port, and the last index a header can carry wraps too"
-        );
-        assert_eq!(
-            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5 * stripe), 1),
+            source_offset(&header(HEADER_LEN, Kind::Data, SLOT, 5), 1),
             0,
             "a host with one source port has one flow"
         );
-        for kind in [Kind::Start, Kind::Ack, Kind::Complete, Kind::PutData] {
+        for kind in [Kind::Ack, Kind::Error, Kind::PutData] {
             assert_eq!(
-                source_offset(&header(HEADER_LEN, kind, SLOT, 3 * stripe), 8),
+                source_offset(&header(HEADER_LEN, kind, SLOT, 3), 8),
                 own,
                 "{kind:?} leaves from its request's port whatever its index field holds"
             );
         }
         assert_eq!(
-            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3 * stripe), 8),
+            source_offset(&header(INDEX_AT + 3, Kind::Data, SLOT, 3), 8),
             own,
             "a DATA header one byte short of its index leaves from its request's port"
         );

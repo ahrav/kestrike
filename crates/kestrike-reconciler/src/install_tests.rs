@@ -251,7 +251,11 @@ fn an_install_writes_and_syncs_the_kept_copy_and_the_new_file_ahead_of_the_renam
         (named.path.as_path(), named.digest.as_str()),
         (kept.as_path(), was.as_str())
     );
-    let phrases = ["version 1 -> 2", "zone_hold false -> true"];
+    let phrases = [
+        "version 1 -> 2",
+        "zone_hold false -> true",
+        "2 of at most 4096 hosts listed",
+    ];
     assert_eq!(
         installed.checked.change,
         Change::Succeeds(phrases.map(str::to_owned).to_vec())
@@ -601,6 +605,55 @@ fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_seco
     assert_eq!(sha256sum(&site.configured), digest);
 }
 
+struct Displaced {
+    other: PathBuf,
+    configured: PathBuf,
+}
+
+impl Placing for Displaced {
+    fn rename(&mut self, directory: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        Real.rename(directory, from, to)?;
+        fs::rename(&self.other, &self.configured)
+    }
+}
+
+#[test]
+fn another_writer_s_file_at_the_name_behind_the_placing_is_not_reported_as_installed() {
+    const OTHER: &str = "a file another writer put at the configured name\n";
+    let site = Site::new("install-displaced");
+    let (candidate, digest) = site.candidate(raised);
+    let kept = site.kept(&site.configured, 0);
+    let was = sha256sum(&site.configured);
+    let former = fs::read(&site.configured).unwrap();
+    let mut placing = Displaced {
+        other: site.scratch.write("other-writer", OTHER),
+        configured: site.configured.clone(),
+    };
+    let stopped = site
+        .install(&candidate, &digest, &Words::default(), &mut placing)
+        .unwrap_err();
+    assert_eq!(stopped.code(), 10, "{stopped}");
+    assert_eq!(
+        stopped.to_string(),
+        format!(
+            "a file of its bytes was put at {} and another file than that one stands at the name now; the \
+             former file stands as {}, SHA-256 of its bytes {was}",
+            site.configured.display(),
+            kept.display()
+        )
+    );
+    assert_eq!(
+        fs::read(&site.configured).unwrap(),
+        OTHER.as_bytes(),
+        "the configured name holds the other writer's bytes"
+    );
+    assert_eq!(
+        fs::read(&kept).unwrap(),
+        former,
+        "the kept copy holds the former file's bytes"
+    );
+}
+
 #[test]
 fn a_first_file_goes_in_place_only_where_no_entry_stands_at_the_configured_name() {
     let site = Site::new("install-first");
@@ -733,7 +786,11 @@ fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follo
     assert_eq!(installed.checked.compared, admitted);
     assert_eq!(
         installed.checked.change,
-        Change::Succeeds(vec!["version 4 -> 6".to_owned()])
+        Change::Succeeds(
+            ["version 4 -> 6", "2 of at most 4096 hosts listed"]
+                .map(str::to_owned)
+                .to_vec()
+        )
     );
     assert_eq!(sha256sum(&site.configured), digest);
     assert_eq!(fs::read(&kept).unwrap(), refused);
@@ -807,18 +864,33 @@ fn an_install_that_retires_a_host_needs_the_word_that_names_it() {
         directory["hosts"][1]["state"] = json!("retired");
     });
     let former = fs::read(&site.configured).unwrap();
-    let stopped = site
-        .install(&candidate, &digest, &Words::default(), &mut Recorded::new())
-        .unwrap_err();
-    assert!(
-        matches!(&stopped, Stopped::Refused(Some(_), Refused::Retire { .. })),
-        "{stopped}"
-    );
-    assert_eq!(stopped.code(), 2);
-    assert_eq!(fs::read(&site.configured).unwrap(), former);
-    let words = Words {
-        retire: vec![Host::new(12).unwrap()],
+    let host = Host::new(12).unwrap();
+    let named = Words {
+        retire: vec![host],
         ..Words::default()
+    };
+    for (words, lacking) in [
+        (Words::default(), "--retire 12"),
+        (named.clone(), "--lost 12"),
+    ] {
+        let stopped = site
+            .install(&candidate, &digest, &words, &mut Recorded::new())
+            .unwrap_err();
+        assert!(
+            matches!(&stopped, Stopped::Refused(Some(_), Refused::Retire { .. })),
+            "{stopped}"
+        );
+        let text = stopped.to_string();
+        assert!(
+            text.contains(&format!("and no `{lacking}` names that host")),
+            "{text}"
+        );
+        assert_eq!(stopped.code(), 2);
+        assert_eq!(fs::read(&site.configured).unwrap(), former);
+    }
+    let words = Words {
+        lost: vec![host],
+        ..named
     };
     let installed = site.install(&candidate, &digest, &words, &mut Recorded::new());
     assert!(installed.is_ok(), "{:?}", installed.err());

@@ -4,6 +4,15 @@
 //! teardown watchdog. The mode returns a judgment only where each of the three ended inside its deadline. A native
 //! call that has not returned when its deadline passes, and a phase that returns past it, end in the watchdog
 //! supervisor's containment, which parks the process with the custody it still holds.
+//!
+//! The mode holds its DMA policy to the host's posture behind its device claim and ahead of its arena
+//! ([`posture_admitted`]). Where the registration's rule admits neither address mode for what the host shows under
+//! the policy, the mode ends there with an error that names the policy and the reading and gives the cause and the
+//! remedy in the words of the registration's mode refusal. The same check holds
+//! FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
+//! huge page ends there on the registration's own line for it. A mode that ends at the check has built no arena,
+//! and the environment is not initialized with the volume's address. The registration keeps its own check of the
+//! address mode the environment chose.
 
 use std::fmt::Display;
 use std::os::fd::AsFd;
@@ -12,19 +21,20 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, startup_notice,
-    torn_down,
+    Recorded, SPDK, core_below, inspection_arena, owner_lock, posture_admitted, recorded,
+    registration_refusal, release, started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
-    ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
+    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, NativeDma, Reserved,
+    Watchdog, pci_address, write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
-    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
-    parking_reserved, teardown_watchdog, unregistered,
+    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, parking_reserved,
+    teardown_watchdog, unregistered,
 };
 use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
@@ -106,10 +116,13 @@ pub(super) const CHANGED: &str =
 
 pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 
-pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it printed a record";
+pub(super) const STOPPED: &str = "the acceptance mode stopped before it printed a record";
 
-pub(super) const UNBLOCKED: &str =
-    "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
+fn stopped() -> Unjudged {
+    format!("{}: {STOPPED}", Serving::asked()).into()
+}
+
+pub(super) const UNBLOCKED: &str = "SIGXFSZ, SIGPIPE and SIGTTOU: the acceptance mode could not block the signals on its owner thread";
 
 /// Attach and stop each start a separate `PHASE` deadline.
 pub(super) const PHASE: Duration = SMOKE.patience;
@@ -137,43 +150,94 @@ pub fn limits_as_errors() -> std::io::Result<()> {
     }
 }
 
+/// `Ok(true)` means `setrlimit` set both `RLIMIT_CORE` limits to 1 byte. `Ok(false)` means the kernel refused
+/// the call under a hard limit of zero, so both limits stay zero.
+///
+/// # Errors
+///
+/// `core_bounded` returns the original `setrlimit` error if `getrlimit` fails or reports a nonzero hard limit.
+pub fn core_bounded() -> std::io::Result<bool> {
+    let bound = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 1,
+    };
+    // SAFETY: `setrlimit` reads `bound`, which lives on this stack through the call.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const bound) } == 0 {
+        return Ok(true);
+    }
+    let refused = std::io::Error::last_os_error();
+    let mut held = bound;
+    // SAFETY: `getrlimit` writes `held`, which lives on this stack through the call.
+    match unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut held) } {
+        0 if held.rlim_max == 0 => Ok(false),
+        _ => Err(refused),
+    }
+}
+
+/// A zero `RLIMIT_CORE` suppresses file-based core dumps. If the host's core pattern specifies a pipe, the
+/// kernel sends the core dump to the collector (core(5)).
+pub const CORE_AT_ZERO: &str = "the hard limit of 0 bytes stays, since this process may not raise it: where the core pattern pipes to a collector, the kernel still hands it this process's memory";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Selected<T> {
     Ran(T),
-    /// `Version` takes precedence over `Help` and `Refused`.
+    /// `Version` takes precedence over `Help`, `FormatSet` and `Refused`.
     Version,
     /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
     Help,
-    /// `Refused` stores a lossy string conversion of the second word if the first is `--help` or `-h`, and of the
-    /// first word otherwise.
+    Clock,
+    /// `FormatSet` requires `words` to contain exactly `format-set` as its sole element.
+    FormatSet,
+    /// `Refused` stores a lossy string conversion of the second word if the first is `--help`, `-h`,
+    /// `clock-reading` or `format-set`, and of the first word otherwise.
     Refused(String),
 }
 
-/// `selected` calls `limits_as_errors` before it reads `words`, and calls `soak` or `acceptance` only when `words`
-/// is empty.
+/// `selected` calls `limits_as_errors` before it reads `words`, and calls `selector`, and then `soak` or
+/// `acceptance`, only when `words` is empty: a command line that holds a word reads no selector and starts no
+/// mode.
 pub fn selected<T>(
     words: impl IntoIterator<Item = std::ffi::OsString>,
-    selector: Option<&std::ffi::OsStr>,
+    selector: impl FnOnce() -> Option<std::ffi::OsString>,
     soak: impl FnOnce() -> T,
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
 ) -> std::io::Result<Selected<T>> {
-    limits_as_errors()?;
+    selected_behind(limits_as_errors, words, selector, soak, acceptance)
+}
+
+/// `selected_behind` returns the error of `install` before it reads `words`.
+pub(super) fn selected_behind<T>(
+    install: impl FnOnce() -> std::io::Result<()>,
+    words: impl IntoIterator<Item = std::ffi::OsString>,
+    selector: impl FnOnce() -> Option<std::ffi::OsString>,
+    soak: impl FnOnce() -> T,
+    acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
+) -> std::io::Result<Selected<T>> {
+    install()?;
     let words: Vec<std::ffi::OsString> = words.into_iter().collect();
     if crate::version::asked(&words) {
         return Ok(Selected::Version);
     }
     let mut words = words.into_iter();
     let Some(first) = words.next() else {
-        return Ok(Selected::Ran(match selector {
+        return Ok(Selected::Ran(match selector() {
             None => soak(),
-            Some(selector) => acceptance(selector),
+            Some(selector) => acceptance(&selector),
         }));
     };
-    let help = first == "--help" || first == "-h";
-    Ok(match words.next() {
-        None if help => Selected::Help,
-        Some(second) if help => Selected::Refused(second.to_string_lossy().into_owned()),
-        _ => Selected::Refused(first.to_string_lossy().into_owned()),
+    let word = if first == "--help" || first == "-h" {
+        Some(Selected::Help)
+    } else if first == "clock-reading" {
+        Some(Selected::Clock)
+    } else if first == "format-set" {
+        Some(Selected::FormatSet)
+    } else {
+        None
+    };
+    Ok(match (word, words.next()) {
+        (Some(word), None) => word,
+        (Some(_), Some(second)) => Selected::Refused(second.to_string_lossy().into_owned()),
+        (None, _) => Selected::Refused(first.to_string_lossy().into_owned()),
     })
 }
 
@@ -204,20 +268,23 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance,
         boot,
         nvme,
+        mark,
     } = recorded(host, lock)?;
     let device = Named::of(&nvme).map_err(|error| format!("mappings: {error:?}"))?;
+    let device = device.marked(mark);
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
     };
-    let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let _serving =
+        Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
     let taken = InForce::acceptance(allow_no_iommu);
     startup_notice(format_args!("kestrike-soak: {taken}"));
     open(lock, provenance, device, &mut out)
 }
 
 pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result<Judged, Unjudged> {
-    if !file_size_signal_blocked() {
+    if !write_signals_blocked() {
         return Err(UNBLOCKED.into());
     }
     let host = Host::system();
@@ -226,7 +293,16 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result
         allow_no_iommu,
         || owner_lock(mappings),
         |lock, provenance, device, out| {
-            opened(&host, lock, provenance, device, allow_no_iommu.value, out)
+            let observed = || DmaObserved::read(&NativeDma);
+            opened(
+                &host,
+                lock,
+                provenance,
+                device,
+                allow_no_iommu.value,
+                observed,
+                out,
+            )
         },
     )
 }
@@ -246,18 +322,38 @@ pub(super) fn claimed(
     device: Named<'_>,
     out: &mut dyn Sink,
 ) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
-    DeviceClaim::acquire(host, device.entry()).map_err(|error| {
+    DeviceClaim::acquire_marked(host, device.entry(), device.mark()).map_err(|error| {
         let (judged, printed) = reported(out, provenance, device, Err(&error));
         printed.map(|()| judged)
     })
 }
 
+pub(super) fn environment<T, E: std::fmt::Debug>(
+    initialize: impl FnOnce(&mut String) -> Result<T, E>,
+) -> Result<T, String> {
+    started_within(std::io::stderr().as_fd(), SMOKE.patience, initialize)
+        .map_err(|error| format!("environment: {error:?}"))
+}
+
+/// The mode's step over the bound device: the device claim, the environment, the registration, the attach
+/// with its print and its stop ([`step`]), then the environment's finish and the arena's release.
+///
+/// THE FINISH FOLLOWS NO OPEN FUNCTION, which is the caller's duty at [`Environment::finish`]: the environment is
+/// allowed one function, the volume's controller. Its native initialization starts the EAL, whose bus probe maps
+/// a function only for a driver that is registered with the bus by then, and registers the NVMe driver with the
+/// bus behind that probe (`rte_eal_init` ahead of `pci_env_init` in `spdk_env_init` of the pinned install). The
+/// probe that maps the controller and turns its bus mastering on runs in the driver's own enumeration, which the
+/// step's attach starts, over the registration ([`attach`]). So where the registration refused, no call of this
+/// process has opened the controller, and the finish there follows no stop. Behind a registration the finish
+/// stands behind that registration's undo, which refuses while a leased device has not proved its stop, and
+/// each error of the step skips the finish and the release.
 pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
     provenance: Provenance<'_>,
     device: Named<'_>,
     allow_no_iommu: bool,
+    observed: impl FnOnce() -> DmaObserved,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
     let claim = match claimed(host, provenance, device, out) {
@@ -265,25 +361,27 @@ pub(super) fn opened(
         Err(ended) => return ended,
     };
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
+    // The policy and FRAME-HELD are held to the posture ahead of the arena and the environment: a start that ends
+    // here has built no arena, and the environment is not initialized with the volume's address.
+    let policy = DmaPolicy { allow_no_iommu };
+    posture_admitted(observed, policy)?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
-    let env = match Environment::initialize(&EnvConfig {
+    let config = EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
-    }) {
-        Ok(env) => env,
-        Err(error) => {
-            return Err(behind(format!("environment: {error:?}"), release(arena)).into());
-        }
     };
-    let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
-    {
+    let env = match environment(|log| Environment::initialize_held(&config, log)) {
+        Ok(env) => env,
+        Err(error) => return Err(behind(error, release(arena)).into()),
+    };
+    let registration = match ArenaRegistration::register(&env, &arena, policy) {
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {}", error.refusal()),
+                registration_refusal(&error, allow_no_iommu),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),
@@ -456,7 +554,7 @@ pub(super) fn step<N: Native>(
     let teardown = reserve(Deadline::Teardown)?;
     let teardown = move || Ok(teardown.begin());
     if Serving::requested() {
-        return refused(registration, Err(STOPPED.into()), teardown);
+        return refused(registration, Err(stopped()), teardown);
     }
     let phases =
         reserve(Deadline::Attach).and_then(|attaching| Ok((attaching, reserve(Deadline::Stop)?)));
@@ -484,7 +582,7 @@ pub(super) fn step<N: Native>(
         share = None;
     }
     let (judged, printed) = if Serving::requested() {
-        (Judged::Refused, Err(STOPPED.into()))
+        (Judged::Refused, Err(stopped()))
     } else {
         let attached = attached.as_ref().map(|disk| disk.acceptance());
         reported(out, provenance, device, attached)

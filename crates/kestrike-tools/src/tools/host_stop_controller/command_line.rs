@@ -17,7 +17,7 @@ use crate::text::Text;
 pub const HELP: &str = include_str!("help.txt");
 
 const TOOL: &str = super::NAME;
-const USAGE: &str = "usage: host-stop-controller [-h] {run,restore,seal} ...";
+const USAGE: &str = "usage: host-stop-controller [-h] {run,watch,restore,seal} ...";
 
 /// One command: its word, its option table, its usage line and the [`Command`] its values build.
 struct Spec {
@@ -68,7 +68,7 @@ const SEAL: [Opt; 3] = [
     required(&["--evidence"]),
 ];
 
-const SPECS: [Spec; 3] = [
+const SPECS: [Spec; 4] = [
     Spec {
         word: "run",
         table: &RUN,
@@ -76,6 +76,15 @@ const SPECS: [Spec; 3] = [
         command: |values| Command::Run {
             operator: path(values, "--operator"),
             package: path(values, "--package"),
+            evidence: value(values, "--evidence"),
+        },
+    },
+    Spec {
+        word: "watch",
+        table: &SEAL,
+        usage: "usage: host-stop-controller watch [-h] --operator F --evidence DIR",
+        command: |values| Command::Watch {
+            operator: path(values, "--operator"),
             evidence: value(values, "--evidence"),
         },
     },

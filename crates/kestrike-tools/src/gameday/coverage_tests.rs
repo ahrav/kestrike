@@ -13,7 +13,7 @@ use crate::gameday::test_support::{
     Edit, Fixture, Judging, Plant, Stale, aborted, at, clock_error, collected, control, controls,
     detail, edits, entry, field, field_mut, flood, guardrail, held, int, list_mut, names, object,
     planted, receipt, replaced, restored, result, results, simulation, strings, text, unenrolled,
-    update, witness_rows,
+    unwatched, update, witness_rows,
 };
 use crate::json::{Object, Value};
 use crate::python::str_of;
@@ -2321,6 +2321,122 @@ fn a_restoration_at_the_run_windows_end_changes_nothing() {
         "INCONCLUSIVE",
     );
     assert_cut(&record, "399", &CLOSING);
+}
+
+fn unrestored(fixture: &mut Fixture) {
+    fixture.drop_file("injection/restoration.json");
+}
+
+fn watched_to(to: Value) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        fixture.apply(Edit::Keep(Stale::Watch));
+        update(fixture.file("injection/watch.json"), &[("to", to.clone())]);
+    }
+}
+
+fn one_read_at_400(launch: Value) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        fixture.apply(Edit::Keep(Stale::Watch));
+        let changes = [
+            ("from", int(400)),
+            ("to", int(400)),
+            ("reads", int(1)),
+            ("launch", launch.clone()),
+        ];
+        update(fixture.file("injection/watch.json"), &changes);
+    }
+}
+
+/// The fixture's stop is at 112 and its run window ends at 400. A watch whose last read, less the
+/// clock error, is at or after 400 earns HELD with no restoration. A missing watch (even with a
+/// restoration after 400) or a watch ending at 132 leaves each rule that reads to the window's end
+/// unobserved, and so does a watch ending at 401 under a clock error of 2.
+#[test]
+fn a_staging_day_is_held_only_where_the_target_is_read_stopped_to_the_end_of_observation() {
+    let judging = Judging::blocked_alone();
+    judging.assert_pair(&planted(&[&unrestored]), "COMPLETED", "HELD");
+    let open: Vec<&str> = rule_names()
+        .into_iter()
+        .filter(|rule| !CLOSING.contains(rule))
+        .collect();
+    let absent = "no injection/watch.json reads the target stopped to the end of observation 400";
+    let short = "injection/watch.json reads the target stopped to 132, which less the clock error 0 \
+                 is short of the end of observation 400";
+    let erred = clock_error(int(2));
+    let (to_132, to_401) = (watched_to(int(132)), watched_to(int(401)));
+    let within = "injection/watch.json reads the target stopped to 401, which less the clock error 2 \
+                  is short of the end of observation 400";
+    let rows: [(&str, Plants<'_>, &str); 4] = [
+        (
+            "no restoration and no watch",
+            vec![&unrestored, &unwatched],
+            absent,
+        ),
+        (
+            "a watch that ends 20 s behind the stop",
+            vec![&unrestored, &to_132],
+            short,
+        ),
+        (
+            "a restoration behind the window alone",
+            vec![&unwatched],
+            absent,
+        ),
+        (
+            "a last read within the clock error of the end",
+            vec![&erred, &to_401],
+            within,
+        ),
+    ];
+    for (row, plants, gap) in &rows {
+        let record = judging.assert_pair(&planted(plants), "COMPLETED", "INCONCLUSIVE");
+        assert_eq!(results(&record, "held"), names(&CLOSING), "{row}");
+        assert_eq!(results(&record, "unobserved"), names(&open), "{row}");
+        for rule in &open {
+            assert_eq!(detail(&record, rule), [*gap], "{row}: {rule}");
+        }
+    }
+    let reached = planted(&[&erred, &watched_to(int(402))]);
+    judging.assert_pair(&reached, "COMPLETED", "HELD");
+    let late = planted(&[&unrestored, &one_read_at_400(int(-3600))]);
+    judging.assert_pair(&late, "COMPLETED", "HELD");
+    let relaunched = planted(&[&unrestored, &one_read_at_400(int(300))]);
+    let other_launch = "injection/watch.json dates the target's last launch at 300, another time \
+                        than the launch injection/stopped.json holds, so its reads show no stop \
+                        that held since that report";
+    judging.assert_refused(&relaunched, other_launch, None);
+    let simulated = planted(&[&simulation, &unwatched]);
+    judging.assert_pair(&simulated, "COMPLETED", "HELD");
+    let contradicted = planted(&[&unwatched, &control("no-generation-change")]);
+    judging.assert_disproven(&contradicted, &["no-generation-change"], "COMPLETED");
+}
+
+#[test]
+fn takeover_reads_its_end_state_only_behind_a_watch_to_the_end_of_observation() {
+    let judging = Judging::blocked_alone();
+    let takeover = |plants: &[Plant<'_>]| {
+        let (_, record) = judging.record(&planted(plants));
+        (result(&record, "takeover"), detail(&record, "takeover"))
+    };
+    let (word, found) = takeover(&[&no_recovery, &unrestored]);
+    assert_eq!(word, text("disproven"), "{found:?}");
+    assert!(found[0].contains(" ends the run window as "), "{found:?}");
+    let absent = "no injection/watch.json reads the target stopped to the end of observation 400";
+    assert_eq!(
+        takeover(&[&no_recovery, &unrestored, &unwatched]),
+        (text("unobserved"), vec![absent.to_owned()])
+    );
+    let replaced_volume = control("takeover");
+    for (watched, plants) in [
+        (true, vec![&unrestored as Plant<'_>, &replaced_volume]),
+        (false, vec![&unrestored, &unwatched, &replaced_volume]),
+    ] {
+        let (word, found) = takeover(&plants);
+        assert_eq!(word, text("disproven"), "{found:?}");
+        let says = |words: &str| found.iter().any(|sentence| sentence.contains(words));
+        assert!(says("from its takeover write on"), "{found:?}");
+        assert_eq!(says(" ends the run window as "), watched, "{found:?}");
+    }
 }
 
 fn no_recovery(fixture: &mut Fixture) {

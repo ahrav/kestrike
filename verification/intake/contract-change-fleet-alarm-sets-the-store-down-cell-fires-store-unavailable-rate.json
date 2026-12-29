@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-sets-the-store-down-cell-fires-store-unavailable-rate",
+  "kind": "contract-change",
+  "changed": "The invariant of one obligation record changes. fleet-alarm-sets-match-on-root-1-of-every-scenario: the store-down cell of the planned handoff fires store-unavailable-rate, where it fired nothing. The alarm catalog gained that row with contract-change-alarm-catalog-controls-and-reference-evaluator-refused-and-failed-store-requests, and the cell's duty store fails each request for thirty rounds. Every other cell whose drain resumes in place fires nothing, as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-sets-match-on-root-1-of-every-scenario",
+    "reason": "Its invariant names the store-down cell in the clause on the fault cells whose drain resumes in place. every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root of fleet::alarm_tests runs the cell on root 1 and holds its set to that row and owner-stalled. With the set empty the case failed with the row store-unavailable-rate as extra."
+  }
+}

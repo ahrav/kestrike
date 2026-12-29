@@ -126,7 +126,7 @@ fn judge_missed(world: &mut Mixed<'_, '_, '_>, held: u64, witness: &'static str)
         return 0;
     };
     if outcome != Some(Outcome::Missing) || !bytes.is_empty() {
-        return fail(world, Obligation::History, SERVED_AT_EXPIRY);
+        return fail(world, Obligation::History, rule!(SERVED_AT_EXPIRY));
     }
     mark(world, MISSED_AT)
 }
@@ -137,7 +137,7 @@ fn judge_served(world: &mut Mixed<'_, '_, '_>, held: u64, witness: &'static str)
         return 0;
     };
     if outcome != Some(Outcome::Complete) || bytes != version_b() {
-        return fail(world, Obligation::Bytes, MISSED_BELOW);
+        return fail(world, Obligation::Bytes, rule!(MISSED_BELOW));
     }
     mark(world, SERVED_ONE_BELOW)
 }

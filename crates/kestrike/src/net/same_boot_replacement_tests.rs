@@ -68,7 +68,7 @@ fn get_with_a_held_read(replace: bool) -> Seen {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 41, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -274,7 +274,7 @@ fn a_same_boot_replacement_ends_the_upload_and_its_held_writes_keep_its_share_un
     let mut seen = None;
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         let object = payload(2 * FRAGMENT_LEN as usize, 71);
-        let (at, serial) = upload_at(&mut scene, request(3, 1), &object, 60_000);
+        let (at, serial) = upload_at(&mut scene, request(1, 1), &object, 60_000);
         let writes = send_all(&mut scene, at, serial, &object, 0..2);
         for &token in &writes {
             scene.control.hold(token);

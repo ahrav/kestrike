@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-second-gone-entry-behind-its-host-s-mark-closes-no-host",
+  "kind": "contract-change",
+  "changed": "The invariant of standby-attach-binds-instance names one further gone entry whose removal from a full record closes no host: the entry directly behind its host's takeover-fence mark where the host holds an earlier gone entry with an instance. VolumeRecord::latest_entry then reads the earlier entry in place of the mark, so the host stays open to a new attach. VolumeRecord::shed_closes in failover/records.rs reads that entry so; before, it counted the entry as one that closes its host, and a standby attach at the event cap could shed the only gone entry of another marked host in its place, which closes that host. The order that the invariant states, the lowest-numbered entry whose removal closes no host, is as before, and so is every other clause.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "The invariant of standby-attach-binds-instance states the entry in \"save that one whose host holds an earlier gone entry with an instance closes no host\". failover::reconcile_tests::a_full_record_sheds_the_second_gone_entry_of_a_marked_host_ahead_of_another_host_s_only_one asserts that record_standby on a full record sheds the second gone entry of a marked host whose first one's instance the listing shows, ahead of the lower-numbered only gone entry of another marked host, and that both hosts stay open."
+  }
+}

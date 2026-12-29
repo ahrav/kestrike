@@ -11,16 +11,18 @@ use std::time::Duration;
 use super::super::super::attach_tests::CONFIG;
 use super::super::super::connect_tests::{bound, reservation_calls};
 use super::super::super::disk::attached;
-use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls, facts};
+use super::super::super::disk_tests::{Call, SCRIPT, Script, Scripted, calls, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::holder::{LANES, SPAN, Summary, hold, report_fields};
 use super::station::{Console, STEP, Station, UNIX_MS, limits, scripted};
 use crate::bind::authority_tests::{Placement, Setup};
+use crate::bind::{DEVICE_LOCKS, DeviceLock};
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::restart::LocalSource;
-use crate::native::{Environment, registration_tests};
-use crate::storage::ControllerEvent;
+use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::gate_fixture::{arena, encode_report, foreign};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{BufferArena, ControllerEvent};
 
 /// What one scripted run said and counted.
 struct Ran {
@@ -1157,52 +1159,261 @@ fn a_run_that_stalls_takes_no_last_report_and_its_stop_ends_what_is_in_flight() 
     assert!(ran.summary.judged().is_err());
 }
 
+type Registering =
+    for<'a> fn(&'a Environment, &'a BufferArena<TestPlatform>) -> ArenaRegistration<'a>;
+
+fn ended(
+    bdf: &'static str,
+    timeout_admin_us: u64,
+    registration: Registering,
+    script: fn(&mut Script),
+) -> Result<(String, bool), String> {
+    relocked(bdf, timeout_admin_us, registration, script).0
+}
+
+type Relocked = Result<(), std::io::ErrorKind>;
+
+fn relocked(
+    bdf: &'static str,
+    timeout_admin_us: u64,
+    registration: Registering,
+    script: fn(&mut Script),
+) -> (Result<(String, bool), String>, Relocked) {
+    let (rooted, root) = std::sync::mpsc::channel();
+    let ended = parked(move || {
+        let setup = bound(bdf);
+        let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+        rooted
+            .send(locks)
+            .expect("the case reads the lock directory");
+        SCRIPT.with_borrow_mut(script);
+        let (env, arena) = (Environment::detached(), arena());
+        let config = super::super::super::disk::SpdkConfig {
+            timeout_admin_us,
+            ..CONFIG
+        };
+        let station = Station {
+            host: setup.host(),
+            lock: &setup.lock,
+            arena: &arena,
+            registration: registration(&env, &arena),
+            config,
+            limits: limits(),
+        };
+        let bound = Duration::from_secs(1);
+        scripted(
+            |_| {},
+            |console| hold::<Scripted>(station, &Placement, bound, console),
+        );
+    });
+    let locks = root.recv().expect("the run bound its device");
+    let relocked = (DeviceLock::acquire(&locks, bdf).map(drop)).map_err(|error| error.kind());
+    (ended, relocked)
+}
+
+/// `parked` runs `run` on a separate thread and returns the reason for its first park, with whether a detach
+/// preceded that park.
+pub(super) fn parked(run: impl FnOnce() + Send + 'static) -> Result<(String, bool), String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (holding, held) = std::sync::mpsc::channel();
+    let ran = std::thread::spawn(move || {
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+            let detached = calls().contains(&Call::Detach);
+            holding.send((why.to_owned(), detached)).unwrap();
+        })));
+        run();
+    });
+    let parked = held.recv_timeout(Duration::from_secs(30));
+    parked.map_err(|error| match error {
+        RecvTimeoutError::Timeout => "the run neither parked nor ended".to_owned(),
+        RecvTimeoutError::Disconnected => match ran.join() {
+            Ok(()) => "the run returned".to_owned(),
+            Err(panic) => *panic.downcast::<String>().expect("a formatted panic"),
+        },
+    })
+}
+
 #[test]
 fn a_holder_whose_attach_keeps_its_controller_parks_with_its_custody() {
     crate::storage::device::isolated(
         "storage::device::spdk::hardware_tests::pair::holder_tests::a_holder_whose_attach_keeps_its_controller_parks_with_its_custody",
         || {
-            const BDF: &str = "0000:d1:1f.3";
-            let (holding, held) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let setup = bound(BDF);
-                SCRIPT.with_borrow_mut(|script| {
-                    script.namespace_data = None;
-                    let enabled = super::super::masks();
-                    script.registers.extend([enabled; 4096]);
-                });
-                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let detached = calls().contains(&Call::Detach);
-                    holding.send((why.to_owned(), detached)).unwrap();
-                })));
-                let (env, arena) = (Environment::detached(), arena());
-                let config = super::super::super::disk::SpdkConfig {
-                    timeout_admin_us: 1,
-                    ..CONFIG
-                };
-                let station = Station {
-                    host: setup.host(),
-                    lock: &setup.lock,
-                    arena: &arena,
-                    registration: registration_tests::registered(&env, &arena),
-                    config,
-                    limits: limits(),
-                };
-                let bound = Duration::from_secs(1);
-                scripted(
-                    |_| {},
-                    |console| hold::<Scripted>(station, &Placement, bound, console),
+            let capture = crate::storage::SpdkAttachError::Capture;
+            let kept = format!(
+                "attach: {capture}\nkestrike: the refused attach kept the controller attached"
+            );
+            let unproven: fn(&mut Script) = |script| {
+                script.namespace_data = None;
+                script.registers.extend([super::super::masks(); 4096]);
+            };
+            let undetached: fn(&mut Script) = |script| {
+                script.namespace_data = None;
+                script.detach.push_back(-libc::ENOMEM);
+            };
+            let released: fn(&mut Script) = |script| script.namespace_data = None;
+            let unwound = "kestrike: the attach unwound with its controller's stop unproven";
+            let configuring: fn(&mut Script) = |script| script.facts = None;
+            let connecting: fn(&mut Script) = |script| {
+                script.connecting = Some(Box::new(|| panic!("planted in the native connect")));
+            };
+            let admin = 30 * CONFIG.timeout_admin_us;
+            let rows = [
+                (
+                    ("0000:d1:1f.3", 1, unproven),
+                    Ok((format!("{kept} with its stop unproven"), false)),
+                ),
+                (
+                    ("0000:d1:1f.4", admin, undetached),
+                    Ok((format!("{kept} behind a refused detach"), true)),
+                ),
+                (
+                    ("0000:d1:1f.5", admin, released),
+                    Err(format!("the holder's attach refused: {capture}")),
+                ),
+                (
+                    ("0000:d1:1e.0", admin, configuring),
+                    Ok((
+                        format!("attach: scripted namespace facts\n{unwound}"),
+                        false,
+                    )),
+                ),
+                (
+                    ("0000:d1:1e.1", admin, connecting),
+                    Ok((
+                        format!("attach: planted in the native connect\n{unwound}"),
+                        false,
+                    )),
+                ),
+            ];
+            for ((bdf, timeout_admin_us, script), expected) in rows {
+                let parks = expected.is_ok();
+                let (ended, relocked) = relocked(
+                    bdf,
+                    timeout_admin_us,
+                    registration_tests::registered,
+                    script,
                 );
+                assert_eq!(ended, expected, "{bdf}");
+                assert_eq!(attached().contains(bdf), parks, "{bdf}");
+                if parks {
+                    assert_eq!(
+                        relocked,
+                        Err(std::io::ErrorKind::WouldBlock),
+                        "{bdf}: a parked attach keeps its device lock"
+                    );
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn a_step_that_fails_behind_the_holder_s_attach_ends_its_driver_through_the_proven_stop() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::holder_tests::a_step_that_fails_behind_the_holder_s_attach_ends_its_driver_through_the_proven_stop",
+        || {
+            const BDF: &str = "0000:d1:1f.6";
+            let unverified = registration_tests::mistranslated;
+            let Err(unwound) = ended(BDF, CONFIG.timeout_admin_us, unverified, |_| {}) else {
+                panic!("the run parked behind a stop that the script proves");
+            };
+            assert!(
+                !attached().contains(BDF),
+                "the stop detached the controller"
+            );
+            assert!(
+                unwound.starts_with("the holder's driver did not turn ready: Verify(")
+                    && unwound.ends_with("; its stop: Ok(())"),
+                "{unwound}"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_holder_whose_table_stays_unquiesced_parks_with_its_custody() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::holder_tests::a_holder_whose_table_stays_unquiesced_parks_with_its_custody",
+        || {
+            const BDF: &str = "0000:d1:1f.7";
+            let registered = registration_tests::registered;
+            let parked = ended(BDF, CONFIG.timeout_admin_us, registered, |script| {
+                script.finished.extend([0; 4096]);
+                script.registers.extend([super::super::masks(); 4096]);
             });
-            let notice = format!(
-                "attach: {}\nkestrike: the refused attach kept the controller attached with its stop unproven",
-                crate::storage::SpdkAttachError::Capture
-            );
-            assert_eq!(
-                held.recv_timeout(Duration::from_secs(30)),
-                Ok((notice, false))
-            );
+            let notice = "the holder's table stayed unquiesced: Draining { outstanding: 1 }";
+            assert_eq!(parked, Ok((notice.to_owned(), false)));
             assert!(attached().contains(BDF));
         },
     );
+}
+
+pub(super) fn slow_stop_poll() {
+    if calls().contains(&Call::Disconnect) {
+        std::thread::sleep(super::super::PATIENCE);
+    } else {
+        Scripted::on_admin_poll(Box::new(slow_stop_poll));
+    }
+}
+
+#[test]
+fn a_holder_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_custody() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::holder_tests::a_holder_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_custody",
+        || {
+            const BDF: &str = "0000:d2:0b.0";
+            let registered = registration_tests::registered;
+            let parked = ended(BDF, CONFIG.timeout_admin_us, registered, |script| {
+                script.polling = Some(Box::new(slow_stop_poll));
+                script.registers.extend([super::super::masks(); 4096]);
+            });
+            let notice = "the controller's stop stayed unproven";
+            assert_eq!(parked, Ok((notice.to_owned(), false)));
+            assert!(attached().contains(BDF));
+        },
+    );
+}
+
+#[test]
+fn a_holder_over_an_entry_whose_kind_takes_no_reservation_refuses_ahead_of_the_native_connect() {
+    use super::super::super::attach_tests::{Live, recorded_attach};
+    let rows = [
+        (1, "nvme on 1d0f:cd01", "0000:d2:0c.0"),
+        (3, "hdd on 1d0f:8061", "0000:d2:0d.0"),
+    ];
+    for (row, kind, bdf) in rows {
+        let setup = recorded_attach(row, Live::Recorded, bdf);
+        assert!(
+            setup.lock.local().is_ok(),
+            "premise: the state directory holds the host's local record"
+        );
+        let (env, arena) = (Environment::detached(), arena());
+        let station = Station {
+            host: setup.host(),
+            lock: &setup.lock,
+            arena: &arena,
+            registration: registration_tests::registered(&env, &arena),
+            config: CONFIG,
+            limits: limits(),
+        };
+        let run = std::panic::AssertUnwindSafe(|| {
+            scripted(
+                |_| {},
+                |console| hold::<Scripted>(station, &Placement, Duration::from_secs(1), console),
+            )
+        });
+        let refused = std::panic::catch_unwind(run).map(|(lines, _)| lines);
+        let refusal = refused.expect_err("the holder refuses the entry");
+        let words = refusal.downcast_ref::<String>().map(String::as_str);
+        let expected = format!(
+            "the holder's gate needs a volume that NVMe reservations guard, and the locked entry of kind {kind} takes no NVMe reservations"
+        );
+        assert_eq!(words, Some(expected.as_str()));
+        let made = calls();
+        assert!(
+            !made.contains(&Call::Connect) && !made.contains(&Call::ConnectOptions),
+            "{kind}: the native layer saw no connect: {made:?}"
+        );
+        assert!(!attached().contains(bdf), "{kind}");
+    }
 }

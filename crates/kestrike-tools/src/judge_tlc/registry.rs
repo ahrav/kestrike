@@ -332,18 +332,10 @@ pub fn registry(top: &Path) -> Result<(Object, String), Error> {
     }
 }
 
-/// # Errors
-///
-/// `model_files` returns [`Error::Os`] when the metadata lookup for `tla` fails with an error other than
-/// `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`, or its listing fails with an error other than `EACCES` or
-/// `EPERM`; its text is `[Errno N] <text>: '<top>/tla'`.
 pub fn model_files(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let folder = top.join(MODELS);
     let names = match fs::metadata(&folder) {
-        Ok(status) if status.is_dir() => match listed(&folder) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
-            result => result,
-        },
+        Ok(status) if status.is_dir() => listed(&folder),
         Ok(_) => Ok(Vec::new()),
         Err(error) if missing(&error) => Ok(Vec::new()),
         Err(error) => Err(error),
@@ -378,11 +370,15 @@ fn sorted_paths(mut names: Vec<OsString>) -> Vec<OsString> {
     names
 }
 
+pub fn is_model(name: &OsStr) -> bool {
+    name.as_bytes().ends_with(b".tla") || name.as_bytes().ends_with(b".cfg")
+}
+
 fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(folder)? {
         let name = entry?.file_name();
-        if name.as_bytes().ends_with(b".tla") || name.as_bytes().ends_with(b".cfg") {
+        if is_model(&name) {
             names.push(name);
         }
     }

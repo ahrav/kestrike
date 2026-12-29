@@ -117,7 +117,8 @@ fn run(witness: bool, plant: bool) -> Seen {
             serving.read_all(world);
             let account = owner_entry(world, serving).retention;
             let account = account.expect("premise: the owner reports its load's account");
-            (account.installed, account.omitted)
+            let counted = account.installed.zip(account.omitted);
+            counted.expect("premise: the account counts its entries")
         },
     );
     let mut hits: Vec<(u8, Vec<u8>)> = (world.events.iter())
@@ -354,8 +355,8 @@ fn reused(present: bool, trusted: bool) -> (MetadataOutcome, Clocked, u64, Vec<(
         let held = held.iter().find(|(of, _)| *of == fingerprint);
         let unit = held.expect("premise: the fill is resident").1;
         assert!(
-            units.contains(&unit),
-            "the fill took a payload unit of an omitted entry: {unit} of {units:?}"
+            !units.contains(&unit),
+            "the fill took a payload unit outside the omitted entries', which C's load keeps until C's first Publish: {unit} of {units:?}"
         );
         serving.capture_pass();
         serving.run_until_quiet();

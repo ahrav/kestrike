@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-decision-and-receipt-successor-rule-verified-end-of-an-exit",
+  "kind": "contract-change",
+  "changed": "loss-decision-and-receipt-successor-rule-verified: Receipt::succeeds narrows the one change of cause and refuses one more pair of marks. An unheld owner-lost receipt is followed by an open loss receipt, unheld and unreleased, at the same attempt where it stands open, whose token no create carried, and at exactly the next attempt where it records a created volume; an issued owner-lost receipt takes no change of cause, so its token is settled first. The earlier rule admitted the change at any higher attempt from any phase. A judged tenure beside the owner-lost cause is refused as a judged tenure beside a fence mark is: the codec has no format for the pair. The harness's restated rule and its assertions follow, with one more cover, an ended exit whose receipt stood open. The decoder refuses a receipt of the owner-lost cause at a run above 1 that is neither held nor released, a state no chain of admitted writes reaches; the decoder is outside this proof.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-decision-and-receipt-successor-rule-verified",
+    "reason": "The record's invariant states the narrowed exception and the refused pair. An exit that ended ahead of its issue keeps its attempt, so the loss receipt it leaves issues the same token for the first time and spends none of the create attempts of a later volume loss; an exit that ended behind its create moves one attempt on, past the token that made a volume."
+  }
+}

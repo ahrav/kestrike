@@ -583,7 +583,8 @@ fn each_git_child_of_the_check_and_of_the_head_read_starts_with_lazy_fetch_off()
     let commit = checkout.head();
     let record = checkout.scratch.0.join("lazy");
     let body = format!(
-        "printf '%s\\n' \"${{GIT_NO_LAZY_FETCH-unset}}\" >> {}",
+        "printf '%s %s\\n' \"${{GIT_NO_LAZY_FETCH-unset}}\" \
+         \"${{GIT_ALLOW_PROTOCOL+set}}:${{GIT_ALLOW_PROTOCOL-}}\" >> {}",
         shell_word(&record)
     );
     checkout.stand_in("-C", &body);
@@ -594,7 +595,7 @@ fn each_git_child_of_the_check_and_of_the_head_read_starts_with_lazy_fetch_off()
     );
     let lines = fs::read_to_string(&record).expect("the children are recorded");
     assert!(lines.lines().count() > 1, "{lines}");
-    assert!(lines.lines().all(|line| line == "1"), "{lines}");
+    assert!(lines.lines().all(|line| line == "1 set:"), "{lines}");
 }
 
 #[test]

@@ -502,6 +502,68 @@ fn a_record_with_an_absolute_path_or_a_user_s_number_in_any_field_holds_a_value_
 }
 
 #[test]
+fn unhosted_names_each_path_and_user_s_number_by_a_word_and_keeps_the_words_around_them() {
+    for (text, cleared) in [
+        (
+            "exceeds the limit of /sys/fs/cgroup/user.slice/user-1000.slice",
+            "exceeds the limit of <path>",
+        ),
+        (
+            "/mnt/campaigns is no root\nat:/x and '/y z' end",
+            "<path> is no root\nat:<path> and '<path> z' end",
+        ),
+        (
+            "uid=1000 gid=1000 of user-1000 and EUID@7",
+            "uid=<user> gid=<user> of user-<user> and EUID@<user>",
+        ),
+        (
+            "see https://example.com/a/b, roots/run-1 and 2 of 3 / 4",
+            "see https://example.com/a/b, roots/run-1 and 2 of 3 / 4",
+        ),
+    ] {
+        let got = crate::hook::unhosted(text);
+        assert_eq!(got, cleared, "{text}");
+        let record = crate::json::dump(&crate::json::Value::String(got.as_str().into()));
+        assert!(!host_value(&format!("[{record}]")), "{record}");
+    }
+}
+
+#[test]
+fn unhosted_names_each_account_number_and_each_keyed_user_s_number_by_a_word() {
+    let twelve = "1234".repeat(3);
+    let rows = [
+        (
+            format!("arn:aws:sts::{twelve}:assumed-role/r and 1234-5678-9012."),
+            "arn:aws:sts::<account>:assumed-role/r and <account>.".to_owned(),
+        ),
+        (twelve.clone(), "<account>".to_owned()),
+        (
+            format!("x{twelve} {twelve}5 1234-5678-9012-3 uid={twelve}"),
+            format!("x{twelve} {twelve}5 1234-5678-9012-3 uid=<user>"),
+        ),
+        (
+            r#"{"uid": 1000, "egid":"1000", "user" : " 7 ", "gid": -5}"#.to_owned(),
+            r#"{"uid": <user>, "egid":"<user>", "user" : " <user> ", "gid": -<user>}"#.to_owned(),
+        ),
+        (
+            r#"{"kind": "user", "1000": 1, "uid": "x1", "guid": 5}"#.to_owned(),
+            r#"{"kind": "user", "1000": 1, "uid": "x1", "guid": 5}"#.to_owned(),
+        ),
+    ];
+    for (text, cleared) in rows {
+        let got = crate::hook::unhosted(&text);
+        assert_eq!(got, cleared, "{text}");
+        assert!(!account_number(&Text::from(got.as_str())), "{got}");
+        let record = crate::json::dump(&crate::json::Value::String(got.as_str().into()));
+        assert!(!host_value(&format!("[{record}]")), "{record}");
+    }
+    let keyed = r#"{"uid": "1000", "user": " 7 "}"#;
+    let cleared = crate::hook::unhosted(keyed);
+    assert_eq!(cleared, r#"{"uid": "<user>", "user": " <user> "}"#);
+    assert!(host_value(keyed) && !host_value(&cleared), "{cleared}");
+}
+
+#[test]
 fn a_record_with_a_number_or_a_slash_of_another_kind_holds_no_value_of_the_host() {
     for text in [
         r#"{"root": "roots/run-1", "archive": "archive", "cgroup_root": "campaign"}"#,

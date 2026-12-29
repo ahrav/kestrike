@@ -303,7 +303,7 @@ fn jar_and_version_limits_stop_before_the_result_record() {
             end_holder(&scratch.0.join("holder.pid"), &scratch.0, &end);
             hold.ended_at(short);
         }
-        assert_eq!(code, 1);
+        assert_eq!(code, if fault == "jar" { 1 } else { 124 });
         assert!(spent < Duration::from_secs(4));
         assert_eq!(
             out,

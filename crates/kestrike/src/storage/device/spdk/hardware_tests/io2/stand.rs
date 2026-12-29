@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::AbortOnUnwind;
-use super::super::cell::binding::{Host, OwnerLock};
+use super::super::cell::binding::OwnerLock;
 use super::super::cell::device::{
     Bound, Queued, Sessions, Spdk, arena, drawn, finish, no_iommu_allowed, reported, unbound,
 };
@@ -24,7 +24,7 @@ use crate::native::{DmaReport, Environment};
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
 
-/// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. The stand owns its rig's construction and its stop state: [`rigged`](Self::rigged) builds each rig and keeps what it left, and `unstopped` is set once a rig or the bench left a registration or an unproven driver stop behind. The state is only ever set: the stand then refuses every further rig and draw, and the cell's bench does the same. Every member is the module's own, so no caller outside it builds a rig from the stand's members past the stop state, replaces the stand's lock, or writes the three members that carry the rule, `unstopped`, `started` and `drawn`: such a caller reads the stop state through [`unstopped`](Self::unstopped) and runs over a rig through `rigged`. Inside its own run a closure holds its rig whole, and the stand reads the rig's stop state and registration where the closure returns: what a closure clears in its own rig ahead of that is not seen. The rig a closure is handed holds the stand's environment and arena as references of the stand's own lifetime, which the closure can hand on: a rig that a caller builds from those behind the closure's return stands outside the stop state's rule.
+/// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. The stand owns its rig's construction and its stop state: [`rigged`](Self::rigged) builds each rig, by `cell_form::rig`, and keeps what it left, and `unstopped` is set once a rig or the bench left a registration or an unproven driver stop behind. The state is only ever set: the stand then refuses every further rig and draw, and the cell's bench does the same. Every member is the module's own, so no caller outside it builds a rig from the stand's members past the stop state, replaces the stand's lock, or writes the three members that carry the rule, `unstopped`, `started` and `drawn`: such a caller reads the stop state through [`unstopped`](Self::unstopped) and runs over a rig through `rigged`. Inside its own run a closure holds its rig whole, and the stand reads the rig's stop state and registration where the closure returns: what a closure clears in its own rig ahead of that is not seen. Inside its own run a closure holds the bench whole as well: one that clears the bench's stop state can draw and run stretches until it returns, and a stop state that the stand held ahead of the run stays set whatever the closure wrote. The rig a closure is handed holds the stand's environment and arena as references of the stand's own lifetime, which the closure can hand on: a rig that a caller builds from those behind the closure's return stands outside the stop state's rule.
 pub(crate) struct Volume<'a, 'l> {
     pub(super) lock: &'l mut OwnerLock,
     pub(super) env: &'a Environment,
@@ -40,11 +40,39 @@ pub(crate) struct Volume<'a, 'l> {
     pub(super) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
+/// What the forms `cell_form::rig` and `cell_form::bench` both take of the stand: values of its members, and the reports of the drivers it started, which the stand takes back from the rig or the bench. [`Volume::taken`] alone makes one, since `_made` is this file's own member: no other file builds a rig or a bench by the form, past the stop state that [`Volume::rigged`] reads or without the hand-back of [`Volume::rigged`] and [`Volume::benched`].
+pub(super) struct Taken<'a> {
+    pub(super) env: &'a Environment,
+    pub(super) arena: &'a BufferArena<TestPlatform>,
+    pub(super) serial: String,
+    pub(super) run: String,
+    pub(super) cycle: u64,
+    pub(super) bytes: u64,
+    pub(super) depth: u16,
+    pub(super) started: Vec<DmaReport>,
+    _made: (),
+}
+
 impl<'a> Volume<'a, '_> {
     fn stopped(&self) -> Result<(), Cut> {
         match self.unstopped {
             true => Err(Cut::unproven("a driver's stop is unproven")),
             false => Ok(()),
+        }
+    }
+
+    /// Moves the driver reports out of the stand and copies the rest: the caller puts back the reports that the rig or the bench leaves.
+    fn taken(&mut self) -> Taken<'a> {
+        Taken {
+            env: self.env,
+            arena: self.arena,
+            serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
+            bytes: self.bytes,
+            depth: self.depth,
+            started: std::mem::take(&mut self.started),
+            _made: (),
         }
     }
 
@@ -56,27 +84,10 @@ impl<'a> Volume<'a, '_> {
     /// Runs `run` over a fresh rig of this volume, whose drivers borrow the stand's owner lock shared, and keeps what the rig left: the sessions drawn and not taken, the reports of the drivers it started, its io figures and its stop state. A stand that an unproven stop left builds no rig and does not call `run`: it refuses with that cut, so no driver starts and no device is handed back over this volume again. The stop state is set where the rig ends with a registration or an unproven stop, and no rig clears it, whatever `run` wrote into the rig it was handed.
     pub(crate) fn rigged<T>(&mut self, run: impl FnOnce(&mut Spdk<'a, '_>) -> T) -> Result<T, Cut> {
         self.stopped()?;
-        let mut rig = Spdk {
-            lock: &*self.lock,
-            host: Host::system(),
-            env: self.env,
-            arena: self.arena,
-            registration: None,
-            authorities: std::mem::take(&mut self.drawn),
-            pair: crate::storage::gate_fixture::own(),
-            records: None,
-            failed: None,
-            closed: 0,
-            serial: self.serial.clone(),
-            run: self.run.clone(),
-            cycle: self.cycle,
-            bytes: self.bytes,
-            depth: self.depth,
-            unstopped: false,
-            io: None,
-            started: std::mem::take(&mut self.started),
-            limits: None,
-        };
+        let taken = self.taken();
+        let mut rig = cell_form::rig(&*self.lock, taken, std::mem::take(&mut self.drawn));
+        // A panic that leaves `run` skips every line behind it, so the state is set here and its real value stated behind the return.
+        self.unstopped = true;
         let ran = run(&mut rig);
         let Spdk {
             registration,
@@ -86,7 +97,7 @@ impl<'a> Volume<'a, '_> {
             started,
             ..
         } = rig;
-        self.unstopped |= unstopped || registration.is_some();
+        self.unstopped = unstopped || registration.is_some();
         self.io = io.or(self.io.take());
         (self.drawn, self.started) = (authorities, started);
         Ok(ran)
@@ -96,19 +107,11 @@ impl<'a> Volume<'a, '_> {
     pub(super) fn benched<T>(&mut self, run: impl FnOnce(&mut Held<Bound<'a, '_>>) -> T) -> T {
         let dir = held_path(self.lock);
         let held = identity(self.lock);
-        let bench = Bound {
-            sessions: Sessions::new(self.lock),
-            env: self.env,
-            arena: self.arena,
-            serial: self.serial.clone(),
-            run: self.run.clone(),
-            cycle: self.cycle,
-            bytes: self.bytes,
-            depth: self.depth,
-            unstopped: self.unstopped,
-            io: self.io.take(),
-            started: std::mem::take(&mut self.started),
-        };
+        let taken = self.taken();
+        let sessions = Sessions::new(self.lock);
+        // As over a rig, the state is set ahead of `run`; the bench gets the one that stood.
+        let stood = std::mem::replace(&mut self.unstopped, true);
+        let bench = cell_form::bench(sessions, taken, (stood, self.io.take()));
         let mut bench = Held { bench, dir, held };
         let ran = run(&mut bench);
         let Bound {
@@ -118,7 +121,7 @@ impl<'a> Volume<'a, '_> {
             ..
         } = bench.bench;
         // The bench starts from the stand's stop state and can only set it; the stand keeps a state that is set whatever the bench's caller wrote.
-        self.unstopped |= unstopped;
+        self.unstopped = stood || unstopped;
         (self.io, self.started) = (io, started);
         ran
     }

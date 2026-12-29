@@ -402,14 +402,24 @@ impl Marks {
 
     #[inline]
     pub(super) fn set(&self, slot: u16) {
-        let word = &self.words[usize::from(slot) / 64];
+        self.set_at(u32::from(slot));
+    }
+
+    #[inline]
+    pub(super) fn set_at(&self, slot: u32) {
+        let word = &self.words[slot as usize / 64];
         word.set(word.get() | 1 << (slot % 64));
         self.any.set(true);
     }
 
     #[inline]
     pub(super) fn remove(&self, slot: u16) -> bool {
-        let word = &self.words[usize::from(slot) / 64];
+        self.remove_at(u32::from(slot))
+    }
+
+    #[inline]
+    pub(super) fn remove_at(&self, slot: u32) -> bool {
+        let word = &self.words[slot as usize / 64];
         let (bits, bit) = (word.get(), 1 << (slot % 64));
         word.set(bits & !bit);
         bits & bit != 0
