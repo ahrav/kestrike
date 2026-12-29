@@ -7731,9 +7731,12 @@ fn capture_policy(ceiling_ns: u64, start_ns: u64) -> crate::storage::CapturePoli
 /// has served as long as the run had run when it opened. A cold tenure's first pass is due at its open whatever the
 /// ceiling (`Duties::settle`), and the ceiling places its later passes. A cold tenure of the drawn cycles in a
 /// cell of neither [`Fleet::plain`] nor [`Fleet::capturing`] takes [`standing_policy`] in its place
-/// ([`Fleet::duties_of`]). The volume's layout holds three checkpoint slots. A capture start that finds no slot
-/// free (`PossiblyNamed::free_slot`) makes the tenure's roll due; the replacement's first tenure of
-/// [`Scenario::LostAlone`] reaches that at its fourth start.
+/// ([`Fleet::duties_of`]). The volume's layout holds three checkpoint slots. A capture start that is refused for
+/// no free slot (`PossiblyNamed::free_slot`) makes the tenure's roll due. A plain run of [`Scenario::LostAlone`]
+/// ends on the replacement's first tenure; the case
+/// `a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm` brings that tenure to the
+/// refusal at its fourth start under three controls of its own: it owes a publication at each due ceiling, fails
+/// one metadata write of the fresh tenure and holds the scenario's script open until the roll.
 fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(now_us.saturating_mul(1_000).max(1), 0)
 }
