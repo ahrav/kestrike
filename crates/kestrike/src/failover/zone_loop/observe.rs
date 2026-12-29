@@ -1425,7 +1425,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut read: Vec<&mut ShardRecords> = (shards.iter_mut())
             .filter_map(|shard| shard.records.as_mut().ok()?.as_mut())
             .collect();
-        let subjects: Vec<(VolumeId, BTreeSet<VolumeId>, Reach)> = (read.iter())
+        let subjects: Vec<(VolumeId, BTreeSet<VolumeId>)> = (read.iter())
             .map(|records| {
                 let record = &records.record;
                 let repair = created(record, records.receipt.as_ref());
@@ -1434,7 +1434,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let own = [Some(record.active), repair, lookup.unrecorded(records)];
                 let own = own.into_iter().flatten();
                 let own = own.chain(owned.into_iter().flatten().copied());
-                (record.active, own.collect(), record.reach)
+                (record.active, own.collect())
             })
             .collect();
         let judged = self.volumes.judge_each(&subjects, &lookup.named, tick);

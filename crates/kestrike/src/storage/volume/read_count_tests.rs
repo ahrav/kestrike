@@ -493,3 +493,36 @@ fn a_volume_of_one_page_hits_is_not_eligible_and_none_of_its_hits_falls_due() {
     drop(small);
     settle(&mut dev.volume, &dev.control);
 }
+
+#[test]
+fn behind_a_failed_or_an_abandoned_rewrite_no_hit_is_due_and_none_is_a_source() {
+    let session = 9 << 32 | 4;
+    for abandoned in [false, true] {
+        let mut touches = Touches::new(4, 1 << 30);
+        for _ in 0..2 * PAGE_TOUCHES {
+            touches.read(Some((0, 2)), session, 0, 8_192);
+        }
+        assert!(touches.report().eligible, "premise");
+        assert!(
+            touches.due_now((0, 2), session, true, 8_192),
+            "premise: two units stand at their whole bar of 28 blocks"
+        );
+        assert!(touches.source(true, true, 8_192), "premise");
+        match abandoned {
+            true => touches.abandoned(3),
+            false => touches.failed(3),
+        }
+        assert!(
+            !touches.due_now((0, 2), session, true, 8_192),
+            "abandoned: {abandoned}"
+        );
+        assert!(!touches.source(true, true, 8_192), "abandoned: {abandoned}");
+        touches.read(Some((0, 2)), session, 0, 8_192);
+        let report = touches.report();
+        assert_eq!(
+            (report.due, report.blocks),
+            (1, u64::from(2 * PAGE_TOUCHES) + 1),
+            "the count goes on and no further hit is a source"
+        );
+    }
+}

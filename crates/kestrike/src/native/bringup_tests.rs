@@ -1391,7 +1391,7 @@ const POOLS: [PoolSpec; 3] = [
     },
     PoolSpec {
         kind: PoolKind::PacketReceive,
-        count: 18,
+        count: 34,
         buffer_len: 16384,
     },
     PoolSpec {
@@ -1411,7 +1411,7 @@ pub(super) fn config() -> DataplaneConfig<'static> {
             nodes: NodeMask::from_nodes(&[0]).unwrap(),
             pools: &POOLS,
         },
-        receive: 18,
+        receive: 34,
         reserve: 2,
         descriptors: 6,
         batch: 4,
