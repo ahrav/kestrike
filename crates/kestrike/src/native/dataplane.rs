@@ -196,6 +196,45 @@ pub fn allowed_devices(mappings: &Mappings) -> Vec<PciAddress> {
     allowed(mappings).map(|(_, address)| address).collect()
 }
 
+/// `owners_devices` returns the controller address from `drive`, then one network function address from each
+/// record of `owners`, in order.
+///
+/// # Errors
+///
+/// `owners_devices` propagates errors from `current`, `current_eni` and `marked_eni`. It returns `Inventory`
+/// with `"drive"` when `drive` lacks a controller, with `"role"` when `drive` holds a network function or a
+/// record of `owners` holds a controller, with `"shared"` when two records hold the same address, and with
+/// `"address"` when a recorded address fails to parse.
+pub fn owners_devices(
+    host: &Host,
+    drive: &Mappings,
+    owners: &[Mappings],
+) -> Result<Vec<PciAddress>, DataplaneError> {
+    current(host, drive)?;
+    let controller = drive.nvme.as_ref();
+    let controller = controller.ok_or(DataplaneError::Inventory("drive"))?;
+    if drive.eni.is_some() {
+        return Err(DataplaneError::Inventory("role"));
+    }
+    let mut recorded = vec![controller.bdf.as_str()];
+    for owner in owners {
+        let function = current_eni(host, owner)?;
+        if owner.nvme.is_some() {
+            return Err(DataplaneError::Inventory("role"));
+        }
+        marked_eni(host, owner)?;
+        recorded.push(function.eni.bdf.as_str());
+    }
+    let mut devices = Vec::with_capacity(recorded.len());
+    for (at, bdf) in recorded.iter().enumerate() {
+        if recorded[..at].contains(bdf) {
+            return Err(DataplaneError::Inventory("shared"));
+        }
+        devices.push(pci_address(bdf).ok_or(DataplaneError::Inventory("address"))?);
+    }
+    Ok(devices)
+}
+
 /// This host's station at base port `port` and each peer's at its base
 /// port, through the next-hop MAC the inventory recorded for its address.
 ///

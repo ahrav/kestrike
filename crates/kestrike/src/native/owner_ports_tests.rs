@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::burst::Port;
 use super::dma::DmaPolicy;
-use super::ena::Llq;
+use super::ena::{Llq, PortClaim};
 use super::ena_tests::restartable;
 use super::env::{Environment, Registrations};
 use super::pci_tests::Dir;
@@ -251,4 +251,37 @@ fn a_thread_of_a_process_with_no_environment_is_refused_an_lcore_as_einval_and_h
         let lcore = unsafe { spdk_sys::spdk_sys_rte_lcore_id() };
         assert_eq!(lcore, u32::MAX, "the refusal left the thread with no lcore");
     });
+}
+
+const LOST: &str = "0000:7f:1e.0";
+const PROVEN: &str = "0000:7f:1f.0";
+
+#[test]
+fn a_port_whose_stop_was_not_proven_keeps_its_address_claimed_behind_its_drop() {
+    let (env, arenas) = (Environment::detached(), [new_arena(), new_arena()]);
+    let [mut first, mut second] = [ready(&env, &arenas[0]), ready(&env, &arenas[1])];
+    let dirs = [Dir::new(ON, Some(true)), Dir::new(ON, Some(true))];
+    let supervisor = Arc::new(Recorder::new());
+    let mut lost = restartable(&dirs[0], &mut first, false, Arc::clone(&supervisor))
+        .claiming(LOST)
+        .driver_stop(|_| -libc::EIO);
+    let mut proven = restartable(&dirs[1], &mut second, false, supervisor).claiming(PROVEN);
+    let taken = [LOST, PROVEN].map(|address| PortClaim::take(address).is_none());
+    assert_eq!(taken, [true; 2], "premise: each port holds its address");
+
+    assert!(Port::stop(&mut lost).is_err());
+    assert!(Port::stop(&mut proven).is_ok());
+    let proof = proven.stop_proof().expect("the stop proves");
+    second.device_stopped(proof).unwrap();
+    drop((lost, proven));
+
+    assert!(
+        PortClaim::take(LOST).is_none(),
+        "the function of an unproven stop takes no second port in this process"
+    );
+    assert!(
+        PortClaim::take(PROVEN).is_some(),
+        "a proven stop returns its address"
+    );
+    let _undone = undone(second);
 }
