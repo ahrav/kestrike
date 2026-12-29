@@ -57,6 +57,13 @@
 //! bind that lowers the bound after the copy was read delays that resident's
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
+//!
+//! When [`Tables::places`] is nonzero, the step calls [`oldest`] before the
+//! cursor's walk: the scan passes each member `retention` keeps from the
+//! queue's oldest member toward its head, and the first member past them is
+//! the candidate when the sample has reached its deadline. When that
+//! member's deadline lies ahead of the sample, the step runs the cursor's
+//! walk.
 
 use std::sync::atomic::Ordering;
 
@@ -78,7 +85,7 @@ use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
-    /// Slots the cursor passed over.
+    /// Slots the cursor passed over and members [`oldest`] read.
     pub visited: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
@@ -170,10 +177,24 @@ impl<P: Platform> Storage<P> {
                 return None;
             }
             let visits = funded_visits(budget, reserve).min(most);
-            let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
+            let by_place = match tables.places() {
+                0 => None,
+                _ => oldest(tables, live, sample, visits, &mut report),
+            };
+            let looked = report.visited;
+            let chosen = by_place.or_else(|| {
+                sweep(
+                    tables,
+                    live,
+                    sample,
+                    visits - looked,
+                    &mut report,
+                    &mut next,
+                )
+            });
             pay_visits(budget, report.visited);
             if owed != 0 {
-                live.pay_sweep(owed, report.visited);
+                live.pay_sweep(owed, report.visited - looked);
             }
             chosen
         })?;
@@ -310,12 +331,55 @@ pub(super) fn sweep(
     }
     tables.state.cursor_expiry = cursor;
     tables.state.pass_earliest = pass_earliest;
-    report.visited = visited;
+    report.visited += visited;
     // The run passed the table's last slot exactly when it visited one and
     // began within `visited` slots of the end.
     report.wrapped = visited > 0 && start + visited >= count;
     report.budget_exhausted = candidate.is_none() && visited < count;
     candidate
+}
+
+/// `oldest` scans from the queue's oldest member toward its head, at most
+/// `visits` members, past each member `retention` keeps, to the first member
+/// whose removal the deadline alone decides. That member is the candidate
+/// when `sample` has reached its deadline, and otherwise the scan names
+/// none.
+///
+/// The queue must link only `Resident` slots. `oldest` panics under the gate
+/// if a link violates that invariant.
+fn oldest(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    sample: u64,
+    visits: usize,
+    report: &mut ExpiryReport,
+) -> Option<Victim> {
+    let records = live.records();
+    let mut member = tables.queue().tail();
+    let mut left = visits;
+    while member != POLICY_NONE && left > 0 {
+        left -= 1;
+        report.visited += 1;
+        let slot = member as usize;
+        let record = &records[slot];
+        let current = record.ident.load(Ordering::Relaxed);
+        if word::state(current) != SlotState::Resident {
+            unreachable!("the queue links a slot that is not resident");
+        }
+        let newer = record.prev();
+        match retention(current) {
+            Some(Kept::Detach) => report.detached_seen += usize::from(detach(tables, slot)),
+            Some(Kept::Retain(Retained::Held)) => report.held += 1,
+            Some(Kept::Retain(Retained::Unpublished)) => report.unpublished += 1,
+            None if expired(sample, record.expires_at_s()) => {
+                prefetch_after_choice(tables, live, slot);
+                return Some(Victim::read(live, slot, word::incarnation(current)));
+            }
+            None => return None,
+        }
+        member = newer;
+    }
+    None
 }
 
 /// Asks the cache for the lines the removal of `slot` touches after the
