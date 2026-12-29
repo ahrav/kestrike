@@ -18,7 +18,7 @@ struct Input {
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
-const LATER: [(&str, &str); 14] = [
+const LATER: [(&str, &str); 16] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
         "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
@@ -64,8 +64,16 @@ const LATER: [(&str, &str); 14] = [
         "d8fac90e672e3a84ab3a09e313d5fba3ba1328322a002dbb2250964cf48bdcd7",
     ),
     (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
+        "3ce9d6d5f019da50c90d20c907654b956ca4469b8ebae6683b3d159c68b40848",
+    ),
+    (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",
+        "e6a0066c9e71d85a598a75959a819d7557f72badc8a0428ba902989c1e29753e",
+    ),
+    (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",
-        "b29bd19ab88fd4d08f7ef5fad57db298e9a31998900f2c44f9367bdec9d33749",
+        "92f5cbf41f707f9bd61846c30ccb3cd64ffae7ae4c7f909538e204884603044c",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
@@ -73,7 +81,7 @@ const LATER: [(&str, &str); 14] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
-        "ae9a2071e9d28e557a12ce484826377e5382a017de9b3ee0f6e2468078143756",
+        "7f4f7906c9c5c2cea7c89ba91b136d0ad1b384faa56d3828593abd4bdd99d273",
     ),
 ];
 
