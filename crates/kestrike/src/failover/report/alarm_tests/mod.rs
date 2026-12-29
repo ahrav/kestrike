@@ -2265,6 +2265,19 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ("report", "entries.recovery.outcome", &["completed"]),
     ("report", "entries.recovery.next", &["restart"]),
     ("report", "entries.load_refusal", &[]),
+    (
+        "report",
+        "entries.refusal",
+        &[
+            "foreign-lower",
+            "foreign-equal",
+            "foreign-higher",
+            "conflict",
+            "preempt-aborted",
+            "own-host-id",
+            "boundary",
+        ],
+    ),
     ("report", "entries.load_cause", &["saved", "limit"]),
     ("report", "entries.retention.first_damage", &[]),
     (
@@ -2391,6 +2404,11 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("hold-store", "entries.recovery.next", "stop".into()),
         ("handoff-due", "entries.role", "standby".into()),
         ("owner-report-stale", "entries.serving", "withdrawn".into()),
+        (
+            "serving-window-closed",
+            "entries.serving",
+            "withdrawn".into(),
+        ),
         ("registrant-ended", "entries.serving", "withdrawn".into()),
         (
             "recovery-stuck",
