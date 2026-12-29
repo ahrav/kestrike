@@ -177,7 +177,7 @@ fn walked(planted: &Planted, commands: [u16; 2]) -> (Result<(), String>, Vec<Act
     let asked = Cell::new(0);
     let command = || Ok(commands[asked.replace(1)]);
     let shown = reset_shown(command, || Ok(()), planted, |_| pauses += 1);
-    (shown, planted.card.acts(), pauses)
+    (shown.map_err(|(_, why)| why), planted.card.acts(), pauses)
 }
 
 #[test]
