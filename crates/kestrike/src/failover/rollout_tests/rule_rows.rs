@@ -359,11 +359,11 @@ fn run_failures() -> Vec<String> {
 #[test]
 fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_this_build()
  {
-    let this = run_row((0, 3), 2);
+    let this = run_row((0, 4), 2);
     assert_eq!(
         FormatSet::current(),
         this,
-        "this build reads run forms 0 to 3 and writes form 2"
+        "this build reads run forms 0 to 4 and writes form 2"
     );
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
@@ -382,6 +382,19 @@ fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_r
         }
     }
     assert_eq!(run_failures(), Vec::<String>::new());
+    let (padding, closed) = (run_row((0, 4), 4), run_row((0, 3), 2));
+    for rollback in [false, true] {
+        assert_eq!(
+            compatible(&padding, &closed, rollback),
+            Err(FormatRefusal::TargetReads(RUN)),
+            "a reader of run forms 0 to 3 as the target of a writer of pads, rollback {rollback}"
+        );
+        assert_eq!(
+            compatible(&closed, &padding, rollback),
+            Err(FormatRefusal::PresentReads(RUN)),
+            "a reader of run forms 0 to 3 as present under a writer of pads, rollback {rollback}"
+        );
+    }
     let [(_, landed), (_, reader), ..] = run_readers();
     let pairs = [
         (this, long, "this build under the writer of run form 3"),
@@ -390,6 +403,18 @@ fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_r
         (landed, this, "the landed writer under this build"),
         (this, reader, "this build under the landed reader"),
         (reader, this, "the landed reader under this build"),
+        (this, padding, "this build under the writer of pads"),
+        (padding, this, "the writer of pads under this build"),
+        (
+            this,
+            closed,
+            "this build under a reader of run forms 0 to 3",
+        ),
+        (
+            closed,
+            this,
+            "a reader of run forms 0 to 3 under this build",
+        ),
     ];
     for (present, target, pair) in pairs {
         for (command, kind) in commands() {

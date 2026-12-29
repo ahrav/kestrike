@@ -793,7 +793,7 @@ impl AttachShape {
 
     pub(crate) const RUN_FORM_WRITTEN: u32 = 2;
 
-    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 3);
+    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 4);
 
     pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
 
