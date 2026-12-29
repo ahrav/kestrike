@@ -734,6 +734,7 @@ fn granting(capacity: u64, pairs: u32) -> Option<crate::storage::AttachFacts> {
         entries: 128,
         commands: 96,
         pairs,
+        part: 131_072,
     });
     Some(facts)
 }

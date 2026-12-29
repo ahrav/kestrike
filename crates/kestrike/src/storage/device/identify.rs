@@ -433,6 +433,7 @@ pub struct QueueGrant {
     /// Commands one queue pair holds accepted at once.
     pub commands: u32,
     pub pairs: u32,
+    pub part: u32,
 }
 
 /// The device a driver attached, as the binding recorded it and attach
