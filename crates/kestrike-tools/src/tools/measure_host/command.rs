@@ -61,8 +61,8 @@ A refusal prints one word, the unit's serial and the reason:
   queue          an owner whose io.queue states another count of queue pairs than it asked
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
                  another saturation than the samples'; for a compare other than edges, compared bytes below
-                 the hit bytes or beside none; under edges, compared bytes under 128 a hit or over 1 GiB a
-                 get that ended hit or error
+                 the hit bytes or beside none; under edges, compared bytes under 128 a hit or over the
+                 records, body and metadata of at most 1 GiB, of the gets that ended hit or error
   judge          a samples file of another digest, run or seed than its record's, or of a short run and of
                  another kind or other phases; one of five phases that measure-judge samples refuses; one
                  of three with a get mismatched or off its tape; or one that no run of the cell writes

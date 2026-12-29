@@ -29,6 +29,8 @@ const MERGE: &str =
 const OPS: &str = include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs");
 const RECORD: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs");
+const INPUTS: &str =
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
 const DEVICE: &str =
@@ -1123,32 +1125,102 @@ fn compared_bytes_beside_no_hit_pass_the_generator_s_check_under_edges_alone() {
     }
 }
 
-#[test]
-fn nine_hits_under_edges_compare_from_1152_bytes_to_9_gib() {
-    let fewest = |compared| generator("6303744", compared, "1000000", "45");
-    let most = |compared| {
-        let held = generator("6303744", compared, "1000000", "144");
+fn reworked(case: &mut Case, from: &str, to: &str) {
+    let digest = |text: &str| sha256::hex(text.as_bytes());
+    let known = workload(case.kind);
+    let other = changed(&known, from, to);
+    fs::write(case.scratch.0.join("workload.json"), &other).expect("the workload");
+    for unit in &mut case.units {
+        let stated = format!("\"{}\"", digest(&other));
+        set(&mut unit.record, "workload_sha256", &stated);
+        unit.samples = changed(&unit.samples, &digest(&known), &digest(&other));
+    }
+}
+
+fn edged(case: &mut Case, held: &str) {
+    for unit in &mut case.units {
+        set(&mut unit.record, "class", "\"characterization\"");
+        set(&mut unit.record, "compare", "\"edges\"");
+    }
+    set(&mut case.units[1].record, "generator", held);
+}
+
+fn read_at_most(last: u64, hit_bytes: &str, change: impl Fn(&mut Case)) {
+    let most = |compared: u64| {
+        let share = (compared >> 26).to_string();
+        let held = generator(hit_bytes, &compared.to_string(), "1000000", &share);
         changed(&held, "\"pattern_us\":2660739", "\"pattern_us\":1")
     };
-    for (within, beyond) in [
-        (fewest("1152"), fewest("1151")),
-        (most("9663676416"), most("9663676417")),
-    ] {
-        let edged = |case: &mut Case, held: &str| {
-            for unit in &mut case.units {
-                set(&mut unit.record, "class", "\"characterization\"");
-                set(&mut unit.record, "compare", "\"edges\"");
-            }
-            set(&mut case.units[1].record, "generator", held);
-        };
-        let mut case = Case::new();
-        edged(&mut case, &within);
-        case.write();
-        let (code, _, err, _) = case.run();
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{within}");
-        let reason = "that the gets of its saturation cannot have read";
-        refused("generator", SECOND, reason, |case| edged(case, &beyond));
-    }
+    let mut case = Case::new();
+    change(&mut case);
+    edged(&mut case, &most(last));
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{last}");
+    let reason = "that the gets of its saturation cannot have read";
+    refused("generator", SECOND, reason, |case| {
+        change(case);
+        edged(case, &most(last + 1));
+    });
+}
+
+#[test]
+fn nine_hits_under_edges_compare_from_1152_bytes_to_the_6305472_of_their_records() {
+    assert!(OPS.contains("pub(crate) const BLOCK: usize = 64;"));
+    assert!(MERGE.contains("const EDGES_BYTES: u64 = 2 * super::ops::BLOCK as u64;"));
+    let fewest = |compared| generator("6303744", compared, "1000000", "45");
+    let mut case = Case::new();
+    edged(&mut case, &fewest("1152"));
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!(
+        (code, err.as_str()),
+        (Some(0), ""),
+        "nine hits of 128 bytes each"
+    );
+    let reason = "that the gets of its saturation cannot have read";
+    refused("generator", SECOND, reason, |case| {
+        edged(case, &fewest("1151"))
+    });
+    let (small, large) = (4096 + 64, 1_048_576 + 256);
+    let records = 3 * small + 6 * large;
+    assert_eq!(
+        records, 6_305_472,
+        "three hits of 4096 bytes and six of 1048576"
+    );
+    read_at_most(records, "6303744", |_| ());
+}
+
+#[test]
+fn a_get_that_failed_is_credited_its_record_and_a_fill_that_failed_is_credited_nothing() {
+    let (large, records) = (1_048_576 + 256, 6_305_472);
+    read_at_most(records + large, "6303744", |case| {
+        let refused = "8500357,\"get\",2,1048576,\"refused\"";
+        let failed = refused.replace("refused", "error");
+        case.units[1].samples = changed(&case.units[1].samples, refused, &failed);
+    });
+    read_at_most(records - large, "5255168", |case| {
+        let hit = "[8900357,8900357,9100357,\"get\",1,1048576,\"hit\"]\n";
+        let miss = "[8900357,8900357,9000357,\"get\",1,1048576,\"miss\"]\n";
+        let fill = "[8900357,9000357,9100357,\"fill\",1,1048576,\"error\"]\n";
+        let answered = format!("{miss}{fill}");
+        case.units[1].samples = changed(&case.units[1].samples, hit, &answered);
+    });
+}
+
+#[test]
+fn a_record_that_the_workload_file_puts_past_1_gib_is_credited_1_gib() {
+    assert!(INPUTS.contains("pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;"));
+    let (most, large) = (1 << 30, 1_048_576 + 256);
+    let records: u64 = 3 * most + 6 * large;
+    assert_eq!(
+        records, 3_227_518_464,
+        "three records at the bound and six of 1048832"
+    );
+    read_at_most(records, "6303744", |case| {
+        let stated = "\"metadata_bytes\": [64, 256]";
+        reworked(case, stated, "\"metadata_bytes\": [1073741824, 256]");
+    });
 }
 
 #[test]

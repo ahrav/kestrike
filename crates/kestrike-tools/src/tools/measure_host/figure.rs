@@ -18,7 +18,7 @@ const SAMPLES: &str = "cell-samples";
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const MICROS: u64 = 1_000_000;
 const EDGES_BYTES: u128 = 128;
-const GET_MAX_BYTES: u128 = 1 << 30;
+const RECORD_MAX_BYTES: u128 = 1 << 30;
 const SHARED: [PhaseName; 3] = [PhaseName::Load, PhaseName::Steady, PhaseName::Saturation];
 const COUNTED_LEAST_US: u64 = 5 * MICROS;
 const QUANTILES: [Named; 3] = [("p50", P50), ("p90", P90), ("p99", P99)];
@@ -115,12 +115,23 @@ fn judged(unit: Unit, call: &Call, phases: &mut [Shared]) -> Result<(Unit, Verdi
         let why = "its generator holds another span_us or hit_bytes than its saturation";
         return Err(refusal("generator", why));
     }
+    let record = |row: &Row| {
+        let classes = workload
+            .object_bytes()
+            .iter()
+            .zip(workload.metadata_bytes());
+        let metadata = classes.filter(|(body, _)| **body == row.bytes());
+        let most = metadata.map(|(_, metadata)| *metadata).max();
+        let most = most.expect("a row of the size of a class, as the tape gives its key");
+        (u128::from(row.bytes()) + u128::from(most)).min(RECORD_MAX_BYTES)
+    };
     let gets = |outcome| {
         let rows = saturation.rows().iter().filter(|row| row.op() == Op::Get);
-        rows.filter(|row| row.outcome() == outcome).count() as u128
+        rows.filter(move |row| row.outcome() == outcome)
     };
-    let (hits, failed) = (gets(Outcome::Hit), gets(Outcome::Error));
-    let read = hits * EDGES_BYTES..=(hits + failed) * GET_MAX_BYTES;
+    let least = gets(Outcome::Hit).count() as u128 * EDGES_BYTES;
+    let most = gets(Outcome::Hit).chain(gets(Outcome::Error)).map(record);
+    let read = least..=most.sum();
     if unit.stated("compare") == "\"edges\"" && !read.contains(&compared) {
         let why =
             "its generator holds compared_bytes that the gets of its saturation cannot have read";
