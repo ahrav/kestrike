@@ -498,3 +498,36 @@ fn negative_control_a_killed_start_s_directory_removed_behind_the_next_start_is_
         "no start directory stands behind the next start's end"
     );
 }
+
+#[test]
+fn the_acceptance_mode_ends_a_start_under_a_mark_with_no_record_at_status_1_with_no_byte_of_output()
+{
+    use super::super::acceptance::{exit_status, opened};
+    for (function, allow_no_iommu) in [(0, false), (1, true)] {
+        let rig = Rig::new(&format!("0000:6a:1a.{function}"));
+        fs::write(rig.setup.state.join(BOOT_MARK_NAME), &rig.boot).unwrap();
+        let provenance = Provenance {
+            instance: &rig.instance,
+            boot: &rig.boot,
+        };
+        let device = Named::of(&rig.nvme).unwrap();
+        let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+        let mut out = Vec::new();
+        let ended = opened(host, lock, provenance, device, allow_no_iommu, &mut out);
+        let (status, line) = exit_status(ended);
+        let line = line.unwrap_or_default();
+        let opening = "kestrike-soak: held memory: the mark of the boot stands, and held-memory names no \
+                       start of this boot that holds memory behind it";
+        assert_eq!(
+            (status, out.len(), line.starts_with(opening)),
+            (1, 0, true),
+            "allow_no_iommu {allow_no_iommu}: (the exit status; the bytes on standard output; whether the \
+             line for standard error opens with the refusal's words): {line}"
+        );
+        assert_eq!(
+            (rig.entry(BOOT_MARK_NAME), rig.held()),
+            (Some(rig.boot.clone()), Vec::new()),
+            "the mark stands as it stood, and the fixture's pool holds no directory"
+        );
+    }
+}
