@@ -156,7 +156,7 @@ fn a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
 /// with one page of 2 MiB.
 const POOLS: [&str; 3] = [
     "read-response:8x16384",
-    "packet-receive:18x16384",
+    "packet-receive:34x16384",
     "packet-header:8x4096",
 ];
 /// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
@@ -166,7 +166,7 @@ const POOLS: [&str; 3] = [
 /// behind them reach into a ninth.
 const NINE_PAGES: [&str; 3] = [
     "read-response:1024x16384",
-    "packet-receive:18x16384",
+    "packet-receive:34x16384",
     "packet-header:8x4096",
 ];
 /// The budget of the unit's words, which covers a backing of nine pages.
@@ -2957,15 +2957,15 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     let hosted = start.hosted(&credential());
     let client = &hosted.clients[0];
     let windows = (client.caps.window, client.fetch.window);
-    assert_eq!(windows, (16, 16), "the session's window and a get's");
+    assert_eq!(windows, (32, 32), "the session's window and a get's");
     let data = (start.config().receive - start.reserve) as u64;
     let boxes = u64::from(client.fetch.boxes);
     assert_eq!(
         (boxes, data),
-        (32, 424),
+        (64, 424),
         "a get's boxes in the data buffers"
     );
-    assert_eq!(boxes * 16_384, 524_288);
+    assert_eq!(boxes * 16_384, 1_048_576);
     let fits = |slots: u32| {
         let words = Start {
             slots,
@@ -2975,49 +2975,88 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
         crate::net::driver::boxes_fit(&hosted.clients, data as u32)
     };
     assert!(
-        fits(26) && !fits(27),
+        fits(13) && !fits(14),
         "the driver's rule on a client's boxes"
     );
     for stated in [
-        "its gets may hold 16 receive buffers for each of the `--slots` at once: 32",
-        "here, 524,288 bytes of the nine pages",
-        "that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at",
+        "receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes",
+        "leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a",
+        "to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds",
+        "largest power of two that is at most half the pool's count: 512 below 2,048",
+        "takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
     // A session of an owner planned under a stated rate: 80 slots, as the sizing page's own case builds them
-    // from the plan. The client's boxes follow its slots, 16 for each, so the 80 take 1,280 data buffers, which
-    // a receive pool of 1,880 holds beside the reserve of 600, and not those of an 81st slot. A client whose
-    // boxes stayed at the page's 32 would hold 2 of the 80 in flight.
+    // from the plan. A receive pool of 3,592 less a reserve of 1,032 leaves 2,560 data buffers, 32 for each slot.
     let session = 80_u32;
-    let wide = Start {
-        slots: session,
-        ..start.clone()
-    };
-    let boxes = wide.hosted(&credential()).clients[0].fetch.boxes;
-    assert_eq!(boxes, session * 16, "a session's slots times the window");
-    let held = |slots: u32, receive: u32| {
-        let words = Start {
+    let sized = |(slots, reserve): (u32, u32), receive: u32, budget: usize| {
+        let mut wide = Start {
             slots,
+            reserve,
+            budget,
             ..start.clone()
         };
-        let hosted = words.hosted(&credential());
+        let pools = wide.pools.iter_mut();
+        for pool in pools.filter(|pool| pool.kind == PoolKind::PacketReceive) {
+            pool.count = receive;
+        }
+        wide
+    };
+    let wide = |slots, receive, budget| sized((slots, 1_032), receive, budget);
+    let asked = wide(session, 3_592, 134_217_728);
+    let boxes = asked.hosted(&credential()).clients[0].fetch.boxes;
+    assert_eq!(boxes, session * 32, "a session's slots times the window");
+    let held = |slots: u32, receive: u32| {
+        let hosted = wide(slots, receive, 134_217_728).hosted(&credential());
+        crate::net::driver::boxes_fit(&hosted.clients, receive - 1_032)
+    };
+    assert!(
+        held(80, 3_592) && !held(81, 3_592) && !held(80, 3_591),
+        "a pool of 3,592 receive buffers holds the boxes of 80 slots and no more"
+    );
+    let ring = |buffers: u32| u32::from(crate::native::ena::rx_ring_for(buffers, u16::MAX));
+    assert_eq!([1_024, 2_040, 2_047].map(ring), [512; 3]);
+    assert_eq!([2_048, 3_592].map(ring), [1_024; 2]);
+    let kept = |slots: u32, receive: u32| {
+        let hosted = sized((slots, start.reserve), receive, start.budget).hosted(&credential());
+        assert!(
+            hosted.clone().validate().is_ok(),
+            "{slots} slots under the unit's budget"
+        );
         crate::net::driver::boxes_fit(&hosted.clients, receive - start.reserve)
     };
     assert!(
-        held(80, 1_880) && !held(81, 1_880) && !held(80, 1_879),
-        "a pool of 1,880 receive buffers holds the boxes of 80 slots and no more"
+        kept(45, 2_040) && !kept(45, 2_039) && !kept(46, 2_047),
+        "45 slots are the most of a pool whose ring stays at 512"
+    );
+    let batch = client.batch;
+    assert!(
+        ring(1_024) + batch <= start.reserve,
+        "the unit's own reserve"
     );
     assert_eq!(
-        (1_880_u64 * 16_384, 1_024_u64 * 16_384),
-        (30_801_920, 16_777_216)
+        ring(3_592) + batch,
+        1_032,
+        "a reserve that stayed at 600 would be refused over the larger pool's ring"
+    );
+    assert!(asked.hosted(&credential()).validate().is_ok());
+    let short = wide(session, 3_592, start.budget).hosted(&credential());
+    assert!(
+        short.validate().is_err() && start.budget == 67_108_864,
+        "the unit's own budget is short of 80 slots and their pool"
+    );
+    assert_eq!(
+        (3_592_u64 * 16_384, 1_024_u64 * 16_384),
+        (58_851_328, 16_777_216)
     );
     for stated in [
         "on a driver that keeps 192 commands, 64 of them a client's gets. A client",
-        "buffers, whatever the owner offers. So `--slots 80` takes 1,280, which",
-        "`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and",
-        "not an 81st slot: 30,801,920 bytes of receive buffers where the pools above",
-        "hold 16,777,216. A client that keeps `--slots 2` under such an owner holds",
+        "buffers, whatever the owner offers. So `--slots 80` takes 2,560, which",
+        "`--pool packet-receive:3592x16384` holds beside a `--reserve` of 1032, and",
+        "not an 81st slot: 58,851,328 bytes of receive buffers where the pools above",
+        "hold 16,777,216. Such a start charges more than the `--engine-bytes` of the",
+        "unit holds, and 134217728 holds it. A client that keeps `--slots 2` under",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
@@ -6595,7 +6634,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         ),
         (
             "a reserve at the receive pool's count",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "18")])),
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "34")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
         ),
