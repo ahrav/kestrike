@@ -1071,10 +1071,15 @@ fn command(var: Var<'_>) -> i32 {
     exit
 }
 
+pub(super) fn polled() {
+    crate::storage::volume::WAIT_RECOVERY.with(|wait| wait.set(false));
+}
+
 #[test]
 #[ignore = "needs a cell: root, a disposable device of the workload file's kind that is bound or bindable (an EBS volume, a local NVMe disk, an st1 volume or a directly attached HDD), a state directory of this cell alone, a composed workload file and the KESTRIKE_CELL_* variables of the composed measure's usage text"]
 fn measure() {
     entered();
+    polled();
     let var = |name: &str| std::env::var_os(name);
     let _labelled = binding::labelled(&var);
     std::process::exit(command(&var));
