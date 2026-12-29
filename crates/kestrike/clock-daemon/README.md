@@ -266,6 +266,18 @@ nothing to stop.
    started with. The value equals the unit's `--max-drift-rate`. The directory `/etc/chrony.d` counts only
    where `/etc/chrony.conf` takes it: `chronyd -p` prints the configuration that chronyd takes, and its last
    `maxclockerror` line reads `maxclockerror 50`.
+   The unit makes that read at its own start alone, and a daemon that runs stays up behind a chronyd that
+   starts again with another configuration. So each later change of chronyd's configuration on a host whose
+   daemon runs takes the read by hand, behind the change and ahead of chronyd's restart: the last
+   `maxclockerror` line that `chronyd -p` prints reads `maxclockerror 50`, and it prints no line that opens
+   with `refclock PHC`. Where it prints otherwise, correct the configuration ahead of the restart, or stop
+   `kestrike-clock.service` ahead of it and start the unit behind a configuration that passes: a daemon left
+   running beside such a chronyd publishes a bound that is too narrow, and a stopped one leaves each reader
+   trusting nothing. The unit is bound to no stop and no restart of chronyd (`PartOf=`). Each start of the
+   daemon withdraws the writer's record and resets chronyd's sources, so behind every restart of chronyd each
+   owner of the host would read untrusted until the record stands again, its publications of that time would
+   carry no expiry pair, and a start of a volume in that time is held; and a stop of chronyd would stop the
+   daemon, which no start of chronyd brings back.
 6. Lay `kestrike-clock.service` and `kestrike-clock-record.service` in `/etc/systemd/system`, run
    `systemctl daemon-reload` and `systemctl enable --now kestrike-clock.service`. The daemon's unit pulls
    the record's unit in.
