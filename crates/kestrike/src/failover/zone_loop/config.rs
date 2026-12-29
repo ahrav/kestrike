@@ -17,6 +17,7 @@ use crate::failover::bounds::{Bounds, BoundsError};
 use crate::failover::identity::is_az;
 use crate::failover::loss::causes_written;
 use crate::failover::reconcile::OperatorRelease;
+use crate::failover::single_reach::CLOCK_RATE_PPM;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::Directory;
 
@@ -136,8 +137,7 @@ impl Fraction {
 
 /// The inputs of the owners' serving bounds, [`Bounds::new`]'s arguments, which the loop's attach rule reads through
 /// [`Bounds::pair_cap`]. The times are in the owners' serving-clock unit, which the soak binary's operator inputs
-/// give in microseconds. Validation checks the values among themselves; the operator matches them to the running
-/// owners' settings.
+/// give in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerBounds {
     pub registrant_max: u32,
@@ -194,8 +194,7 @@ pub struct ZoneConfig {
     /// (TAKEOVER-FENCE in `failover::takeover`), and that owner's last Report precedes the first under the rows
     /// DETACH-RELEASE and FENCE-EXCLUSION of `docs/storage-assumptions.md`, so its window ends ahead of the second.
     /// Under a window at or above `detach_settle_us`, a displaced owner whose process outlives its detach can reply
-    /// inside that window after its successor's first acknowledgement. [`ZoneConfig::validate`] checks
-    /// `detach_settle_us` against [`DETACH_SETTLE_FLOOR_US`] plus a tick.
+    /// inside that window after its successor's first acknowledgement.
     pub detach_settle_us: u64,
     /// The longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`). It must exceed
     /// `detach_settle_us`; [`debt_max_default`] derives the default from that value.
@@ -339,6 +338,10 @@ pub enum ConfigRefusal {
     DetachSettle,
     /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
     FenceBound,
+    /// WINDOW-BELOW-SETTLE: `owner.window` times `1_000_000 + CLOCK_RATE_PPM` is at or above `detach_settle_us`
+    /// times `1_000_000 - CLOCK_RATE_PPM`, both read as microseconds. A window counted on a clock that slow
+    /// lasts at least as long as the settle time counted on a clock that fast.
+    WindowSettle { window: u64, detach_settle_us: u64 },
     /// `debt_max_us <= detach_settle_us`.
     DebtMax,
     /// `create_backoff_max_us` is below `create_backoff_us`.
@@ -393,6 +396,16 @@ impl fmt::Display for ConfigRefusal {
             Self::FenceBound => write!(
                 f,
                 "`detach_settle_us` times {FENCE_PERIODS} must fit 64 bits"
+            ),
+            Self::WindowSettle {
+                window,
+                detach_settle_us,
+            } => write!(
+                f,
+                "`owner.window`, {window}, times {} must be below `detach_settle_us`, {detach_settle_us}, times \
+                 {}: raise `detach_settle_us`, or lower each owner's window and `owner.window` with it",
+                1_000_000 + CLOCK_RATE_PPM,
+                1_000_000 - CLOCK_RATE_PPM
             ),
             Self::DebtMax => f.write_str("`debt_max_us` must be above `detach_settle_us`"),
             Self::Backoff => {
@@ -574,7 +587,8 @@ impl ZoneConfig {
     /// [`ConfigRefusal::ReportPeriod`], [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
-    /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`],
+    /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::WindowSettle`], [`ConfigRefusal::DebtMax`],
+    /// [`ConfigRefusal::Backoff`],
     /// [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
     /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`] and
     /// [`ConfigRefusal::Silence`]. The relations with `standby_target_us` are necessary conditions on the timers at
@@ -665,6 +679,15 @@ impl ZoneConfig {
         let fence_us = (self.detach_settle_us)
             .checked_mul(FENCE_PERIODS)
             .ok_or(ConfigRefusal::FenceBound)?;
+        // WINDOW-BELOW-SETTLE. Each product of two `u64` values fits `u128`.
+        let rated = |us: u64, rate_ppm: u64| u128::from(us) * u128::from(rate_ppm);
+        let (slowest, fastest) = (1_000_000 + CLOCK_RATE_PPM, 1_000_000 - CLOCK_RATE_PPM);
+        if rated(o.window, slowest) >= rated(self.detach_settle_us, fastest) {
+            return Err(ConfigRefusal::WindowSettle {
+                window: o.window,
+                detach_settle_us: self.detach_settle_us,
+            });
+        }
         if self.debt_max_us <= self.detach_settle_us {
             return Err(ConfigRefusal::DebtMax);
         }
