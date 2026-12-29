@@ -280,7 +280,7 @@ const OPENING: u8 = 1;
 pub(super) const READY: u8 = 2;
 
 /// From a phase's offer to its first instant: longer than the owner's thread takes to read its journal and its counters at the phase's word.
-const LEAD_NS: u64 = 20_000_000;
+const LEAD_NS: u64 = 50_000_000;
 pub(super) const NEAR_NS: u64 = 2_000;
 const WAIT_US: u64 = 10_000_000;
 const INVALIDATE_WAIT_US: u64 = 1_000_000;

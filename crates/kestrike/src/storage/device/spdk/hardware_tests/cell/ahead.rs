@@ -376,7 +376,9 @@ impl<'e> Ahead<'e> {
         }
     }
 
-    /// Hands over the due control frames, a run of gets in one datagram as the client packs them.
+    /// Hands over the due control frames, a run of gets in one datagram as the client packs them. Without a watcher a
+    /// frame stays in the session's own memory until the clock reaches its planned instant, so the owner's buffers hold
+    /// nothing of it ahead of that instant.
     pub(super) fn flush(&mut self, now: u64) -> Result<(), String> {
         while let Some(&slot) = self.due.front() {
             let mut slots = [0; MAX_PACKED_GETS];
@@ -413,13 +415,20 @@ impl<'e> Ahead<'e> {
             if made == 0 {
                 continue;
             }
+            let Ok(inside) = self.port.enter() else {
+                return Ok(());
+            };
+            let watched = inside.watched();
+            drop(inside);
+            while !watched && loads::clock().is_some_and(|now| now < instant) {
+                self.look()?;
+            }
             let Ok(mut inside) = self.port.enter() else {
                 return Ok(());
             };
             let mut to = posted(&mut self.spare, &mut inside).ok_or("a posted buffer")?;
             let bytes = heads[..made].as_flattened();
             inside.write(&mut to, 0, bytes);
-            let watched = inside.watched();
             if watched {
                 let (mut marks, mut marked) = ([0; MAX_PACKED_GETS], 0);
                 for &slot in &slots[..count] {
@@ -432,17 +441,10 @@ impl<'e> Ahead<'e> {
                     }
                 }
                 inside.hand_at(to, bytes.len(), instant, &marks[..marked]);
-                drop(inside);
             } else {
-                drop(inside);
-                while loads::clock().is_some_and(|now| now < instant) {
-                    self.look()?;
-                }
-                let Ok(mut inside) = self.port.enter() else {
-                    return Ok(());
-                };
                 inside.hand(to, bytes.len());
             }
+            drop(inside);
             let at = loads::clock().unwrap_or(now);
             for &slot in &slots[..count] {
                 if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
