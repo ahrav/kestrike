@@ -32,8 +32,7 @@
 //!   it. The guard returns `LoadRefusal::Entries` when the final set contains more than `n_max` entries.
 //!
 //! Payload offsets start after the record header, and behind the sector tags they count into the payload as
-//! [`sector::gather`] joins it. The decoder selects each unit's layout from that unit's form field:
-//! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
+//! [`sector::gather`] joins the payload. The decoder selects each unit's layout from its form field.
 //!
 //! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, `24..32` the parts it states
 //!   (bit 0 the writer's index key pair, bit 1 the eviction hand), `32..48` the pair, `48..52` the hand's slot,
@@ -77,6 +76,7 @@ use std::sync::Arc;
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
 use super::super::device::{BlockWrite, DeviceStatus, RefusalReason};
+use super::super::extent::LOCATOR_START_LIMIT;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
 use super::super::portable::recovery::absent;
@@ -90,8 +90,8 @@ use super::capture::CaptureEntry;
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
-    LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
-    fingerprint, key_high, last_fits, shared_key,
+    LoadCause, LoadLimits, LoadRefusal, apart_in_bounds, checked, direct, end_fits,
+    entry_in_bounds, extent_range, fingerprint, key_high, shared_key,
 };
 use super::sector::{self, WriteId};
 
@@ -186,6 +186,7 @@ enum Form {
     Rows = 0,
     /// Form 1: a data unit states the fields its mask names once, and each row holds the others.
     Compact = 1,
+    Placed = 2,
 }
 
 impl Form {
@@ -193,6 +194,7 @@ impl Form {
         match word {
             0 => Some(Self::Rows),
             1 => Some(Self::Compact),
+            PLACED_FORM => Some(Self::Placed),
             _ => None,
         }
     }
@@ -200,7 +202,7 @@ impl Form {
     /// The fewest and the most rows a data unit of this form holds when it precedes the last unit.
     const fn rows(self, write: BlockWrite) -> (usize, usize) {
         match self {
-            Self::Rows => (ROWS, ROWS),
+            Self::Rows | Self::Placed => (ROWS, ROWS),
             Self::Compact => (least(write), most(write)),
         }
     }
@@ -209,8 +211,15 @@ impl Form {
     /// compact unit holding two or more of them stores each extent index in its row.
     const fn run(self, write: BlockWrite) -> usize {
         match self {
-            Self::Rows => ROWS,
+            Self::Rows | Self::Placed => ROWS,
             Self::Compact => capacity(write, FIELD_MASK & !INDEX_BIT),
+        }
+    }
+
+    const fn shape(self) -> usize {
+        match self {
+            Self::Rows | Self::Placed => 0,
+            Self::Compact => 1,
         }
     }
 }
@@ -233,7 +242,7 @@ impl Counts {
         }
     }
 
-    /// Each form's counts under `write`, indexed by form.
+    /// Callers index the counts for `write` by [`Form::shape`], so `Rows` and `Placed` share an entry.
     const fn of(write: BlockWrite) -> [Self; 2] {
         [
             Self::form(Form::Rows, write),
@@ -276,8 +285,11 @@ pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
 
 pub(crate) const LEAST_READ_FORM: u32 = Form::Rows as u32;
 
-/// The decoder accepts form codes in `0..=READ_FORM`.
 pub(crate) const READ_FORM: u32 = Form::Compact as u32;
+
+pub(crate) const PLACED_FORM: u32 = 2;
+
+const PLACE_SHIFT: u32 = 24;
 
 /// The widths of the fields a compact data unit can state once, in mask-bit order: session, cache version, deadline,
 /// lifetime, tail, the extent's index and the entry's extent count.
@@ -1182,30 +1194,46 @@ impl Row {
     }
 }
 
-fn row(bytes: &[u8; ROW_LEN], marks: bool) -> Option<Row> {
+fn row(bytes: &[u8; ROW_LEN], marks: bool, placed: Option<(u64, u64)>) -> Option<Row> {
     let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
     let u16_at = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
     // Bytes `74..80` are the word at 72 above its low 16 bits, which hold the extent count.
     let above = u64_at(72) & !0xFFFF;
+    let place = above >> PLACE_SHIFT;
+    let above = above & ((1 << PLACE_SHIFT) - 1);
     let visited = above == ROW_MARK;
     if (above != 0 && !(visited && marks)) || u64_at(88) != 0 {
         return None;
     }
     let (index, count) = (u16_at(70), u16_at(72));
-    (count > 0 && index < count && !(visited && index != 0)).then(|| Row {
+    let (tail, extent) = (u16_at(68), u64_at(80));
+    let apart = apart_in_bounds(usize::from(count), tail);
+    let stated = match (placed, place) {
+        (None, place) => place == 0,
+        (Some(_), 0) => !apart,
+        (Some((from, to)), place) => {
+            let (start, end) = super::delta::span(extent);
+            let payload = from..to.min(LOCATOR_START_LIMIT);
+            apart && payload.contains(&place) && !(start..end).contains(&place)
+        }
+    };
+    (count > 0 && index < count && !(visited && index != 0) && stated).then(|| Row {
         key: bytes[..32].try_into().unwrap(),
         allocation: u64_at(32),
         session: u64_at(40),
         version: u64_at(48),
         deadline_ns: u64_at(56),
         lifetime_ms: u32::from_le_bytes(bytes[64..68].try_into().unwrap()),
-        tail: u16_at(68),
+        tail,
         index,
         count,
-        extent: u64_at(80),
+        extent,
         print: 0,
         dest: 0,
-        form: Form::Rows,
+        form: match placed {
+            Some(_) => Form::Placed,
+            None => Form::Rows,
+        },
         visited,
     })
 }
@@ -2148,8 +2176,6 @@ struct Context {
 struct Tally {
     counts: Option<(u64, u64)>,
     unit_0: bool,
-    /// Unit 0 passed its identity and crc checks, and its form word exceeds [`READ_FORM`] or its word at
-    /// [`KEYED_AT`] holds a bit outside `STATES_PAIR | STATES_HAND`.
     later: bool,
     rows: u64,
     short: Option<usize>,
@@ -2161,8 +2187,8 @@ struct Tally {
     damaged: bool,
     slot: bool,
     total: u64,
-    /// `forms` holds the lowest recorded unit for each `Form`.
-    forms: [Option<u32>; 2],
+    /// For each form code, `forms` stores 0 until the first unit arrives, then stores `unit.saturating_add(1)`. Ascending unit order makes that unit the lowest.
+    forms: [u32; 4],
     /// A compact data unit passed every check of its form.
     compact: bool,
     top: Option<u32>,
@@ -2185,7 +2211,7 @@ impl Tally {
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
         for (held, later) in self.forms.iter_mut().zip(later.forms) {
-            *held = held.or(later);
+            *held = if *held == 0 { later } else { *held };
         }
         self.compact |= later.compact;
         self.top = later.top.or(self.top);
@@ -2193,13 +2219,18 @@ impl Tally {
         self.hand = self.hand.or(later.hand);
     }
 
-    /// Units arrive in ascending order, so the first unit recorded for each `Form` is the lowest.
-    fn form(&mut self, form: Form, unit: u32) {
-        self.forms[form as usize].get_or_insert(unit);
+    /// Units arrive in ascending order, so the first unit recorded for each form code is the lowest.
+    fn form(&mut self, code: u32, unit: u32) {
+        let held = &mut self.forms[code as usize];
+        *held = if *held == 0 {
+            unit.saturating_add(1)
+        } else {
+            *held
+        };
     }
 
     fn has_compact(&self) -> bool {
-        self.forms[Form::Compact as usize].is_some()
+        self.forms[Form::Compact as usize] != 0
     }
 
     /// `past` compares the combined row count with `charged` when the tally includes `Form::Compact`.
@@ -2211,12 +2242,11 @@ impl Tally {
         self.past(charged) || (past_charge && self.compact)
     }
 
-    /// The lowest decoded unit whose form differs from the lowest decoded unit's, when units of both forms decoded.
+    /// `mixed` returns the earliest decoded unit whose form code differs from the first decoded unit's, or `None` if fewer than two codes occur.
     fn mixed(&self) -> Option<u32> {
-        let [Some(rows), Some(compact)] = self.forms else {
-            return None;
-        };
-        Some(rows.max(compact))
+        let mut lowest = self.forms.map(|unit| unit.wrapping_sub(1));
+        lowest.sort_unstable();
+        (lowest[1] != u32::MAX).then_some(lowest[1])
     }
 }
 
@@ -3637,7 +3667,7 @@ impl Context {
             let (rows, entries) = (u64_at(0), u64_at(8));
             let named_units = u64::from(named);
             let spans = |form: &Form| match form {
-                Form::Rows => units(rows) == named_units,
+                Form::Rows | Form::Placed => units(rows) == named_units,
                 Form::Compact => {
                     let fewest = rows.div_ceil(most(write) as u64) + 1;
                     rows <= self.charged_rows && (fewest..=units(rows)).contains(&named_units)
@@ -3661,10 +3691,10 @@ impl Context {
             let counted = recorded == named && entries <= rows && stated.is_some();
             let form_word = u32::from_le_bytes(payload[FORM_AT..KEYED_AT].try_into().unwrap());
             let form = Form::of(form_word).filter(|form| counted && spans(form));
-            let Some(form) = form else {
+            if form.is_none() {
                 // Unit 0 passed its identity and crc checks, so a count it contradicts marks another encoding.
                 tally.unit_0 = true;
-                tally.later |= form_word > READ_FORM || word & !(STATES_PAIR | STATES_HAND) != 0;
+                tally.later |= form_word > PLACED_FORM || word & !(STATES_PAIR | STATES_HAND) != 0;
                 return Err(match recorded == named {
                     true => content,
                     false => UnitDamage::Units { recorded, named },
@@ -3672,7 +3702,7 @@ impl Context {
             };
             tally.counts = Some((rows, entries));
             (tally.pair, tally.hand) = stated.unwrap_or_default();
-            tally.form(form, 0);
+            tally.form(form_word, 0);
             Ok(0)
         } else {
             let marks = self.marks.get().is_none_or(|marks| *marks);
@@ -3681,14 +3711,16 @@ impl Context {
             let Some(form) = Form::of(u32::from(payload[4])) else {
                 return Err(content);
             };
+            let payload_units = (self.limits.payload_start, self.limits.payload_end);
+            let placed = (form == Form::Placed).then_some(payload_units);
             // A unit with nonzero reserved bytes still contributes to the form tally.
-            tally.form(form, unit);
+            tally.form(form as u32, unit);
             if payload[6..ROWS_AT] != [0; 2] {
                 return Err(content);
             }
             let from = rows.len();
             let whole = match form {
-                Form::Rows => {
+                Form::Rows | Form::Placed => {
                     let unused = &payload[ROWS_AT + filled.min(ROWS) * stride..];
                     if filled == 0 || filled > ROWS || mask != 0 || nonzero(unused) {
                         return Err(content);
@@ -3697,12 +3729,12 @@ impl Context {
                     let widened = |packed: &[u8]| {
                         let mut whole = [0; ROW_LEN];
                         whole[..stride].copy_from_slice(packed);
-                        row(&whole, marks)
+                        row(&whole, marks, placed)
                     };
                     match (write, keep.start == 0 && filled <= keep.end) {
                         (BlockWrite::Atomic, true) => {
                             let whole = packed.as_chunks::<ROW_LEN>().0.iter();
-                            rows.extend(whole.map_while(|packed| row(packed, marks)));
+                            rows.extend(whole.map_while(|packed| row(packed, marks, placed)));
                             rows.len() - from == filled
                         }
                         (_, true) => {
@@ -3765,7 +3797,9 @@ impl Context {
     /// `facts`.
     fn check(&self, router: &KeyHasher, row: &mut Row, tally: &mut Tally, facts: &mut [Routed]) {
         if row.index == 0 {
-            tally.shape |= !entry_in_bounds(usize::from(row.count), row.tail);
+            let count = usize::from(row.count);
+            let apart = row.form == Form::Placed && apart_in_bounds(count, row.tail);
+            tally.shape |= !(apart || entry_in_bounds(count, row.tail));
             let (print, dest) = self.route(router, &row.key);
             (row.print, row.dest) = (print, dest as u32);
             facts[dest].openers += 1;
@@ -3797,7 +3831,7 @@ impl Context {
         if row.index + 1 == row.count
             && let Ok((record, _)) = &self.checked
         {
-            tally.bounds |= !last_fits(record, row.extent, row.tail);
+            tally.bounds |= !end_fits(record, row.extent, row.tail);
         }
     }
 }
@@ -4108,7 +4142,7 @@ impl Regroup {
     /// `index` total at most `hidden * counts.run`, and the hidden units then account for at least that total.
     fn resumes(&mut self, at: usize, held: bool, row: &Row) -> bool {
         let (cut, hidden) = (self.cut.take(), std::mem::take(&mut self.hidden));
-        let counts = self.counts[row.form as usize];
+        let counts = self.counts[row.form.shape()];
         let (fewest, run, widest) = (
             hidden * counts.fewest,
             hidden * counts.run,
@@ -4221,7 +4255,7 @@ mod verification {
             1 if marks && index == 0 => Some(true),
             _ => None,
         };
-        let decoded = row(&bytes, marks);
+        let decoded = row(&bytes, marks, None);
         kani::cover!(decoded.is_some());
         kani::cover!(decoded.is_some_and(|row| row.visited));
         kani::cover!(decoded.is_none() && zero && bytes[74] == 1);

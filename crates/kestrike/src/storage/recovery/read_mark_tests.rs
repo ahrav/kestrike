@@ -231,10 +231,10 @@ fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_t
     let cases: [(&str, Change, Option<LoadCause>); 6] = [
         ("bit 2 of the parts word", |unit| unit[24] |= 4, later),
         ("bit 63 of the parts word", |unit| unit[31] |= 0x80, later),
-        ("form 2", |unit| unit[20] = 2, later),
+        ("form 3", |unit| unit[20] = 3, later),
         (
-            "form 2 beside another unit count",
-            |unit| (unit[20], unit[16]) = (2, unit[16] + 1),
+            "form 3 beside another unit count",
+            |unit| (unit[20], unit[16]) = (3, unit[16] + 1),
             later,
         ),
         (
