@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use super::config::Config;
 use super::owner_body::{Owner, body};
-use super::owners::{self, Ending, Holding, Over, Owners, Ran};
+use super::owners::{self, Ending, Holding, Over, Owners, Ran, WAITED_US};
 use super::plan::{Plan, Refused};
 use super::time_namespace;
 use crate::bind::{
@@ -27,9 +27,7 @@ use crate::native::{
     ArenaRegistration, DeviceStopped, RegistrationError, Retained, Unregistered, Watchdog,
 };
 use crate::storage::device::Native;
-use crate::storage::{
-    BufferArena, CpuSet, DRAIN_BOUND_US, Drive, HostShare, Platform, Turn, contain,
-};
+use crate::storage::{BufferArena, CpuSet, Drive, HostShare, Platform, Turn, contain};
 
 const HUGEPAGE: u64 = 2 << 20;
 
@@ -252,11 +250,17 @@ pub fn waited(owner: usize, seconds: u64) -> String {
     )
 }
 
-pub const WAITED_US: u64 = 4 * DRAIN_BOUND_US;
+pub fn unmapped(owner: usize, seconds: u64) -> String {
+    format!(
+        "owner {owner} has mapped no arena {seconds} s behind its turn to start: the owners behind it wait \
+         for its arena no longer"
+    )
+}
 
 struct Watched<'w, H> {
     holder: H,
     closing: &'w Cell<bool>,
+    said: &'w dyn Fn(String),
 }
 
 impl<H: Holding> Holding for Watched<'_, H> {
@@ -280,6 +284,10 @@ impl<H: Holding> Holding for Watched<'_, H> {
 
     fn close(&mut self, now_us: u64) {
         self.holder.close(now_us);
+    }
+
+    fn unmapped(&mut self, range: usize, waited_us: u64) {
+        (self.said)(unmapped(range, waited_us / 1_000_000));
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
@@ -333,6 +341,7 @@ where
         holder: Watched {
             holder,
             closing: &closing,
+            said,
         },
         ranges,
         policy,

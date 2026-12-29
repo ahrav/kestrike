@@ -594,6 +594,7 @@ struct Quiet {
     unwinds: bool,
     deaf: bool,
     bare: bool,
+    unmapped: bool,
     released: AtomicBool,
     places: [AtomicU64; 2],
     began: [AtomicU64; 2],
@@ -618,6 +619,7 @@ impl Quiet {
             unwinds: false,
             deaf: false,
             bare: false,
+            unmapped: false,
             released: AtomicBool::new(false),
             places: [AtomicU64::new(0), AtomicU64::new(0)],
             began: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -637,6 +639,11 @@ impl Quiet {
 
     fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+
+    fn unmapped(mut self) -> Self {
+        self.unmapped = true;
         self
     }
 
@@ -690,7 +697,10 @@ impl owner_body::Owner for Quiet {
         Environment::detached()
     }
 
-    fn arena(&self, _: usize) -> Result<BufferArena<TestPlatform>, String> {
+    fn arena(&self, owner: usize) -> Result<BufferArena<TestPlatform>, String> {
+        while self.unmapped && owner == 0 && !self.released.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         Ok(registration_tests::new_arena())
     }
 
@@ -823,15 +833,19 @@ where
     H: crate::host::owners::Holding<Seat = Seat<Scripted>>,
 {
     let said = |line: String| quiet.said.lock().unwrap().push(line);
-    looped_by(holder, turn, |owners| {
+    let starting = || quiet.begun().contains(&0);
+    looped_by(holder, turn, starting, |owners| {
         crate::host::several::bodies(owners, quiet, &said)
             .expect("the initial time namespace is admitted")
     })
 }
 
+/// A turn takes 1 us of the loop's clock while `starting` answers `true` and 100 ms otherwise, so the time that
+/// a thread takes to start on this host passes no bound of the loop.
 fn looped_by<H>(
     holder: H,
     mut turn: impl FnMut(&AtomicBool),
+    starting: impl Fn() -> bool,
     run: impl FnOnce(crate::host::owners::Owners<'_, H>) -> crate::host::owners::Ran<H>,
 ) -> crate::host::owners::Ran<H>
 where
@@ -855,7 +869,7 @@ where
         tries: PUBLISH_TRIES,
     };
     let mut now_us = || {
-        clock.set(clock.get() + 100_000);
+        clock.set(clock.get() + if starting() { 1 } else { 100_000 });
         clock.get()
     };
     let mut park = || {
@@ -1351,6 +1365,7 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
             up.set(up.get() || (serving && stopped() == [false, false]));
             stop.store(serving, Ordering::Release);
         },
+        || begun().contains(&0),
         |owners| {
             let ran = several.run(&admitted, owners, &ranged, &said);
             ran.unwrap_or_else(|unstarted| panic!("the counts agree: {unstarted:?}"))
@@ -1562,6 +1577,46 @@ fn an_owner_whose_thread_does_not_end_is_named_four_drain_bounds_behind_the_stop
     });
     assert_eq!(ran.over, crate::host::owners::Over::Requested);
     assert_eq!(*quiet.said.lock().unwrap(), [waited(1, 120)]);
+}
+
+#[test]
+fn a_first_start_that_maps_no_arena_is_named_120_s_behind_its_turn_and_its_neighbour_then_starts() {
+    use crate::host::several::unmapped;
+
+    let (drive, _registration) = leased_drive("several-unmapped");
+    let quiet = Quiet::new(false, false).unmapped();
+    let (counts, reads) = (Cell::new((0, 0)), RefCell::new(Vec::new()));
+    let said = |line: String| quiet.said.lock().unwrap().push(line);
+    let mut turns = 0_u32;
+    let turn = |stop: &AtomicBool| {
+        turns += 1;
+        if [1_200, 1_201].contains(&turns) {
+            let said = quiet.said.lock().unwrap().clone();
+            reads.borrow_mut().push((counts.get().1, said));
+        }
+        quiet.released.store(turns > 1_201, Ordering::Release);
+        stop.store(quiet.begun() == [1, 1], Ordering::Release);
+    };
+    let starting = || counts.get().1 > 0 && quiet.begun() != [1, 1];
+    let ran = looped_by(Counted(drive, &counts), turn, starting, |owners| {
+        crate::host::several::bodies(owners, &quiet, &said)
+            .expect("the initial time namespace is admitted")
+    });
+    assert_eq!(
+        (ran.over, &ran.held[..]),
+        (crate::host::owners::Over::Requested, &[][..])
+    );
+    assert_eq!(
+        reads.take(),
+        [(0, vec![]), (1, vec![unmapped(0, 120)])],
+        "119.9 s behind the turn of owner 0 the range of owner 1 is not lent and nothing is said, and 120 s \
+         behind it owner 0 is named and that range is lent"
+    );
+    assert_eq!(
+        *quiet.said.lock().unwrap(),
+        [unmapped(0, 120)],
+        "the line is said once, and owner 0 serves once its arena is mapped"
+    );
 }
 
 #[test]
