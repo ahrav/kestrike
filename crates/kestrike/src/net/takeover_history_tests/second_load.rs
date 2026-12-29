@@ -902,6 +902,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
             );
         }
         unlost.second_reads = (suffix.end - written.end) as u32;
+        unlost.slot_version = Some(0);
         assert_eq!(
             loaded.len() - distinct.len(),
             unlost.second_reads as usize,
