@@ -19,6 +19,7 @@ mod standing_tests;
 mod tape;
 mod turn;
 mod turn_tests;
+mod young_tests;
 
 pub(super) fn takes(bytes: &[u8]) -> bool {
     input::Composed::parse(bytes).is_ok()

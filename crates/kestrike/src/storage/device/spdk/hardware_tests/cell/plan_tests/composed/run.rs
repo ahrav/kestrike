@@ -47,6 +47,8 @@ pub(super) struct Ran {
     pub(super) composed: Option<String>,
     pub(super) settings: Option<serde_json::Value>,
     pub(super) commands: Vec<(&'static str, [u64; 2])>,
+    /// Each entry counts `Word::Get` samples with `sample.key < plan.population` and `Outcome::Miss` for one `Mode::Open` phase with `lines` present.
+    pub(super) missed: Vec<(&'static str, u64)>,
 }
 
 pub(super) trait Bench<'a> {
@@ -106,6 +108,7 @@ pub(super) struct Runner<'r, C> {
     fresh: u64,
     settings: Option<serde_json::Value>,
     commands: Vec<(&'static str, [u64; 2])>,
+    missed: Vec<(&'static str, u64)>,
     clocks: Option<&'r Clocks>,
     journals: Journals,
 }
@@ -138,6 +141,7 @@ struct Looped {
     counts: Option<(Tally, u64)>,
     reads: u64,
     fill_bytes: u64,
+    missed: u64,
 }
 
 fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) -> Result<u64, Cut> {
@@ -413,6 +417,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 counts: None,
                 reads: 0,
                 fill_bytes: 0,
+                missed: 0,
             };
         };
         let ended = Ended::default();
@@ -432,6 +437,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 counts: None,
                 reads: 0,
                 fill_bytes: 0,
+                missed: 0,
             };
         };
         let ops = ops.under(turn);
@@ -439,19 +445,27 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             Some([_, until_us]) => ops.waiting_until(until_us),
             None => ops,
         };
-        let mut take = |sample: Sample| match taken(&ended, sample.op, sample.key) {
-            Some(Word::Fill) if fresh.is_some() => match sample.outcome {
-                Outcome::Acked | Outcome::Refused => Ok(()),
-                other => Err(Cut::new(format!(
-                    "{}: fill of key {} {}",
-                    bounds.0.phase,
-                    sample.key,
-                    other.word()
-                ))),
-            },
-            Some(Word::Get | Word::Fill) => samples.take(sample),
-            Some(word) => lines.row(word, &sample),
-            None => Err(Cut::new("composed: a sample of no operation handed on")),
+        let (population, missed) = (self.plan.population, std::cell::Cell::new(0u64));
+        let mut take = |sample: Sample| {
+            let word = taken(&ended, sample.op, sample.key);
+            let loaded = word == Some(Word::Get) && sample.key < population;
+            if loaded && sample.outcome == Outcome::Miss {
+                missed.set(missed.get().saturating_add(1));
+            }
+            match word {
+                Some(Word::Fill) if fresh.is_some() => match sample.outcome {
+                    Outcome::Acked | Outcome::Refused => Ok(()),
+                    other => Err(Cut::new(format!(
+                        "{}: fill of key {} {}",
+                        bounds.0.phase,
+                        sample.key,
+                        other.word()
+                    ))),
+                },
+                Some(Word::Get | Word::Fill) => samples.take(sample),
+                Some(word) => lines.row(word, &sample),
+                None => Err(Cut::new("composed: a sample of no operation handed on")),
+            }
         };
         let tape = (rows, classes);
         let ahead = processor();
@@ -468,6 +482,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             counts: Some((ops.tally.clone(), ops.evicted())),
             reads: ops.reads(),
             fill_bytes: ops.fill_bytes,
+            missed: missed.get(),
         }
     }
 
@@ -523,8 +538,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             counts,
             reads,
             fill_bytes,
+            missed,
         } = looped;
         self.commands.push((span.phase, [reads, written.commands]));
+        if self.lines.is_some() && matches!(mode, Mode::Open { .. }) {
+            self.missed.push((span.phase, missed));
+        }
         if span.fresh.is_none() {
             self.drained.push((span.phase, drained));
             self.written.push((span.phase, written));
@@ -934,6 +953,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         fresh: past(plan, tape),
         settings: None,
         commands: Vec::new(),
+        missed: Vec::new(),
         clocks,
         journals: Journals::default(),
     };
@@ -965,5 +985,6 @@ pub(super) fn gated<'a, B: Bench<'a>>(
         composed: runner.lines.map(Lines::into_text),
         settings: runner.settings,
         commands: runner.commands,
+        missed: runner.missed,
     }
 }
