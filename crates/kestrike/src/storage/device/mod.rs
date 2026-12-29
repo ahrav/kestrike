@@ -93,6 +93,7 @@ mod nvme_status_table_tests;
 #[cfg(test)]
 mod own_record_count_tests;
 mod packet;
+mod parts;
 #[cfg(test)]
 mod persistence_contract;
 #[cfg(test)]
@@ -146,6 +147,8 @@ mod table_charge_tests;
 mod table_custody_tests;
 #[cfg(test)]
 mod table_driver_refusal_tests;
+#[cfg(test)]
+mod table_long_write_tests;
 #[cfg(test)]
 mod table_stopped_drain_tests;
 #[cfg(test)]
@@ -222,8 +225,8 @@ pub use reservation::{
 pub(crate) use shape::ShapeHeld;
 pub(crate) use shape::WALK_SLOTS_MOST;
 pub use shape::{
-    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, ReportShare, Rest,
-    SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US,
+    REPORT_SERVICE_US, ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
@@ -240,10 +243,11 @@ pub(crate) use spdk::withheld;
 #[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, grant_transfer, granted_transfer,
-    isolated, on_detach, pause, recorded_attach, recorded_serving_attach, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_park, scripted_qpair_requests,
-    scripted_registers, scripted_reserving, scripted_silent, scripted_silent_over, scripted_table,
-    withdraw_with,
+    isolated, on_detach, pause, recorded_attach, recorded_serving_attach, refuse_submit_as_gone,
+    scripted_answers, scripted_attached, scripted_connect_host_id, scripted_device_commanded,
+    scripted_freed, scripted_medium, scripted_park, scripted_qpair_requests, scripted_registers,
+    scripted_registrants, scripted_reservations, scripted_reserving, scripted_silent,
+    scripted_silent_over, scripted_table, withdraw_with,
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,

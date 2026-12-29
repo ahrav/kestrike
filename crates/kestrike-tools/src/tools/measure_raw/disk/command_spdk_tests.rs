@@ -1869,7 +1869,10 @@ fn queues_that_spdk_names_of_one_parity_send_the_climb_to_twice_as_many() {
 fn a_road_is_compared_by_the_rung_that_held_and_not_by_a_burst() {
     let rung = |depth, bytes_per_s, p99_ns| Rung {
         shape: (depth, 1),
+        requests_per_s: 0,
         bytes_per_s,
+        payload_bytes_per_s: None,
+        ran_ms: 10_000,
         p99_ns: Some(p99_ns),
         queue_ids: Vec::new(),
         rates: String::new(),

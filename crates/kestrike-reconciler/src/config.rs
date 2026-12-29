@@ -17,7 +17,8 @@ use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Controller, Fraction, OwnerBounds, ZoneBounds, ZoneConfig, debt_max_default,
+    ConfigRefusal, Controller, Fraction, OwnerBounds, TICK_US, ZoneBounds, ZoneConfig,
+    debt_max_default,
 };
 use serde::Deserialize;
 
@@ -466,6 +467,7 @@ pub struct Target {
     pub directory: PathBuf,
     pub state: PathBuf,
     pub capped: bool,
+    pub tick_us: u64,
 }
 
 /// `target` can return the configured `directory` path even when that path is unreadable.
@@ -484,6 +486,7 @@ pub fn target(path: &Path) -> Result<Target, ConfigError> {
         directory: parsed.directory,
         state: parsed.state,
         capped: parsed.population_cap.is_some(),
+        tick_us: parsed.tick_us.unwrap_or(TICK_US),
     })
 }
 
