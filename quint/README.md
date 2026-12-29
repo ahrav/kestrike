@@ -12968,12 +12968,12 @@ the place ended in a success that the device posted.
   success. `SecondUseIsGated` reads both gates at that grant and again where the
   later block goes out.
 - **A bad end** is an error status or an end that the driver made up. The first
-  one in the metadata area stops every later second use of the tenure, whatever
-  place it was on: each new record needs an LSN in the tenure's first region,
-  each slot is used once, and a slot in its second use is not published. The
-  journal keeps the room that it had, and no new record gets it. A block
-  that was sealed ahead of the bad end still goes out, over a unit whose
-  earlier write ended well. The tenure ends at its bound by its roll.
+  one in the metadata area stops every later second use of a block or a slot in
+  that tenure, whatever place it was on: each new record needs an LSN in the
+  tenure's first region, each slot is used once, and a slot in its second use is
+  not published. The journal keeps the room that it had, and no new record gets
+  it. A block that was sealed ahead of the bad end still goes out, over a unit
+  whose earlier write ended well. The tenure ends at its bound by its roll.
 - **The stop is the metadata area's.** A payload write that ends badly stops no
   second use of a block, of a slot or of another payload unit, since a payload
   place has a rule of its own, which the last point of this list states.
@@ -12981,24 +12981,23 @@ the place ended in a success that the device posted.
   again at its LSN with the same bytes, `RETRIES` times at most. A block is one
   command here, so its end is the end of the whole attempt. No later block goes
   out ahead of its posted success, and that success does not clear the bad end.
-  Behind an end that the driver made up, a deadline or an abort among
-  them, the device can still take bytes from the command's buffer. The model
-  lets such an attempt land torn and sends nothing again. A reservation
-  conflict ends the tenure. A slot unit goes out once.
+  Behind an end that the driver made up, a deadline or an abort among them, the
+  device can still take bytes from the command's buffer. The model lets such an
+  attempt land torn and sends nothing again. A reservation conflict ends the
+  tenure. A slot unit goes out once.
 - **A payload unit** is taken again within a tenure on every kind of volume,
   shared volumes too, once its object's REMOVE is durable and no command on it
   is open. This is the code's rule today, and it needs no settled cut. A second
   command beside an open one serves no wrong byte, since the late chunk ends in
   a miss, so `SecondUseIsGated` alone holds the last gate: no place has two
-  commands without a terminal. A unit
-  whose write ended badly stays out of the pool until the attach ends. The pool
-  takes it back at once where one of four checks fails: the count of held runs,
-  the held units, the floor of free units and the floor of placeable units. So
-  a full volume can use such a unit again (`HOLDS_GRANTED`). A late landing
-  then ends in a refused hit: a GET compares the header's key, version,
-  allocation word and session with the entry ahead of any byte, and each chunk
-  with the checksum in that header. The word alone comes again behind a
-  restart. The word and the session together do not.
+  commands without a terminal. A unit whose write ended badly stays out of the
+  pool until the attach ends. The pool takes it back at once where one of four
+  checks fails: the count of held runs, the held units, the floor of free units
+  and the floor of placeable units. So a full volume can use such a unit again
+  (`HOLDS_GRANTED`). A late landing then ends in a refused hit: a GET compares
+  the header's key, version, allocation word and session with the entry ahead of
+  any byte, and each chunk with the checksum in that header. The word alone comes
+  again behind a restart. The word and the session together do not.
 
 The once-a-tenure rule of a shared volume covers journal blocks and checkpoint
 slots alone (`Duties::begin` of `crates/kestrike/src/host/duties.rs`). The
@@ -13241,3 +13240,9 @@ Two larger instances were searched outside the cases, each to its end:
   3,110,555 states.
 - `safety` over three tenures, two blocks, two PUTs and three stages, with one bad
   end, one resend and one unseen attempt: 42,777,350 states.
+
+One history lies in no root and in neither of these: a named slot's unit is
+damaged at one load and whole again at a later one, by the unseen attempt of its
+own write, so its rows come back while the record names that checkpoint. A
+directed run of it over four tenures, outside the cases, keeps every rule of
+`checksHold`. No search that holds it has ended.

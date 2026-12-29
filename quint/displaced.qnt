@@ -9,9 +9,9 @@
 ///   publication that the owner saw settle, and a slot is one that the record names no more. And each command of each
 ///   earlier write on it ended in a posted success. The journal gets the room over a block once both hold (`granted`),
 ///   and the rule on second uses reads both there and once more where the later block goes out.
-/// - One other end in this area ends the second uses of the tenure (`turns`): each new record needs an LSN of the first
-///   region, each slot is used once, and a slot in its second use is not published. A block that the queue held ahead of
-///   that end still goes out.
+/// - One other end in this area ends the tenure's second uses of a block and of a slot (`turns`): each new record needs
+///   an LSN of the first region, each slot is used once, and a slot in its second use is not published. A block that the
+///   queue held ahead of that end still goes out.
 /// - A block whose own write ended in a posted error goes out again with the same bytes (`resends`). Behind an end that
 ///   the driver made up the device can still take bytes from the command's buffer, so an attempt can land torn, and
 ///   nothing is sent again.
