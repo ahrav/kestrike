@@ -6,7 +6,10 @@
 //! force. [`load`] rejects unknown fields, reads the
 //! directory file and the status key file the configuration names, builds the zone listings over the configured
 //! region, and returns the first failed check, so a [`Service`] exists only for a configuration whose every file
-//! and value passed. The service reads this file and the status key file once, at its start.
+//! and value passed. The service reads this file and the status key file once, at its start. The words that make
+//! reads only, `verdict`, `sealed` and `report`, load the same files through [`load_unguarded`]: a [`Service`]
+//! keeps the writer and the status key, which `sealed` verifies a status under, and the directory file's path,
+//! which `report` reads again for a host's report key, since a `Service` keeps no key of the directory.
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -512,8 +515,10 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     })
 }
 
-/// [`load`] for a command that opens no state directory, as `verdict` is: each input is opened as the kernel
-/// resolves its path (`file::read`), and the service holds no walk, so [`Service::outside`] refuses it.
+/// [`load`] for a command that locks no state directory and compares no input with one: each input is opened
+/// as the kernel resolves its path (`file::read`), and the service holds no walk, so [`Service::outside`]
+/// refuses it. `verdict` and `report` open no state directory, and `sealed` reads one file of it,
+/// `status.sealed`, by its path.
 ///
 /// # Errors
 ///

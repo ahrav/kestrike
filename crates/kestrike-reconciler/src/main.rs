@@ -13,6 +13,10 @@
 //!
 //! `format-set` loads no configuration: it prints the format set this program's build declares through
 //! `kestrike::failover::rollout::print::word`, reads no file a configuration names, and sends no request.
+//!
+//! `sealed` and `report` are functions of the library (`viewers`): each loads its configuration with
+//! `config::load_unguarded`, prints its own lines and returns its exit code, so the dispatch hands each its
+//! words and ends with what it returns. Neither takes a lock, writes a file or sends a request.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -32,7 +36,7 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::{LockedState, StateError};
-use kestrike_reconciler::{directory, status};
+use kestrike_reconciler::{directory, status, viewers};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
@@ -113,6 +117,10 @@ fn main() -> ExitCode {
             return ExitCode::from(install(&order));
         }
         Command::FormatSet => return ExitCode::from(print::word("kestrike-reconciler")),
+        Command::Sealed { config, field } => {
+            return ExitCode::from(viewers::sealed(&config, field.as_ref()));
+        }
+        Command::Report { config, file } => return ExitCode::from(viewers::report(&config, &file)),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

@@ -82,6 +82,24 @@ impl StatusKey {
         let status = StatusReader::default().accept(bytes, key)?;
         Ok(status.sealed_at_us)
     }
+
+    /// The part of `zone` in the status `bytes` hold, accepted under this key as a status of `writer` by a reader
+    /// that keeps nothing, so the same bytes give the same part again; `None` where the accepted status holds no
+    /// part of `zone`.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`StatusReader::accept`]: a status of another writer refuses as [`ReportError::Writer`].
+    pub fn sealed_part(
+        self,
+        writer: Host,
+        zone: Zone,
+        bytes: &[u8],
+    ) -> Result<Option<ZonePart>, ReportError> {
+        let key = |host| (host == writer).then_some(self);
+        let status = StatusReader::default().accept(bytes, key)?;
+        Ok(status.zones.into_iter().find(|part| part.zone == zone))
+    }
 }
 
 /// Moves a part's fields between the part and its bytes in wire order: the encoder reads each field and appends
@@ -556,5 +574,38 @@ pub(super) mod tests {
                 period_us,
             ),
         }
+    }
+
+    /// `sealed_part` gives the part of the zone it is asked for from a status of two zones, `None` for a zone the
+    /// status holds no part of, and the reader's refusal under another writer and under another key. Its reader
+    /// keeps nothing: the same bytes give the same part a second time, where a reader that kept their sequence
+    /// answers `Duplicate`.
+    #[test]
+    fn sealed_part_gives_one_zone_s_part_of_an_accepted_status_and_keeps_nothing() {
+        let (writer, other) = (Host::new(7).unwrap(), Host::new(8).unwrap());
+        let key = StatusKey([0xC3; 32]);
+        let parts = [1, 2].map(|zone| ZonePart {
+            tick: 70 + u64::from(zone),
+            ..ZonePart::blank(Zone(zone))
+        });
+        let period = NonZeroU64::new(1_000).unwrap();
+        let bytes = fixed(writer, [0x3C; 16], key, period)
+            .seal(&parts, 1_750_000_000_000_000, 0)
+            .unwrap();
+        for _ in 0..2 {
+            let second = key.sealed_part(writer, Zone(2), &bytes);
+            assert_eq!(second, Ok(Some(parts[1].clone())));
+        }
+        let first = key.sealed_part(writer, Zone(1), &bytes);
+        assert_eq!(first, Ok(Some(parts[0].clone())));
+        assert_eq!(key.sealed_part(writer, Zone(3), &bytes), Ok(None));
+        let unlisted = key.sealed_part(other, Zone(1), &bytes);
+        assert_eq!(unlisted, Err(ReportError::Writer));
+        let forged = StatusKey([0xC4; 32]).sealed_part(writer, Zone(1), &bytes);
+        assert_eq!(forged, Err(ReportError::Tag));
+        let mut keeping = StatusReader::default();
+        assert!(keeping.accept(&bytes, |_| Some(key)).is_ok());
+        let again = keeping.accept(&bytes, |_| Some(key));
+        assert_eq!(again, Err(ReportError::Duplicate));
     }
 }

@@ -1273,7 +1273,9 @@ mod init {
         [--retire <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
         --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
-        kestrike-reconciler format-set\n";
+        kestrike-reconciler format-set\n       \
+        kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+        kestrike-reconciler report --config <file> <report file>\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1412,7 +1414,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names the seven operational commands, each on a line of its own.
+    /// usage names the nine operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1668,7 +1670,9 @@ mod format_set {
              kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
              --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
              [--uncompared]\n       \
-             kestrike-reconciler format-set\n"
+             kestrike-reconciler format-set\n       \
+             kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+             kestrike-reconciler report --config <file> <report file>\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -1958,7 +1962,9 @@ mod check {
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
                      [--uncompared]\n       \
-                     kestrike-reconciler format-set\n";
+                     kestrike-reconciler format-set\n       \
+                     kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+                     kestrike-reconciler report --config <file> <report file>\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];

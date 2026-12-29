@@ -3562,7 +3562,10 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// A comment and a longer identifier name neither type, a planted source that accepts a status fails the check, and
 /// the status module's own files are outside it. A file that a binary takes from outside the `src` trees by a
 /// followed `path` attribute (`clients_closed_tests::reached`) is read as a source outside the status module. The
-/// check reads type names, so a source that holds a decoded status through an inferred type passes it.
+/// check reads type names, so a source that holds a decoded status through an inferred type passes it. The module
+/// gives out two things of an accepted status, each through a function of `StatusKey` whose reader keeps nothing:
+/// its seal stamp (`sealed_at`) and one zone's part (`sealed_part`). One non-test source outside the module names
+/// either, the reconciler's status file.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
     let sources = crate::oracle::guard_tests::workspace();
@@ -3580,20 +3583,29 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
             "the scan reads {fleet}"
         );
     }
-    let stamp_readers: Vec<&str> = sources
-        .iter()
-        .filter(|(path, text)| {
-            let module = path.starts_with("crates/kestrike/src/failover/report/status/");
-            let mut tokens = crate::oracle::guard_tests::tokens(text).into_iter();
-            !test_source(path) && !module && tokens.any(|token| token == "sealed_at")
-        })
-        .map(|(path, _)| path.as_str())
-        .collect();
+    // The non-test sources outside the status module that name `function` as a token.
+    let callers = |function: &str| -> Vec<&str> {
+        sources
+            .iter()
+            .filter(|(path, text)| {
+                let module = path.starts_with("crates/kestrike/src/failover/report/status/");
+                let mut tokens = crate::oracle::guard_tests::tokens(text).into_iter();
+                !test_source(path) && !module && tokens.any(|token| token == function)
+            })
+            .map(|(path, _)| path.as_str())
+            .collect()
+    };
     assert_eq!(
-        stamp_readers,
+        callers("sealed_at"),
         ["crates/kestrike-reconciler/src/status.rs"],
         "the reconciler's read of the last seal stamp in its state directory is the one production call of \
          StatusKey::sealed_at"
+    );
+    assert_eq!(
+        callers("sealed_part"),
+        ["crates/kestrike-reconciler/src/status.rs"],
+        "the reconciler's read of one zone's part of the status in its state directory is the one production \
+         call of StatusKey::sealed_part"
     );
     // The status readers among the workspace's sources and `outside`, the files that a binary takes from outside
     // the `src` trees.
