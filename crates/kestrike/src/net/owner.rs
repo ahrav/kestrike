@@ -583,6 +583,7 @@ thread_local! {
 pub(super) enum Step {
     Turn,
     Published,
+    Answered,
     Looked,
     Received,
     Offered,
@@ -641,6 +642,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     ownership_leads: bool,
     /// `send_batch` sets `data_waits` when a control reply takes a send and the transport accepts zero frames of the data round's offer. The next turn's data round then leads with the whole batch.
     data_waits: bool,
+    /// Replies sent before receive processing count against the turn's remaining data-send budget.
+    answered: usize,
     transport: T,
     receive: &'m PacketPool<'a>,
     /// Receive slots for one batch. Between turns, deferred PUT BEGIN datagrams occupy the first `deferred` receive slots.
@@ -1858,6 +1861,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             ownership_cursor: 0,
             ownership_leads: false,
             data_waits: false,
+            answered: 0,
             transport,
             receive,
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
@@ -2466,6 +2470,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.observe_gap(now_us);
         self.turn_start = self.turn_sources();
         (self.turn_ended, self.turn_begun) = (false, false);
+        self.answered = 0;
         // The volume counts the turn's payload commands against the PUT core's command allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
         self.volume
             .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
@@ -3253,6 +3258,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn receive_batch(&mut self, now_us: u64) {
         let end = self.receive_behind_deferred();
         self.deferred = 0;
+        if self.turn_ended && self.serve.put_results_queued() && !self.gets_wait(end) {
+            self.answer_ended(now_us);
+        }
         if end == 0 {
             return;
         }
@@ -5262,6 +5270,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         #[cfg(test)]
         let staged = &mut self.staged_digests;
         let mut offered = false;
+        let budget = budget.saturating_sub(self.answered);
         let taken = self
             .serve
             .poll(&mut self.requests, now_us, budget, |frames| {
@@ -5279,11 +5288,49 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 sender.send(frames)
             });
         self.data_waits = control_took && offered && taken == 0;
-        // A session a frame's sequence spent is gone; nothing it carried can complete, so its peer's requests retire with it.
+        self.retire_exhausted(now_us);
+    }
+
+    /// A session a frame's sequence spent is gone; nothing it carried can complete, so its peer's requests retire with it.
+    fn retire_exhausted(&mut self, now_us: u64) {
         for at in 0..self.exhausted.len() {
             self.retire_spent(self.exhausted[at], now_us);
         }
         self.exhausted.clear();
+    }
+
+    fn gets_wait(&self, end: usize) -> bool {
+        self.scratch[..end]
+            .iter()
+            .flatten()
+            .any(|lease| is_get(lease.bytes()))
+    }
+
+    /// The owner gives queued PUT results a send opportunity before processing the receive batch. Early replies use at most half the batch and count against the turn's remaining data-send budget.
+    fn answer_ended(&mut self, now_us: u64) {
+        let mut sender = Sender {
+            volume: &self.volume,
+            token: self.volume.serving_token(),
+            crc: self.crc,
+            ring: &self.ring,
+            sessions: &mut self.sessions,
+            endpoint: self.config.endpoint,
+            transport: &mut self.transport,
+            headers: &mut self.headers,
+            exhausted: &mut self.exhausted,
+            report: &mut self.report,
+            denied: None,
+        };
+        let budget = self.config.batch as usize / 2;
+        self.answered =
+            (self.serve).poll_replies(&mut self.requests, now_us, budget, |frames| {
+                sender.send(frames)
+            });
+        #[cfg(test)]
+        if self.answered > 0 {
+            step(Step::Answered);
+        }
+        self.retire_exhausted(now_us);
     }
 
     /// The CHALLENGE that waits for `peer`, where it names the peer's pending handshake by its epoch, its nonces and its caps.

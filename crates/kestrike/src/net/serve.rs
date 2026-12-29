@@ -2209,6 +2209,39 @@ impl ServeCore {
         taken
     }
 
+    /// `poll_replies` preserves [`poll`](Self::poll)'s staging order: on a replies-first round, it offers `send` up to `budget` queued replies; on a requests-first round, it returns `0`.
+    pub fn poll_replies<'a, C, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        now_us: u64,
+        budget: usize,
+        send: impl FnOnce(&mut dyn Iterator<Item = Out<'_, 'a>>) -> usize,
+    ) -> usize
+    where
+        C: Retained<'a>,
+    {
+        self.staged.clear();
+        let budget = budget.min(self.staged.capacity());
+        if budget == 0 || self.queued == 0 || !self.replies_first {
+            return 0;
+        }
+        self.stage_replies(now_us, budget);
+        if self.staged.is_empty() {
+            return 0;
+        }
+        let taken = {
+            let reader: &Requests<C, F> = requests;
+            let replies = &self.replies;
+            let mut frames = self
+                .staged
+                .iter()
+                .map(|staged| frame(reader, replies, staged));
+            send(&mut frames).min(self.staged.len())
+        };
+        self.settle(requests, taken, now_us);
+        taken
+    }
+
     /// Stages each peer's oldest reply, one per peer per round while its pacer has a token, until `budget` frames are staged, one round stages none, or the shaper throttles a reply; the next poll then starts at the throttled peer.
     #[inline(always)]
     fn stage_replies(&mut self, now_us: u64, budget: usize) {

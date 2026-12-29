@@ -137,10 +137,11 @@ fn a_fill_whose_last_write_ended_publishes_ahead_of_the_receive_step_and_the_hit
                 Step::Turn,
                 Step::Published,
                 Step::Received,
+                Step::Answered,
                 Step::Hits,
                 Step::Progress
             ],
-            "the turn that polls the last terminal publishes first"
+            "the turn that polls the last terminal publishes first and sends the result ahead of its batch"
         );
         assert_eq!(scene.owner.put_report().published, 1);
         assert_eq!(results(&scene.replies(PEER)), 1);
@@ -1045,5 +1046,71 @@ fn a_begin_that_a_later_frame_of_its_peer_ages_out_is_taken_in_its_own_turn() {
             (3, 0),
             "the second BEGIN is taken ahead of the frame that moves its peer's window past it"
         );
+    });
+}
+
+#[test]
+fn a_turn_that_publishes_sends_the_result_ahead_of_the_begin_its_batch_holds() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4221);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        upload_held(&mut scene, upload, &object, count);
+        assert!(
+            writes_out(&scene) > 0,
+            "the fill's writes stay at the device"
+        );
+        scene.replies(PEER);
+        let begin = scene.frame(OTHER, Kind::PutBegin, request(1, 1), 6, |_| {});
+        scene.inject(OTHER, &begin);
+        let sent = scene.owner.report().sent;
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        assert_eq!(
+            steps,
+            [
+                Step::Turn,
+                Step::Published,
+                Step::Received,
+                Step::Answered,
+                Step::Hits,
+                Step::Progress
+            ],
+            "the reply round stands between the batch's receive and its handling"
+        );
+        assert_eq!(
+            scene.owner.report().sent - sent,
+            2,
+            "the result ahead of the batch and the BEGIN's answer in the turn's last round"
+        );
+        assert_eq!(results(&scene.replies(PEER)), 1);
+        assert_eq!(authorities(&mut scene), 1);
+    });
+}
+
+#[test]
+fn a_turn_whose_batch_holds_a_get_sends_the_result_in_its_last_round() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4222);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        upload_held(&mut scene, upload, &object, count);
+        assert!(
+            writes_out(&scene) > 0,
+            "the fill's writes stay at the device"
+        );
+        scene.replies(PEER);
+        let get = scene.get(OTHER, request(0, 1), 9);
+        scene.inject(OTHER, &get);
+        record();
+        scene.turns(1);
+        let steps = recorded();
+        let ahead = steps.iter().position(|step| *step == Step::Hits);
+        assert_eq!(
+            steps[..ahead.expect("the turn's storage step")],
+            [Step::Turn, Step::Published, Step::Received],
+            "a hit's read has the parts ahead of it that it has without the reply round"
+        );
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(results(&scene.replies(PEER)), 1);
     });
 }
