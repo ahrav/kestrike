@@ -558,7 +558,13 @@ anything under 16 commands at the full rate. These are times seen in raw command
 acknowledged ahead of its block's write, so there a crash can take records that are older by that wait. The
 read-back of a checkpoint unit holds the journal's one
 command place as a write does. In kills of an owner on an `io2` volume that answered some of those reads after 5
-to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound either. Where
+to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound either.
+On an EBS volume of which the owner's configuration states no rate, one journal command carries one block and at most
+8 blocks are not yet durable, the open one counted. So a record that is not durable waits for up to eight writes, its
+own block's among them: about 8 milliseconds where each write takes 1 millisecond, and 7.98 in a search at that write
+time. That is a time and no bound.
+Where the configuration states both rates of the volume, the same eight writes hold.
+Where
 the charge is longer than 50 milliseconds,
 and on an EBS volume, the tenure can seal more blocks during a pass than the pass gives back, and a change that
 finds the journal's room taken waits or is refused ahead of its acknowledgment: a PUT at its grant (`SuffixLog::admits_puts`) and every change
