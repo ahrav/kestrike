@@ -95,8 +95,9 @@ pub(super) fn config(owner: &OwnerConfig) -> ClientConfig {
 pub(super) struct Memory {
     config: ClientConfig,
     packets: BufferArena<TestPlatform>,
-    /// A source buffer for each fragment of a largest object, for each request slot: a fill's fragments are all copied
-    /// once the owner is ready for them, ahead of the grants that send them, and no fill waits for another one's buffers.
+    /// A source buffer for each fragment of a largest object, for each request slot, and one more, since an object whose
+    /// first fragment is short can take one fragment more: a fill's fragments are all copied once the owner is ready for
+    /// them, ahead of the grants that send them, and no fill waits for another one's buffers.
     sources: BufferArena<TestPlatform>,
     releases: Releases,
     /// The PUTs that the owner's endpoint admits at once.
@@ -113,7 +114,7 @@ impl Memory {
         let config = config(owner);
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;
-        let fragments = EXTENT_PAYLOAD.div_ceil(u64::from(FRAGMENT_LEN)) as u32;
+        let fragments = (EXTENT_PAYLOAD / u64::from(FRAGMENT_LEN)) as u32 + 1;
         // The fixtures' arenas panic where they do not map.
         contain(|| Self {
             packets: packet_arena(config.fetch.boxes + config.batch, PACKET_LEN),
@@ -282,15 +283,12 @@ impl Flight {
     }
 }
 
-/// Copies the fragments of `bytes` from `next` on into the client's source slots, until it refuses one: ahead of the
-/// owner's READY, and where all slots are taken. The last free slot goes to the least fragment that the owner still
-/// waits for, which the refusal of another one names.
+/// Copies the fragments of `bytes` from `next` on, as the form file cuts them, into the client's source slots, until it
+/// refuses one: ahead of the owner's READY, and where all slots are taken. The last free slot goes to the least fragment
+/// that the owner still waits for, which the refusal of another one names.
 fn supplied(client: &mut Wire<'_>, id: RequestId, bytes: &[u8], next: &mut u32) {
-    let fragment = FRAGMENT_LEN as usize;
-    while let Some(rest) = bytes.get(*next as usize * fragment..)
-        && !rest.is_empty()
-    {
-        match client.supply(id, *next, &rest[..rest.len().min(fragment)]) {
+    while let Some(range) = host_form::fragment(client, id, *next, bytes.len()) {
+        match client.supply(id, *next, &bytes[range]) {
             // An index that the client holds, or that the owner has receipted, needs no copy.
             Ok(_) | Err(SupplyRefused::Index) => *next += 1,
             Err(SupplyRefused::Prefix(wanted)) if wanted != *next => *next = wanted,

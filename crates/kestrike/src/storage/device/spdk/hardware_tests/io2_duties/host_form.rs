@@ -1,8 +1,9 @@
-//! The eleven calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The twelve calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. This tree's form alone holds cases, of the
 //! literal answers that `endpoint` and `mismatched` give here.
 
 use std::io::Write;
+use std::ops::Range;
 use std::thread::Scope;
 
 use super::super::cell::ops::Outcome;
@@ -13,7 +14,7 @@ use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
-use crate::net::{Keys, Kind, OwnerConfig, PacketPool};
+use crate::net::{Datagrams, FragmentGeometry, Keys, Kind, OwnerConfig, PacketPool, RequestId};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
@@ -129,6 +130,21 @@ pub(super) fn endpoint<'k, 'm, 'a, T>(
         receive,
         body_check_cpus: Vec::new(),
     }
+}
+
+/// The bytes of fragment `index` of a fill of `len` bytes, none ahead of the owner's READY and none behind the last
+/// fragment. The READY names the length of the first fragment, which is short where the owner lends the fill's packets to
+/// the device, and the product's client takes a fragment under that cut alone.
+pub(super) fn fragment<'m, T: Datagrams<'m>>(
+    client: &crate::net::Client<'m, T>,
+    fill: RequestId,
+    index: u32,
+    len: usize,
+) -> Option<Range<usize>> {
+    let (first, total) = (client.put_first(fill)?, len as u64);
+    let held = u64::from(index) < FragmentGeometry::cut_fragments(first, total);
+    let range = held.then(|| FragmentGeometry::cut_fragment(first, index, total))?;
+    Some(range.start as usize..range.end as usize)
 }
 
 /// The kind of the frame that ends a get which hits, where it is the last of its request's frames of that kind. The
