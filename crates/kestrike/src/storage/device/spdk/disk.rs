@@ -14,6 +14,7 @@ use sys::{
     spdk_nvme_reservation_acquire_action_SPDK_NVME_RESERVE_PREEMPT as PREEMPT,
     spdk_nvme_reservation_acquire_action_SPDK_NVME_RESERVE_PREEMPT_ABORT as PREEMPT_ABORT,
     spdk_nvme_reservation_register_action_SPDK_NVME_RESERVE_REGISTER_KEY as REGISTER_KEY,
+    spdk_nvme_reservation_register_action_SPDK_NVME_RESERVE_UNREGISTER_KEY as UNREGISTER_KEY,
     spdk_nvme_reservation_register_cptpl_SPDK_NVME_RESERVE_PTPL_NO_CHANGES as PTPL_UNCHANGED,
     spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS as EXCLUSIVE_ACCESS,
 };
@@ -68,6 +69,7 @@ use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Kept, Readiness, RegistrationId, Unregistered,
     Watchdog,
 };
+use crate::soak::OwnUnregister;
 
 /// The canary's token, outside the command table's token space.
 #[cfg(any(test, feature = "measure"))]
@@ -3108,11 +3110,16 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         !fatal && !unsafe { N::is_failed(self.ctrlr.as_ptr()) }
     }
 
-    pub(crate) unsafe fn submit_own_key(
+    /// Sends one Reservation Register with the action Unregister and the own pair's key as its current key.
+    ///
+    /// # Safety
+    ///
+    /// `token` and `memory` meet the contract of [`Disk::submit_reservation`].
+    pub(crate) unsafe fn unregister_own(
         &mut self,
         token: CommandToken,
         memory: DmaRange,
-        send: impl FnOnce(OwnKeyCall) -> i32,
+        _: OwnUnregister,
     ) -> Result<(), SubmitRefusal> {
         if self.state != State::Running {
             return Err(self.gone_refusal());
@@ -3142,31 +3149,29 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             .accept(token.raw())
             .ok_or(refusal(RefusalReason::QueueFull, None))?;
         let placed = self.staging().placed(index);
-        let call = OwnKeyCall {
-            ns: self.ns.as_ptr(),
-            qpair: self.pairs[placed].as_ptr(),
-            payload: memory.addr().as_ptr().cast(),
-            callback: Some(staging::complete),
-            arg: self
-                .slots
-                .as_ref()
-                .expect("slots live until detach")
-                .context(index),
-        };
-        let rc = self.outside_poll(|| send(call));
+        let arg = self
+            .slots
+            .as_ref()
+            .expect("slots live until detach")
+            .context(index);
+        let (ns, qpair) = (self.ns.as_ptr(), self.pairs[placed].as_ptr());
+        // SAFETY: the contract of `Native::reservation_register` for Unregister (1) holds: the payload is the own key and zero, exclusive by the caller until its terminal or proven stop, the handles are the running controller's, and `arg` lives until the detach.
+        let rc = self.outside_poll(|| unsafe {
+            N::reservation_register(
+                ns,
+                qpair,
+                memory.addr().as_ptr().cast(),
+                UNREGISTER_KEY,
+                PTPL_UNCHANGED,
+                Some(staging::complete),
+                arg,
+            )
+        });
         if rc == 0 {
             return Ok(());
         }
         Err(self.refused_native(index, rc))
     }
-}
-
-pub(crate) struct OwnKeyCall {
-    pub(crate) ns: *mut sys::spdk_nvme_ns,
-    pub(crate) qpair: *mut sys::spdk_nvme_qpair,
-    pub(crate) payload: *mut sys::spdk_nvme_reservation_register_data,
-    pub(crate) callback: sys::spdk_nvme_cmd_cb,
-    pub(crate) arg: *mut c_void,
 }
 
 // SAFETY: the driver upholds I1 to I10: a refusal returns before SPDK queues

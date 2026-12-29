@@ -1,22 +1,28 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
-use super::bound::{SPDK, arena_with, soak_status};
+use super::bound::{
+    Begun, BoundConfig, SMOKE_BOUND, SPDK, arena_with, drive, guarded, soak_status,
+};
 use super::release::{Releasing, released};
-use super::{FillCause, SoakFailure};
+use super::{AT_READ_BACK, FillCause, SMOKE, SoakFailure};
 use crate::bind::DeviceKind;
+use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::identity::{Exhid, Key};
+use crate::failover::records::Reach;
 use crate::native::{Environment, registration_tests};
 use crate::storage::device::connect;
 use crate::storage::device::{
     Call, ReservationLimits, Scripted, calls, refuse_submit_as_gone, scripted_answers,
-    scripted_attached, scripted_registers, scripted_registrants, scripted_reservations,
-    scripted_reserving, scripted_silent_over,
+    scripted_attached, scripted_freed, scripted_medium, scripted_registers, scripted_registrants,
+    scripted_reservations, scripted_reserving, scripted_silent_over,
 };
 use crate::storage::gate_fixture::encode_report;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::facts_for;
-use crate::storage::{AttachShape, Quiesced};
+use crate::storage::{AttachShape, BufferArena, PoolKind, Quiesced};
 
 const EBS: AttachShape = AttachShape::expected(DeviceKind::Ebs, 8192);
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -40,6 +46,8 @@ struct Case {
     address: &'static str,
     limits: Option<ReservationLimits>,
     table: fn(Pair) -> Table,
+    /// The reservation type that the table reads once no holder is left.
+    vacant: u8,
     statuses: &'static [u16],
     unanswered: Option<Call>,
     failure: Option<SoakFailure>,
@@ -53,6 +61,8 @@ struct Ran {
     rows: Vec<(Pair, bool)>,
     rtype: u8,
     device: Vec<Call>,
+    /// At the qpair's free: the commands it aborted and the reservation buffers free, of two.
+    freed: Option<(usize, u32)>,
     detached: bool,
 }
 
@@ -100,8 +110,9 @@ const REPORT: (Call, u32, u32, [u8; 16]) = (Call::Report, 0, 0, [0; 16]);
 fn ran(case: Case) -> Ran {
     let pool = limits(20_000_000, 20_000_000);
     let arena = arena_with(TestPlatform::heap(4096), Some(pool), &EBS).unwrap();
+    let arena: &'static BufferArena<TestPlatform> = Box::leak(Box::new(arena));
     let env = Environment::detached();
-    let mut registration = registration_tests::registered(&env, &arena);
+    let mut registration = registration_tests::registered(&env, arena);
     let grant = (SPDK.queue_depth, 256, EBS.buffer_bytes);
     let mut disk = scripted_silent_over(case.address, &mut registration, 0, grant);
     if let Some(limits) = case.limits {
@@ -113,15 +124,24 @@ fn ran(case: Case) -> Ran {
     connect::ready(&mut registration, &mut disk).unwrap();
     let own = disk.own();
     let table = (case.table)(own);
-    let host = table.device_applies_commands.then(|| own.exhid.bytes());
+    let host = (own.exhid.bytes(), case.vacant);
+    let host = table.device_applies_commands.then_some(host);
     scripted_registrants(host, encode_report(table.rtype, &table.rows));
-    scripted_answers(case.statuses, case.unanswered);
+    scripted_answers(
+        case.statuses,
+        case.unanswered.map(|call| (call, usize::MAX)),
+    );
+    let freed = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&freed);
+    scripted_freed(Box::new(move |aborted| {
+        seen.set(Some((aborted, arena.report(PoolKind::Reservation).free)));
+    }));
     let ahead = calls().len();
     let (outcome, disk) = released(
         case.failure,
         case.proof,
         disk,
-        &arena,
+        arena,
         EBS.table_depth,
         PATIENCE,
     );
@@ -134,6 +154,7 @@ fn ran(case: Case) -> Ran {
         rows: rows_of(&report),
         rtype: report[4],
         device: calls().split_off(ahead),
+        freed: freed.get(),
         detached: !scripted_attached(case.address),
     }
 }
@@ -143,6 +164,7 @@ fn clean(address: &'static str) -> Case {
         address,
         limits: patient(),
         table: held,
+        vacant: 0,
         statuses: &[],
         unanswered: None,
         failure: None,
@@ -150,17 +172,18 @@ fn clean(address: &'static str) -> Case {
     }
 }
 
-fn line(ran: &Ran, head: &str, why: &str) -> String {
-    let host: String = (ran.own.exhid.bytes().iter())
+fn line(own: Pair, head: &str, why: &str) -> String {
+    let host: String = (own.exhid.bytes().iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!(
         "release: {head}: {why}. The run registered as host ID {host} under key {:#018x}; RB-bind-volume, \"What the run leaves on the volume\", states the steps",
-        ran.own.key.encode()
+        own.key.encode()
     )
 }
 
-const UNSENT: &str = "the run sent no unregister, and the volume's registrants stand as they stood";
+const UNSENT: &str = "the run sent no unregister";
+const STOPPED: &str = "the run's close stopped the controller with a command outstanding";
 const UNSHOWN: &str = "the run sent its unregister, and no Report shows its registration removed";
 
 #[test]
@@ -192,6 +215,7 @@ fn a_clean_end_sends_a_report_the_unregister_and_a_report_that_lacks_the_pair_ah
     assert_eq!(ran.outcome, Ok(None));
     assert_eq!(ran.sent, [REPORT, unregister(ran.own), REPORT]);
     assert_eq!((ran.rows.as_slice(), ran.rtype), (&[][..], 0));
+    assert_eq!(ran.freed, Some((0, 2)));
     let (reports, registers, detaches) = (
         positions(&ran.device, Call::Report),
         positions(&ran.device, Call::Register),
@@ -216,7 +240,7 @@ fn a_report_that_still_lists_the_pair_behind_the_unregister_ends_at_status_2_wit
         ..clean("scripted:soak-release-kept")
     });
     let kept = line(
-        &ran,
+        ran.own,
         UNSHOWN,
         "the Report behind the unregister shows reservation type 2 and this registration holding the reservation",
     );
@@ -256,12 +280,13 @@ fn an_unregister_with_no_answer_ends_the_release_at_its_deadline_and_the_stop_st
         ..clean("scripted:soak-release-silent")
     });
     let unanswered = line(
-        &ran,
+        ran.own,
         UNSHOWN,
         "the unregister had no answer within 30000 us",
     );
     assert_eq!(ran.outcome, Err(unanswered));
     assert_eq!(ran.sent, [REPORT, unregister(ran.own)]);
+    assert_eq!(ran.freed, Some((1, 0)), "the abort finds its buffer held");
     assert!(ran.detached);
 }
 
@@ -273,12 +298,13 @@ fn a_report_with_no_answer_ahead_of_the_unregister_sends_none() {
         ..clean("scripted:soak-release-unread")
     });
     let unread = line(
-        &ran,
+        ran.own,
         UNSENT,
         "the Report ahead of the unregister had no answer within 30000 us",
     );
     assert_eq!(ran.outcome, Err(unread));
     assert_eq!(ran.sent, [REPORT]);
+    assert_eq!(ran.freed, Some((1, 0)), "the abort finds its buffer held");
     assert_eq!(ran.rows, [(ran.own, true)]);
     assert!(ran.detached);
 }
@@ -339,7 +365,7 @@ fn a_registration_of_this_host_under_another_key_takes_no_unregister() {
 #[test]
 fn a_report_ahead_that_shows_another_type_or_another_holder_takes_no_unregister() {
     type Shows = (&'static str, fn(Pair) -> Table, &'static str);
-    let tables: [Shows; 3] = [
+    let tables: [Shows; 4] = [
         (
             "scripted:soak-release-type",
             |own| Table {
@@ -371,6 +397,20 @@ fn a_report_ahead_that_shows_another_type_or_another_holder_takes_no_unregister(
             },
             "reservation type 0 and no registration of this host ID",
         ),
+        (
+            "scripted:soak-release-holders",
+            |own| {
+                let holder = Pair {
+                    exhid: other_host(),
+                    key: Key::decode((7 << 32) | 7).unwrap(),
+                };
+                Table {
+                    rows: vec![row(own, true), row(holder, true)],
+                    ..held(own)
+                }
+            },
+            "reservation type 2 and this registration holding the reservation, with 2 rows marked as holders",
+        ),
     ];
     for (address, table, shown) in tables {
         let before = table(ran_pair()).rows.len();
@@ -379,9 +419,31 @@ fn a_report_ahead_that_shows_another_type_or_another_holder_takes_no_unregister(
             ..clean(address)
         });
         let why = format!("the Report ahead of the unregister shows {shown}");
-        assert_eq!(ran.outcome, Err(line(&ran, UNSENT, &why)), "{address}");
+        assert_eq!(ran.outcome, Err(line(ran.own, UNSENT, &why)), "{address}");
         assert_eq!(ran.sent, [REPORT], "{address}");
         assert_eq!(ran.rows.len(), before, "{address}");
+    }
+}
+
+#[test]
+fn a_report_behind_the_unregister_of_a_type_that_nvme_reserves_shows_nothing() {
+    let why = "the Report behind the unregister did not read as an Extended Report";
+    for (address, vacant, named) in [
+        ("scripted:soak-release-vacant-6", 6, true),
+        ("scripted:soak-release-vacant-7", 7, false),
+        ("scripted:soak-release-vacant-255", 255, false),
+    ] {
+        let ran = ran(Case {
+            vacant,
+            ..clean(address)
+        });
+        let expected = match named {
+            true => Ok(None),
+            false => Err(line(ran.own, UNSHOWN, why)),
+        };
+        assert_eq!(ran.outcome, expected, "{address}");
+        assert_eq!(ran.sent, [REPORT, unregister(ran.own), REPORT], "{address}");
+        assert_eq!((ran.rows.len(), ran.rtype), (0, vacant), "{address}");
     }
 }
 
@@ -434,8 +496,7 @@ fn a_close_that_stopped_the_controller_takes_no_unregister_and_ends_at_one_line(
         proof: Quiesced::DeviceStopped,
         ..clean("scripted:soak-release-stopped")
     });
-    let stopped = "the run's close stopped the controller with a command outstanding";
-    assert_eq!(ran.outcome, Err(line(&ran, UNSENT, stopped)));
+    assert_eq!(ran.outcome, Err(line(ran.own, UNSENT, STOPPED)));
     assert_eq!(ran.sent, []);
     assert_eq!(ran.rows, [(ran.own, true)]);
 }
@@ -478,9 +539,11 @@ fn flat(source: &str) -> String {
 }
 
 #[test]
-fn the_unregister_word_reaches_the_library_from_the_soak_s_release_alone() {
+fn the_unregister_word_stands_in_one_driver_method_whose_token_the_soak_s_release_alone_makes() {
     let word = concat!("RESERVE_UNREGISTER", "_KEY");
     let call = concat!("reservation_register", "(");
+    let token = concat!("Own", "Unregister(");
+    let method = concat!("unregister", "_own(");
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut read = Vec::new();
     for root in ["kestrike/src", "kestrike-aws/src"] {
@@ -510,11 +573,10 @@ fn the_unregister_word_reaches_the_library_from_the_soak_s_release_alone() {
     ] {
         assert!(!text(place).is_empty(), "{place}");
     }
-    assert_eq!(holding(word), [RELEASE], "the files that name the word");
+    assert_eq!(holding(word), [DRIVER], "the files that name the word");
     assert_eq!(
         holding(call),
         [
-            RELEASE,
             DRIVER,
             "kestrike/src/storage/device/spdk/disk_tests.rs",
             "kestrike/src/storage/device/spdk/hardware_tests/pair/non_holder_tests.rs",
@@ -523,21 +585,45 @@ fn the_unregister_word_reaches_the_library_from_the_soak_s_release_alone() {
         ],
         "the files that name the library's Register"
     );
-    let handed = format!(
-        "N::{call}call.ns,call.qpair,call.payload,UNREGISTER_KEY,PTPL_UNCHANGED,call.callback,call.arg,)"
-    );
-    let release = flat(text(RELEASE));
-    assert_eq!(release.matches(&handed).count(), 1, "{release}");
-    assert_eq!(
-        release.matches("UNREGISTER_KEY").count(),
-        3,
-        "the word's import under its short name and its one use"
-    );
     let driver = flat(text(DRIVER));
-    let registers = format!("N::{call}ns,qpair,payload.cast(),REGISTER_KEY,PTPL_UNCHANGED,");
-    assert_eq!(driver.matches(&registers).count(), 1);
-    assert_eq!(driver.matches(call).count(), 1);
-    assert_eq!(holding(concat!("submit_own", "_key(")), [RELEASE, DRIVER]);
+    let sent = |payload: &str, action: &str| {
+        let call = format!("N::{call}ns,qpair,{payload}.cast(),{action},PTPL_UNCHANGED,");
+        driver.matches(&call).count()
+    };
+    assert_eq!(sent("payload", "REGISTER_KEY"), 1);
+    assert_eq!(sent("memory.addr().as_ptr()", "UNREGISTER_KEY"), 1);
+    assert_eq!(
+        driver.matches(call).count(),
+        2,
+        "the driver's two Registers"
+    );
+    let source = text(DRIVER);
+    let body = &source[source.find(&format!("unsafe fn {method}")).unwrap()..];
+    let body = flat(&body[..body.find("\n    }\n").unwrap()]);
+    assert_eq!(
+        (
+            body.matches("UNREGISTER_KEY").count(),
+            driver.matches("UNREGISTER_KEY").count()
+        ),
+        (1, 3),
+        "the word's import under its short name and its one use, in the method"
+    );
+    assert!(
+        body.contains(concat!("_:Own", "Unregister,)")),
+        "the method takes the token by value: {body}"
+    );
+    assert_eq!(holding(token), [RELEASE], "the files that make the token");
+    let release = flat(text(RELEASE));
+    let private = format!("pub(crate)struct{token}());");
+    assert_eq!(
+        (
+            release.matches(&private).count(),
+            release.matches(token).count()
+        ),
+        (1, 2),
+        "the token's one private field and its one making"
+    );
+    assert_eq!(holding(method), [RELEASE, DRIVER]);
     let module = flat(text("kestrike/src/soak/mod.rs"));
     assert!(
         module.contains(";modrelease;"),
@@ -596,4 +682,231 @@ fn the_owner_lock_is_taken_ahead_of_the_attach_and_held_until_the_run_returns_be
         .find("stop(disk,registration,config.patience)")
         .expect("the stop");
     assert!(ran < stopped, "{driven}");
+}
+
+const REPORT_US: u64 = 1_000_000;
+const PERIOD: Duration = Duration::from_millis(100);
+const LATE_POLLS: usize = 500;
+
+struct Soaked {
+    address: &'static str,
+    device_applies_commands: bool,
+    /// The completion polls that each Report waits from the close's first read-back poll on.
+    late: Option<usize>,
+    refuses_stop: bool,
+}
+
+struct Ended {
+    own: Pair,
+    status: u8,
+    line: Option<String>,
+    receipt: Vec<String>,
+    sent: Vec<(Call, u32, u32, [u8; 16])>,
+    rows: Vec<(Pair, bool)>,
+    detached: bool,
+}
+
+fn soaked(soak: &Soaked) -> Ended {
+    let bounds = limits(REPORT_US, 20_000_000);
+    let env = Environment::detached();
+    let arena = arena_with(TestPlatform::heap(4096), Some(bounds), &EBS).unwrap();
+    let mut storage = super::bound_tests::smoke_storage();
+    let mut registration = registration_tests::registered(&env, &arena);
+    let grant = (SPDK.queue_depth, 256, EBS.buffer_bytes);
+    let mut disk = scripted_silent_over(soak.address, &mut registration, 0, grant);
+    disk.set_reservation_limits(bounds);
+    disk.set_facts(facts_for(1 << 30, EBS.buffer_bytes));
+    let _second = (soak.refuses_stop).then(|| registration.device_attached());
+    scripted_registers(false);
+    scripted_medium();
+    let own = disk.own();
+    let host = soak.device_applies_commands;
+    let host = host.then(|| (own.exhid.bytes(), 0));
+    scripted_registrants(host, encode_report(2, &[row(own, true)]));
+    let mut late = soak.late;
+    AT_READ_BACK.set(Some(Box::new(move || {
+        if let Some(polls) = late.take() {
+            // The next poll finds the period past and sends a Report.
+            std::thread::sleep(PERIOD);
+            scripted_answers(&[], Some((Call::Report, polls)));
+        }
+    })));
+    let period = u64::try_from(PERIOD.as_micros()).unwrap();
+    let serving = Bounds::new(3, 1, 100_000_000, REPORT_US, period, 0).unwrap();
+    let bound = BoundConfig {
+        run: Duration::from_millis(200),
+        clock_wait: Duration::ZERO,
+        ..SMOKE_BOUND
+    };
+    let mut written = Vec::new();
+    let begun = Begun {
+        receipt: &mut written,
+        begun: false,
+    };
+    let outcome = guarded(begun, PATIENCE, |_, receipt| {
+        let driven = drive(
+            &mut storage,
+            &arena,
+            registration,
+            disk,
+            SMOKE,
+            (serving, crate::storage::next_session()),
+            &bound,
+            receipt,
+        );
+        driven.and_then(|(outcome, _watchdog)| outcome)
+    });
+    AT_READ_BACK.take();
+    let (sent, report) = scripted_reservations();
+    let outcome = outcome.map(|failure| failure.map(|failure| (failure, Reach::Shared)));
+    let (status, line) = soak_status(outcome, std::path::Path::new("receipt"));
+    let written = String::from_utf8(written).unwrap();
+    Ended {
+        own,
+        status,
+        line,
+        receipt: written.lines().map(str::to_owned).collect(),
+        sent,
+        rows: rows_of(&report),
+        detached: !scripted_attached(soak.address),
+    }
+}
+
+const CLEAN: Soaked = Soaked {
+    address: "scripted:soak-run-clean",
+    device_applies_commands: true,
+    late: None,
+    refuses_stop: false,
+};
+const HEAD: &str =
+    "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"concluded\": ";
+
+/// The run reads the process-wide close request and parks where a stop stays unproven, so each case that runs one
+/// runs in a child process.
+fn in_a_child(case: &str, body: impl FnOnce()) {
+    let id = format!("soak::release_tests::{case}");
+    crate::exact_child::run(&id, Duration::from_secs(120), body);
+}
+
+#[test]
+fn a_run_whose_pair_is_gone_at_its_clean_end_exits_0_and_its_receipt_ends_passed() {
+    in_a_child(
+        "a_run_whose_pair_is_gone_at_its_clean_end_exits_0_and_its_receipt_ends_passed",
+        || {
+            let ended = soaked(&CLEAN);
+            assert_eq!((ended.status, ended.line), (0, None));
+            let [.., lifecycle, last] = &ended.receipt[..] else {
+                panic!("a lifecycle line and a last line: {:?}", ended.receipt);
+            };
+            assert!(
+                lifecycle.contains("\"lifecycle\": \"drained\"")
+                    && lifecycle.contains("\"failure\": \"None\"")
+                    && lifecycle.contains("served: true"),
+                "{lifecycle}"
+            );
+            assert_eq!(*last, format!("{HEAD}\"passed\"}}}}"));
+            let [register, acquire, report, .., ahead, unregistered, behind] = ended.sent[..]
+            else {
+                panic!(
+                    "the gate's three commands and the release's: {:?}",
+                    ended.sent
+                );
+            };
+            assert_eq!(
+                [register.0, acquire.0, report.0],
+                [Call::Register, Call::Acquire, Call::Report]
+            );
+            assert_eq!(
+                [ahead, unregistered, behind],
+                [REPORT, unregister(ended.own), REPORT]
+            );
+            assert_eq!(ended.rows, []);
+            assert!(ended.detached);
+        },
+    );
+}
+
+#[test]
+fn a_run_whose_row_is_still_listed_at_its_clean_end_exits_2_and_its_receipt_ends_in_the_line() {
+    in_a_child(
+        "a_run_whose_row_is_still_listed_at_its_clean_end_exits_2_and_its_receipt_ends_in_the_line",
+        || {
+            let ended = soaked(&Soaked {
+                address: "scripted:soak-run-kept",
+                device_applies_commands: false,
+                ..CLEAN
+            });
+            let kept = line(
+                ended.own,
+                UNSHOWN,
+                "the Report behind the unregister shows reservation type 2 and this registration holding the reservation",
+            );
+            assert_eq!(ended.status, 2);
+            assert_eq!(ended.line, Some(format!("kestrike-soak: {kept}")));
+            let quoted = kept.replace('"', "\\\"");
+            assert_eq!(
+                ended.receipt.last(),
+                Some(&format!("{HEAD}\"error\", \"error\": \"{quoted}\"}}}}"))
+            );
+            assert_eq!(ended.rows, [(ended.own, true)]);
+            assert!(ended.detached);
+        },
+    );
+}
+
+#[test]
+fn a_clean_end_waits_for_a_renewal_report_that_the_device_answers_late() {
+    in_a_child(
+        "a_clean_end_waits_for_a_renewal_report_that_the_device_answers_late",
+        || {
+            let ended = soaked(&Soaked {
+                address: "scripted:soak-run-late",
+                late: Some(LATE_POLLS),
+                ..CLEAN
+            });
+            assert_eq!((ended.status, ended.line), (0, None));
+            assert_eq!(ended.rows, []);
+        },
+    );
+}
+
+#[test]
+fn a_clean_end_whose_renewal_report_has_no_answer_stops_the_controller_and_exits_2() {
+    in_a_child(
+        "a_clean_end_whose_renewal_report_has_no_answer_stops_the_controller_and_exits_2",
+        || {
+            let ended = soaked(&Soaked {
+                address: "scripted:soak-run-silent",
+                late: Some(usize::MAX),
+                ..CLEAN
+            });
+            let stopped = line(ended.own, UNSENT, STOPPED);
+            assert_eq!(ended.status, 2);
+            assert_eq!(ended.line, Some(format!("kestrike-soak: {stopped}")));
+            assert!(!ended.sent.contains(&unregister(ended.own)));
+            assert_eq!(ended.rows, [(ended.own, true)]);
+            assert!(ended.detached);
+        },
+    );
+}
+
+#[test]
+fn a_stop_refused_behind_the_release_exits_2_and_says_that_the_registration_is_removed() {
+    in_a_child(
+        "a_stop_refused_behind_the_release_exits_2_and_says_that_the_registration_is_removed",
+        || {
+            let ended = soaked(&Soaked {
+                address: "scripted:soak-run-refused",
+                refuses_stop: true,
+                ..CLEAN
+            });
+            let line = ended.line.expect("the stop's error");
+            assert_eq!(ended.status, 2, "{line}");
+            assert!(line.starts_with("kestrike-soak: unregister: "), "{line}");
+            let said = "; ahead of this stop a Report showed the run's registration removed";
+            assert!(line.ends_with(said), "{line}");
+            assert_eq!(ended.rows, []);
+            assert!(!ended.detached, "the refused stop keeps the controller");
+        },
+    );
 }

@@ -754,7 +754,9 @@ Exit status, each with what stands behind it:
      with status 2, and the bound of 30 seconds does not cover its write.
 
 On a shared reach, a run that recorded no failure removes its own
-reservation registration ahead of its stop. Behind the volume's close it
+reservation registration ahead of its stop. Ahead of the volume's close it
+polls until each of its commands returned, a renewal Report among them, for
+at most KESTRIKE_T_REPORT. Behind the close it
 reads a Report, sends one Reservation Register with the action Unregister
 under its own key, and reads a second Report; the stop and the detach
 follow once that Report lists no registration of the run's host ID. The
@@ -766,18 +768,27 @@ ID or another key. A run from a new state directory removes the old pair
 in no end, and the old pair then stays until the steps of RB-bind-volume
 remove it. Any other answer leaves the stop and the teardown as they are
 and ends the run with exit status 2 behind one line that names the host ID
-and the key. The line starts `kestrike-soak: release: the run sent no
-unregister, and the volume's registrants stand as they stood: ` where the
+and the key and says what this run sent and read. The line starts
+`kestrike-soak: release: the run sent no unregister: ` where the
 run's close had stopped the controller with a command outstanding, or the
 first Report had no answer within KESTRIKE_T_REPORT, failed, did not pass
-the driver's check or showed another state than this registration holding
-a type-2 reservation, another reservation type among them. It starts
+the driver's check or showed another state than this registration as the
+one holder of a type-2 reservation, a second row marked as holder and
+another reservation type among them. A close stops the controller where a
+command stayed out through the wait ahead of it: one that had no answer
+within KESTRIKE_T_REPORT, or renewal Reports that each take longer than
+KESTRIKE_REPORT_PERIOD_US. The line starts
 `kestrike-soak: release: the run sent its unregister, and no Report shows
 its registration removed: ` where the unregister failed or had no answer
-within KESTRIKE_T_PA, or the second Report failed, had no answer or still
-lists the host ID. A run that recorded a failure, a run that a signal
-closed and a run on a single reach send none of these commands, and a run
-that recorded a failure leaves what it registered. RB-bind-volume states
+within KESTRIKE_T_PA, or the second Report failed, had no answer, names a
+reservation type that NVMe reserves or still lists the host ID. A run that
+recorded a failure ahead of the release, a signal that ended it and a last
+write with no answer among them, sends none of these commands and leaves
+what it registered, and a run on a single reach sends none. A failure
+behind the second Report leaves the registration removed: a refused stop,
+unregistration or detach then ends with exit status 2 and says so in its
+error, and a receipt that refuses its last line ends with exit status 1
+behind a line that says so. RB-bind-volume states
 the steps under "What the run leaves on the volume".
 
 A stop that stays unproven keeps the process parked with its mappings and

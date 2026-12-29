@@ -98,6 +98,7 @@ pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub(crate) use output::writers_joined;
 pub use receipt::Receipt;
 pub(crate) use receipt::digested;
+pub(crate) use release::OwnUnregister;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
@@ -1814,6 +1815,23 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    fn await_commands(&mut self) {
+        let Some(deadline) = self.volume.report_timeout() else {
+            return;
+        };
+        let (begun, bound) = (self.now(), deadline.min(self.patience_us()));
+        while self.witnesses.served
+            && self.failure.is_none()
+            && self.now().saturating_sub(begun) < bound
+        {
+            let table = self.volume.table_report();
+            if table.pending + table.abandoned == 0 {
+                break;
+            }
+            self.poll();
+        }
+    }
+
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
     /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
@@ -1865,6 +1883,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 AbortSite::FinalTake,
             );
         }
+        self.await_commands();
         let mut begun = self.now();
         let mut waited_behind = false;
         let quiesced = loop {

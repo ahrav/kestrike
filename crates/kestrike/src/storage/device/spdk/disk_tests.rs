@@ -292,10 +292,13 @@ pub(super) struct Script {
     admin_polls: usize,
     /// Each entry identifies the admin poll that served its notice by its 1-based poll number.
     pub(super) noticed_in: Vec<usize>,
-    /// The host identifier of this controller's host. While set, `report_bytes` is the registrant table.
-    registrant_host: Option<[u8; 16]>,
-    /// Accepted reservation commands of this call stay without a completion.
-    unanswered: Option<Call>,
+    /// The host identifier of this controller's host and the type that a table with no holder left reads. While set,
+    /// `report_bytes` is the registrant table.
+    registrant_host: Option<([u8; 16], u8)>,
+    /// For `Some((call, n))` with `n > 0`, each newly queued reservation command matching `call` becomes eligible for completion on the nth poll of its qpair.
+    late: Option<(Call, usize)>,
+    held_back: Vec<(usize, usize)>,
+    freed: Option<Box<dyn FnOnce(usize)>>,
 }
 
 impl Script {
@@ -305,9 +308,8 @@ impl Script {
             && self.status.front().is_none_or(|raw| *raw == 0)
     }
 
-    /// Ends each row of the registrant table that `gone` names. A table with no holder left reads type 0.
     fn end_rows(&mut self, gone: impl Fn(&[u8], [u8; 16]) -> bool) {
-        let Some(host) = self.registrant_host.filter(|_| self.succeeds()) else {
+        let Some((host, vacant)) = self.registrant_host.filter(|_| self.succeeds()) else {
             return;
         };
         let (rows, _) = self.report_bytes[64..].as_chunks::<64>();
@@ -317,21 +319,23 @@ impl Script {
         self.report_bytes.truncate(64);
         self.report_bytes[5..7].copy_from_slice(&(kept.len() as u16).to_le_bytes());
         if !kept.iter().any(|row| row[2] & 1 != 0) {
-            self.report_bytes[4] = 0;
+            self.report_bytes[4] = vacant;
         }
         self.report_bytes.extend(kept.iter().flatten());
     }
 
     fn hold(&mut self, call: Call) {
-        if self.unanswered == Some(call) {
-            self.queued.pop_back();
+        if let (Some((late, polls)), Some(&last)) = (self.late, self.queued.back())
+            && late == call
+        {
+            self.held_back.push((last, polls));
         }
     }
 }
 
 /// Scripts this thread's registrant table: `report` is the Report it answers, and with `host` set an unregister
 /// ends the row of `host` under its current key and a preempt ends each other host's row under its second key.
-pub(crate) fn scripted_registrants(host: Option<[u8; 16]>, report: Vec<u8>) {
+pub(crate) fn scripted_registrants(host: Option<([u8; 16], u8)>, report: Vec<u8>) {
     SCRIPT.with_borrow_mut(|script| {
         script.registrant_host = host;
         script.report_bytes = report;
@@ -351,13 +355,20 @@ pub(crate) fn scripted_reservations() -> (Vec<Reserved>, Vec<u8>) {
     })
 }
 
-/// Queues `statuses` for this thread's next completions and leaves accepted commands of `unanswered` without
-/// one.
-pub(crate) fn scripted_answers(statuses: &[u16], unanswered: Option<Call>) {
+pub(crate) fn scripted_answers(statuses: &[u16], late: Option<(Call, usize)>) {
     SCRIPT.with_borrow_mut(|script| {
         script.status.extend(statuses);
-        script.unanswered = unanswered;
+        script.late = late;
     });
+}
+
+/// This thread's next qpair free passes `hook` the number of commands it aborted, once their callbacks ran.
+pub(crate) fn scripted_freed(hook: Box<dyn FnOnce(usize)>) {
+    SCRIPT.with_borrow_mut(|script| script.freed = Some(hook));
+}
+
+pub(crate) fn scripted_medium() {
+    SCRIPT.with_borrow_mut(|script| script.medium = true);
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1205,8 +1216,13 @@ unsafe impl Native for Scripted {
                     0 => limit,
                     _ => budget - children,
                 };
+                script.held_back.retain_mut(|(submission, polls)| {
+                    *polls -= usize::from(script.submits[*submission].qpair == polled);
+                    *polls > 0
+                });
+                let held = |at| script.held_back.iter().any(|&(back, _)| back == at);
                 let mine: Vec<usize> = (script.queued.iter().copied())
-                    .filter(|&submission| script.submits[submission].qpair == polled)
+                    .filter(|&at| script.submits[at].qpair == polled && !held(at))
                     .collect();
                 let count = if runs {
                     let finished = script.finished.pop_front().unwrap_or(usize::MAX);
@@ -1368,8 +1384,12 @@ unsafe impl Native for Scripted {
             script.queued = kept;
             Vec::from(aborted)
         });
+        let count = aborted.len();
         for submission in aborted {
             run_io(submission, Some(ABORTED_BY_REQUEST));
+        }
+        if let Some(freed) = SCRIPT.with_borrow_mut(|script| script.freed.take()) {
+            freed(count);
         }
         answered(0, Answer::Rc(0))
     }

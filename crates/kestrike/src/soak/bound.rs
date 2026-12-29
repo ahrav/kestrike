@@ -957,6 +957,7 @@ pub(super) fn concluded<W: Concluding>(
     let line = concluded_line(&outcome);
     match (receipt.receipt.conclude(&line, patience), outcome) {
         (Err(error), Ok(None)) => {
+            complain(CLEAN_AHEAD);
             let error = ReceiptError::of(&error);
             Ok(Some(SoakFailure::Receipt {
                 error,
@@ -972,6 +973,8 @@ pub(super) fn concluded<W: Concluding>(
         (Ok(()), outcome) => outcome,
     }
 }
+
+const CLEAN_AHEAD: &str = "kestrike-soak: the receipt's last line failed behind a run that recorded no failure: a run on a shared reach had removed its registration by then";
 
 /// [`soak_status`] prints its own line for a [`SoakFailure::Receipt`].
 fn unconfirmed_line(error: &std::io::Error) -> String {
@@ -1860,11 +1863,15 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         Err(error) => (Err(error), disk),
     };
     parks_behind(&outcome);
+    let shared = disk.reservation_limits().is_some();
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
         }
         Err(earlier) => format!("{error}; ahead of this stop the run ended with: {earlier}"),
+        Ok(None) if shared => {
+            format!("{error}; ahead of this stop a Report showed the run's registration removed")
+        }
         Ok(None) => error,
     })?;
     let drained = drain(storage);
