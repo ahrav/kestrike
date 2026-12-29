@@ -308,6 +308,15 @@ pub struct Patch {
 /// The count of spans from one sampled span to the next.
 const STRIDE: usize = 64;
 
+/// The filter word of `word` among `words` filter words, a power of two, and its three bits there, by multiplicative
+/// hashing: the product's top bits select the filter word and its low eighteen bits the three bits.
+fn probe(words: usize, word: u64) -> (usize, u64) {
+    let hashed = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let at = hashed >> 1 >> (63 - words.trailing_zeros());
+    let bits = 1 << (hashed & 63) | 1 << (hashed >> 6 & 63) | 1 << (hashed >> 12 & 63);
+    (at as usize, bits)
+}
+
 /// The filter word of a key.
 fn key_word(key: &Key) -> u64 {
     (key.as_chunks::<8>().0.iter()).fold(0, |word, part| word ^ u64::from_le_bytes(*part))
@@ -346,12 +355,19 @@ impl Patch {
     ) -> Self {
         let entries = || entries.clone();
         let excluded = report.excluded.iter().copied().map(fields);
+        // The slots and the spans are reserved at their counts, so neither holds growth room.
+        let counts = |(count, extents): (usize, usize), entry: &CaptureEntry| {
+            (count + 1, extents + entry.extents.len())
+        };
+        let (count, extents) = entries().fold((0, 0), counts);
+        let (mut slots, mut spans) = (Vec::with_capacity(count), Vec::with_capacity(extents));
+        slots.extend(entries().map(CaptureEntry::slot));
+        spans.extend(entries().flat_map(|entry| entry.extents.iter().map(|&bits| span(bits))));
         let mut patch = Self {
             excluded: Bucketed::new(excluded, |fields| &fields.0),
             keys: Bucketed::new(entries().map(|entry| entry.key), |key| key),
-            slots: entries().map(CaptureEntry::slot).collect(),
-            spans: (entries().flat_map(|entry| entry.extents.iter().map(|&bits| span(bits))))
-                .collect(),
+            slots,
+            spans,
             ends: Vec::new(),
             filter: Vec::new(),
         };
@@ -365,27 +381,31 @@ impl Patch {
             joins
         });
         patch.ends = (patch.spans.iter().step_by(STRIDE).map(|span| span.1)).collect();
-        // The filter over the keys of the excluded identities and of the entries, and over the spans.
-        let keys = patch.excluded.items.iter().map(|fields| &fields.0);
-        let keys = keys.chain(&patch.keys.items);
-        let words: Vec<u64> = (keys.map(key_word))
-            .chain(patch.spans.iter().flat_map(|&span| block_words(span)))
-            .collect();
-        patch.filter = vec![0; (32 * words.len()).next_power_of_two().max(64) / 64];
-        for word in words {
-            let (at, bits) = patch.probe(word);
-            patch.filter[at] |= bits;
+        // The filter over the keys of the excluded identities and of the entries, and over the spans. Its words are
+        // counted and then placed in a second pass over the patch, so no list of them is held.
+        let Self {
+            excluded,
+            keys,
+            spans,
+            filter,
+            ..
+        } = &mut patch;
+        let words = || {
+            let gone = excluded.items.iter().map(|fields| &fields.0);
+            let keyed = gone.chain(&keys.items).map(key_word);
+            keyed.chain(spans.iter().flat_map(|&span| block_words(span)))
+        };
+        *filter = vec![0; (32 * words().count()).next_power_of_two().max(64) / 64];
+        for word in words() {
+            let (at, bits) = probe(filter.len(), word);
+            filter[at] |= bits;
         }
         patch
     }
 
-    /// The filter word of `word` and its three bits there, by multiplicative hashing: the product's top bits select
-    /// the filter word and its low eighteen bits the three bits.
+    /// The filter word of `word` and its three bits there.
     fn probe(&self, word: u64) -> (usize, u64) {
-        let hashed = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let at = hashed >> 1 >> (63 - self.filter.len().trailing_zeros());
-        let bits = 1 << (hashed & 63) | 1 << (hashed >> 6 & 63) | 1 << (hashed >> 12 & 63);
-        (at as usize, bits)
+        probe(self.filter.len(), word)
     }
 
     /// The first span that ends past unit `start`. The search starts at the last sampled span that ends at or before
@@ -607,34 +627,56 @@ pub fn patch(
     Ok((live, report, patch, checked))
 }
 
-/// The bytes a replay holds for one record that keeps an entry: its entry, its routed copy, its report identity, its
-/// key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch key and slot, its
-/// key's filter word and the two ends of its key's bucket. The bound budgets twice the entry and routed-copy storage.
-const RECORD: usize = 2 * (size_of::<CaptureEntry>() + size_of::<(CaptureEntry, u64)>())
+/// The bytes a replay holds for one record that keeps an entry: its entry, its report identity, its key run's
+/// identities and key, its key and slot sort words, its fate, its slot pair, its patch key and slot, its key's filter
+/// word and the two ends of its key's bucket. The bound counts the entry once: [`records`] shrinks its entries to
+/// their count before any other holding of a record is made, and while the decode runs, an entry's growth room, one
+/// more entry at the most, stands in the place of the holdings that follow the decode, which this sum counts at more
+/// than one entry.
+///
+/// The sum holds no term for the entry's routed copy, [`ROUTED`]. A destination's run is reserved at its count and
+/// filled once [`patch`] has returned, in the replay's job or in a route job behind it, so the copy never stands
+/// beside the key run and the sort words of [`keys`] and [`resolve`], which those two free at their returns and which
+/// this sum counts at more than the copy.
+const RECORD: usize = size_of::<CaptureEntry>()
     + 4 * size_of::<Identity>()
     + 2 * (size_of::<Key>() + size_of::<usize>())
     + 2 * size_of::<(usize, usize)>()
     + 4 * size_of::<u64>()
     + 1
-    + (size_of::<u64>() + 8)
+    + size_of::<u64>()
     + 2 * size_of::<usize>()
     + 64;
-/// The bytes a replay holds for one extent of a kept entry: its locator, in its entry and then in its destination's
-/// run, its span sort words, its overlap claim and its patch span. The bound budgets two filter words per extent.
-const EXTENT: usize = 2 * size_of::<u64>()
+/// The bytes of a kept entry's routed copy without its extents, which stand in its destination's run.
+const ROUTED: usize = size_of::<(CaptureEntry, u64)>();
+/// The bytes [`RECORD`] counts for the key run and the sort words that [`keys`] and [`resolve`] free at their returns:
+/// two identities and a key of the key run, the key and slot sort words and the slot pair.
+const SCRATCH: usize = 2 * size_of::<Identity>()
+    + size_of::<Key>()
+    + size_of::<usize>()
+    + 4 * size_of::<u64>()
+    + 2 * size_of::<(usize, usize)>();
+/// The bytes a replay holds for one extent of a kept entry: its locator in its entry, its span sort words, its
+/// overlap claim with the growth room of the claims' list, its patch span, which [`Patch::new`] reserves at the
+/// extents' count, two filter words, which [`Patch::new`] counts and places with no list of them, and a byte for the
+/// sampled end of each [`STRIDE`]th span. The locator's copy in its destination's run stands where the span sort
+/// words stood, as [`RECORD`] states of the routed copy.
+const EXTENT: usize = size_of::<u64>()
     + 3 * size_of::<u64>()
-    + size_of::<(u64, usize)>()
-    + 2 * size_of::<(u64, u64)>()
-    + 2 * (size_of::<u64>() + 8);
+    + 2 * size_of::<(u64, usize)>()
+    + size_of::<(u64, u64)>()
+    + 2 * size_of::<u64>()
+    + 1;
 /// The bytes of one extent's locator in an INSERT body.
 const LOCATOR: usize = size_of::<u64>();
 /// `WIDE_EXTENT` counts bytes per extent for INSERTs with more than [`LoadLimits::extents`] extents: the locator in
-/// the entry, the patch span and its two filter words, and one third of an overlap claim's size, rounded up to a
-/// whole byte. [`wide_pairs`] holds claims in batches: for two or more wide entries, [`resolve`] requests
-/// `(wide_extents / 3).max(1)` claim slots.
+/// the entry, the patch span with a byte for its sampled end and its two filter words, and one third of an overlap
+/// claim's size, rounded up to a whole byte. [`wide_pairs`] holds claims in batches: for two or more wide entries,
+/// [`resolve`] requests `(wide_extents / 3).max(1)` claim slots.
 const WIDE_EXTENT: usize = size_of::<u64>()
-    + 2 * size_of::<(u64, u64)>()
-    + 2 * (size_of::<u64>() + 8)
+    + size_of::<(u64, u64)>()
+    + 1
+    + 2 * size_of::<u64>()
     + size_of::<(u64, usize)>().div_ceil(3);
 /// The bytes of one block's decoded parts: a part takes at least its header of the block's payload, and the bound
 /// budgets twice the parts' storage.
@@ -649,6 +691,8 @@ const _: () = assert!(
     "`bytes` charges an INSERT's payload bytes at `RECORD / (PART_HEADER + INSERT_FIXED)` or more, which covers \
      `RECORD` and `WIDE_EXTENT` for each extent of an INSERT of any extent count"
 );
+// The routed copy of an entry and of each of its extents is no more than the scratch counted in its place.
+const _: () = assert!(ROUTED <= SCRATCH && LOCATOR <= 3 * size_of::<u64>());
 
 /// The replay bound of `blocks` suffix blocks for a reader that keeps an INSERT of at most `extents` extents
 /// ([`LoadLimits::extents`]). The bound counts each block's unit, [`PARTS`] once, and every payload byte of every
@@ -886,6 +930,9 @@ fn records(
         checked.extend(range);
         levels.push(entries.len());
     }
+    // The decode pushed each entry with growth room. No later holding of a record exists yet, so the room goes here and
+    // each later step holds one entry for each kept record.
+    entries.shrink_to_fit();
     Ok((entries, levels, load, checked, wide_at))
 }
 

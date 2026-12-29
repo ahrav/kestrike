@@ -2853,7 +2853,11 @@ impl SlotDecode {
             + 4 * size_of::<Vec<u64>>();
         let map_node = 12 * size_of::<(u32, Box<WindowOut>)>() + 4 * size_of::<usize>();
         let replay = size_of::<(ReplayJob, Replayed, Patch)>() + 2 * size_of::<usize>() + 64;
-        let queues = size_of::<Chunk>() + size_of::<Vec<Facts>>() + size_of::<Option<Vec<u64>>>();
+        // Beside its queues a destination counts the pair of counts its routed run is reserved at.
+        let queues = size_of::<Chunk>()
+            + size_of::<Vec<Facts>>()
+            + size_of::<Option<Vec<u64>>>()
+            + size_of::<(usize, usize)>();
         let fixed = size_of::<Arc<Context>>()
             + size_of::<Context>()
             + 2 * size_of::<usize>()
@@ -3601,7 +3605,17 @@ impl Context {
     }
 
     fn routed(&self, router: &KeyHasher, live: &[CaptureEntry]) -> Vec<Chunk> {
-        let mut chunks: Vec<Entries> = (0..self.destinations).map(|_| Entries::default()).collect();
+        // Each destination's run is reserved at its count ahead of its first entry, so a run holds no growth room. A
+        // run the allocator refuses at its count grows as it fills.
+        let mut counts = vec![(0, 0); self.destinations];
+        for entry in live {
+            let (entries, extents) = &mut counts[self.route(router, &entry.key).1];
+            (*entries, *extents) = (*entries + 1, *extents + entry.extents.len());
+        }
+        let reserved = |&(entries, extents): &(usize, usize)| {
+            Entries::reserved(entries, extents).unwrap_or_default()
+        };
+        let mut chunks: Vec<Entries> = counts.iter().map(reserved).collect();
         for entry in live {
             let (print, dest) = self.route(router, &entry.key);
             chunks[dest].push(entry, print);

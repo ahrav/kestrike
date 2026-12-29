@@ -243,26 +243,26 @@ from the layout's entries, `keys_max` and 64 more:
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
 
-A full delta region in four suffixes is 736,371,941 bytes of a warm start's
+A full delta region in four suffixes is 508,780,408 bytes of a warm start's
 charges, and the coverage's share 214,748,364. An earlier build charged a
 start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 99,000, 1,415,444,892 at 1,000,000
-and 1,713,291,864 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 99,000, 1,180,741,140 at 1,000,000
+and 1,478,588,112 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 99,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,567,685,904 bytes more for their starts
-than under that charge, and 219 such owners 74,832,971,892.
+28 owners of 1,000,000 keys ask 2,995,980,848 bytes more for their starts
+than under that charge, and 219 such owners 23,432,850,204.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,453,144 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 8,494 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 16,669 MB.
+allowance is about 8,259 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 16,434 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -408,8 +408,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,719,587,740 bytes and the three
-  budgets hold 3,061,765,020 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,484,883,988 bytes and the three
+  budgets hold 2,827,061,268 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -925,11 +925,11 @@ every reach:
   cut of its last settled checkpoint. A block holds 3,980 bytes of records
   with their part headers: a publication takes 96 of them, a removal 73 and
   a replacement 153. A warm start is charged for each block above the cut
-  it loads, whatever the block holds: 4,096 bytes for the block and 40,837
-  bytes for its records, the 985 bytes that a replay holds for a
+  it loads, whatever the block holds: 4,096 bytes for the block and 26,948
+  bytes for its records, the 650 bytes that a replay holds for a
   publication of one extent over the 96 bytes that record takes of the
-  block. A full region of 16,387 blocks is charged 736,324,131 bytes and
-  one of 259 blocks 11,653,443
+  block. A full region of 16,387 blocks is charged 508,732,599 bytes and
+  one of 259 blocks 8,056,311
   (`bytes` in `crates/kestrike/src/storage/recovery/delta_replay.rs`). A
   replay keeps the publications of up to as many extents as the storage's
   largest object takes, which is one for every plan. It counts a
@@ -1804,7 +1804,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,691,440 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 28,207,653,920 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

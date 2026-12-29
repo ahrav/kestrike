@@ -157,6 +157,9 @@ struct Replayed {
     rereads: usize,
     /// The finished load's entry count, its unread suffix blocks, and its suffix report's `installable`.
     load: (usize, u64, bool),
+    /// Each destination's last chunk, which is the suffix's run where the suffix kept an entry there: the entries it
+    /// holds and the entries its storage has room for.
+    routed: Vec<(usize, usize)>,
 }
 
 /// Returns the replay measurements and the entry count [`levels`] expects when every record applies.
@@ -268,6 +271,8 @@ fn measured(
     assert_eq!((slot.verdict, slot.damage), (Ok(()), None), "{what}");
     let entries = slot.shards.iter().flatten().map(Chunk::len).sum();
     let load = (entries, slot.suffix.missed, slot.suffix.installable());
+    let last = slot.shards.iter().filter_map(|chunks| chunks.last());
+    let routed = last.map(|chunk| (chunk.len(), chunk.storage().1)).collect();
     Replayed {
         blocks,
         peak,
@@ -275,6 +280,7 @@ fn measured(
         reads,
         rereads,
         load,
+        routed,
     }
 }
 
@@ -438,6 +444,19 @@ fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_record
     assert_eq!((read.load, read.rereads), ((held, 0, true), 1), "{read:?}");
     let charged = replay_bytes(end, 1).unwrap();
     assert!(read.peak <= charged, "{read:?} within {charged}");
+    // The peak by hand, for each kept record: 100 bytes of its block's unit, at 41 records a block; its entry of 96
+    // and its extent of 8; its fate; in the patch its key of 32, two bucket ends at the most, its slot, its span of 16
+    // and two filter words at the most; and in `resolve` its slot pair of 16 and its span word of 8, each with growth
+    // room of as much again at the most, and the span's sort word. That is 349 bytes. A replay that kept the growth
+    // room of its entries, 53 bytes a record here, peaks above it.
+    let kept = (BLOCKS - 1) * A_BLOCK;
+    assert!(read.peak <= 349 * kept, "{read:?}");
+    // Each destination's last chunk is the suffix's run, reserved at its count. A run that grew as it filled holds
+    // room past its entries.
+    let runs: usize = read.routed.iter().map(|run| run.0).sum();
+    assert_eq!((read.routed.len(), runs), (4, kept), "{read:?}");
+    let exact = |&(entries, room): &(usize, usize)| entries == room;
+    assert!(read.routed.iter().all(exact), "{read:?}");
     // A charge that counts the units of every block and the records of 1,027 blocks alone, each payload byte at 17
     // bytes, is too low.
     let short = BLOCKS * IO_UNIT + 1_027 * 3_980 * 17;

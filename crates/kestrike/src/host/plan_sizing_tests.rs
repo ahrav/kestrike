@@ -1563,9 +1563,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"
     ));
     let margin = SUFFIX.margin;
-    // A publication of one extent takes 16 bytes of part header and 80 of body, and a replay holds 865 bytes for
-    // its record and 120 for its extent: the storage's own case works the same sums against its charge.
-    let (room, taken, held) = (delta_room() as u64, 16 + 72 + 8, 865 + 120);
+    // A publication of one extent takes 16 bytes of part header and 80 of body, and a replay holds 553 bytes for
+    // its record and 97 for its extent: the storage's own case works the same sums against its charge.
+    let (room, taken, held) = (delta_room() as u64, 16 + 72 + 8, 553 + 97);
     let records = |blocks: u64| (blocks * room * held).div_ceil(taken);
     let parts = 2 * room.div_ceil(16) * 32;
     let charged = |blocks: u64| blocks * IO_UNIT as u64 + parts + records(blocks);
