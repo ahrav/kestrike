@@ -3466,10 +3466,10 @@ fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data
 /// it the case reads by hand that its parent is the first child, then its start tick, then that the
 /// descriptor shows it as not ended. A kill over a record that names that
 /// process by its ID, its start tick and its command line, behind the first child's own `start` line
-/// under a greater incarnation and with no end, ends it, which a descriptor opened ahead of the
+/// under a greater incarnation and a later time and with no end, ends it, which a descriptor opened ahead of the
 /// kill shows: a kill that could hold a child of its caller alone would refuse it, as it would refuse
 /// every kill on a host, where the supervisor's child is no child of the command that kills, and a kill
-/// that took the child of the greatest incarnation would signal the first child. That kill holds its
+/// that took the child of the greatest incarnation, or of the latest time, would signal the first child. That kill holds its
 /// state directory once: behind its pin of the record the case renames the directory and lays a new one
 /// at its path, and the note stands in the renamed directory, beside the record that was read, and none
 /// at the path, where a kill that opened the path again for its note would write it. The kill
@@ -3567,13 +3567,23 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the keeper runs ahead of its kill");
                 let (head, _) = line.split_once(" pid=").expect("the line's process ID");
-                // Ahead of the keeper's line stands an older child with no end and a greater incarnation: the
-                // first child's own line, which names a process that runs, under the incarnation behind `next`.
-                let older = line.replace(
-                    &format!(" incarnation={named} "),
-                    &format!(" incarnation={} ", next + 1),
-                );
-                assert_ne!(older, line);
+                // Ahead of the keeper's line stands an older child with no end, a greater incarnation and a
+                // later time: the first child's own line, which names a process that runs, under the
+                // incarnation behind `next` and one microsecond behind its own time. The keeper's line
+                // keeps the first child's incarnation and time, so a kill that took the child of the
+                // greatest incarnation, or of the latest time, would take the older line.
+                let at_us: u64 = field(&line, "at_us=").parse().unwrap();
+                let older = line
+                    .replace(
+                        &format!(" incarnation={named} "),
+                        &format!(" incarnation={} ", next + 1),
+                    )
+                    .replace(
+                        &format!(" at_us={at_us} "),
+                        &format!(" at_us={} ", at_us + 1),
+                    );
+                assert_ne!(field(&older, "incarnation="), field(&line, "incarnation="));
+                assert_ne!(field(&older, "at_us="), field(&line, "at_us="));
                 let record =
                     format!("{older}\n{head} pid={keeper} started={started} command=sleep 90\n");
                 fs::write(other.join(RECORD_NAME), record).unwrap();
