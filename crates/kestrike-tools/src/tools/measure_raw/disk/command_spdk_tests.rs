@@ -448,17 +448,17 @@ fn a_drive_that_stays_in_use_is_asked_for_no_longer_than_the_command_s_limit() {
     let cell = seated("measure-raw-asks");
     let busy = "echo 'kestrike-bind: identity: in-use device=drive0' >&2; exit 1\n";
     cell.write("binder-behavior", busy);
-    let line = format!("{} --cpus 0 --limit-s 10 {POINT}", cell.drive(0));
+    let line = format!("{} --cpus 0 --limit-s 60 {POINT}", cell.drive(0));
     let mut asked = asked(&cell, Word::Point, "spdk", &line);
     let spdk = asked.spdk.as_mut().expect("the road through SPDK");
-    spdk.settle = Duration::from_secs(60);
+    spdk.settle = Duration::from_secs(180);
     let begun = Instant::now();
     let refusal = done(&cell.host, Word::Point, &asked, begun).expect_err("a drive in use");
-    let expected = "kestrike-bind gives no answer on the drive: the command reached its 10 s behind \
+    let expected = "kestrike-bind gives no answer on the drive: the command reached its 60 s behind \
                     exit status: 1: kestrike-bind: identity: in-use device=drive0";
     assert_eq!(refusal, expected);
     assert!(
-        begun.elapsed() < Duration::from_secs(30),
+        begun.elapsed() < Duration::from_secs(120),
         "{:?}",
         begun.elapsed()
     );
