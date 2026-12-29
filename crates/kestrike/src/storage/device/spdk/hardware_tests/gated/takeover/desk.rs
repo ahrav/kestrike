@@ -143,8 +143,8 @@ impl Desk {
     /// so `answered` stays as it is until the look's answer is taken, and no look finds an ask that the disk took
     /// meanwhile. An ask stands for a later look where the start's open record does not stand yet, where the disk finds
     /// no free buffer for it, and where the disk does not take it now. The disk takes no ask for the stream once that has
-    /// ceased, at this look or a later one. An ask of another session than the accepted open's is told once and taken by
-    /// no look.
+    /// ceased, at this look or a later one. An ask of another session than the accepted open's, or of another start record
+    /// than the tenure's, is told once and taken by no look.
     fn look(&mut self, now: u64) {
         if self.asked.is_some() || now.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;

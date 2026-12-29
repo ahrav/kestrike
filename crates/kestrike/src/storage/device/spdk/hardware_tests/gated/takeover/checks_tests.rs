@@ -29,8 +29,8 @@ use super::block::{Block, Differs, Tag};
 use super::commands::{WALKED, overwrite, pending, readback, waited};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, free, lacking, own,
-    passed, picked, roomy, turn, turned, unit,
+    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, digest, free, lacking,
+    own, passed, picked, roomy, turn, turned, unit,
 };
 use super::form::Form;
 use super::form::{EXTENTS, UNIT};
@@ -199,7 +199,8 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     assert_eq!(record("overwrite"), None, "a pick publishes no record");
     turn(&disk.desk);
     let sequence = |at: usize| first + at as u64;
-    let of = |ask: u64| json!({"form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": ask});
+    let digest = digest(dir);
+    let of = |ask: u64| json!({"form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": digest, "session": SESSION, "ask": ask});
     let differs = |offset: u64, tag: Option<&str>, sequence: Option<u64>| json!({"offset": offset, "tag": tag, "session": tag.map(|_| SESSION), "sequence": sequence});
     let landed = json!({"nvme": 0});
     let whole = json!({"kernel": 4096});
@@ -288,7 +289,8 @@ fn a_readback_holds_each_extent_to_the_overwrite_s_block() {
         row(3, landed, differs(0, "pending", 4)),
     ];
     let expected = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": 2,
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": digest(&setup.state),
+        "session": SESSION, "ask": 2,
         "asked_wait_us": 7_331, "waited_us": submitted_us - at_us.unwrap(), "extents": extents,
     });
     assert_eq!(stated(&setup, "readback"), Some(expected));
@@ -357,6 +359,41 @@ fn a_read_that_moved_no_byte_is_not_equal() {
         for row in record["extents"].as_array().unwrap() {
             assert_eq!((&row["equal"], &row["differs"]), (&json!(false), &none));
         }
+        drop(disk.returned());
+    }
+}
+
+/// An ask that states this start's run, cycle, ordinal and session and a number that is due, and another start record, is
+/// one that an earlier launch left behind a partial wipe. The disk takes none, for any act: no block is written and none is
+/// read. It holds an ask to the start record of its tenure's entry, so one that names a record which took that name since
+/// is none either, and one with no digest is no ask. The tenure's own ask is taken behind them.
+#[test]
+fn an_ask_of_another_start_record_than_the_tenure_s_own_has_no_block_written() {
+    for act in [Act::Pending, Act::Overwrite, REREAD] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (inner, dir) = (Handle::default(), setup.state.as_path());
+        let mut disk = serving(inner.clone(), &setup, (&arena, &Kept::default()));
+        overwritten(&mut disk, &inner, dir, 1);
+        let from = taken(&inner);
+        let (name, start) = (record_name(ASK, 1), record_name("start", 1));
+        let read = |name: &str| state::read(dir, name).unwrap().unwrap();
+        asks(dir, 2, act);
+        let (own, entered) = (read(&name), read(&start));
+        state::publish(dir, &start, b"another launch's record\n").unwrap();
+        asks(dir, 2, act);
+        let since = read(&name);
+        for text in [&since, &lacking(&own, "started"), &since] {
+            state::publish(dir, &name, text.as_bytes()).unwrap();
+            for _ in 0..2 {
+                turned(&mut disk, 8);
+            }
+            assert_eq!(kinds(&inner, from), [], "{act:?}: {text}");
+            state::publish(dir, &start, entered.as_bytes()).unwrap();
+        }
+        state::publish(dir, &name, own.as_bytes()).unwrap();
+        turned(&mut disk, 8);
+        assert_eq!(kinds(&inner, from).len(), EXTENTS, "{act:?}");
         drop(disk.returned());
     }
 }
@@ -943,6 +980,7 @@ impl Played {
             run: RUN.to_owned(),
             cycle: CYCLE,
             ordinal: 1,
+            started: digest(self.cycle.dir()),
             session: self.cycle.ledger().lines[0].session,
             ask,
         }
@@ -1139,6 +1177,7 @@ fn a_record_or_an_ask_that_lacks_a_member_ends_a_command_ahead_of_its_ask() {
     let played = Played::new();
     played.lays("overwrite", &overwrite_of(played.of(1), None));
     let stream = stream_of(played.of(1));
+    let exact = overwrite_of(played.of(1), None);
     let reread = readback_of(played.of(2), (0, 0), None);
     let ask = line(&Ask {
         of: played.of(2),
@@ -1148,6 +1187,10 @@ fn a_record_or_an_ask_that_lacks_a_member_ends_a_command_ahead_of_its_ask() {
         ("pending", &stream, "together"),
         ("readback", &reread, "asked_wait_us"),
         (ASK, &ask, "asked_wait_us"),
+        ("pending", &stream, "started"),
+        ("readback", &reread, "started"),
+        (ASK, &ask, "started"),
+        ("overwrite", &exact, "started"),
     ] {
         let lacks = lacking(text, member);
         played.lays(kind, &lacks);
@@ -1252,6 +1295,7 @@ fn records_that_wait_together_are_published_in_the_order_in_which_the_disk_left_
         run: RUN.to_owned(),
         cycle: CYCLE,
         ordinal: 1,
+        started: digest(&setup.state),
         session: SESSION,
         ask,
     };
@@ -1276,35 +1320,39 @@ fn records_that_wait_together_are_published_in_the_order_in_which_the_disk_left_
     assert_eq!(*handed.lock().unwrap(), order);
 }
 
-/// A record at this start's name of another session than its accepted open contradicts that open. Neither command reads
-/// it as none: each exits 1 with no line and asks for nothing, since the next answer would take the record's name. A
-/// stream begun behind the overwrite wrote over its blocks, which ends a readback in the same way ahead of its wait.
+/// A record at this start's name of another session than its accepted open contradicts that open, and one of another
+/// start record is an earlier launch's. Neither command reads one as none: each exits 1 with no line and asks for
+/// nothing, since the next answer would take the record's name. A stream begun behind the overwrite wrote over its blocks,
+/// which ends a readback in the same way ahead of its wait.
 #[test]
 fn a_record_of_another_session_and_a_stream_behind_the_overwrite_end_a_check_ahead_of_its_ask() {
     let played = Played::new();
-    let another = |ask| {
-        let mut of = played.of(ask);
-        of.session += 1;
-        of
-    };
+    let changes: [&dyn Fn(&mut Of); 2] = [&|of| of.session += 1, &|of| of.started = "0".repeat(64)];
     let exact = overwrite_of(played.of(1), None);
     let further = || [played.over(|_| ()), played.back(0, |_| ())];
-    played.lays("overwrite", &overwrite_of(another(1), None));
-    assert_eq!(
-        further(),
-        [refused(), refused()],
-        "another tenure's overwrite"
-    );
-    played.lays("overwrite", &exact);
-    let foreign = readback_of(another(2), (0, 0), Some(1));
-    played.lays("readback", &foreign);
-    assert_eq!(
-        further(),
-        [refused(), refused()],
-        "another tenure's readback"
-    );
-    assert_eq!(played.text("readback"), Some(foreign));
-    played.gone("readback");
+    for (at, change) in changes.into_iter().enumerate() {
+        let another = |ask| {
+            let mut of = played.of(ask);
+            change(&mut of);
+            of
+        };
+        played.lays("overwrite", &overwrite_of(another(1), None));
+        assert_eq!(
+            further(),
+            [refused(), refused()],
+            "another tenure's overwrite, {at}"
+        );
+        played.lays("overwrite", &exact);
+        let foreign = readback_of(another(2), (0, 0), Some(1));
+        played.lays("readback", &foreign);
+        assert_eq!(
+            further(),
+            [refused(), refused()],
+            "another tenure's readback, {at}"
+        );
+        assert_eq!(played.text("readback"), Some(foreign));
+        played.gone("readback");
+    }
     let stream = |ask| stream_of(played.of(ask));
     played.lays("overwrite", &overwrite_of(played.of(2), None));
     played.lays("pending", &stream(3));

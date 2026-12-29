@@ -6,10 +6,10 @@
 //! line at once behind a refused open
 //! and where the state it waits for does not come inside its limit, which bounds each of its waits by itself. A standing
 //! record of the act that a command asks for ends it with 1 and no line as well, ahead of its ask, where that record is
-//! of another session or does not state the four named extents. The two checks end so behind either of their records, and
-//! behind one of this tenure that a named extent failed; and a readback where it has no overwrite to stand behind or came
-//! ahead of its wait. A command exits 1 with its line where a named extent is not equal to its verified block, by a
-//! failed command or by another byte.
+//! of another session or start record, or does not state the four named extents. The two checks end so behind either of
+//! their records, and behind one of this tenure that a named extent failed; and a readback where it has no overwrite to
+//! stand behind or came ahead of its wait. A command exits 1 with its line where a named extent is not equal to its
+//! verified block, by a failed command or by another byte.
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -30,6 +30,7 @@ use super::super::authority::holder_synced;
 use super::super::commands::usage;
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
 use super::super::instants::{Journal, line, recorded};
+use super::super::reading::launched;
 use super::block::{Ranges, ranges};
 use super::form::{Form, TAKEOVER, matched};
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
@@ -49,13 +50,14 @@ fn unmet(why: String) -> Cut {
     (1, why)
 }
 
-/// The start a command asks: the cycle's exercise over the held state directory, and the last start with the session
-/// it opened under. `_alone` is the lock of [`alone`], which the command holds to its end.
+/// The start a command asks: the cycle's exercise over the held state directory, and the last start with the digest of its
+/// record and the session it opened under. `_alone` is the lock of [`alone`], which the command holds to its end.
 struct Asked {
     exercise: Exercise,
     _held: File,
     _alone: File,
     ordinal: u64,
+    started: String,
     session: u64,
 }
 
@@ -110,6 +112,8 @@ impl Asked {
         let workload = commands::admitted_workload(&exercise).map_err(refused)?;
         let (ordinal, open) = last_open(&exercise, &workload).map_err(refused)?;
         matched(&exercise.base, ordinal, Some(form)).map_err(refused)?;
+        let unread = || refused(format!("{} does not read", record_name("start", ordinal)));
+        let started = launched(&exercise.base.state, ordinal).ok_or_else(unread)?;
         let alone = alone(&exercise.base.state, ordinal).map_err(refused)?;
         reserved(&exercise.base.state, "the takeover's command", RESERVE).map_err(refused)?;
         let accepted = open.session.filter(|_| open.open != Opened::Refused);
@@ -120,6 +124,7 @@ impl Asked {
             _held: held,
             _alone: alone,
             ordinal,
+            started,
             session,
         })
     }
@@ -175,6 +180,7 @@ impl Asked {
             run: base.run.clone(),
             cycle: base.cycle,
             ordinal,
+            started: self.started.clone(),
             session: self.session,
             ask: number,
         };
@@ -230,15 +236,17 @@ impl Asked {
     /// # Errors
     ///
     /// The record's name where it is of another session than this tenure's, which contradicts the start's accepted open,
-    /// and [`whole`]'s error. The record stays: an answer to a further ask would take its name.
+    /// or of another start record, which an earlier launch of the ordinal left, and [`whole`]'s error. The record stays:
+    /// an answer to a further ask would take its name.
     fn stands<T: Answer>(&self, ranges: &Ranges) -> Result<Option<T>, Cut> {
         let Some(record) = self.read::<T>()? else {
             return Ok(None);
         };
-        if record.of().session != self.session {
+        let of = record.of();
+        if (of.session, &of.started) != (self.session, &self.started) {
             let name = record_name(T::KIND, self.ordinal);
             return Err(unmet(format!(
-                "{name} is of another session than the start's accepted open"
+                "{name} is of another session than the start's accepted open, or of another start record"
             )));
         }
         whole(record, ranges).map(Some)

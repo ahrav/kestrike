@@ -16,6 +16,7 @@ use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::super::cell::state;
+use super::super::super::cell::tools::sha256_of;
 use super::super::commands_tests::based;
 use super::super::crash::Timing;
 use super::super::crash_tests::{Cycle, Device, fill, tagged, tenure_over, untouched};
@@ -29,7 +30,7 @@ use super::commands::pending;
 use super::desk::{Armed, Shared, TURNS, laid};
 use super::disk::{Kept, Recorder};
 use super::form::{EXTENTS, Form, UNIT};
-use super::form_tests::accepted;
+use super::form_tests::{accepted, enters};
 use super::records::{ASK, Act, Ask, Of};
 use super::worker::{AHEAD, Piece};
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -230,9 +231,10 @@ pub(super) fn stepped() -> Option<u64> {
     Some(STEPPED_US.get())
 }
 
-/// What arms a tenure of the start 1, whose accepted open record stands under [`SESSION`].
+/// What arms a tenure of the start 1, whose start record stands and whose accepted open record stands under [`SESSION`].
 fn arms(setup: &Setup, patience_us: u64) -> Armed {
     let base = based(&setup.state);
+    enters(&base, 1, Some(Form::Own));
     state::publish(&setup.state, "cell-open.1", accepted(&base).as_bytes()).unwrap();
     Armed {
         dir: setup.state.clone(),
@@ -262,12 +264,19 @@ pub(super) fn asks(state: &Path, number: u64, act: Act) {
     asks_as(state, number, SESSION, act);
 }
 
+/// The digest of the start record that stands for the start 1, which each ask to it and each answer of its disk states.
+pub(super) fn digest(state: &Path) -> String {
+    let record = state::read(state, "cell-start.1").unwrap();
+    sha256_of(record.expect("the start record").as_bytes())
+}
+
 pub(super) fn asks_as(state: &Path, number: u64, session: u64, act: Act) {
     let of = Of {
         form: FORM,
         run: RUN.to_owned(),
         cycle: CYCLE,
         ordinal: 1,
+        started: digest(state),
         session,
         ask: number,
     };
@@ -440,8 +449,10 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
     let blocks = [(0, 1), (1, 2), (2, 3), (3, 4)].map(|(extent, at)| block(extent, at));
     assert_eq!(written(0), blocks);
     let ranges = units.map(|start| json!([start, start + 4096]));
-    let of =
-        json!({"form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": 1});
+    let of = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": digest(&setup.state),
+        "session": SESSION, "ask": 1,
+    });
     let mut record = of.clone();
     record["extents"] = json!(ranges);
     (record["first"], record["together"]) = (json!(1), json!(true));
@@ -1474,7 +1485,8 @@ fn pending_s_line_is_the_record_of_a_stream_that_keeps_four_writes_out_to_the_te
     let session = cycle.ledger().lines[0].session;
     let ranges = [0, 1, 2, 3].map(|at| [FIRST + at * 4096, FIRST + (at + 1) * 4096]);
     let expected = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": session, "ask": 1,
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": digest(cycle.dir()),
+        "session": session, "ask": 1,
         "extents": ranges, "first": 1, "together": true, "ended": null,
     });
     assert_eq!(tagged(&out, "PENDING"), Some(expected));

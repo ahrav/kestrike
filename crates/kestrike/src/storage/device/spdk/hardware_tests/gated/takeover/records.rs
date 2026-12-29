@@ -24,14 +24,17 @@ pub(super) enum Act {
     Readback { asked_wait_us: u64 },
 }
 
-/// Whose record a line is: the start and its tenure's session, and the number of the ask. An answer repeats the
-/// ask's own.
+/// Whose record a line is: the start, by its ordinal and by `started`, the SHA-256 of its own record, as the record of
+/// its form holds it; its tenure's session; and the number of the ask. An answer repeats the ask's own. A launch that
+/// draws an earlier one's ordinal and session behind a partial wipe has another start record, so no ask or answer of the
+/// one is the other's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Of {
     pub(super) form: u64,
     pub(super) run: String,
     pub(super) cycle: u64,
     pub(super) ordinal: u64,
+    pub(super) started: String,
     pub(super) session: u64,
     pub(super) ask: u64,
 }

@@ -397,7 +397,12 @@ or a record to publish, and takes the answer at a later turn. So the disk's own 
 Report, however slow the state directory is, and delays an ask's answer. The hook of the instant still reads and
 writes its own records there on the owner's thread, inside the turn. Two looks start at least 10 ms apart. At the
 hand-back of the driver the owner waits for the worker's answer to each record it handed over. The disk takes
-an ask of the session that the start's accepted open record states, and of no other.
+an ask of the session that the start's accepted open record states, and of no other. Each ask states `started` too, the
+SHA-256 of the record of the start that it asks, as `cell-takeover.<start>` holds it, and each answer repeats it. The
+disk's side takes that digest of its own start once, at the tenure's entry, and takes an ask only where the two are
+equal, ahead of any write: an ask that an earlier launch left under the same ordinal and session behind a partial wipe
+has no block written. The command holds the answer to its ask by the digest as well, and takes no standing record of
+another one.
 
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
 owner's record shows the journal idle: certified and
@@ -406,7 +411,7 @@ can still run or start behind that, so the line shows no quiet store. Then `pend
 write submitted for each named extent, and prints `PENDING <record>` once four writes that the driver took are out
 together, behind a pick that offered them to the device. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
-waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session or other extents, and where it cannot sync the state
+waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session, another start record or other extents, and where it cannot sync the state
 directory ahead of its line. It exits 2 where
 `KESTRIKE_CELL_TAKEOVER`
 is unset or names another form than the start it asks was given, and for a workload that lies in the state
@@ -417,6 +422,7 @@ directory.
 | Member | Value |
 | --- | --- |
 | `form`, `run`, `cycle`, `ordinal` | the cell's form, the run, the cycle and the start's ordinal |
+| `started` | the SHA-256 of that start's own record |
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
@@ -453,10 +459,11 @@ An exact readback is a result only where the disk itself waited as long as the c
 `waited_us` beside its `asked_wait_us`, and where the overwrite whose record stands behind it is the one that the
 command waited on. A record that repeats another wait than the ask's is no answer. The command
 exits 1 with no line elsewhere, and the record stays in the state directory with the wait that the disk made. A record
-of another session than the start's accepted open, or one that does not state the four named extents in their order
-with an equal extent only behind a whole transfer, is neither an answer nor a base: both commands exit 1 with no line,
-ask for nothing and leave it. `pending` holds a standing `cell-pending.<start>` to the same. A record or an ask that
-lacks one of its members ends a command in the same way, and the disk takes no such ask: no member has a default.
+of another session than the start's accepted open or of another start record, or one that does not state the four named
+extents in their order with an equal extent only behind a whole transfer, is neither an answer nor a base: both
+commands exit 1 with no line, ask for nothing and leave it. `pending` holds a standing `cell-pending.<start>` to the
+same. A record or an ask that lacks one of its members ends a command in the same way, and the disk takes no such ask:
+no member has a default.
 
 Each of the two exits 1 with its line where an extent is not equal to its verified block, by a failed command or
 by another byte. A write of the former that lands behind the verified block and ahead of a read shows in that

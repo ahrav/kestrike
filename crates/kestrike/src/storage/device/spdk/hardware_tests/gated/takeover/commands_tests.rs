@@ -162,11 +162,11 @@ fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle
 }
 
 /// The command prints the record of a stream that runs for its own ask over the named extents, and ends with 1 and no
-/// line at once behind another record of that ask: one that has ended, one of another session, one of other extents
-/// and one with no first sequence number. The number of an ask is above the last ask's and the last answer's, so an
-/// answer that stands from before answers nothing, also where the ask it answered is lost, and the last number is
-/// used once. A record that stands from before and is of another session or of other extents ends the command ahead of
-/// both asks and stays, since the next answer would take its name.
+/// line at once behind another record of that ask: one that has ended, one of another session, one of other extents,
+/// one with no first sequence number and one of another start record. The number of an ask is above the last ask's and
+/// the last answer's, so an answer that stands from before answers nothing, also where the ask it answered is lost, and
+/// the last number is used once. A record that stands from before and is of another session, of another start record or
+/// of other extents ends the command ahead of both asks and stays, since the next answer would take its name.
 #[test]
 fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
     let (cycle, idle) = idle();
@@ -176,12 +176,13 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
         terminals: Vec::new(),
         outstanding: 4,
     };
-    let others: [&dyn Fn(&mut Pending); 5] = [
+    let others: [&dyn Fn(&mut Pending); 6] = [
         &|record| record.ended = Some(ended.clone()),
         &|record| record.of.session += 1,
         &|record| record.extents = vec![[0, 4096]],
         &|record| record.extents.truncate(3),
         &|record| record.first = 0,
+        &|record| record.of.started = "0".repeat(64),
     ];
     let mut answer = idle;
     let mut run = |streams: &dyn Fn(Pending) -> Option<Pending>| {
@@ -197,7 +198,7 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
         let (exit, out, _) = run(&changed);
         assert_eq!((exit, out.as_str()), (1, ""), "record {at}");
         let stood = state::read(dir, "cell-pending.1").unwrap();
-        if matches!(at, 1..=4) {
+        if matches!(at, 1..=5) {
             let asks = || {
                 ["cell-takeover-ask.1", "cell-asked.1"].map(|name| state::read(dir, name).unwrap())
             };
@@ -214,15 +215,15 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
             .unwrap()
             .map(|ask| ask.of.ask)
     };
-    assert_eq!((run(&Some).0, number()), (0, Some(6)));
+    assert_eq!((run(&Some).0, number()), (0, Some(7)));
     std::fs::remove_file(dir.join(record_name(ASK, 1))).unwrap();
     let (exit, out, _) = run(&|_| None);
     assert_eq!(
         (exit, out.as_str()),
         (1, ""),
-        "the answer to the ask 6 stands"
+        "the answer to the ask 7 stands"
     );
-    assert_eq!(number(), Some(7));
+    assert_eq!(number(), Some(8));
     let mut standing = recorded::<Pending>(dir, "pending", 1, base)
         .unwrap()
         .unwrap();
