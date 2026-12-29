@@ -9,6 +9,7 @@ const LETTER: Rules = Rules {
     start: 1,
     counted: false,
     zero: false,
+    behindhand: false,
     asks: Asks::Version,
     behind: false,
     forgets: false,
@@ -96,6 +97,20 @@ pub(super) fn sets() -> Vec<(&'static str, Rules)> {
             "version 0, each save purges from 0, the store forgets",
             Rules {
                 forgets: true,
+                ..FROM_ZERO
+            },
+        ),
+        (
+            "version 0, each save purges from 0, one process by the guide",
+            Rules {
+                behindhand: true,
+                ..FROM_ZERO
+            },
+        ),
+        (
+            "version 0, each save purges from 0, rows from 0",
+            Rules {
+                start: 0,
                 ..FROM_ZERO
             },
         ),

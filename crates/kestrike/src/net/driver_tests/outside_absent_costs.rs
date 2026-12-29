@@ -93,6 +93,9 @@ enum Keeps {
     Nothing,
     /// A marker that lives this many gets of the service.
     Marker(u64),
+    /// A marker whose name is formed over the count of rows made in its part, one of this many. The count is kept in
+    /// the cache as one key reused, and so many rows are made in 1,000 gets.
+    Named(u32, u64),
 }
 
 /// The names that a service asks for: `real` rows under a popularity of 1 over the rank, and `absent` names, each as
@@ -131,11 +134,24 @@ fn flooded(flood: Flood, gets: u32, seed: u64) -> Read {
     let total = weights[weights.len() - 1];
     let mut draws = SplitMix64::new(0x0D0A ^ seed << 32);
     let mut once = 0;
+    let mut parts = match flood.keeps {
+        Keeps::Named(parts, _) => vec![1_u32; parts as usize],
+        _ => Vec::new(),
+    };
     zone_of(flood.size, 0x0D0B + seed, |zone| {
         zone.len = flood.len;
         for at in 0..2 * gets {
             zone.ahead_ns += STEP_NS;
             let counts = u32::from(at >= gets);
+            if let Keeps::Named(count, made) = flood.keeps
+                && draws.next_u64() % 1_000 < made
+            {
+                // The save that makes a row raises its part's count and purges the counts below.
+                let part = draws.next_u64() as u32 % count;
+                let made = &mut parts[part as usize];
+                *made += 1;
+                zone.purge(1, 20_000_000 + part, u64::from(*made - 1));
+            }
             if draws.next_u64() % 1_000 < flood.share {
                 let name = match flood.absent {
                     0 => {
@@ -147,6 +163,11 @@ fn flooded(flood: Flood, gets: u32, seed: u64) -> Read {
                 read.absent += counts;
                 let missed = match flood.keeps {
                     Keeps::Nothing => true,
+                    Keeps::Named(count, _) => {
+                        zone.life_ms = 500_000_000;
+                        let part = name % count;
+                        zone.asked_named(name, part, parts[part as usize])
+                    }
                     Keeps::Marker(gets) => {
                         zone.life_ms = u32::try_from(gets * STEP_NS / 1_000_000).expect("a life");
                         zone.asked(10_000_000 + name, NONE) == Answer::Miss
@@ -169,65 +190,56 @@ fn flooded(flood: Flood, gets: u32, seed: u64) -> Read {
 
 const LONG: u64 = 40_000_000;
 
-/// The volume of the flood: 256 objects by its slots.
-const FULL: Size = Size {
-    shape: Shape {
-        units: 960,
-        slots: 256,
-    },
-    ..SMALL
-};
-
-/// The hits of the real rows and the reads of the store, with a marker for each absent name, with one that lives some
-/// gets, and with none.
-#[test]
-fn outside_rows_of_a_flood_of_absent_names() {
-    let seeds: u64 = std::env::var("ABSENT_SEEDS").map_or(1, |seeds| seeds.parse().unwrap());
-    let gets: u32 = std::env::var("ABSENT_GETS").map_or(1_000, |gets| gets.parse().unwrap());
-    let mut jobs = Vec::new();
-    for share in [10, 100, 300, 500, 900] {
-        for absent in [0, 16_384, 4_096, 2_048, 1_024, 512, 256, 64] {
-            for keeps in [
-                Keeps::Nothing,
-                Keeps::Marker(LONG),
-                Keeps::Marker(1_024),
-                Keeps::Marker(128),
-            ] {
-                if keeps == Keeps::Nothing && absent != 0 {
-                    continue;
-                }
-                let flood = Flood {
-                    real: 1_024,
-                    absent,
-                    share,
-                    keeps,
-                    size: FULL,
-                    len: 4_000,
-                };
-                jobs.extend((0..seeds).map(|seed| (flood, seed)));
+impl Zone<'_, '_> {
+    /// A get of an absent name under the count of its part: the row's key, the count's, and the marker's name over the
+    /// count. Whether the service read the store, which also draws a put of what was missing.
+    fn asked_named(&mut self, name: u32, part: u32, made: u32) -> bool {
+        assert_eq!(self.get(0, 10_000_000 + name), Answer::Miss);
+        let marker = |made: u32| 30_000_000 + name * 4_096 + made;
+        let count = 20_000_000 + part;
+        let held = self.get(0, count);
+        if held == Answer::Miss {
+            let put = self.fill(0, count, made.into(), made.into());
+            assert_eq!(put, Answer::Done);
+        } else {
+            assert_eq!(
+                held,
+                Answer::Value(made.into()),
+                "every count below is purged"
+            );
+            if self.get(0, marker(made)) == Answer::Value(NONE) {
+                return false;
             }
         }
+        assert_eq!(self.fill(0, marker(made), 1, NONE), Answer::Done);
+        true
     }
-    let rows = spread(jobs.len() as u64, |at| {
-        let (flood, seed) = jobs[at as usize];
-        flooded(flood, gets, seed)
+}
+
+fn number(name: &str, or: u32) -> u32 {
+    std::env::var(name).map_or(or, |number| number.parse().expect("a number"))
+}
+
+/// Runs each of `floods` from `ABSENT_SEEDS` seeds over `ABSENT_GETS` gets, and prints the median, the least and the
+/// most of each count.
+fn rows_of(what: &str, floods: &[Flood]) {
+    let (seeds, gets) = (number("ABSENT_SEEDS", 1), number("ABSENT_GETS", 1_000));
+    let rows = spread(floods.len() as u64 * u64::from(seeds), |at| {
+        let flood = floods[(at / u64::from(seeds)) as usize];
+        flooded(flood, gets, at % u64::from(seeds))
     });
-    for (jobs, rows) in jobs.chunks(seeds as usize).zip(rows.chunks(seeds as usize)) {
-        let (flood, _) = jobs[0];
+    for (flood, rows) in floods.iter().zip(rows.chunks(seeds as usize)) {
         let per_mille = |part: fn(&Read) -> u32, whole: fn(&Read) -> u32| {
             let mut every: Vec<_> = (rows.iter())
                 .map(|row| 1_000.0 * f64::from(part(row)) / f64::from(whole(row).max(1)))
                 .collect();
             every.sort_by(f64::total_cmp);
             let middle = every[every.len() / 2];
-            format!(
-                "{middle:.0} ({:.0}..{:.0})",
-                every[0],
-                every[every.len() - 1]
-            )
+            let most = every[every.len() - 1];
+            format!("{middle:.0} ({:.0}..{most:.0})", every[0])
         };
         println!(
-            "FLOOD share={} absent={} {:?}: missed of 1000 real gets {}; missed of 1000 absent gets {}; store reads of 1000 gets {}; residents={}",
+            "{what} share={} absent={} {:?}: missed of 1000 real gets {}; missed of 1000 absent gets {}; store reads of 1000 gets {}; residents={}",
             flood.share,
             flood.absent,
             flood.keeps,
@@ -240,4 +252,93 @@ fn outside_rows_of_a_flood_of_absent_names() {
             rows[0].residents,
         );
     }
+}
+
+/// The hits of the real rows and the reads of the store, with a marker for each absent name, with one that lives some
+/// gets, and with none.
+#[test]
+fn outside_rows_of_a_flood_of_absent_names() {
+    let mut floods = Vec::new();
+    for share in [10, 100, 300, 500, 900] {
+        for absent in [0, 16_384, 4_096, 2_048, 1_024, 512, 256, 64] {
+            for keeps in [
+                Keeps::Nothing,
+                Keeps::Marker(LONG),
+                Keeps::Marker(1_024),
+                Keeps::Marker(128),
+            ] {
+                if keeps != Keeps::Nothing || absent == 0 {
+                    floods.push(Flood {
+                        real: 1_024,
+                        absent,
+                        share,
+                        keeps,
+                        size: FULL,
+                        len: 4_000,
+                    });
+                }
+            }
+        }
+    }
+    rows_of("FLOOD", &floods);
+}
+
+/// The volume of the flood: 256 objects by its slots.
+const FULL: Size = Size {
+    shape: Shape {
+        units: 960,
+        slots: 256,
+    },
+    ..SMALL
+};
+
+/// The same where a row takes several units of the volume and a marker one, so the volume is full by its bytes first.
+#[test]
+fn outside_rows_of_a_flood_over_larger_rows() {
+    let mut floods = Vec::new();
+    for (len, share) in [(16_000, 500), (30_000, 500), (30_000, 900)] {
+        for absent in [0, 4_096, 1_024, 256, 64] {
+            for keeps in [Keeps::Nothing, Keeps::Marker(LONG)] {
+                if keeps != Keeps::Nothing || absent == 0 {
+                    floods.push(Flood {
+                        real: 1_024,
+                        absent,
+                        share,
+                        keeps,
+                        size: FULL,
+                        len,
+                    });
+                }
+            }
+        }
+    }
+    rows_of("WIDE", &floods);
+}
+
+/// Markers whose names stand over the count of rows made in their part, against markers under the row's own key.
+#[test]
+fn outside_rows_of_markers_named_over_a_count() {
+    let mut floods = Vec::new();
+    for absent in [64, 256] {
+        for keeps in [
+            Keeps::Nothing,
+            Keeps::Marker(LONG),
+            Keeps::Named(4, 0),
+            Keeps::Named(4, 1),
+            Keeps::Named(4, 10),
+            Keeps::Named(4, 100),
+            Keeps::Named(1, 1),
+            Keeps::Named(1, 10),
+        ] {
+            floods.push(Flood {
+                real: 1_024,
+                absent,
+                share: 300,
+                keeps,
+                size: FULL,
+                len: 4_000,
+            });
+        }
+    }
+    rows_of("COUNT", &floods);
 }

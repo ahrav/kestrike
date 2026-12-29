@@ -30,7 +30,7 @@ impl Zone<'_, '_> {
         match event {
             Event::Answer(p) => {
                 let save = before.processes[usize::from(p)].save.expect("a save");
-                for (slot, low, high) in save.owes(rules) {
+                for (slot, low, high) in save.owes(rules.of(p.into())) {
                     self.purge_from(p.into(), name(slot), low, high);
                 }
             }

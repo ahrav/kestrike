@@ -75,6 +75,8 @@ pub(super) struct Rules {
     pub(super) counted: bool,
     /// Each save purges from version 0, the row's first one included.
     pub(super) zero: bool,
+    /// Process 1 still purges from version 1, and nothing at a row's first save.
+    pub(super) behindhand: bool,
     pub(super) asks: Asks,
     /// Under [`Order::Purge`] a second purge, through the version below the commit's own, behind the commit.
     pub(super) behind: bool,
@@ -210,6 +212,14 @@ pub(super) enum Event {
 }
 
 impl Rules {
+    /// The rules that the process `at` follows.
+    pub(super) fn of(self, at: usize) -> Self {
+        Self {
+            zero: self.zero && !(self.behindhand && at == 1),
+            ..self
+        }
+    }
+
     fn beside(&self, version: i8) -> u8 {
         if self.counted {
             version_of(version + 1)
@@ -349,6 +359,7 @@ impl State {
     }
 
     fn save(&mut self, rules: Rules, at: usize, delete: bool) -> Option<()> {
+        let rules = rules.of(at);
         let row = self.row;
         if self.processes[at].save.is_some() || row.made >= rules.saves || delete && row.value == 0
         {
@@ -371,6 +382,7 @@ impl State {
     }
 
     fn commit(&mut self, rules: Rules, at: usize) -> Option<()> {
+        let rules = rules.of(at);
         let save = self.processes[at].save?;
         if save.step != Step::Committing {
             return None;
@@ -483,7 +495,7 @@ impl State {
             }
             Event::Answer(p) => {
                 let save = self.processes[usize::from(p)].save?;
-                let owes = save.owes(rules);
+                let owes = save.owes(rules.of(p.into()));
                 if owes.is_empty() {
                     return None;
                 }
@@ -571,9 +583,11 @@ impl State {
         Some(state)
     }
 
-    /// The state that stands for this one: the two processes in one order.
-    fn same(mut self) -> Self {
-        self.processes.sort();
+    /// The state that stands for this one: two processes of one kind in one order.
+    fn same(mut self, rules: Rules) -> Self {
+        if !rules.behindhand {
+            self.processes.sort();
+        }
         self
     }
 
@@ -682,7 +696,7 @@ pub(super) fn explore(rules: Rules) -> Found {
     let mut found = Found::default();
     let mut from: Vec<(u32, Event)> = vec![(0, Event::Other)];
     let first = State::first(rules);
-    let mut seen: HashMap<State, u32> = HashMap::from([(first.same(), 0)]);
+    let mut seen: HashMap<State, u32> = HashMap::from([(first.same(rules), 0)]);
     let mut queue = VecDeque::from([first]);
     let events = events();
     let mut at = 0;
@@ -739,7 +753,9 @@ pub(super) fn explore(rules: Rules) -> Found {
         for event in &events {
             if let Some(next) = state.next(rules, *event) {
                 let fresh = seen.len() as u32;
-                if let std::collections::hash_map::Entry::Vacant(place) = seen.entry(next.same()) {
+                if let std::collections::hash_map::Entry::Vacant(place) =
+                    seen.entry(next.same(rules))
+                {
                     place.insert(fresh);
                     from.push((at, *event));
                     queue.push_back(next);

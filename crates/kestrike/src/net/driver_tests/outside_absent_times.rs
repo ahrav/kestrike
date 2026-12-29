@@ -10,6 +10,7 @@ fn outside_rows_of_how_long_a_wrong_marker_stays() {
         for (kind, late_us) in [
             (Kind::PutData, None),
             (Kind::PutBegin, Some(5_000)),
+            (Kind::PutBegin, Some(900_000)),
             (Kind::PutBegin, Some(5_000_000)),
             (Kind::PutBegin, Some(50_000_000)),
             (Kind::PutData, Some(29_000_000)),
