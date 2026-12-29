@@ -2576,14 +2576,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ),
         (above, queue, step, ahead)
     );
-    let wider = volume.limits.queue_blocks;
-    assert_eq!((wider, queue), (32, 8));
+    let sent = crate::storage::AttachShape::suffix_queue_of(Ebs, true);
+    assert_eq!((queue, volume.limits.queue_blocks, sent), (8, 8, 32));
     page.states(&format!(
-        "An EBS volume holds {} and {wider} over such a region, with the step and the margin of an NVMe device, \
-         and {above} and {queue} over a smaller one of {} blocks or more.",
+        "An EBS volume holds {} and {queue} over such a region, with the step and the margin of an NVMe device, \
+         and {above} and {queue} over a smaller one of {} blocks or more. An EBS volume whose two \
+         rates are both stated queues {sent} over a region of {} blocks or more.",
         grouped(volume.limits.uncertified),
-        grouped(threshold)
+        grouped(threshold),
+        grouped(held)
     ));
+    // The figures of one run a form of the plan's owner, with the room of 16 blocks asked and with none.
+    page.states(
+        "On the plan's simulated volume of 4,096 keys, 6 s with the queue kept full, one run each, in the attach \
+         shape of no stated rate, an owner with commands of 16 took 2,182,993 fills at 0.4 ms a write where it took \
+         2,297,067 with no such room asked, and stood at its capacity in 8 rounds of 100. At 1.0 ms a write it took \
+         2,185,394 both ways and never stood there.",
+    );
     let run = crate::storage::device::AttachShape::suffix_run(Hdd);
     let held = crate::storage::device::AttachShape::suffix_wait_ns(Hdd) / 1_000_000;
     page.states(&format!(
@@ -2594,9 +2603,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     assert_eq!(crate::storage::device::AttachShape::suffix_wait_ns(Nvme), 0);
     page.states(&format!(
-        "On an NVMe device and on an EBS volume one write command carries up to {} sealed blocks, and a sealed \
-         block waits for no \
-         further block: a command goes when the one before it ends, with the blocks that are sealed then",
+        "On an NVMe device, and on an EBS volume where both of its rates are stated, one write command carries up \
+         to {} sealed blocks, and a sealed block waits for no further block: a command goes when the one before it \
+         ends, with the blocks that are sealed then",
         crate::storage::device::AttachShape::suffix_run(Nvme)
     ));
     assert_eq!(
@@ -2604,13 +2613,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         crate::storage::device::AttachShape::suffix_run(Nvme)
     );
     page.states(&format!(
-        "The queue is {wider} blocks on an EBS volume whose delta region holds its row and {queue} over a \
-         smaller one"
+        "The queue is {queue} blocks on an EBS volume and {sent} where both of its rates are stated and its delta \
+         region holds its row"
     ));
     page.states(&format!(
         "A plan on a rotating disk whose delta region holds {} blocks or more lets {} sealed blocks await their \
-         write, where a plan on an EBS volume lets {wider} where its region holds its row and {queue} over a \
-         smaller one",
+         write, where a plan on an EBS volume lets {queue}, and {sent} where both of its rates are stated",
         grouped(threshold),
         hdd.limits.queue_blocks,
     ));
@@ -2674,12 +2682,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "at most {} on an NVMe device, {} fills where a block holds 22, {} on a rotating disk, {} fills, and \
-         {wider} blocks on an EBS volume, {} fills.",
+         {queue} blocks on an EBS volume, {} fills, or {sent} and {} where both of its rates are stated",
         row.limits.queue_blocks,
         grouped(fills),
         grouped(turning.limits.queue_blocks as u64),
         grouped(gathered),
-        grouped(22 * wider as u64)
+        22 * queue,
+        22 * sent
     ));
     // The figures of the runs behind the row of an NVMe device stand as those runs read them.
     page.states(

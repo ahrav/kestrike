@@ -243,11 +243,11 @@ pub(super) fn priced(price: Option<(u64, u64)>, bytes: u64) -> u64 {
     }
 }
 
-/// JOURNAL-ROOM: the room a checkpoint-unit command charged `bytes` asks of `share`. It is `beside` journal blocks,
-/// the count that `AttachShape::unit_beside` gives the device's kind, beside `bytes`. On a volume that is a whole journal command, so the share holds the journal's next command
-/// behind the charge. It is at most what an empty share holds, so a pass on a small share still ends.
-pub(super) fn unit_room(beside: u64, share: &super::super::recovery::IoShare, bytes: u64) -> u64 {
-    let room = bytes.saturating_add(beside * super::super::recovery::UNIT_BYTES);
+/// JOURNAL-ROOM: the room a checkpoint-unit command charged `bytes` asks of `share` where the journal's next command
+/// carries up to `blocks` blocks (`AttachShape::unit_beside`): both, so the share holds that command behind the charge. It
+/// is at most what an empty share holds, so a pass on a small share still ends.
+pub(super) fn unit_room(blocks: u64, share: &super::super::recovery::IoShare, bytes: u64) -> u64 {
+    let room = bytes.saturating_add(blocks * UNIT_BYTES);
     room.min(share.bulk_room()).max(bytes)
 }
 
@@ -1259,10 +1259,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Root | Target::Clear | Target::Survey | Target::Delta(_) => false,
         }
         .then(|| priced(price, u64::from(command.recorded.range.byte_len())));
-        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let facts = self.table.attach_facts();
+        let blocks = facts.map_or(0, |facts| {
+            super::super::device::AttachShape::unit_beside(facts.kind, self.journal_run)
+        });
         if let Some(bytes) = charged.filter(|_| unit) {
-            let beside = kind.map_or(0, super::super::device::AttachShape::unit_beside);
-            let room = unit_room(beside, &self.recovery_io, bytes);
+            let room = unit_room(blocks, &self.recovery_io, bytes);
             if !self
                 .recovery_io
                 .holds(self.recovery.now(), room, IoClass::Bulk)

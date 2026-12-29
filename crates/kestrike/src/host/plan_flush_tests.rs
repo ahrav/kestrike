@@ -139,7 +139,7 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
 /// of at least `2 * (2,048 + 1,024) + 2,048` blocks. `delta_blocks` returns `4 * keys_max + 3`, so 2,048 keys is
 /// the minimum for a region of at least 8,192 blocks.
 #[test]
-fn each_kind_s_plan_holds_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queues_128_on_nvme_1100_on_hdd_and_32_on_a_volume()
+fn each_kind_s_plan_holds_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queues_128_on_nvme_1100_on_hdd_and_8_on_a_volume_with_no_stated_rate()
  {
     assert_eq!(2 * (2_048 + 1_024) + 2_048, 8_192);
     let nvme = Some(DeviceKind::Nvme);
@@ -153,11 +153,40 @@ fn each_kind_s_plan_holds_2048_uncertified_blocks_over_a_region_of_8192_blocks_o
     assert_eq!(sized(2_048, hdd), (8_195, row, 1));
     let queued = (WIDE.0, 256, WIDE.2, WIDE.3);
     assert_eq!(sized(2_047, hdd), (8_191, queued, 1));
-    let row = (2_048, 32, 2_048, 1_024);
+    let row = (2_048, 8, 2_048, 1_024);
     for kind in [None, Some(DeviceKind::Ebs)] {
         assert_eq!(sized(4_096, kind), (16_387, row, 2_000_000), "{kind:?}");
         assert_eq!(sized(2_048, kind), (8_195, row, 2_000_000), "{kind:?}");
         assert_eq!(sized(2_047, kind), (8_191, WIDE, 2_000_000), "{kind:?}");
+    }
+}
+
+/// A volume that leaves a rate out keeps its queue of 8 beside one block a command.
+#[test]
+fn an_ebs_plan_queues_32_blocks_where_both_rates_of_its_volume_are_stated_and_8_where_one_is_left_out()
+ {
+    let (operations, bytes) = (Some(64_000), Some(4_000_000_000));
+    let rows = [
+        ((operations, bytes), 32),
+        ((operations, None), 8),
+        ((None, bytes), 8),
+        ((None, None), 8),
+    ];
+    for ((volume_iops, volume_bytes_per_sec), queue) in rows {
+        let config = Config {
+            keys_max: 4_096,
+            volume_iops,
+            volume_bytes_per_sec,
+            ..configured()
+        };
+        for kind in [None, Some(DeviceKind::Ebs)] {
+            let limits = bounds_of(&config, kind).limits;
+            assert_eq!(
+                (limits.uncertified, limits.queue_blocks),
+                (2_048, queue),
+                "{kind:?} under {volume_iops:?} and {volume_bytes_per_sec:?}"
+            );
+        }
     }
 }
 
@@ -178,7 +207,7 @@ fn a_new_volume_s_plan_lays_out_four_delta_blocks_a_key_up_to_65536_on_nvme_and_
         assert_eq!(sized(16_384, kind), (65_539, row, flush_ns), "{kind:?}");
         assert_eq!(sized(65_536, kind), (65_539, row, flush_ns), "{kind:?}");
     }
-    let row = (2_048, 32, 2_048, 1_024);
+    let row = (2_048, 8, 2_048, 1_024);
     for kind in [None, Some(DeviceKind::Ebs)] {
         assert_eq!(sized(16_384, kind), (16_387, row, 2_000_000), "{kind:?}");
         assert_eq!(sized(65_536, kind), (16_387, row, 2_000_000), "{kind:?}");

@@ -1263,9 +1263,10 @@ impl Plan {
         let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
+        let both = config.volume_iops.is_some() && config.volume_bytes_per_sec.is_some();
         let kept = (
             AttachShape::suffix_uncertified(kind),
-            AttachShape::suffix_queue(kind),
+            AttachShape::suffix_queue_of(kind, both),
             AttachShape::suffix_gathered(kind),
         );
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));

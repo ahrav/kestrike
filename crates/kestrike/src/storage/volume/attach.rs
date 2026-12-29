@@ -872,6 +872,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.open_writes = most;
     }
 
+    /// Holds each journal command to the run of an owner whose volume's rates are `stated`
+    /// (`AttachShape::suffix_run_of`). The serving start calls it behind the attach.
+    pub(crate) fn bound_journal_run(&mut self, stated: bool) {
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let most = kind.map_or(1, |kind| AttachShape::suffix_run_of(kind, stated));
+        self.journal_run = self.journal_run.min(most as u32);
+    }
+
     pub(crate) fn bound_gets(&mut self, bytes: Option<u64>) {
         self.get_bytes = bytes;
     }
