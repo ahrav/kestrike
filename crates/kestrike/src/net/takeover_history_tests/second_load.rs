@@ -427,6 +427,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
     accounted.second_reads = 1;
     accounted.installed = (cut.len() - lost.len()) as u64;
     accounted.cold_root = report.cold_root;
+    accounted.slot_version = Some(0);
     assert_eq!(
         report, accounted,
         "{arm:?}: C's loss record holds the one failed unit, as its damage the header mismatch at the magic word \
