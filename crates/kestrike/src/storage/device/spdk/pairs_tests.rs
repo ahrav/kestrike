@@ -708,6 +708,52 @@ fn a_failed_poll_of_the_pair_polled_first_leaves_the_other_pair_unpolled() {
     assert!(!disk.drained(), "a pair with a command out went unpolled");
 }
 
+/// If a poll runs another qpair's callback, the driver enters the lost state and retains both terminals.
+#[test]
+fn a_completion_inside_another_pair_s_poll_turns_the_driver_gone_and_delivers_nothing() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-crossed", limits_of(8, 10, 2), 2, &mut pages);
+    for token in 0..2 {
+        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    }
+    assert_eq!(placed(), [0, 1]);
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
+    let mark = calls().len();
+    assert!(pick(&mut disk, 8).is_empty(), "the device finished neither");
+    assert_eq!(
+        polled_from(mark),
+        [0, 1],
+        "the next pick starts at the second pair"
+    );
+    SCRIPT.with_borrow_mut(|script| {
+        script.queued.retain(|&submission| submission != 0);
+        script.replay.push_back((0, Some(0)));
+    });
+    let mark = calls().len();
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the second pair's poll ran the first pair's callback, so neither terminal is delivered"
+    );
+    assert_eq!(
+        polled_from(mark),
+        [1],
+        "the first pair's command has ended, so its pair is not polled"
+    );
+    assert!(disk.lost());
+    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+    assert!(!disk.drained());
+    let mark = calls().len();
+    assert!(
+        pick(&mut disk, 8).is_empty(),
+        "the held terminals stay with the driver"
+    );
+    assert!(polled_from(mark).is_empty(), "a gone driver polls no pair");
+    assert_eq!(
+        submit(&mut disk, Kind::Read, 2, &mut pages),
+        Err(RefusalReason::DeviceGone)
+    );
+}
+
 #[test]
 fn a_proven_stop_frees_every_pair_and_ends_the_commands_of_each() {
     let mut pages = vec![0u8; 4 * PAGE];

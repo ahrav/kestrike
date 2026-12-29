@@ -90,6 +90,21 @@ fn tree(label: &str, names: &[&[u8]]) -> Scratch {
     scratch
 }
 
+#[test]
+fn a_copy_below_another_repository_has_no_commit_and_no_list_of_modified_files() {
+    let repository = Scratch::new("readiness-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    write(&copy, b"tracked", b"edited\n");
+    let opening = "the checkout's commit cannot be read: git rev-parse HEAD exited 128: ";
+    let (kind, sentence) = refused(checkout_commit(&copy, &environ()));
+    assert_eq!(kind, Kind::Refused);
+    assert!(sentence.starts_with(opening), "{sentence}");
+    let opening = "the checkout's state cannot be read: git status exited 128: ";
+    let (kind, sentence) = refused(read(&copy));
+    assert_eq!(kind, Kind::Refused);
+    assert!(sentence.starts_with(opening), "{sentence}");
+}
+
 fn read(root: &Path) -> Result<Vec<Text>, Refusal> {
     modified_files(root, &environ())
 }

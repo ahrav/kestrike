@@ -175,6 +175,7 @@ impl WideTables {
         let units_held = UNITS - free.iter().map(|&(_, len)| len).sum::<u64>();
         let allocator = ExtentAllocator::restored_runs(
             (UNITS, METADATA_UNITS, self.capacity, CHARGE),
+            1,
             (&mut self.root, &mut self.space, &mut self.nodes),
             held.into_iter(),
             (units_held as usize, 0),

@@ -25,8 +25,8 @@ use std::mem;
 use std::ops::Range;
 
 use super::super::device::{
-    Admission, CommandTable, CommandToken, Disk, Failure, PoolKind, Refusal, RefusalReason,
-    SubmitRefusal, Terminal, slot_of,
+    Admission, CommandTable, CommandToken, Disk, Failure, Operation, PoolKind, Refusal,
+    RefusalReason, SubmitRefusal, Terminal, slot_of,
 };
 use super::super::geometry::extent_count;
 use super::super::os::Platform;
@@ -734,6 +734,17 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.report.stale += 1;
             return;
         };
+        if let Terminal::Failed {
+            op,
+            failure: Failure::Device | Failure::Short { .. },
+            ..
+        } = &terminal
+        {
+            match op {
+                Operation::Read => self.report.read_errors += 1,
+                Operation::Write => self.report.write_errors += 1,
+            }
+        }
         match mapped.owner {
             Owner::Read(slot) => self.apply_read(slot, terminal, now),
             Owner::Write { slot, span } => self.apply_write(slot, Ending::of(&terminal), span),
@@ -820,6 +831,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 let start = done.bytes().as_ptr();
                 for line in 0..ARRIVAL_HINTS {
                     hint_read(start.wrapping_add(line * LINE));
+                }
+                // The read's last terminal subtracts its right from its object's slot word; the write hint requests that word's line ahead of the verification.
+                if let Some(id) = record.right {
+                    self.storage.pool().prefetch_record(id.slot().0);
                 }
                 record.stage = Stage::Verifying(Verifying {
                     done,
@@ -1065,7 +1080,7 @@ fn verify<'a>(
                     Ok(claimed) => claimed,
                     Err(mismatch) => break 'verdict Verdict::Header(mismatch),
                 };
-                // The read ends at the locator's record end; a header claiming bytes past it names bytes this read never fetched, and lengths that name another count of extents than the object holds name another object.
+                // `end` bounds the read. The header's combined metadata and body length must span the object's extent count.
                 let len = u64::from(claimed.metadata_len()) + u64::from(claimed.body_len());
                 if claimed.record_len() > *end || extent_count(len) != extents {
                     break 'verdict Verdict::Header(HeaderMismatch::Lengths {

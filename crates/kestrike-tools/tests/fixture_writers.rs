@@ -13,6 +13,7 @@ use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::fixtures::Style;
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::quint_check::forms::opening_end;
 
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::started;
@@ -780,7 +781,7 @@ const WRITERS: [Writer; 30] = [
     Writer {
         tool: "prefix_fixtures",
         style: Style::Record,
-        count: 7,
+        count: 8,
         recipes: &[
             "slotsExhausted",
             "entriesAboveCap",
@@ -789,6 +790,7 @@ const WRITERS: [Writer; 30] = [
             "confirmExact",
             "ceWarm",
             "ceE4",
+            "unknownLands",
         ],
         model: "prefix",
         fixtures: "crates/kestrike/src/storage/prefix_replay_fixtures",
@@ -831,7 +833,7 @@ const WRITERS: [Writer; 30] = [
     Writer {
         tool: "suffix_fixtures",
         style: Style::Record,
-        count: 30,
+        count: 38,
         recipes: &[
             "tombLost",
             "replaceOther",
@@ -859,10 +861,18 @@ const WRITERS: [Writer; 30] = [
             "coldThenWarm",
             "coldAgain",
             "fallBackUnnames",
+            "stopBetweenWrites",
+            "splitAtClosedEnd",
+            "damageBelowClosedEnd",
+            "landBeforeRaise",
+            "wholeBehindDamage",
+            "damagedTail",
+            "appenderWrap",
             "handoffCutExact",
             "handoffCutDamageReported",
             "handoffLostDuringDrain",
             "handoffResumeAdmitsFill",
+            "handoffSealed",
         ],
         model: "suffix",
         fixtures: "crates/kestrike/src/storage/suffix_replay_fixtures",
@@ -1335,8 +1345,9 @@ exec "${0%/*}/quint" "$@"
             writer.tool
         );
         let traces = committed(writer);
-        let model = fs::read(top().join("quint").join(format!("{}.qnt", writer.model)))
+        let mut model = fs::read(top().join("quint").join(format!("{}.qnt", writer.model)))
             .expect("the model reads");
+        model.truncate(opening_end(&model));
         for trace in &traces {
             let written = fs::read(output.join(format!("{}.itf.json", trace.name)))
                 .expect("the trace is written");
