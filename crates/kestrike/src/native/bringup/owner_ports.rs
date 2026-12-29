@@ -107,6 +107,10 @@ pub(crate) struct Raised<'e, 't, S> {
 }
 
 impl<'e, 't, S> Raised<'e, 't, S> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refusal names its owner, its pool, its cause and the release stage that kept a part, as the start error of one owner does"
+    )]
     pub(crate) fn raise<P: Platform>(
         mut stages: S,
         owner: usize,
@@ -183,6 +187,10 @@ impl<'e, 't, S> Raised<'e, 't, S> {
         }
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refusal names its owner, its pool, its cause and the release stage that kept a part, as the start error of one owner does"
+    )]
     pub(crate) fn lend<P: Platform, R>(
         &mut self,
         arena: &BufferArena<P>,
@@ -301,6 +309,10 @@ impl<'e, 't> PortUp<'e, 't> {
     /// # Errors
     ///
     /// `lend` returns [`PortRefused`] when the wire or the burst refuses, or when an earlier body unwound.
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refusal names its owner, its pool, its cause and the release stage that kept a part, as the start error of one owner does"
+    )]
     pub fn lend<P: Platform, R>(
         &mut self,
         arena: &BufferArena<P>,

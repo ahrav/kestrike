@@ -305,6 +305,8 @@ impl Steps {
     }
 }
 
+pub(super) type Watch = Box<dyn Fn(Step)>;
+
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
 pub(super) struct Script {
@@ -371,7 +373,7 @@ pub(super) struct Script {
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
-    pub(super) watch: RefCell<Option<Box<dyn Fn(Step)>>>,
+    pub(super) watch: RefCell<Option<Watch>>,
     pub(super) wire: RefCell<Option<Rc<RefCell<mock::MockPort>>>>,
     pub(super) lcore: Cell<bool>,
 }

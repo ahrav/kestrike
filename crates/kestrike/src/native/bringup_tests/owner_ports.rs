@@ -211,6 +211,10 @@ fn whole() -> Vec<Step> {
 
 type Outcome = Result<Ported<()>, PortRefused>;
 
+#[expect(
+    clippy::result_large_err,
+    reason = "the cases compare the whole refusal of a port"
+)]
 fn tenure<'t>(
     rigged: &Rigged<'_>,
     serial: &Serial,
@@ -386,6 +390,10 @@ fn no_step_of_a_neighbour_s_port_runs_inside_a_start_or_a_stop_and_an_owner_atta
     );
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "the cases compare the whole refusal of a port"
+)]
 fn alone(owner: usize) -> Outcome {
     Err(PortRefused {
         owner,
@@ -444,6 +452,10 @@ fn a_failed_start_of_port_1_gives_its_own_pools_and_proof_back_and_leaves_port_0
     ];
     thread::scope(|scope| {
         let (rigged, serial, serving, over) = (&rigged, &serial, &serving, &over);
+        #[expect(
+            clippy::result_large_err,
+            reason = "the cases compare the whole refusal of a port"
+        )]
         let neighbour = scope.spawn(move || {
             let arena = new_arena_of_config();
             let mut registration = registered(rigged.shared.registrations, &arena);
