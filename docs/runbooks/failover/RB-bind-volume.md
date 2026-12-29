@@ -227,7 +227,7 @@ Each line below holds before step 1. A line that holds a command is a read and c
   The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there.
 - **A bind of kind `hdd` of an EBS volume.**
   A bind of kind `hdd` of an EBS volume, which this runbook otherwise excludes, is held to its own read of the volume.
-  For that bind the volume is an `st1` or `sc1` volume with Multi-Attach off: step 1's read prints `st1` or `sc1`, a tab and `False`, and where it prints anything else, or nothing, the procedure stops there with `{bind_host}` blocked.
+  For that bind the volume is an `st1` volume with Multi-Attach off: step 1's read prints `st1`, a tab and `False`, and where it prints anything else, `sc1` among it, or nothing, the procedure stops there with `{bind_host}` blocked.
 
 ## Steps
 
@@ -310,7 +310,7 @@ the bind has its inputs, its refusals and its verdict in
   and nothing behind it, no line of `blkid` and `exit 2`: no file system, partition table or other signature
   that these two reads know. For a bind that takes the ENI, the metadata read prints `200` and `exit 0`: the endpoint is enabled, it
   answered the request for a token, and that answer reached this shell. For a bind of kind `hdd` of an EBS volume,
-  the read prints `st1` or `sc1`, a tab and `False` in the place of that line. The second block prints the posture
+  the read prints `st1`, a tab and `False` in the place of that line. The second block prints the posture
   and the modules the tool accepts:
   - one mount line, `mount: /sys root / type sysfs`, and no `mount table: unreadable`;
   - with a guest IOMMU, one name or more behind `/sys/class/iommu:`, and the parameter's line ends in `N` or in
@@ -435,9 +435,9 @@ the bind has its inputs, its refusals and its verdict in
   and step 3 would refuse with `kestrike-bind: instance metadata:` or with `Eni(Metadata("<path>"))`. The endpoint,
   the tokens and the hop limit are the instance's metadata options, which the provider holds and no line of this
   runbook changes: escalate to `{escalation_owner}` with the read's output. The read of the volume's type, for a bind
-  of kind `hdd` of an EBS volume: the read printed anything but one line of `st1` or `sc1`, a tab and `False` (another
-  type, `True`, an error line, an empty reply) or gave no reply: stop ahead of the bind with `{bind_host}` blocked,
-  make no bind of that kind and start no owner of the volume on it. The volume is not shown to be an HDD volume that
+  of kind `hdd` of an EBS volume: the read printed anything but one line of `st1`, a tab and `False` (another
+  type, `sc1` among them, `True`, an error line, an empty reply) or gave no reply: stop ahead of the bind with `{bind_host}` blocked,
+  make no bind of that kind and start no owner of the volume on it. The volume is not shown to be an `st1` volume that
   one host alone can attach, the bind does not judge the volume's type, and that kind's owner sends no reservation
   command that would keep a second host off it. Where the operator holds no profile `{ec2_read_profile}`, the read is
   not made, and the same stop holds.
@@ -4335,6 +4335,8 @@ What explains each line of [the entry conditions](#the-entry-conditions), in tha
   A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS).
 - **A bind of kind `hdd` of an EBS volume.**
   The owner of that kind takes the volume with no reservation command, on the driver's claim that one host alone reaches it, so no command of the owner keeps a second host off a volume that two can attach.
+  Of the provider's HDD types the bind takes `st1` alone: a tenure writes its journal's units and its checkpoint slots a second time behind its own completions, the one run behind that on a provider's HDD volume read an `st1` volume (the row COMPLETED-LANDS-NO-LATER of [the storage assumptions](../../storage-assumptions.md)), and no `sc1` volume was attached in any run.
+  The owner reads no volume type, so step 1's read is the one place that holds this.
 
 ## What has been run
 
@@ -4380,8 +4382,8 @@ statements, and what does not:
   controller of another pair: no run shows two lines of another value, a `grep:` line or more than two lines,
   and the pairs `1d0f:0065` and `1d0f:0061` of the item above are what the tool's refusal and one bare-metal
   instance showed, by no run of this read.
-- The volume type for a bind of kind `hdd` (Entry conditions, step 1): step 1's read ran 0 times against an `st1` or
-  an `sc1` volume, so no run shows the line step 1 expects for that bind. That the owner of kind `hdd` sends no
+- The volume type for a bind of kind `hdd` (Entry conditions, step 1): step 1's read ran 0 times against an `st1`
+  volume, so no run shows the line step 1 expects for that bind. That the owner of kind `hdd` sends no
   reservation command is the acceptance table's code, which gives that kind the mechanism of a single reach in the
   place of NVMe reservations.
 - The volume type ([Entry conditions](#the-entry-conditions)): that the owner's attach refuses a controller that reports bit 0 of CTRATT
