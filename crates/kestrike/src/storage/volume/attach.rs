@@ -955,7 +955,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             u32::try_from(composed.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
         let response_buffers = pooled.pool(PoolKind::ReadResponse).count as usize;
         let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
-        let run_units = (maintenance.min(geometry.max_transfer()) as usize / UNIT_LEN).max(1);
+        let run_units = (maintenance.min(4 * geometry.max_transfer()) as usize / UNIT_LEN).max(1);
         let unit_copy = run_units * UNIT_LEN;
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
@@ -1039,7 +1039,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let bulk_max = warm
             .filter(|plan| plan.envelope > 0)
             .map_or(0, |plan| plan.read_len())
-            .max(u64::from(area.layout().unit));
+            .max(u64::from(area.layout().unit))
+            .max(unit_copy as u64);
         let io = super::super::recovery::IoShare::of(composed.recovery.io, bulk_max).ok_or(
             AttachError::RecoveryLimits {
                 unit: bulk_max as u32,
