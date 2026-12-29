@@ -33,7 +33,7 @@ use crate::run::tests::{
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{
-    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, status,
+    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, program_of, status,
 };
 
 /// The unit file of the supervisor, beside the binary's crate.
@@ -1148,6 +1148,86 @@ fn launch_states_three_different_digests_in_one_answer_each_of_the_thing_its_lin
         launched_at(&files, &line, Ok(candidate)),
         (0, lines, String::new())
     );
+    removed([files, state]);
+}
+
+/// The second line of `launch` ends with the program that the newest start's command names, where it names
+/// one by one reading, so an operator reads it beside the third line's path. A supervisor names its
+/// program's path once, at its own start, and a supervisor that was started through a link starts each
+/// child from the file the link named then: behind a switch of the link the third line, which reads this
+/// invocation's path, states the digest of a file that supervisor starts no child from, and a word that
+/// printed no program would leave the two paths' difference to the record's own text. The program stands
+/// in the path's spelling, with a blank as itself and a line's backslash doubled. A command that holds the
+/// words ` run --config ` twice, in its program's path or in its configuration's, names its program by no
+/// one reading and prints none: a word that cut at the first of them would print another path than the
+/// supervisor starts, and one that cut at the last a path with the program's words in it. A command with
+/// no program ahead of the words, and one of another form, print none.
+#[test]
+fn launch_ends_its_second_line_with_the_program_of_the_newest_start_s_command() {
+    let rows: [(&[u8], Option<&[u8]>); 7] = [
+        (
+            b"/opt/k/v1/kestrike-owner run --config /etc/kestrike-owner/a.conf --incarnation 7 --ended \
+              none --takeover unsettled --status-fd 10",
+            Some(b"/opt/k/v1/kestrike-owner"),
+        ),
+        (
+            b"/opt/a b\\c/owner run --config /etc/a b.conf --incarnation 7",
+            Some(b"/opt/a b\\c/owner"),
+        ),
+        (
+            b"/opt/x run --config /owner run --config /etc/a.conf --incarnation 7",
+            None,
+        ),
+        (
+            b"/opt/owner run --config /etc/y run --config /a.conf --incarnation 7",
+            None,
+        ),
+        (b" run --config /etc/a.conf --incarnation 7", None),
+        (b"owner run", None),
+        (b"", None),
+    ];
+    for (command, program) in rows {
+        assert_eq!(program_of(command), program, "{}", command.escape_ascii());
+    }
+
+    let (files, state, config) = lab_host("launch-program", None);
+    let line = ["--config", config.to_str().expect("a path of text")];
+    let image = hex_of(&std::fs::read("/proc/self/exe").expect("this executable's bytes"));
+    let candidate = files.join("candidate");
+    let bytes = b"the bytes of the build a link now names\n";
+    std::fs::write(&candidate, bytes).expect("the candidate");
+    let recorded = "ab".repeat(32);
+    let answered = |command: &str, program: &str| {
+        let record = format!(
+            "start volume={VOLUME} incarnation=7 at_us=100 pid=41 started=9 \
+             executable-sha256={recorded} command={command}\n"
+        );
+        std::fs::write(state.join(RECORD_NAME), record).expect("the record");
+        let lines = format!(
+            "answering executable-sha256={image}\n\
+             newest-start volume={VOLUME} incarnation=7 pid=41 executable-sha256={recorded}{program}\n\
+             would-start executable-sha256={} path={}\n",
+            hex_of(bytes),
+            spelled(&candidate)
+        );
+        assert_eq!(
+            launched_at(&files, &line, Ok(candidate.clone())),
+            (0, lines, String::new()),
+            "{command}"
+        );
+    };
+    let words = "run --config /etc/kestrike-owner/a.conf --incarnation 7 --ended none --takeover \
+                 unsettled --status-fd 10";
+    answered(
+        &format!("/opt/k/v1/kestrike-owner {words}"),
+        " program=/opt/k/v1/kestrike-owner",
+    );
+    answered(
+        &format!("/opt/a b\\c/owner {words}"),
+        r" program=/opt/a b\\c/owner",
+    );
+    answered(&format!("/opt/x run --config /owner {words}"), "");
+    answered("owner run", "");
     removed([files, state]);
 }
 

@@ -5,7 +5,9 @@ use std::fs;
 
 use super::reader::within;
 use super::record::Record;
-use super::{EndLabel, Finished, Kept, RECORD_NAME, Reading, Started, Waited, newest, read};
+use super::{
+    EndLabel, Finished, Kept, RECORD_NAME, Reading, Started, Waited, newest, read, read_start,
+};
 use crate::bind::fixture::temp_base;
 use crate::failover::records::{NamedCheckpoint, VolumeId};
 use crate::failover::report::{Ended, Phase, Withdrawal};
@@ -444,6 +446,64 @@ fn the_reader_returns_the_last_line_of_the_newest_end_s_child_and_prints_it_behi
              line volume=vol-0a incarnation=9 at_us=142 text=checkpoint: none\n"
         )
     );
+}
+
+/// COMMAND-BY-PLACE. The reader returns the newest start with its command line as its line holds it behind
+/// `command=`, blanks and all, behind `started=` in a line of the form before the digest's field and behind
+/// that field in a line that states one, a digest or `unread`. A `command=` in another place is no field: a
+/// reader that took the text behind the line's first `command=` would return the words of a line whose
+/// third field is another one. A later start's command replaces an earlier one's, a part of a `start` line
+/// behind the last line feed is no start, and a record with no start gives none.
+#[test]
+fn the_reader_returns_the_newest_start_s_command_from_its_one_place() {
+    let command = |own: &str| {
+        let record = format!("start volume=vol-0a incarnation=7 at_us=100 pid=41 {own}\n");
+        let (started, command) = read_start(record.as_bytes()).expect("a start");
+        assert_eq!(started, start(7, 100, 41), "{own}");
+        command.map(|command| String::from_utf8(command.to_vec()).expect("the command is text"))
+    };
+    let words = "/opt/k v1/owner run --config /etc/a b.conf --incarnation 7";
+    assert_eq!(
+        command("started=9 command=owner run").as_deref(),
+        Some("owner run")
+    );
+    assert_eq!(
+        command(&format!(
+            "started=9 executable-sha256=unread command={words}"
+        ))
+        .as_deref(),
+        Some(words)
+    );
+    assert_eq!(
+        command("started=9 command=owner command=x run").as_deref(),
+        Some("owner command=x run")
+    );
+    assert_eq!(command("started=9 note=x command=owner run"), None);
+    assert_eq!(command("command=owner run"), None);
+    assert_eq!(command("started=9"), None);
+
+    let stated = format!(
+        "start volume=vol-0a incarnation=8 at_us=130 pid=43 started=11 executable-sha256={} \
+         command={words}\n",
+        "ab".repeat(32)
+    );
+    let earlier =
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n";
+    let later = format!("{earlier}{stated}");
+    let (newest, command) = read_start(later.as_bytes()).expect("a start");
+    assert_eq!(newest.incarnation.get(), 8);
+    assert_eq!(command, Some(words.as_bytes()));
+    let torn =
+        format!("{later}start volume=vol-0a incarnation=9 at_us=140 pid=44 started=12 command=x");
+    let (whole, _) = read_start(torn.as_bytes()).expect("a start");
+    assert_eq!(
+        whole.incarnation.get(),
+        8,
+        "the part behind the last line feed is no line"
+    );
+    let ended = "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed\n";
+    assert_eq!(read_start(ended.as_bytes()), None);
+    assert_eq!(read_start(b""), None);
 }
 
 /// Over a record that holds an end and no start, as the tail of a long record can, the reader returns that

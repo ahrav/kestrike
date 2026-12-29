@@ -43,6 +43,11 @@
 //!   holds the field's text is a start with no digest, and a line whose field states a digest reads as
 //!   that digest whatever its command line holds. The reader carries no digest from one `start` line to
 //!   another.
+//! - COMMAND-BY-PLACE: a start's command line is the text behind `command=` to the line's end, where that
+//!   field stands in its one place: behind `pid=` and `started=`, and behind the digest's field where the
+//!   line states one. The text is returned as the line holds it, the program and its words with a blank
+//!   between each two, so it does not tell a blank inside a word from one between two words. A `command=`
+//!   in another place, as inside a command line, is no field.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -185,6 +190,34 @@ fn named<T: Copy + fmt::Debug>(table: &[T], name: &str) -> Option<T> {
     table.iter().find(spelled).copied()
 }
 
+/// The lines of `record` that count (WHOLE-LINES-ONLY), oldest first: each as its kind, the three fields
+/// every line carries and the kind's own fields to the line's end.
+fn lines(record: &[u8]) -> impl DoubleEndedIterator<Item = (&[u8], Head, &[u8])> {
+    let mut lines: Vec<&[u8]> = record.split(|byte| *byte == b'\n').collect();
+    // The part behind the last line feed is no line.
+    lines.pop();
+    lines.into_iter().filter_map(|line| {
+        // A part of a line that a write left ends in a carriage return.
+        if line.ends_with(b"\r") {
+            return None;
+        }
+        let mut parts = line.splitn(5, |byte| *byte == b' ');
+        let kind = parts.next()?;
+        let head = head(&mut parts)?;
+        Some((kind, head, parts.next().unwrap_or_default()))
+    })
+}
+
+/// The newest start of `record` and its command line, by the rules [`read`] reads a start by (BYTES-IN,
+/// NEWEST-BY-ORDER, WHOLE-LINES-ONLY, COMMAND-BY-PLACE): the last `start` line that counts, and the text
+/// behind its `command=`, `None` for a line with no such field in its place.
+pub fn read_start(record: &[u8]) -> Option<(Started, Option<&[u8]>)> {
+    let starts = lines(record).filter(|(kind, ..)| *kind == b"start");
+    let mut starts =
+        starts.filter_map(|(_, head, own)| Some((started(&head, own)?, commanded(own))));
+    starts.next_back()
+}
+
 /// Reads `record`, the bytes of a supervisor's record or of its end (BYTES-IN, NEWEST-BY-ORDER,
 /// WHOLE-LINES-ONLY, KEPT-LINES-OF-THE-NEWEST-START).
 pub fn read(record: &[u8]) -> Reading {
@@ -203,27 +236,13 @@ pub fn read(record: &[u8]) -> Reading {
     let mut last = None;
     // The label of the last tenure that withdrew so far, and whether a start stands behind the last end.
     let (mut withdrew, mut restarted) = (None, true);
-    let mut lines: Vec<&[u8]> = record.split(|byte| *byte == b'\n').collect();
-    // The part behind the last line feed is no line.
-    lines.pop();
-    for line in lines {
-        // A part of a line that a write left ends in a carriage return.
-        if line.ends_with(b"\r") {
-            continue;
-        }
-        // The kind, the three fields every line carries, and the kind's own fields to the line's end.
-        let mut parts = line.splitn(5, |byte| *byte == b' ');
-        let kind = parts.next();
-        let Some(head) = head(&mut parts) else {
-            continue;
-        };
-        let own = parts.next().unwrap_or_default();
+    for (kind, head, own) in lines(record) {
         // Whether the line names the newest start so far: its volume and its incarnation.
         let names_start = reading.start.is_some_and(|start| {
             start.volume == head.volume && start.incarnation == head.incarnation
         });
         match kind {
-            Some(b"start") => {
+            b"start" => {
                 if let Some(start) = started(&head, own) {
                     reading.start = Some(start);
                     (reading.phase, reading.custody) = (None, false);
@@ -232,7 +251,7 @@ pub fn read(record: &[u8]) -> Reading {
                     restarted = true;
                 }
             }
-            Some(b"status") if names_start => {
+            b"status" if names_start => {
                 if let Some((phase, withdrawal)) = phased(own) {
                     reading.phase = Some(phase);
                     reading.served |= restarted && phase == Phase::Serving;
@@ -241,7 +260,7 @@ pub fn read(record: &[u8]) -> Reading {
                     }
                 }
             }
-            Some(b"line") if names_start => {
+            b"line" if names_start => {
                 if let Some(text) = own.strip_prefix(b"text=") {
                     reading.custody |= text.starts_with(CUSTODY.as_bytes());
                     let line = Kept {
@@ -257,7 +276,7 @@ pub fn read(record: &[u8]) -> Reading {
                     kept.push_back(line);
                 }
             }
-            Some(b"end") => {
+            b"end" => {
                 if let Some(end) = finished(&head, own) {
                     reading.custody &= !names_start;
                     reading.end = Some(end);
@@ -275,7 +294,8 @@ pub fn read(record: &[u8]) -> Reading {
 }
 
 /// A `start` line from its head and its own fields: the process ID, and the digest where the line states
-/// one in its place (IMAGE-BY-PLACE). The tick the process started in and the command line are not read.
+/// one in its place (IMAGE-BY-PLACE). The tick the process started in is not read, and the command line is
+/// [`commanded`]'s.
 fn started(head: &Head, own: &[u8]) -> Option<Started> {
     let mut words = own.split(|byte| *byte == b' ');
     let pid = value(&mut words, "pid=")?.parse().ok()?;
@@ -288,6 +308,21 @@ fn started(head: &Head, own: &[u8]) -> Option<Started> {
         pid,
         image: stated.and_then(digest),
     })
+}
+
+/// The command line of a `start` line, from the line's own fields (COMMAND-BY-PLACE): the text behind
+/// `command=` to the line's end, where that field is the third of them, or the fourth behind the digest's
+/// field.
+fn commanded(own: &[u8]) -> Option<&[u8]> {
+    let mut fields = own.splitn(3, |byte| *byte == b' ');
+    fields.next()?.strip_prefix(b"pid=")?;
+    fields.next()?.strip_prefix(b"started=")?;
+    let rest = fields.next()?;
+    let rest = match rest.strip_prefix(DIGEST.as_bytes()) {
+        Some(_) => rest.splitn(2, |byte| *byte == b' ').nth(1)?,
+        None => rest,
+    };
+    rest.strip_prefix(b"command=")
 }
 
 /// The own fields of a `status` line: its phase, then the withdrawal label where the line carries one, each
@@ -414,19 +449,39 @@ pub fn newest(state: &Path) -> io::Result<Reading> {
     within(state, TAIL_BYTES)
 }
 
+/// The newest start of the supervisor's record of the state directory `state`, with its command line
+/// ([`read_start`]), over the part of the record that [`newest`] examines and by one read of it.
+///
+/// # Errors
+///
+/// As [`newest`].
+pub fn newest_start(state: &Path) -> io::Result<Option<(Started, Option<Vec<u8>>)>> {
+    let (tail, from) = examined(state, TAIL_BYTES)?;
+    let newest = read_start(&tail[from..]);
+    Ok(newest.map(|(start, command)| (start, command.map(<[u8]>::to_vec))))
+}
+
 /// [`newest`] over the record's last `bound` bytes at the most.
 pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
+    let (tail, from) = examined(state, bound)?;
+    Ok(read(&tail[from..]))
+}
+
+/// The record's last `bound` bytes at the most, and the place in them that a read examines them from: their
+/// first byte where they begin at the record's first byte, and behind their first line feed, or their end
+/// where they hold none, where they begin behind it.
+fn examined(state: &Path, bound: u64) -> io::Result<(Vec<u8>, usize)> {
     let mut record = HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?;
     let from = record.metadata()?.len().saturating_sub(bound);
     record.seek(SeekFrom::Start(from))?;
     let mut tail = Vec::new();
     record.take(bound).read_to_end(&mut tail)?;
     let whole = match from {
-        0 => &tail[..],
+        0 => 0,
         _ => {
             let first = tail.iter().position(|byte| *byte == b'\n');
-            first.map_or(&[][..], |feed| &tail[feed + 1..])
+            first.map_or(tail.len(), |feed| feed + 1)
         }
     };
-    Ok(read(whole))
+    Ok((tail, whole))
 }

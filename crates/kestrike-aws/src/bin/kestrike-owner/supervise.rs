@@ -44,7 +44,15 @@
 //!     ahead of the open. `unread` where the record cannot be read, where no complete start stands in the
 //!     examined part, as for an empty record and for one whose starts all stand ahead of that part, or
 //!     where the newest `start` line states no digest: a line of a build before the field, and one whose
-//!     supervisor took no digest inside its bound;
+//!     supervisor took no digest inside its bound. Where that start's command names its program by one
+//!     reading, the line ends with ` program=` and the program's path, in the third line's spelling: the
+//!     path that start's supervisor started its child from, which it read once, at its own start, and
+//!     starts each later child from. A command names its program so where it holds the words ` run
+//!     --config ` once, behind a program: the record writes a blank between two words and inside a word
+//!     alike, so a command that holds them twice, as one whose program's path holds them, gives no
+//!     `program=`. The third line reads this invocation's path. Where the two paths differ, as behind a
+//!     link that was switched under a running supervisor and for a word started by another path, the
+//!     third line's digest is of a file that this supervisor starts no child from;
 //!   - `would-start`: a read of the file at the path the kernel names for this invocation's executable,
 //!     at this lookup, with that path behind `path=` to the line's end.
 //!     The entry at the path is pinned with no open for data, and only where the pin shows a regular file
@@ -62,11 +70,13 @@
 //!   (`kestrike::bind::escaped_path`): a byte of printable ASCII stands as itself, but for the backslash,
 //!   the single and the double quote, which stand behind a backslash; a tab, a carriage return and a line
 //!   feed read `\t`, `\r` and `\n`; and every other byte reads `\x` and its two lowercase hexadecimal
-//!   digits. A reader takes the text behind the line's first ` path=` to the line's end and turns each
+//!   digits. A reader takes the text behind the line's first ` path=`, and behind the second line's first
+//!   ` program=`, to the line's end and turns each
 //!   such escape back into its byte, so two different paths never print alike. A cause is the word's own
 //!   text, with an error's text behind it where it names one; each line feed and carriage return of it is
-//!   printed as a space. The one cause that stands ahead of a path is the word's own text and holds no
-//!   ` path=`; a third line whose cause opens with `this executable's path:` holds that cause to its end
+//!   printed as a space. The one cause that stands ahead of a path, on the second line and on the third,
+//!   is the word's own text and holds no ` path=` and no ` program=`; a third line whose cause opens with
+//!   `this executable's path:` holds that cause to its end
 //!   and no path, since the lookup gave none.
 //!
 //!   The word takes no lock, makes no entry and no record, opens no device and constructs no gate, so it
@@ -141,16 +151,17 @@
 //! entry's retention account counts its suffix among those whose first hole is damage or ends their
 //! unflushed tail, which a torn write raises as well.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use kestrike::bind::supervise::{
-    Failed, POLICY, Program, Stopped, Supervision, file_sha256, newest, supervise,
+    Failed, POLICY, Program, Stopped, Supervision, file_sha256, newest, newest_start, supervise,
 };
 use kestrike::bind::{Host, Mappings, escaped_path};
 use kestrike::failover::records::VolumeId;
@@ -412,10 +423,27 @@ fn stated(digest: &Result<[u8; 32], String>) -> String {
     }
 }
 
+/// The words that stand behind the program in the command line a supervisor starts each child with, as a
+/// `start` line holds them: a blank, `run`, a blank, `--config` and a blank (`Words::written`).
+const PROGRAM_END: &[u8] = b" run --config ";
+
+/// The program of `command`, a start's command line as the supervisor's record holds it: the bytes ahead of
+/// [`PROGRAM_END`], where the command holds those words once and a program stands ahead of them. The record
+/// writes a blank between two words and inside a word alike, so a command that holds the words twice, as
+/// one whose program's path or whose configuration's path holds them, names its program by no one reading,
+/// and the answer is `None`; so it is for a command of another form.
+pub(crate) fn program_of(command: &[u8]) -> Option<&[u8]> {
+    let mut found = (0..command.len()).filter(|at| command[*at..].starts_with(PROGRAM_END));
+    let first = found.next().filter(|at| *at > 0)?;
+    found.next().is_none().then(|| &command[..first])
+}
+
 /// The word `launch`: three lines on `out`, the standard output's duplicate, each a digest that was read
 /// from the thing its line names or `unread` with the cause. The first is this process's own image; the
 /// second the newest complete start in the part of the record that the word examined in the
-/// configuration's state directory (the reader's `newest`), with the digest its line states; the third the
+/// configuration's state directory (the reader's `newest_start`), with the digest its line states and, where that
+/// start's command names its program by one reading ([`program_of`]), that program's path at the line's
+/// end; the third the
 /// file at `next`, the path the kernel named for this invocation's executable at the lookup its caller
 /// made. The word takes no lock and makes no entry, and it writes its lines to `out` and its refusals to
 /// `err` alone.
@@ -439,16 +467,18 @@ pub(crate) fn launch(
         Some(digest) => Ok(digest),
         None => unread("/proc/self/exe could not be read"),
     };
-    let (started, recorded) = match newest(&config.state).map(|reading| reading.start) {
+    let (started, recorded, program) = match newest_start(&config.state) {
         Err(error) => (
             String::new(),
             Err(format!("the supervisor's record: {error}")),
+            String::new(),
         ),
         Ok(None) => (
             String::new(),
             unread("no complete start stands in the part of the record that the word examined"),
+            String::new(),
         ),
-        Ok(Some(start)) => {
+        Ok(Some((start, command))) => {
             let (volume, incarnation) = (start.volume.as_str(), start.incarnation.get());
             let named = format!(
                 " volume={volume} incarnation={incarnation} pid={}",
@@ -457,7 +487,12 @@ pub(crate) fn launch(
             let recorded = start
                 .image
                 .map_or_else(|| unread("the start's line states no digest"), Ok);
-            (named, recorded)
+            let program = command.as_deref().and_then(program_of);
+            let program = program.map_or_else(String::new, |program| {
+                let program = Path::new(OsStr::from_bytes(program));
+                format!(" program={}", escaped_path(program))
+            });
+            (named, recorded, program)
         }
     };
     let (next, path) = match next {
@@ -474,7 +509,7 @@ pub(crate) fn launch(
         }
     };
     let lines = format!(
-        "answering {}\nnewest-start{started} {}\nwould-start {}{path}\n",
+        "answering {}\nnewest-start{started} {}{program}\nwould-start {}{path}\n",
         stated(&answering),
         stated(&recorded),
         stated(&next)
