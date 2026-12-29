@@ -546,6 +546,7 @@ fn kept_through_the_ring(
 
 #[test]
 fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_published_last() {
+    let _turn = super::one_of_two_at_400_mib();
     four_regions(None, 65_539);
 }
 
@@ -1548,21 +1549,25 @@ fn carries(unit_ns: u64, pace: u64, span: (u64, u64)) {
 
 #[test]
 fn an_owner_whose_pressed_pass_takes_ten_seconds_is_acknowledged_3_500_changes_a_second() {
+    let _turn = super::one_of_two_at_400_mib();
     carries(24_000_000, 3_500, (15, 45));
 }
 
 #[test]
 fn an_owner_whose_pressed_pass_takes_ten_seconds_is_acknowledged_4_500_changes_a_second() {
+    let _turn = super::one_of_two_at_400_mib();
     carries(24_000_000, 4_500, (15, 45));
 }
 
 #[test]
 fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_3_500_changes_a_second() {
+    let _turn = super::one_of_two_at_400_mib();
     carries(75_000_000, 3_500, (35, 95));
 }
 
 #[test]
 fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_4_500_changes_a_second() {
+    let _turn = super::one_of_two_at_400_mib();
     carries(75_000_000, 4_500, (35, 95));
 }
 
@@ -3132,6 +3137,7 @@ const EBS_REGION: u64 = 16_387;
 #[test]
 fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_second_where_it_has_doubled()
  {
+    let _turn = super::one_of_two_at_400_mib();
     let filled = filled_fresh(65_536, 8);
     assert_eq!(delta_blocks(&filled.plan.layout()), EBS_REGION, "premise");
     let half = EBS_REGION - EBS_REGION / 2;
@@ -3154,6 +3160,7 @@ fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_se
 
 #[test]
 fn a_restarted_tenure_whose_unit_commands_answer_4_7_ms_late_from_its_first_fill_refuses_no_fill() {
+    let _turn = super::one_of_two_at_400_mib();
     let filled = filled_fresh(65_536, 8);
     let left = beside_late_units(&filled, 4_700, (400, 45));
     assert_eq!(
