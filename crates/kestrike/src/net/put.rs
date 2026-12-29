@@ -227,6 +227,8 @@ enum Ahead {
 
 enum Stage<'s, 'a, P: Platform> {
     Authority(FillAttempt<'s, P>),
+    /// The owner defers the offer when PREPARE encounters the class's global or per-peer limit. Each resent PREPARE retries admission.
+    Standing(FillAttempt<'s, P>),
     /// `Claiming` retains the attempt for retry and its last refusal for status reporting. A `PayloadFull` refusal marks the waiter with `admitted.units()`.
     Claiming(
         FillAttempt<'s, P>,
@@ -699,6 +701,10 @@ pub struct PutReport {
     pub refused_fill_slots: u64,
     /// `refused_class` counts PREPAREs that return `RequestPressure` when the PUT's class reaches its global or per-peer limit.
     pub refused_class: u64,
+    /// `class_waits` counts PREPAREs the owner defers when a PUT's class reaches its global or per-peer limit.
+    pub class_waits: u64,
+    /// `class_waiters` counts PUTs waiting for class capacity. Each occupies one of its peer's PUT places.
+    pub class_waiters: u32,
     /// `refused_journal` counts PUTs for which the journal refused room for one widest-body record per grant-holding PUT plus one for the requesting PUT. A multi-extent PUT reports the refusal at PREPARE; a single-extent waiter reports the refusal from its latest claim check.
     pub refused_journal: u64,
     /// PREPAREs of one extent that found the journal short of that room and began to wait for it as run waiters.
@@ -1834,13 +1840,14 @@ impl<'m> PutCore<'m> {
             .check(session.peer)
             .map_err(BeginRefusal::Admission)?;
         let peer = usize::from(session.peer.0);
-        if self.live >= self.config.puts {
+        if self.live >= self.config.puts && !self.yield_place(requests, session.peer, now_us) {
             return Err(BeginRefusal::Live(LiveCause::GlobalCap));
         }
         if self
             .peers
             .get(peer)
             .is_none_or(|&held| held >= self.config.peer_puts)
+            && !self.yield_place(requests, session.peer, now_us)
         {
             return Err(BeginRefusal::Live(LiveCause::PeerShare));
         }
@@ -1988,6 +1995,9 @@ impl<'m> PutCore<'m> {
                 Some(Stage::Claiming(..) | Stage::Placing(_) | Stage::Priming(_)) => {
                     put.reply(serve, None, Kind::PutAuthority, None, 0);
                 }
+                Some(Stage::Standing(_)) => {
+                    self.prepare_again(requests, serve, volume, table, session, header, now_us);
+                }
                 _ => {}
             },
             Kind::PutCancel => {
@@ -2062,11 +2072,79 @@ impl<'m> PutCore<'m> {
                     _ => self.prime(requests, serve, volume, table, now_us),
                 }
             }
+            Err(ReserveRefusal::Class(units)) if self.stands(put, now_us) => {
+                if let Some(Stage::Authority(attempt)) = put.stage.take() {
+                    put.stage = Some(Stage::Standing(attempt));
+                }
+                put.ahead = Ahead::Unasked;
+                self.report.begin_to_prepare_us -= now_us.saturating_sub(put.begun_us);
+                self.report.class_waits += 1;
+                self.report.class_waiters += 1;
+                self.refused_run = self.refused_run.max(units);
+            }
             Err(refusal) => {
                 let status = self.reserve_status(refusal);
                 self.fail(requests, serve, table, status, now_us);
             }
         }
+    }
+
+    fn stands<P: Platform>(&self, put: &Put<'_, '_, P>, now_us: u64) -> bool {
+        let half_us = self.config.run_wait_us / 2;
+        now_us.saturating_sub(put.begun_us) < half_us
+            && now_us.saturating_add(half_us) < put.deadline_us
+    }
+
+    /// Takes a resent PREPARE of a [`Stage::Standing`] PUT as its first.
+    #[expect(clippy::too_many_arguments)]
+    #[cold]
+    #[inline(never)]
+    fn prepare_again<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        table: RequestId,
+        session: Admitted,
+        header: &Header,
+        now_us: u64,
+    ) {
+        if let Some(put) = requests.put_mut(table)
+            && let Some(Stage::Standing(attempt)) = put.stage.take()
+        {
+            put.stage = Some(Stage::Authority(attempt));
+            self.report.class_waiters -= 1;
+        }
+        self.prepare(requests, serve, volume, table, session, header, now_us);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn yield_place<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        peer: PeerId,
+        now_us: u64,
+    ) -> bool {
+        if self.report.class_waiters == 0 {
+            return false;
+        }
+        let mut from = 0;
+        while let Some(rank) = next_set(&self.ranked_live, from) {
+            from = rank + 1;
+            let Some((table, put)) = requests.live_put(self.ranked[rank as usize]) else {
+                continue;
+            };
+            if put.peer != peer || !matches!(put.stage, Some(Stage::Standing(_))) {
+                continue;
+            }
+            let status = self.reserve_status(ReserveRefusal::Class(0));
+            self.report.failed_other += 1;
+            let ended = Some(Terminal::Failed(status));
+            self.end(requests, table, ended, fill_failure(status), now_us);
+            return true;
+        }
+        false
     }
 
     /// One turn of a PUT of several extents, funded with the reservation work: a placement complete at the turn's start takes the shard hold and primes the fill; otherwise the turn places what the work funds, and a partial placement, a placement completed this turn or a busy gate waits for the next turn. A placement that finds no free run for the next extent waits until a run forms or the deadline when it already waited or the waiter count is below the cap; otherwise it ends its PUT in this turn. Another refusal ends the PUT.
@@ -2817,6 +2895,10 @@ impl<'m> PutCore<'m> {
         }
         match put.stage.take() {
             Some(Stage::Authority(attempt)) => attempt.abort(),
+            Some(Stage::Standing(attempt)) => {
+                self.report.class_waiters -= 1;
+                attempt.abort();
+            }
             Some(Stage::Claiming(attempt, admitted, _)) => {
                 self.report.run_waiters -= 1;
                 attempt.abort();
