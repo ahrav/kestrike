@@ -239,7 +239,9 @@ fn volume_page(pages: &[Option<Group>; 2]) -> String {
                 close.asked_us,
                 close.returned_us,
             ];
-            if close.sequence <= open.sequence {
+            if open.sequence == 0 || close.sequence == 0 {
+                Some("a side's sequence is 0, which is no publication")
+            } else if close.sequence <= open.sequence {
                 Some("the close's sequence is not above the open's, which is stale")
             } else if !stamps.is_sorted() {
                 Some(
