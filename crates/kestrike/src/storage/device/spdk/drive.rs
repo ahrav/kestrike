@@ -266,7 +266,8 @@ unsafe extern "C" fn timed_out(
 /// Why a [`Drive`] lends nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LendRefusal {
-    /// The holder's driver is not running, holds a command, or holds a pair or an authority.
+    /// The holder's driver is not running, holds a command, holds a pair or an authority, or serves a part of
+    /// the drive.
     Driver,
     /// The mapped entry names another device than the one the holder's driver attached.
     Entry,
@@ -478,7 +479,8 @@ impl<'l, N: Native> Drive<'l, N> {
     ) -> Result<Self, (LendRefusal, Box<SpdkDisk<'l, N>>)> {
         let split = |disk: &mut SpdkDisk<'l, N>| {
             let idle = disk.state == State::Running && disk.staging().accepted() == 0;
-            if !idle || disk.own.is_some() || disk.authority.is_some() {
+            let whole = disk.slice == Slice::whole(disk.limits.capacity);
+            if !idle || !whole || disk.own.is_some() || disk.authority.is_some() {
                 return Err(LendRefusal::Driver);
             }
             if !config.is_valid() {
