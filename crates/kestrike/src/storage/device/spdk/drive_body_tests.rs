@@ -1335,7 +1335,6 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         permitted: &permitted,
         standing: 64,
         controller: None,
-        boot: Some(BOOT),
         bind: &bind,
         frames: &frames,
         ports: &ports,

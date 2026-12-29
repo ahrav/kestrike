@@ -800,43 +800,6 @@ fn the_holder_s_turn_runs_under_the_serial_lock_and_is_passed_over_one_drain_bou
     );
 }
 
-const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
-
-#[test]
-fn an_owner_s_mark_of_the_boot_stands_in_its_own_directory_behind_a_port_whose_stop_is_unproven() {
-    use super::{Marked, under_mark};
-
-    let setup = Setup::new();
-    let lock = &setup.lock;
-    let stands = || lock.current_boot_mark(BOOT).is_some();
-    let unlisted = under_mark(lock, Some(BOOT), false, || (stands(), false));
-    assert!(
-        matches!(unlisted, Ok((false, None))) && !stands(),
-        "an owner on a host with an IOMMU lays no mark: {unlisted:?}"
-    );
-    let proven = under_mark(lock, Some(BOOT), true, || (stands(), true));
-    assert!(
-        matches!(proven, Ok((true, None))) && !stands(),
-        "the mark stands while the port is up and is lifted behind its proven stop: {proven:?}"
-    );
-    let unread = under_mark(lock, None, true, || ((), true));
-    assert!(
-        matches!(unread, Err(Marked::Unread)) && !stands(),
-        "a listed host whose boot does not read brings no port up: {unread:?}"
-    );
-    let unproven = under_mark(lock, Some(BOOT), true, || (stands(), false));
-    assert!(
-        matches!(unproven, Ok((true, None))) && stands(),
-        "the mark stands behind a port whose stop is unproven: {unproven:?}"
-    );
-    let called = std::cell::Cell::new(false);
-    let next = under_mark(lock, Some(BOOT), true, || (called.set(true), true));
-    assert!(
-        matches!(next, Err(Marked::Stands(_))) && !called.get() && stands(),
-        "the owner's next start of the boot is refused ahead of its port: {next:?}"
-    );
-}
-
 struct Lends {
     lent: Vec<bool>,
     closed: bool,

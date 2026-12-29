@@ -653,8 +653,8 @@ impl<'a> Places<'a> {
 mod ranged;
 
 pub use ranged::{
-    Frame, Frames, Guarded, Linux, Marked, PASSED_US, Parts, Ranged, STOP_BOUND_US, Serves,
-    guarded, passed, stopped, under_mark,
+    Frame, Frames, Guarded, Linux, PASSED_US, Parts, Ranged, STOP_BOUND_US, Serves, guarded,
+    passed, stopped,
 };
 
 #[cfg(test)]
