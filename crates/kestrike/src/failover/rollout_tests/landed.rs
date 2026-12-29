@@ -33,7 +33,7 @@ const LANDED: &[Row] = &[
     ("CheckpointUnit", (0, 3), (3, 3)),
     ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
-    ("Frame", (4, 4), (4, 4)),
+    ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
     ("Link", (10, 14), (13, 13)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 2), (2, 2)),
+    ("SuffixRun", (0, 3), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -69,8 +69,8 @@ const TABLE: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 14), (13, 13)),
-    ("Report", (9, 13), (12, 12)),
+    ("Link", (10, 15), (13, 13)),
+    ("Report", (9, 14), (12, 12)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -680,9 +680,9 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let written = current.versions(link).writes.0;
     assert_eq!(
         current.versions(link),
-        reads(written - 3, written + 1, written)
+        reads(written - 3, written + 2, written)
     );
-    assert_eq!(current.versions(report), reads(9, 13, 12));
+    assert_eq!(current.versions(report), reads(9, 14, 12));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
@@ -729,7 +729,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
             "a rollback onto this build, under the earlier build's agent"
         );
     }
-    let apart = with(Versions::one(written + 2), current.versions(report));
+    let apart = with(Versions::one(written + 3), current.versions(report));
     let neither = FormatRefusal::PresentReads(link);
     assert_eq!(compatible(&current, &apart, false), Err(neither));
     assert_eq!(compatible(&apart, &current, false), Err(neither));

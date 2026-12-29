@@ -15,7 +15,7 @@
     "tag": 32,
     "max_entries": 128,
     "max_len": 73698,
-    "bound": "a report is 354 + 573 * n bytes for n entries; at 128 entries it is 73,698 bytes, within 81,920 bytes, 20 pages of 4,096 and one fifth of the store's 409,600-byte item limit; a reader also takes a report of schema 13, 354 + 611 * n bytes and 78,562 at 128 entries, which leaves 3,358 bytes of the bound, 26 an entry"
+    "bound": "a report is 354 + 573 * n bytes for n entries; at 128 entries it is 73,698 bytes, within 81,920 bytes, 20 pages of 4,096 and one fifth of the store's 409,600-byte item limit; a reader also takes a report of schema 13, 354 + 611 * n bytes and 78,562 at 128 entries, and of schema 14, 354 + 620 * n bytes and 79,714 at 128 entries, which leaves 2,206 bytes of the bound, 17 an entry"
   },
   "wire": {
     "order": "a report is the header, the host part, one entry per volume and the tag; each part lists its fields in wire order with their widths in bytes, and a field's offset is the sum of the widths before it in its part; a row whose parent field is null holds zero bytes",

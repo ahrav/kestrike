@@ -56,8 +56,8 @@ use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_LEN, Ended, Phase, ReportError,
-    VolumeEntry, tables,
+    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_14, ENTRY_LEN, Ended, Phase,
+    ReportError, VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -78,7 +78,7 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (10, 14);
+pub const READS: (u16, u16) = (10, 15);
 pub const STATUS_MOST: usize = status_len(READS.1);
 
 type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
@@ -90,6 +90,7 @@ const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
         12 => Some((ENTRY_11, 11, entry::<ENTRY_11>, true)),
         13 => Some((ENTRY_12, 12, entry::<ENTRY_12>, true)),
         14 => Some((ENTRY_13, 13, entry::<ENTRY_13>, true)),
+        15 => Some((ENTRY_14, 14, entry::<ENTRY_14>, true)),
         _ => None,
     }
 }

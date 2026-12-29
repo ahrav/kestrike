@@ -156,13 +156,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let part = &eleven[eleven.len() - TAG_LEN - 30..eleven.len() - TAG_LEN];
     assert_eq!(part, expected);
     assert_eq!(eleven[48 + 256..48 + 265], [1, 0, 0, 0, 0, 0, 0, 0, 7]);
-    for found in [8_u16, 14] {
+    for found in [8_u16, 15] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
     }
-    for found in [9_u16, 10, 12, 13] {
+    for found in [9_u16, 10, 12, 13, 14] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
@@ -664,7 +664,7 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
     );
     assert_eq!(
         (20 * 4_096 - bytes.len(), 20 * 4_096 - MAX_LEN),
-        (8_222, 3_358),
+        (8_222, 2_206),
         "REPORT-BOUNDED's 81,920 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
@@ -979,6 +979,58 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     let written = writer.seal(&state(), &[held], 0, 0).unwrap();
     let report = Reader::default().accept(&written, key).unwrap();
     assert_eq!((report.schema, report.entries), (12, vec![without(held)]));
+}
+
+#[test]
+fn a_schema_14_entry_carries_the_connect_time_in_its_last_9_bytes_and_the_earlier_forms_carry_none()
+{
+    let plain = kept(Some(5), Some(3), Some(3));
+    let waited = VolumeEntry {
+        connect_us: Some(0x0102_0304_0506_0708),
+        ..plain
+    };
+    let bytes = waited.encode_as::<ENTRY_14>().unwrap();
+    assert_eq!(bytes.len(), 620);
+    assert_eq!(bytes[611..], [1, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(VolumeEntry::decode_as(&bytes), Ok(waited));
+    let thirteen = waited.encode_as::<ENTRY_13>().unwrap();
+    assert_eq!(bytes[..611], thirteen);
+    assert_eq!(VolumeEntry::decode_as(&thirteen), Ok(plain));
+    let absent = plain.encode_as::<ENTRY_14>().unwrap();
+    assert_eq!(absent[611..], [0; 9]);
+    assert_eq!(VolumeEntry::decode_as(&absent), Ok(plain));
+    for count in [0, 118_000, 2_000_001, u64::MAX] {
+        let entry = VolumeEntry {
+            connect_us: Some(count),
+            ..plain
+        };
+        let bytes = entry.encode_as::<ENTRY_14>().unwrap();
+        assert_eq!(bytes[611], 1, "{count}");
+        assert_eq!(bytes[612..], count.to_be_bytes(), "{count}");
+        assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry), "{count}");
+    }
+    for (at, value) in [(611, 2), (612, 1), (619, 1)] {
+        let mut edited = absent;
+        edited[at] = value;
+        let read = VolumeEntry::decode_as(&edited);
+        assert_eq!(read, Err(ReportError::Flag), "byte {at} at {value}");
+    }
+    let id = (host(1), &KEY, [9; 16]);
+    let sealed = sealed_as::<ENTRY_14>(14, id, &state(), &[waited], (1, 0));
+    assert_eq!(sealed.len(), 354 + 620);
+    let report = Reader::default().accept(&sealed, key).unwrap();
+    assert_eq!((report.schema, report.entries), (14, vec![waited]));
+    let mut later = sealed.clone();
+    later[4..6].copy_from_slice(&15_u16.to_be_bytes());
+    let refused = Reader::default().accept(&later, key);
+    assert_eq!(refused, Err(ReportError::Schema { found: 15 }));
+    let earlier = sealed_as::<ENTRY_13>(13, id, &state(), &[waited], (1, 0));
+    let report = Reader::default().accept(&earlier, key).unwrap();
+    assert_eq!((report.schema, report.entries), (13, vec![plain]));
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
+    let report = Reader::default().accept(&written, key).unwrap();
+    assert_eq!((report.schema, report.entries), (12, vec![plain]));
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
