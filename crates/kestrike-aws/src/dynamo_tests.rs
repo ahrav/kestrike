@@ -2908,6 +2908,99 @@ fn a_second_ask_with_nothing_left_of_the_deadline_sends_no_request() {
     assert_eq!(puts(&fake).len(), 1);
 }
 
+fn throttling() -> Plant {
+    Plant::Reply {
+        apply: false,
+        status: 400,
+        body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#ThrottlingException"}"#.to_owned(),
+    }
+}
+
+#[test]
+fn each_ask_behind_a_throttled_ask_ends_at_the_first_ask_s_deadline() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    fake.plant(throttling());
+    let before = Instant::now();
+    let first = table.write_asked(&asked, Ask::Full);
+    let after = Instant::now();
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    assert_eq!(first.1, Pace::Slow);
+    thread::sleep(Duration::from_millis(20));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert!(
+        matches!(&second.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(Duration::from_millis(20));
+    let third = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(third.0, [Ok(Version::new(5).unwrap())]);
+    let limits = limits.lock().unwrap().clone();
+    let slack = Duration::from_millis(1);
+    for (ask, limit) in limits.iter().enumerate() {
+        assert!(
+            before + DEADLINE <= *limit && *limit <= after + DEADLINE + slack,
+            "ask {ask} ends {:?} behind the first ask's start",
+            *limit - before
+        );
+    }
+    let sent = puts(&fake);
+    assert_eq!(sent.len(), 3);
+    for attribute in ["pk", "ver", "val"] {
+        assert_eq!(sent[0]["Item"][attribute], sent[1]["Item"][attribute]);
+        assert_eq!(sent[0]["Item"][attribute], sent[2]["Item"][attribute]);
+    }
+    assert_eq!(fake.commits().len(), 2, "the seeded item and one commit");
+}
+
+#[test]
+fn an_ask_behind_a_throttled_ask_with_nothing_left_of_the_deadline_sends_no_request() {
+    use kestrike::storage::store::{Ask, Pace};
+    let short = Duration::from_millis(40);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(short + Duration::from_millis(10));
+    assert_eq!(
+        table.write_asked(&asked, Ask::Rest),
+        (vec![Err(Fault::Unsent)], Pace::Slow)
+    );
+    assert_eq!(
+        limits.lock().unwrap().len(),
+        1,
+        "one request reached the wire"
+    );
+    assert_eq!(puts(&fake).len(), 1);
+}
+
+#[test]
+fn a_full_ask_behind_a_throttled_ask_takes_a_deadline_of_its_own() {
+    use kestrike::storage::store::Ask;
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let _ = table.write_asked(&asked, Ask::Full);
+    thread::sleep(Duration::from_millis(30));
+    let before = Instant::now();
+    let second = table.write_asked(&asked, Ask::Full);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    let limits = limits.lock().unwrap().clone();
+    assert!(
+        before + DEADLINE <= limits[1],
+        "the second full ask ends a whole deadline behind its own start"
+    );
+}
+
 #[test]
 fn a_full_ask_takes_the_service_deadline_and_reads_brisk_only_where_it_commits() {
     use kestrike::storage::store::{Ask, Pace};
