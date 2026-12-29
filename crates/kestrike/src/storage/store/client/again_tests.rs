@@ -1,14 +1,18 @@
-use crate::failover::records::{Record, ShardRecord};
+use crate::failover::records::{CoveragePage, Record, ShardRecord};
 use crate::storage::store::sim::{Arm, Asking, MemLog, Shared};
 use crate::storage::store::{
     Ask, Client, Key, Pace, Read, RecordClass, StoreError, Tallied, Version, Write,
 };
-use crate::storage::store_tests::{seeded, shard, stored};
+use crate::storage::store_tests::{advance, seeded, shard, stored};
 
 const HOLDS: (u64, u64) = (1_000, 100_000);
 
 fn key() -> Key {
     Key::Shard(shard())
+}
+
+fn page_key() -> Key {
+    Key::Page(shard(), 0)
 }
 
 fn opened(asking: Asking) -> (Asking, Client<Asking, MemLog>) {
@@ -203,4 +207,81 @@ fn a_write_outside_the_scope_is_asked_once() {
     assert!(asks(&asking).is_empty());
     assert_eq!(asking.clock.get(), Some(0));
     assert_eq!(version(&store), before);
+}
+
+#[test]
+fn a_throttled_write_behind_a_held_page_is_asked_again_alone_and_the_page_is_sent_once() {
+    let (store, asking, mut client) = clocked();
+    let before = version(&store);
+    let first = rewrite(&store);
+    let page = client.read::<CoveragePage>(page_key()).unwrap();
+    let read = client.read::<ShardRecord>(key()).unwrap();
+    let paged = store.0.borrow().requests(&page_key());
+    asking
+        .record
+        .borrow_mut()
+        .push_back(Arm::Throttled { commit: false });
+    let next = CoveragePage {
+        fence: page.value().fence + 1,
+        ..page.value().clone()
+    };
+    let (pages, led) = client.replace_beside([(&page, next.clone())], |client| {
+        client.again(HOLDS, |client| client.replace(&read, *read.value()))
+    });
+    let written = pages[0].as_ref().expect("the page's write committed");
+    assert_eq!(
+        (written.version(), written.value()),
+        (page.version().next().unwrap(), &next)
+    );
+    assert_eq!(led.unwrap().version(), before.next().unwrap());
+    let calls: Vec<_> = (asking.asks.borrow().iter())
+        .map(|(keys, ask, _)| (keys.clone(), *ask))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (vec![page_key(), key()], Ask::Full),
+            (vec![key()], Ask::Rest)
+        ]
+    );
+    assert_eq!(*asking.leads.borrow(), [first.clone(), first]);
+    assert_eq!(
+        store.0.borrow().requests(&page_key()),
+        paged + 1,
+        "one write of the page"
+    );
+}
+
+#[test]
+fn a_client_that_a_page_s_commit_withdrew_sends_no_ask_behind_a_throttled_one() {
+    let (store, asking, mut client) = clocked();
+    let page = client.read::<CoveragePage>(page_key()).unwrap();
+    let read = client.read::<ShardRecord>(key()).unwrap();
+    advance(&store, page_key());
+    let record = store.0.borrow().requests(&key());
+    store.schedule(Arm::DoubleWin);
+    asking
+        .record
+        .borrow_mut()
+        .push_back(Arm::Throttled { commit: false });
+    let (pages, led) = client.replace_beside([(&page, page.value().clone())], |client| {
+        client.again(HOLDS, |client| client.replace(&read, *read.value()))
+    });
+    assert!(
+        matches!(pages[0], Err(StoreError::Regression(_))),
+        "{pages:?}"
+    );
+    assert_eq!(led.err(), Some(StoreError::Unknown));
+    assert!(client.withdrawn());
+    assert_eq!(asks(&asking), [Ask::Full]);
+    assert_eq!(
+        asking.clock.get(),
+        Some(0),
+        "no pause behind the withdrawal"
+    );
+    assert_eq!(
+        store.0.borrow().requests(&key()),
+        record + 1,
+        "one write of the record"
+    );
 }
