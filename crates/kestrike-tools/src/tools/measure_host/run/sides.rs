@@ -225,7 +225,13 @@ impl Run<'_> {
         members(own.into_iter().chain(more.map(|busy| ("busy", busy))))
     }
 
-    fn raw_side(&mut self, name: &str, length: &[String], limit_s: u64) -> Result<String, String> {
+    /// The inner error is the status of a point that left no usable record.
+    fn raw_side(
+        &mut self,
+        name: &str,
+        length: &[String],
+        limit_s: u64,
+    ) -> Result<Result<String, u8>, String> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
         let release = made.release_us;
         let load = pattern(self.asked.metric);
@@ -243,15 +249,14 @@ impl Run<'_> {
         let mut rest = own.concat();
         rest.extend(length.iter().map(String::as_str));
         let status = self.raw("point", name, &rest);
-        let null = "null".to_owned();
         let Some((named, record)) = self.recorded(name, status) else {
-            return Ok(null);
+            return Ok(Err(status));
         };
         let started = match record.number("fio_start_us") {
-            Err(_) if status == 0 => return Ok(null),
+            Err(_) if status == 0 => return Ok(Err(status)),
             started => started.unwrap_or(release),
         };
-        Ok(Run::side(named, made, [started; 2], None))
+        Ok(Ok(Run::side(named, made, [started; 2], None)))
     }
 
     fn owners(&self, name: &str, pair: u64, load_at_us: u64) -> Owners {
@@ -430,10 +435,19 @@ impl Run<'_> {
             &burst_s.to_string(),
         ];
         let limit_s = REST_US / 1_000_000 + seconds + RAW_SLACK_S;
-        self.point = self.raw_side("ceiling-point", &length.map(str::to_owned), limit_s)?;
-        self.unsignalled()?;
+        let refused = match self.raw_side("ceiling-point", &length.map(str::to_owned), limit_s)? {
+            Ok(side) => {
+                self.point = side;
+                Ok(())
+            }
+            Err(status) => Err(format!(
+                "the ceiling's raw point ended with status {status} and no record that gives a ceiling"
+            )),
+        };
         self.written = self.sizes.clone();
         self.saved()?;
+        self.unsignalled()?;
+        refused?;
         share::ceiling_per_s(&self.dir.join("series"))
     }
 
@@ -448,6 +462,7 @@ impl Run<'_> {
                     let seeded = (&self.workload, pair);
                     let length = self.plan.raw_length(&self.asked, &self.ceiling, seeded)?;
                     self.raw_side(&format!("raw-{pair}"), &length, self.plan.limit_s)?
+                        .unwrap_or_else(|_| null())
                 } else {
                     self.cache_side(&format!("cache-{pair}"), pair)?
                 };

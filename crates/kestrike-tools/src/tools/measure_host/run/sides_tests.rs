@@ -36,6 +36,7 @@ struct StandIn {
     fault: Cell<(&'static str, &'static str)>,
     span: Cell<u64>,
     per_s: Cell<u64>,
+    pointed: Cell<bool>,
     producer: Option<made::Cell>,
 }
 
@@ -70,6 +71,7 @@ impl StandIn {
             fault: Cell::new(("", "")),
             span: Cell::new(SPAN),
             per_s: Cell::new(PER_S),
+            pointed: Cell::new(false),
             producer: None,
         }
     }
@@ -539,7 +541,7 @@ fn ran_of(
         ceiling,
         plan,
     };
-    run.whole(drives > 1)
+    run.whole(drives > 1 || host.pointed.get())
 }
 
 fn judged(dir: &Path) -> (u8, Value) {
@@ -808,17 +810,23 @@ fn a_condition_that_no_side_can_rest_on_ends_the_run_ahead_of_that_side() {
 
 #[test]
 fn a_ceiling_s_point_that_share_would_refuse_ends_the_run_ahead_of_the_first_pair() {
-    for (fault, why) in [
-        ("refused", "its raw point"),
-        ("idle", "even share"),
-        ("slow", "its raw point"),
-        ("signal", "signal 15 arrived"),
+    for (fault, drives, why, named) in [
+        ("refused", 2, "its raw point", true),
+        ("idle", 2, "even share", true),
+        ("slow", 2, "its raw point", true),
+        ("signal", 2, "signal 15 arrived", true),
+        ("unsaved", 1, "status 1", false),
+        ("unstated", 1, "status 0", false),
     ] {
         let scratch = Scratch::new("measure-host-run-point");
         let host = StandIn::faulty("ceiling-point", fault);
-        let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, 2).expect_err(fault);
+        host.pointed.set(true);
+        let ended = ran(&host, &scratch.0, Metric::Hit, Load::Half, drives).expect_err(fault);
         assert!(ended.contains(why), "{fault}: {ended}");
         assert_eq!(host.log.borrow().len(), 3, "{fault}");
+        let series = fs::read_to_string(scratch.0.join("series")).unwrap_or_default();
+        let point = series.contains("\"file\": \"ceiling-point\"");
+        assert_eq!(point, named, "{fault}: {series}");
     }
     let scratch = Scratch::new("measure-host-run-point");
     let host = StandIn::new();
