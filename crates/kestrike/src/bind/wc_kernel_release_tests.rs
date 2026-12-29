@@ -16,8 +16,8 @@ use super::fixture::{CONFIG, Fixture, RELEASE};
 use super::host::Host;
 use super::wc::{KernelFault, WcError, WcManifest, sha256};
 
-/// The mount table the fixture writes: one line, the root file system, which
-/// covers nothing under `proc`.
+/// The mount table the fixture writes: two records, the root file system and
+/// a `sysfs` at `/sys`, which cover nothing under `proc`.
 const MOUNTS: &str =
     "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n";
 

@@ -368,7 +368,10 @@ pub enum BindError {
     /// on a driver outside the set that release may unbind, or when the
     /// driver read fails.
     Changed,
-    /// `vfio-pci` is not loaded, or the VFIO mode contradicts the guest IOMMU or the allowlist.
+    /// The mount table cannot be read or fails its check; the IOMMU class or
+    /// the parameter `enable_unsafe_noiommu_mode` cannot be read or stands
+    /// under a mount; `vfio-pci` is not loaded; or the VFIO mode contradicts
+    /// the guest IOMMU or the allowlist.
     Posture,
     /// The device's IOMMU group holds anything but the device, its member
     /// listing cannot be read, or it is missing under a guest IOMMU. Only a

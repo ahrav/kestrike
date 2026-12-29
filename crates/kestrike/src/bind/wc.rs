@@ -101,8 +101,9 @@ pub enum WcError {
     Kernel(KernelFault),
     /// The configuration assigns `CONFIG_IOMMUFD` or
     /// `CONFIG_VFIO_DEVICE_CDEV`, or omits the backend this host's VFIO mode
-    /// uses; `iommu` when the IOMMU class that selects the mode is
-    /// unreadable.
+    /// uses; `iommu` when the IOMMU class that selects the mode cannot be
+    /// read or stands under a mount, or the mount table cannot be read or
+    /// fails its check.
     Interface(&'static str),
     /// This module's file is unreadable, its digest differs, or it declares no `srcversion` or another one.
     Module(String),
@@ -110,7 +111,7 @@ pub enum WcError {
     Loaded(String),
     /// No prefetchable memory BAR, or the PAT table shows no write-combining mapping covering it.
     Mapping,
-    /// The PAT table is unreadable, the architecture offers no evidence of a mapping's memory type, or the device is not on `vfio-pci`.
+    /// The mount table cannot be read or fails its check, a mount covers the device's `resource` file or the PAT table, the PAT table is unreadable, the architecture offers no evidence of a mapping's memory type, or the device is not on `vfio-pci`.
     Unverifiable,
 }
 
@@ -652,8 +653,9 @@ impl Host {
     ///   unreadable or its digest differs.
     /// - `Interface` with the symbol: the configuration assigns
     ///   `CONFIG_IOMMUFD` or `CONFIG_VFIO_DEVICE_CDEV`.
-    /// - `Interface("iommu")`: the IOMMU class that selects the mode is
-    ///   unreadable.
+    /// - `Interface("iommu")`: the IOMMU class that selects the mode cannot
+    ///   be read or stands under a mount, or the mount table cannot be read
+    ///   or fails its check.
     /// - `Interface` with the backend symbol: a guest IOMMU requires
     ///   `CONFIG_VFIO_IOMMU_TYPE1` built in or as a module; operation
     ///   without a guest IOMMU requires `CONFIG_VFIO_NOIOMMU` built in.

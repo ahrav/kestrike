@@ -2073,7 +2073,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     Slip::of(
         format!(
             "{unlisted}; or {whose} approves it and it is not loaded, or \
-             /sys/module/{name}/srcversion reads another srcversion than its line's, or none"
+             /sys/module/{name}/srcversion reads another srcversion than its line's, or none \
+             (the module is loaded with none, stands under a mount, or is read beside a mount \
+             table that cannot be read or fails its check)"
         ),
         remedy,
     )
@@ -4950,10 +4952,12 @@ mod tests {
     /// whole and fails the binder's check, as where two of its records carry one mount ID. Each row
     /// gives a scratch host a table that fails the second way and hands the refusal that
     /// `check_wc_loaded` gives there to the tool's lines. The control table differs from that one in
-    /// a single mount ID and passes, so each record of both parses. The lines name both ways, and
-    /// the act they give for either is the run in the host's own mount namespace, ahead of a
-    /// module's load: a remedy that names an unreadable table alone sends an operator who can read
-    /// the table to its next branch, the load.
+    /// a single mount ID and passes, so each record of both parses. The lines name both ways. The
+    /// remedy of a listed module and of a release gives the run in the host's own mount namespace
+    /// as its first act, ahead of a module's load: a remedy that names an unreadable table alone
+    /// sends an operator who can read the table to its next branch, the load. The remedy of an
+    /// unlisted module names the manifest and the unload first and the namespace behind them,
+    /// under "where vfio is not loaded".
     #[test]
     fn a_loaded_refusal_over_a_table_that_reads_and_fails_names_both_ways_and_the_namespace_first()
     {
@@ -5007,7 +5011,9 @@ mod tests {
                 arguments: &release,
                 given: false,
                 refused: "vfio_pci",
-                cause: None,
+                cause: Some(
+                    "or none (the module is loaded with none, stands under a mount, or is read beside a mount table that cannot be read or fails its check)",
+                ),
                 starts: true,
                 remedy: "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace; ",
             },
