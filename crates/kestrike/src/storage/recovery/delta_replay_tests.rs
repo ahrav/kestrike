@@ -1840,6 +1840,37 @@ fn an_empty_patch_keeps_every_entry() {
     assert_eq!(patch.fate_of(&owner(0, &[(3, 2)])), Fate::Kept);
 }
 
+/// A patch of three entries of 257 extents in all, each extent of two units across a 64-unit boundary of its own, so
+/// no two spans join and each span takes two filter words. By hand the patch holds 8,408 bytes: three slots of 8,
+/// 257 spans of 16, the one bucket end of no exclusion, four bucket ends and three keys of 32, five sampled span
+/// ends, and 512 filter words, the power of two above 32 bits for each of the 517 words of three keys and 514
+/// blocks. The build holds nothing beside it: a list of the filter's words stands 8,192 bytes above it while the
+/// patch is built, and spans or slots collected with growth room hold more than their counts in the patch.
+#[test]
+fn a_patch_holds_its_lists_at_their_counts_and_nothing_beside_itself_while_it_is_built() {
+    let crossing = |at: u64| ExtentLocator::new(64 * (at + 1) - 1, 2).unwrap().bits();
+    let entry = |slot: usize, first: u64, count: u64| {
+        let mut made = wide(slot, first, 1);
+        made.extents = (first..first + count).map(crossing).collect();
+        made
+    };
+    let entries = [entry(0, 0, 86), entry(1, 86, 86), entry(2, 172, 85)];
+    let report = SuffixReport::default();
+    // The replay hands the patch a filter over its fates, which states no length.
+    let kept = entries.iter().filter(|entry| !entry.extents.is_empty());
+    let live = crate::instrument::live_bytes();
+    crate::instrument::reset_peak();
+    let patch = Patch::new(&report, kept);
+    let peak = crate::instrument::peak_bytes() - live;
+    let held = crate::instrument::live_bytes() - live;
+    assert_eq!((peak, held), (8_408, 8_408));
+    assert!(
+        entries
+            .iter()
+            .all(|entry| patch.fate_of(entry) == Fate::Superseded)
+    );
+}
+
 fn hole(lsn: u64) -> Vec<Hole> {
     vec![Hole {
         lsn,

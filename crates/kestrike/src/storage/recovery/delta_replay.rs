@@ -634,10 +634,10 @@ pub fn patch(
 /// entry's growth room, one more entry at the most, stands in the place of those holdings, which this sum counts at
 /// more than one entry.
 ///
-/// The sum holds no term for the entry's routed copy, [`ROUTED`]. A destination's run is reserved at its count and
-/// filled once [`patch`] has returned, in the replay's job or in a route job behind it, so the copy never stands
-/// beside the key run and the sort words of [`keys`] and [`resolve`], which those two free at their returns and which
-/// this sum counts at more than the copy.
+/// The sum holds no term for the entry's routed copy. A destination's run is reserved at its count and filled once
+/// [`patch`] has returned, in the replay's job or in a route job behind it, when [`keys`] and [`resolve`] have freed
+/// what they held. A kept entry then holds its entry, its fate, its share of the patch, [`PATCHED`], and its copy
+/// in the run, [`ROUTED`] at the most, which together stand under this sum.
 const RECORD: usize = size_of::<CaptureEntry>()
     + 4 * size_of::<Identity>()
     + 2 * (size_of::<Key>() + size_of::<usize>())
@@ -647,20 +647,17 @@ const RECORD: usize = size_of::<CaptureEntry>()
     + size_of::<u64>()
     + 2 * size_of::<usize>()
     + 64;
-/// The bytes of a kept entry's routed copy without its extents, which stand in its destination's run.
+/// No less than the bytes of a kept entry's copy in its destination's run without its extents, which stand in the
+/// run's own list: the copy holds the entry's identity, expiry and tail with its key's fingerprint.
 const ROUTED: usize = size_of::<(CaptureEntry, u64)>();
-/// The bytes [`RECORD`] counts for the key run and the sort words that [`keys`] and [`resolve`] free at their returns:
-/// two identities and a key of the key run, the key and slot sort words and the slot pair.
-const SCRATCH: usize = 2 * size_of::<Identity>()
-    + size_of::<Key>()
-    + size_of::<usize>()
-    + 4 * size_of::<u64>()
-    + 2 * size_of::<(usize, usize)>();
+/// The bytes of a kept entry's share of the patch without its extents: its key, the two ends of its key's bucket,
+/// its slot and its key's filter word.
+const PATCHED: usize = size_of::<Key>() + 3 * size_of::<usize>() + size_of::<u64>();
 /// The bytes a replay holds for one extent of a kept entry: its locator in its entry, its span sort words, its
 /// overlap claim with the growth room of the claims' list, its patch span, which [`Patch::new`] reserves at the
 /// extents' count, two filter words, which [`Patch::new`] counts and places with no list of them, and a byte for the
-/// sampled end of each [`STRIDE`]th span. The locator's copy in its destination's run stands where the span sort
-/// words stood, as [`RECORD`] states of the routed copy.
+/// sampled end of each [`STRIDE`]th span. The locator's copy in its destination's run is made once the span sort
+/// words and the overlap claim are freed, as [`RECORD`] states of the routed copy.
 const EXTENT: usize = size_of::<u64>()
     + 3 * size_of::<u64>()
     + 2 * size_of::<(u64, usize)>()
@@ -691,8 +688,11 @@ const _: () = assert!(
     "`bytes` charges an INSERT's payload bytes at `RECORD / (PART_HEADER + INSERT_FIXED)` or more, which covers \
      `RECORD` and `WIDE_EXTENT` for each extent of an INSERT of any extent count"
 );
-// The routed copy of an entry and of each of its extents is no more than the scratch counted in its place.
-const _: () = assert!(ROUTED <= SCRATCH && LOCATOR <= 3 * size_of::<u64>());
+// At the route a kept entry and each of its extents hold no more than their bytes of the sum: the entry with its
+// fate, its share of the patch and its copy, and for an extent its locator twice, its patch span with the byte of
+// its sampled end and its two filter words.
+const _: () = assert!(size_of::<CaptureEntry>() + 1 + PATCHED + ROUTED <= RECORD);
+const _: () = assert!(2 * LOCATOR + size_of::<(u64, u64)>() + 1 + 2 * size_of::<u64>() <= EXTENT);
 
 /// The replay bound of `blocks` suffix blocks for a reader that keeps an INSERT of at most `extents` extents
 /// ([`LoadLimits::extents`]). The bound counts each block's unit, [`PARTS`] once, and every payload byte of every
