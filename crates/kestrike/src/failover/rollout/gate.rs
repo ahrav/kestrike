@@ -190,8 +190,10 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{Shard, ShardGeneration};
 
 mod reading;
+mod spells;
 
 pub use reading::{ABANDONED_MAX, Abandoned, GateReading, Installed, published};
+use spells::Spells;
 
 const ENDS_MAX: usize = 2;
 
@@ -1638,6 +1640,7 @@ pub struct Gate {
     named: BTreeSet<(Shard, VolumeId)>,
     /// Each tick updates this set of `(shard, volume)` pairs under the module's SUPERSEDED rule.
     superseded: BTreeSet<(Shard, VolumeId)>,
+    spells: Spells,
     /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
     /// gate refuses every restart, transfer and removal [`Reason::Inventory`] from that tick on.
     unkept: bool,
@@ -1867,6 +1870,7 @@ impl Gate {
             ended: BTreeMap::new(),
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
+            spells: Spells::default(),
             unkept: false,
             unsupplied: false,
             omitted: BTreeSet::new(),
@@ -2045,6 +2049,7 @@ impl Gate {
             began: self.began.clone(),
             named: self.named.clone(),
             superseded: self.superseded.clone(),
+            spells: self.spells.clone(),
             unkept: self.unkept,
             moves: self.moves.clone(),
             ended: self.ended.clone(),
@@ -2085,6 +2090,7 @@ impl Gate {
             began: Began::default(),
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
+            spells: Spells::default(),
             unkept: false,
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -2568,6 +2574,7 @@ impl Gate {
         self.refused = self.overfull(observation);
         self.name(observation);
         self.read_moves(observation);
+        self.spells.hear(observation);
         self.begin(observation);
         if self.refused {
             let outcome = self.refuse(observation, commands);
@@ -2637,6 +2644,7 @@ impl Gate {
     /// The tick read no ownership, so it clears `current` on each standing move and keeps each `read_us`.
     pub fn unobserved(&mut self, now_us: u64) -> TickOutcome {
         self.ticked_us = now_us;
+        self.spells.unheard();
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
@@ -3776,9 +3784,20 @@ impl Gate {
             let stands = |host: Host| !flying.contains(&host) && observation.host(host).is_some();
             record.standby.is_some_and(stands)
         };
-        (pairs().find_map(|record| owner_serving(record, observation).err())).or_else(|| {
-            (pairs().filter(landed)).find_map(|record| standby_waiting(record, observation).err())
-        })
+        let window_us = self.bounds.window_us;
+        let out = |record: &ShardRecord| {
+            let short = owner_serving(record, observation).err();
+            short.filter(|reason| {
+                *reason == Reason::Stale || self.spells.owner_outlasts(record, window_us)
+            })
+        };
+        let away = |record: &ShardRecord| {
+            let short = standby_waiting(record, observation).err();
+            short.filter(|reason| {
+                *reason == Reason::Stale || self.spells.standby_outlasts(record, window_us)
+            })
+        };
+        (pairs().find_map(out)).or_else(|| pairs().filter(landed).find_map(away))
     }
 
     /// Whether an unverified transfer of the gate moves `shard` from the owner and tenure of `before` to `record`'s
