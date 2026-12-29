@@ -1750,9 +1750,10 @@ when the step's test selection or the nightly pin changes.
   and 8.02 GiB, against 8.27 GiB and 933 seconds for one run of the
   52-harness cut. No run measured these cuts inside a scope of the
   runner's limits.
-  Later changes brought the profile to the 62 harnesses it holds, which
-  the budget of 39 cuts into five batches of 13, 9, 2, 22 and 16; no
-  figure of a `pr` run of that cut is recorded here.
+  Later changes brought the profile to the harnesses of the declaration's
+  list `pr`. `bash scripts/tool.sh judge-kani batches --profile pr` prints
+  the budget's cut of them, a batch a line; no figure of a `pr` run of that
+  cut is recorded here.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
