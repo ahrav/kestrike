@@ -823,8 +823,9 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
   leaves nothing out (the row of the unflushed tail). An identity is left out where a whole removal record of it stands in a
   suffix that the recovery reads. A removal that finds its insert in the suffix takes that insert out and goes no
   further. This is enough because a checkpoint holds no entry whose insert lies at or above its cut: a pass takes its
-  cut and its first step under one hold of the capture's mutex, and each fill records its insert and joins the
-  membership under one such hold (`crates/kestrike/src/storage/capture.rs`, `begin_capture`, in its body:
+  cut and the step it starts from under one hold of the capture's mutex and leaves out every later member, and each
+  fill records its insert and joins the membership under one such hold (`crates/kestrike/src/storage/capture.rs`,
+  `begin_capture`, in its body:
   "`begin_capture` reads `t0` and seals the suffix's cut while holding the `capture` mutex, so an INSERT at or"
   "above the cut has a step above `t0`."; `crates/kestrike/src/storage/volume/cut_identity_tests.rs`, the case
   "fn no_checkpoint_of_two_tenures_holds_an_identity_whose_insert_stands_at_or_above_its_cut()", over 40 histories of
