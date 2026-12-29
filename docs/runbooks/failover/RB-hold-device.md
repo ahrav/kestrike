@@ -55,7 +55,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   `recover.rs`). The host agent seals that entry from its latch through the next incarnation's `Starting` status,
   for at most the restart grace (the host agent's HELD-RESTART-LATCH), so a fault that stands across reruns inside
   that grace keeps one entry in every report and fires `hold-device` once. The grace counts from the first
-  `Starting` status labelled held that the agent takes behind the latched status, until the agent takes the next
+  `Starting` status labelled held that the agent takes behind the latched status, or from the notice that the
+  supervisor of a lab build gives its agent of a later incarnation's first status it refuses for its link
+  version, where the agent takes that notice first (no default build gives one), until the agent takes the next
   final status. A refused run longer than that grace
   ends the latch, and so do reruns that together outlast it where the agent takes no final status of the first
   of them, because the cell replaced that status untaken or its hand-over was abandoned. The page fires again
@@ -267,7 +269,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   takeover the standby's. A shard record of single reach (`Reach::Instance` or `Reach::Attached`) names no
   standby, so no takeover ends its hold and that section's standby steps do not apply: the hold ends by the
   supervisor's rerun alone. The held entry leaves the reports when the next incarnation ends with no held
-  status or publishes an entry of its own, at the restart grace behind that incarnation's `Starting` status
+  status or publishes an entry of its own, at the restart grace behind that incarnation's `Starting` status,
+  or behind the notice that a lab build's supervisor gives of that incarnation's refused status,
   while it still runs, on a sync that supports the latch no longer and on an agent restart (step D1's
   Precondition), so an absent entry is no
   evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report

@@ -568,8 +568,9 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     let staged = state.join("mappings.tmp");
     private(&staged, &text);
     let refused = kept(dirs, &line(&staged, "1", "none"));
-    let unplaced = "kestrike-owner: run: the configuration is refused: the name of the configuration is a \
-                    staging name, which a record write removes\n";
+    let unplaced = "kestrike-owner: run: the configuration is refused: the name of the configuration ends in \
+                    \".tmp\" or \".displaced\", in some ASCII case, which the record writer reserves for its own \
+                    entries\n";
     assert_eq!(refused, (2, unplaced.to_owned()));
     std::fs::remove_file(&staged).expect("the case's own file");
     // The owner's source ports run from its base port, and none lies past 65535.
