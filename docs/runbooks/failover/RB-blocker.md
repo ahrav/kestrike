@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 243 |
+| Revision | 244 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -4213,6 +4213,32 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   `{escalation_owner}` with the entry and the record's `page_cap`.
 - Every other check ends the incarnation `Rerun::Unactivated`, and the next incarnation reads its role at the
   record's current `E`. A `retention` refusal takes the exit of the check it wraps.
+
+  A `persist` that reads `entries.recovery.next` `stop` is such a check: a fault of the owner's host kept the start
+  from its host-local record (`AdmissionError::reruns`), and the volume is untouched. Read
+  the free space of the state directory's file system first. The incarnation's `open` line names the fault behind
+  `refused fresh::Check::Persist error=`: `DurableWrite` with the entry, the failed step (`write`, `sync` or `rename`)
+  and what the system said, with the file's path behind it, as in
+  `DurableWrite(authority: write: No space left on device (os error 28)) file={state_dir}/authority`, or
+  `Metadata(NoAnswer(...))` for an
+  instance metadata service that gave no answer and `Metadata(Status(503))` for one that answered with that status, as `Metadata(Status(500))` is for a 500. [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request)
+  gives the command that shows that line. The attempt sent no store write and no device command and asks for no
+  retirement; ahead of each attempt the owner's stage resets and connects the host's own controller. The start runs again
+  behind the supervisor's backoff, 8 s at the most, until the fault ends: once the host has space, or the service
+  answers, the next start goes on with no operator act. Every other `persist` of a shard of shared reach reads `next`
+  `flip` and parks, and [RB-retirement step 2](RB-retirement.md#step-2-read-the-cause) takes it: a state directory of
+  the wrong mode or owner is one, which reads `error=StateDirectory`, since its check refuses ahead of the write.
+  `DurableWrite(another entry at authority.tmp: write: ...)` is one as well: an entry this host's writes did not make
+  stands at the name the write stages at, each start meets it again, and the write leaves it as it stood. So is every
+  status of the metadata service but 500 and 503: a 501, a 502, a 504 and a 505 park the start as a 401 and a 404 do,
+  though a 502 or a 504 can pass and says nothing of the volume. The lab build's owner opens a session for its one
+  metadata read, so a 401 is no token that ran out there; a caller that keeps a session past its end parks on that 401,
+  since the read itself takes no new token. A connection that the service closes ahead of a whole answer reads
+  `Metadata(NotUnderstood(...))` and parks too.
+  `fresh-refused` counts the entry only on three reports in a row, and a report finds a final status only while the
+  agent's receipt of it is at most `STALE_US` (3 s) old, so a loop at the cap of the backoff can raise no ticket.
+  `shard-unserved` pages once nobody has served the shard for longer than its bound: no start of the loop sets that
+  clock back ([RB-shard-unserved](RB-shard-unserved.md)).
 
   A `confirm` that reads `entries.recovery.store` `refused` or `log` is such a check and reads
   `entries.recovery.next` `restart`: it asks for no retirement and writes no refusal marker

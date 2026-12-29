@@ -837,8 +837,8 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         single(Check::Confirm(StoreError::Unknown), "SingleReachCheck::Confirm error=Unknown"),
         single(Check::Reread(StoreError::Unavailable), "SingleReachCheck::Reread error=Unavailable"),
         single(Check::Coverage(FenceRefused::Unresolved { page: 1 }), "SingleReachCheck::Coverage refused=Unresolved { page: 1 }"),
-        single(Check::Hold(AdmissionError::DurableWrite), "SingleReachCheck::Hold error=DurableWrite"),
-        single(Check::Release(AdmissionError::DurableWrite), "SingleReachCheck::Release error=DurableWrite"),
+        single(Check::Hold(AdmissionError::UNWRITTEN), "SingleReachCheck::Hold error=DurableWrite(authority: write: Input/output error (os error 5))"),
+        single(Check::Release(AdmissionError::UNWRITTEN), "SingleReachCheck::Release error=DurableWrite(authority: write: Input/output error (os error 5))"),
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
     ];
     printed
