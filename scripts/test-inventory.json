@@ -3444,6 +3444,7 @@
             "failover::zone_loop::tests::replace::fence::the_survey_that_dates_a_fence_s_first_listing_settles_nothing_however_late_it_comes",
             "failover::zone_loop::tests::replace::fence::a_survey_with_no_fence_step_behind_it_dates_a_fence_s_first_listing",
             "failover::zone_loop::tests::replace::fence::each_drop_of_a_fence_s_first_listing_drops_one_that_has_no_time",
+            "failover::zone_loop::tests::replace::fence::a_clean_fence_step_over_a_first_listing_that_has_no_time_settles_nothing",
             "failover::zone_loop::tests::replace::fence::flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_record",
             "failover::zone_loop::tests::replace::fence::flip_to_refuses_a_witness_whose_displaced_entries_moved_with_no_spare_record_write",
             "failover::zone_loop::tests::replace::fence::the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings",
