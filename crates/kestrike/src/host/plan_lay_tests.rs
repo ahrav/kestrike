@@ -166,6 +166,7 @@ fn laid_then_evicting(load: &Load) -> Laid {
 #[test]
 fn an_nvme_owner_whose_second_pass_meets_the_first_eviction_keeps_room_through_each_later_pass_and_refuses_no_fill()
  {
+    let _alone = super::alone_at_a_gigabyte();
     let load = Load {
         fills_a_second: 95_000,
         slow_from: LAID_AT,
