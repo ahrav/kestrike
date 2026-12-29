@@ -2294,7 +2294,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             |lane, ((marks, (words, tailed)), dealt)| {
                 let collided = dealt.is_some_and(|dealt| marks.group(converted, checked, dealt));
                 let (at, own) = (marks.marked, members(lane));
-                let run = (extents(lane) - at).min(INSTALL_RUN);
+                let run = (extents(lane) - marks.marked).min(INSTALL_RUN);
                 let first = own.saturating_sub(at).min(run);
                 let extents = Marks::unmarked(converted, lane, at).take(first);
                 let marked = mark(words, lane * band, extents);

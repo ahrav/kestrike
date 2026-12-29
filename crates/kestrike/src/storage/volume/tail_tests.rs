@@ -14,6 +14,7 @@ use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
 use super::super::recovery::session_at;
+use super::super::recovery::suffix::SuffixLog;
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
@@ -28,7 +29,7 @@ use super::warm_sim::{
     warm_device,
 };
 use crate::bind::DeviceKind;
-use crate::failover::records::{Ancestry, ShardRecord, Suffix};
+use crate::failover::records::{Ancestry, Layout, ShardRecord, Suffix};
 use crate::index::ShardIndex;
 use crate::storage::MetadataOutcome;
 use crate::storage::store_tests::{record, shard};
@@ -1319,4 +1320,28 @@ fn an_invalidate_between_an_answer_and_its_page_s_end_holds_across_a_cut() {
         let found = third(&a, suffix, (true, &[2]), "cut");
         assert_eq!(found, [false], "page lands: {lands}");
     }
+}
+
+#[test]
+fn the_entry_cap_counts_the_answered_objects_that_wait_for_their_insert() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let small = Layout {
+        entries: 2,
+        ..layout()
+    };
+    let own = recorded(&storage);
+    let opened = storage.with_suffix(|log| {
+        *log = SuffixLog::default();
+        log.open((Crc32c::detect(), shard()), (SUFFIX_LIMITS, &small), own, 0)
+    });
+    assert_eq!(opened, Ok(true), "premise: a log over two entries");
+    for n in [1, 2] {
+        assert!(answered(&storage, &mut dev, n).is_ok(), "key {n}");
+    }
+    let third = answered(&storage, &mut dev, 3);
+    assert_eq!(third, Err(FillPublishError::History));
+    let again = answered(&storage, &mut dev, 2);
+    assert!(again.is_ok(), "it takes the place of a waiting version");
 }

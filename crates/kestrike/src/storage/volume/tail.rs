@@ -387,7 +387,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(in crate::storage) fn answered(&self) -> usize {
-        self.tails.answered.len()
+        let published = |entry: &&Answered<'_, P>| entry.held.is_some();
+        self.tails.answered.iter().filter(published).count()
     }
 
     pub(crate) fn pages_stand(&self) -> bool {

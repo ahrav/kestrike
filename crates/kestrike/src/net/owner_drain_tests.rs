@@ -1635,3 +1635,14 @@ fn transfer_committed_settles_only_the_receipt_of_this_tenure_s_transfer_to_its_
         assert_eq!(crate::host::serve::ended(&scene.owner), Some(Exit::Stopped));
     });
 }
+
+#[test]
+fn a_page_waits_for_later_rows_again_after_a_resume() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.drain(DrainStage::Fills, scene.turn * 100);
+        assert!(scene.owner.resume(Resume::Cut));
+        assert_eq!(member_upload(&mut scene).len(), 1, "the page waits");
+        assert!(scene.owner.fills_unrecorded());
+    });
+}

@@ -373,7 +373,6 @@ pub(super) enum Mode {
 }
 
 impl Mode {
-    /// `Restored` returns zero because the restored install already counted the anchor.
     pub(super) fn rights(self) -> usize {
         match self {
             Self::Lease { retained, paged } => 2 + usize::from(retained) + usize::from(paged),
