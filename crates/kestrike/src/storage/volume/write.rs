@@ -24,9 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, CommandTable, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, NicHold, PoolExhausted,
-    PoolKind, PutClass, ReadShare, Refusal, RefusalReason, Rejected, SMALL_EXTENT, SubmitRefusal,
-    Terminal,
+    Buffer, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold, PoolExhausted, PoolKind,
+    PutClass, ReadShare, Refusal, RefusalReason, Rejected, SMALL_EXTENT, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
@@ -90,30 +89,6 @@ struct Pair<'a> {
 }
 
 const NO_PAIR: u16 = u16::MAX;
-
-/// One run of a live write set's pair and the table that lists into it.
-pub(crate) struct LentRun<'v, 'a, D: Disk> {
-    table: &'v CommandTable<'a, D>,
-    run: &'v mut ListRun<'a>,
-}
-
-impl<'a, D: Disk> LentRun<'_, 'a, D> {
-    /// On refusal, `list` returns the `NicHold` from [`CommandTable::list`] and discards the error detail.
-    #[inline]
-    pub(crate) fn list(&mut self, piece: NicHold<'a>) -> Result<(), NicHold<'a>> {
-        self.table.list(self.run, piece).map_err(|(piece, _)| piece)
-    }
-
-    pub(crate) fn list_padded(&mut self, piece: NicHold<'a>) -> Result<(), NicHold<'a>> {
-        self.table
-            .list_padded(self.run, piece)
-            .map_err(|(piece, _)| piece)
-    }
-
-    pub(crate) fn drain(&mut self) -> std::vec::Drain<'_, NicHold<'a>> {
-        self.run.drain()
-    }
-}
 
 impl Lending<'_> {
     /// Each run reserves one `NicHold` per whole `chunk` in `write_max`, up to `LIST_HOLDS`, when `write_join == 0`, `chunk > 0`, and at least two chunks fit. Otherwise its capacity is zero.
@@ -740,13 +715,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// `lent_run` returns `None` if the slot and generation identify no live write set or if `set` has no lending pair.
-    pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<LentRun<'_, 'a, D>> {
+    pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<Listing<'_, 'a>> {
         self.writes.get(set.slot, set.generation)?;
         let pair = self.lending.pair(set)?;
-        Some(LentRun {
-            table: &self.table,
-            run: &mut self.lending.pairs[pair].runs[run],
-        })
+        Some(self.table.listing(&mut self.lending.pairs[pair].runs[run]))
     }
 
     /// `front` returns `true` when the first piece of `set`'s first run accepts `header` into its front pad and extends to cover it. A missing pair or empty first run yields `false`.
