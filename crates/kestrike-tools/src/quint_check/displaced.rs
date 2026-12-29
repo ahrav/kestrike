@@ -198,6 +198,10 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
     ("slot-behind-a-bad-end", &[BAD_END],
      &[FILL_1, PASS_2, PASS_1_OUT, UNITS, BLOCK_ERROR, &["all { not(reuses(work.pass.slot)), abandonPass }"]],
      "store.named.slot == 2 and SLOTS.forall(s => not(freeSlot(s)))"),
+    ("slot-behind-an-unanswered-publication", &[SLOT_WITHIN],
+     &[FILL_1, DURABLE, UNANSWERED, &["all { SLOTS.forall(s => not(freeSlot(s))), ends }", TAKEOVER], OPENED, PASS_1,
+       PASS_2],
+     "store.named.n == 4 and book.load.whole and book.load.kept and work.live != Set()"),
     ("block-again-beside-an-unseen-attempt", &[ATTEMPTS, NOTHING_ENDS],
      &[FILL_1, UNSEEN, DURABLE, PASS_2, REMOVED_1, DURABLE, FILL_1_KEY_2],
      "disk.out.exists(w => w.place == blockAt(0) and w.data.n == J)
@@ -261,6 +265,7 @@ const REPLAYED: &[&str] = &[
     "resend-beside-its-first-attempt",
     "no-resend-behind-a-made-up-end",
     "slot-behind-a-bad-end",
+    "slot-behind-an-unanswered-publication",
     "granted-room-behind-the-bad-end-of-an-earlier-block",
     "granted-room-behind-the-bad-end-of-a-slot",
     "granted-room-over-an-earlier-tenure-s-place",

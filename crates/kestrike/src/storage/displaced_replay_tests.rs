@@ -13,8 +13,8 @@ use super::checkpoint::tests::{
     Inline, SESSION, certify_predecessor, drive, entry, layout, load_limits, own, read,
 };
 use super::checkpoint::{
-    CaptureEpoch, Checkpoint, PossiblyNamed, SlotReader, StagedCheckpoint, WriteRefused, publish,
-    reserve_unbound, settled_floor, suffix_start,
+    CaptureEpoch, Checkpoint, PLANT, Plant, PossiblyNamed, SlotReader, StagedCheckpoint,
+    WriteRefused, publish, reserve_unbound, settled_floor, suffix_start,
 };
 use super::device::BlockWrite;
 use super::extent::ExtentLocator;
@@ -26,19 +26,20 @@ use super::recovery::delta::{self, Cause, Record, identity_of};
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{Capture, CaptureEntry, GuardedLoad, JournalWords, LSN_SHIFT, SideCap};
-use super::store::Client;
-use super::store::sim::{MemLog, Shared};
+use super::store::sim::{Arm, MemLog, Shared};
+use super::store::{Client, StoreError};
 use super::store_tests::{client, record, shard};
 use crate::failover::records::{Host, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
 use crate::replay_trace::{Trace, edited, fixtures, opened};
 
-const FIXTURES: [(&str, &str); 10] = fixtures![
+const FIXTURES: [(&str, &str); 11] = fixtures![
     "displaced_replay_fixtures";
     "room-at-the-late-success",
     "resend-beside-its-first-attempt",
     "no-resend-behind-a-made-up-end",
     "slot-behind-a-bad-end",
+    "slot-behind-an-unanswered-publication",
     "granted-room-behind-the-bad-end-of-an-earlier-block",
     "granted-room-behind-the-bad-end-of-a-slot",
     "granted-room-over-an-earlier-tenure-s-place",
@@ -48,21 +49,21 @@ const FIXTURES: [(&str, &str); 10] = fixtures![
 ];
 const TAKEN: [(&str, usize); 16] = [
     ("abandonPass", 1),
-    ("ends", 10),
+    ("ends", 11),
     ("fails", 7),
     ("hides", 2),
-    ("insert", 20),
+    ("insert", 21),
     ("lands", 4),
-    ("opens", 2),
-    ("publish", 9),
+    ("opens", 3),
+    ("publish", 12),
     ("raises", 1),
     ("remove", 9),
     ("resends", 4),
     ("sendNext", 1),
-    ("startFill", 20),
-    ("startPass", 11),
-    ("starts", 10),
-    ("succeeds", 67),
+    ("startFill", 21),
+    ("startPass", 14),
+    ("starts", 11),
+    ("succeeds", 75),
 ];
 const LEFT: [&str; 7] = [
     "init",
@@ -93,6 +94,7 @@ enum Fault {
     BlockUnlanded,
     AttemptUnlanded,
     EndUnraised,
+    PublicationForgotten,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -349,6 +351,7 @@ struct Driver {
     fault: Fault,
     layout: Layout,
     limits: SuffixLimits,
+    store: Shared,
     client: Client<Shared, MemLog>,
     capture: Capture,
     possible: PossiblyNamed,
@@ -393,6 +396,7 @@ impl Driver {
                 uncertified: u64::MAX >> 1,
                 rest_ns: 0,
             },
+            store,
             client,
             capture: Capture::default(),
             possible: PossiblyNamed::new((shard(), SESSION), layout, None).drained(true),
@@ -666,6 +670,23 @@ impl Driver {
         Ok(())
     }
 
+    fn unanswered(&mut self) -> Result<(), String> {
+        self.store.schedule(Arm::Pass);
+        self.store.schedule(Arm::Timeout { commit: true });
+        let forgotten = self.fault == Fault::PublicationForgotten;
+        PLANT.set(forgotten.then_some(Plant::AbandonUnknown));
+        let answer = self.answer();
+        PLANT.set(None);
+        let answer = answer?;
+        if answer != Err(WriteRefused::Store(StoreError::Unknown)) {
+            return Err(format!("publish {answer:?}"));
+        }
+        self.cover();
+        self.stage = None;
+        self.capture.finish();
+        Ok(())
+    }
+
     fn abandon(&mut self) -> Result<(), String> {
         let answer = self.answer()?;
         if answer != Err(WriteRefused::Superseded) {
@@ -850,6 +871,7 @@ impl Driver {
         let pass = st.passes().then(|| (pass, st.reuses(pass)));
         let record = *read(&mut self.client).value();
         let floor = settled_floor(&self.possible, &record);
+        let answered = st.work.possible.len() == 1;
         named(&[
             (
                 "possible",
@@ -857,7 +879,7 @@ impl Driver {
             ),
             ("free", slots(&free) == st.free()),
             ("admitted", stage == pass),
-            ("settled", floor == Some(st.log.cut as u64)),
+            ("settled", floor == answered.then_some(st.log.cut as u64)),
         ])
     }
 
@@ -926,6 +948,7 @@ impl Driver {
             ("succeeds", ["slot", part]) => self.part_lands(number(part)?),
             ("fails", ["slot", part, ..]) => self.part_fails(number(part)?),
             ("publish", ["answered"]) => self.publish(),
+            ("publish", ["taken"]) => self.unanswered(),
             ("abandonPass", []) => self.abandon(),
             ("starts", [road]) => self.starts(road),
             ("raises", []) => self.raise(st.work.loaded_end),
@@ -1068,6 +1091,7 @@ fn committed_displaced_traces_replay() {
             ("room-at-the-late-success", 16, Load::Whole(3)),
             ("resend-beside-its-first-attempt", 14, Load::Whole(2)),
             ("no-resend-behind-a-made-up-end", 10, Load::Tail(0)),
+            ("slot-behind-an-unanswered-publication", 10, Load::Whole(0)),
             (
                 "granted-room-behind-the-bad-end-of-an-earlier-block",
                 18,
@@ -1151,6 +1175,11 @@ fn a_driver_that_breaks_one_rule_fails_at_the_state_that_shows_it() {
             "granted-room-over-an-earlier-tenure-s-place",
             Fault::EndUnraised,
             "state 7: record",
+        ),
+        (
+            "slot-behind-an-unanswered-publication",
+            Fault::PublicationForgotten,
+            "state 8: possible",
         ),
     ] {
         assert_eq!(replay(trace(name), fault).unwrap_err(), error, "{fault:?}");

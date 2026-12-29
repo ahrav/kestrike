@@ -14347,7 +14347,8 @@ Each `reach-` case but one is a run inside the bounds of a root: `turned`,
 `room-at-the-late-success`, `resend-beside-its-first-attempt`,
 `no-resend-behind-a-made-up-end`,
 `slot-across`, `slot-across-late-unit`, `slot-within`,
-`slot-behind-a-bad-end`, `block-again-beside-an-unseen-attempt`,
+`slot-behind-a-bad-end`, `slot-behind-an-unanswered-publication`,
+`block-again-beside-an-unseen-attempt`,
 `payload-again-behind-a-durable-remove`, `invalidation-beside-a-second-use`,
 `granted-room-behind-the-bad-end-of-an-earlier-block`,
 `granted-room-behind-the-bad-end-of-a-slot`, `bound-and-roll`,
@@ -14416,7 +14417,7 @@ violation of `LoadTakesItsOwn`.
 ### Where the displaced writer model meets the code
 
 The replay below ties the journal's room and the checkpoint's slots to the code
-on ten runs. No trace ties the payload units (`freeUnit`, `HOLDS_GRANTED`,
+on eleven runs. No trace ties the payload units (`freeUnit`, `HOLDS_GRANTED`,
 `answer`), the coverage pages or `clears` to it. Each row pairs a line of the
 model with the item that carries it, or says that none does.
 
@@ -14443,7 +14444,7 @@ model with the item that carries it, or says that none does.
 journal and the checkpoint slots alone. The model's payload units (`freeUnit`,
 `HOLDS_GRANTED`, `answer`) stay with the table above.
 
-`crates/kestrike/src/storage/displaced_replay_fixtures` holds ten traces, 178
+`crates/kestrike/src/storage/displaced_replay_fixtures` holds eleven traces, 197
 steps in all. Each is a `reach-` run of the family under that run's bounds and
 switches, and records its recipe, its seed, its constants, its count of steps
 and the model's SHA-256. `displaced_fixtures` writes them. Two attempts of one
@@ -14455,6 +14456,7 @@ block can be in flight at once, so the seed picks the one that lands.
 | `resend-beside-its-first-attempt` | 14 | A bad end with a second block queued, the resend, the landing of the first attempt behind it, and then the second block. A restart reads both. |
 | `no-resend-behind-a-made-up-end` | 10 | An end that the driver made up opens no resend, for the queued block either. The attempt lands torn and is the tail of the next load. |
 | `slot-behind-a-bad-end` | 12 | A slot in its second use, whose publication is refused behind a block's bad end. |
+| `slot-behind-an-unanswered-publication` | 19 | The store takes a publication and its answer is lost. No slot is free and there is no settled cut. A takeover loads that checkpoint and writes both slots again. |
 | `granted-room-behind-the-bad-end-of-an-earlier-block` | 18 | A bad end behind a grant. The next record takes the room that was granted. |
 | `granted-room-behind-the-bad-end-of-a-slot` | 19 | The same behind the bad end of a slot unit. |
 | `granted-room-over-an-earlier-tenure-s-place` | 32 | A restart that raises the earlier suffix's end and opens its own, then two grants, a bad end, and a record over the unit of the first tenure's block. |
@@ -14475,7 +14477,7 @@ calls:
 | `lands` | The bytes of the attempt that the trace picked are copied to its unit |
 | `startPass` | `Capture::start` and `StagedCheckpoint::new` |
 | `succeeds`, `fails` of a slot unit | The unit lands and is read back, or the stage is abandoned behind the calls of a bad end |
-| `publish`, `abandonPass` | `checkpoint::publish`, which commits, or answers `Superseded` |
+| `publish`, `abandonPass` | `checkpoint::publish`, which commits, commits with its answer lost (`Unknown`), or answers `Superseded` |
 | `starts` | A `SlotReader` over the image, then `Client::bump` or `Client::take_over`, a new set and a new log that is required |
 | `raises`, `opens` | `certify_suffixes` with the end that the load gave; `place`, `reserve_unbound`, `open` and `turns` |
 
@@ -14495,8 +14497,9 @@ Behind each step the replay compares:
   no step for it;
 - the slots that the record can name, the slot that a pass would take
   (`freeSlot`), and whether the set admits the stage under way (`reuses`);
-- the settled floor with the cut of the last answered publication, and the
-  record's checkpoint, cut and suffixes from that cut on;
+- the settled floor with the cut of the last answered publication, or its
+  absence behind a publication with no answer, and the record's checkpoint, cut
+  and suffixes from that cut on;
 - the bytes of each journal unit; and
 - at a start, the class of the first hole, the end that the load takes of the
   last suffix, and the entries. The model keeps no place for a hole that ends
@@ -14512,6 +14515,13 @@ What one side holds and the other does not:
 - **A third slot.** A layout has three slots at least. The set takes the lowest
   free one, so no pass takes the third, and behind a bad end it can be free
   where the model has none.
+- **The end of an unanswered publication.** The model keeps both slots possible
+  and gives no room until the tenure ends. In the code the next own shard write
+  that the store answers settles the set (`PossiblyNamed::succeeded` of
+  `crates/kestrike/src/storage/checkpoint.rs`): the slot that the record does
+  not name is free, and the room follows the record's cut. The driver makes such
+  a write for each record, so the trace takes no record there, and neither the
+  model nor a trace covers a second use behind that write.
 - **A slot unit** of the model holds the rows of one payload unit. Part 1 stands
   for the stage's first unit, which holds the counts, and part 2 for the rest.
 - **The reserved end.** The driver reserves one block at a time, so the end is
@@ -14521,22 +14531,23 @@ What one side holds and the other does not:
 - **`book`**, the rules, the pages and the payload are the model's alone.
 
 No trace takes `certify`, `invalidate` or `clears`, sends a publication that
-gets no answer, or loads a damaged slot unit.
+the store never takes, or loads a damaged slot unit.
 
 A driver that breaks one rule fails at a named state: room given on the settled
 cut alone at state 7 of `room-at-the-late-success` on `capacity`; a bad end that
 is told to nobody at state 4 of `bound-and-roll` on `turns`; a set that never
 hears of it at state 11 of `slot-behind-a-bad-end` on `admitted`; and a resend
 with one other byte at state 8 of `resend-beside-its-first-attempt` on
-`attempt`. Four more, a block or an attempt that never lands, a resend behind a
-made-up end and an end that is not raised, fail as well. So does one edit of a
+`attempt`. Five more, a block or an attempt that never lands, a resend behind a
+made-up end, an end that is not raised and a set that forgets an unanswered
+publication, fail as well. So does one edit of a
 recorded state for each compared quantity, and a trace of another model text,
 length, recipe or pick.
 
 The `displaced-replay` case makes the traces again with `displaced_fixtures`,
 requires each to equal its committed file byte for byte and replays them, so a
 changed model fails it. The replay is a simulation result: it shows agreement on
-these ten schedules.
+these eleven schedules.
 
 LIMITS: a finite instance of a model written by hand. A block holds one
 record. A load's read of the medium is one step, so a landing between two
