@@ -1,0 +1,206 @@
+//! The hit span of a tenure: the load, the span at the tape's times and the reading behind its close, one step for each
+//! turn of the tenure's watch.
+//!
+//! Invariants:
+//!
+//! - BEHIND-THE-LOAD: the span opens at a naming behind the end of the load's last fill, so no fill of the load stands in
+//!   flight inside it.
+//! - NO-FILL: a get that misses ends the span ahead of the fill that would answer it, so the span changes no membership
+//!   and its hits share the owner with the passes alone.
+//! - ENDS-INSIDE: the span closes at a reading behind the end of its last request, so each of its samples ends inside it.
+//! - SHIPPED-POLL: a span opens only on a thread whose helpers' pools are polled as a shipped build polls them. The
+//!   default of a test build waits at a poll for a running job, and a span over it would time that wait.
+//! - ONE-PHASE: the samples file holds the span's requests as the phase `steady`, from which the judge reads the row. The
+//!   judge asks for all five phases, so the other four stand in the file with no row.
+
+use super::super::cell::ops::Outcome;
+use super::super::cell::owner::Cut;
+use super::super::cell::samples::Samples;
+use super::super::cell::tape::Header;
+use super::super::cell::timed::{Row, Sample};
+use super::super::io2::tenure::Counted;
+use super::client::Objects;
+use super::front::Front;
+use super::passes::{Passes, Requests};
+use super::rows::HIT;
+use super::span::{PHASE, Spanned};
+use super::tenure::Turn;
+use crate::storage::WAIT_RECOVERY;
+
+/// Where the span stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Loads,
+    /// The load ended, and no naming that takes a span came since.
+    Loaded,
+    Plays,
+    /// The span closed, and its bound waits for the next naming.
+    Closed,
+    Over,
+}
+
+/// The rows of a run and what its client asks them by.
+#[derive(Clone, Copy)]
+pub(super) struct Played<'r> {
+    /// The tape's load rows.
+    pub(super) load: &'r [Row],
+    /// The span's rows, by [`hits`](super::span::hits).
+    pub(super) hits: &'r [Row],
+    pub(super) objects: Objects<'r>,
+    /// The most requests that stand at once.
+    pub(super) flights: usize,
+}
+
+pub(super) struct HitSpan<'r> {
+    played: Played<'r>,
+    stage: Stage,
+    front: Front<'r>,
+    passes: Passes,
+    samples: Samples,
+    /// The span's requests that ended, by their ends.
+    counts: Counted,
+    waits: bool,
+    cut: Option<Cut>,
+}
+
+/// What a hit span left.
+pub(super) struct Left {
+    pub(super) span: Spanned,
+    pub(super) samples: Samples,
+    /// The capture that the owner's report named last. The tenure's captures count from one.
+    pub(super) used: u32,
+    /// Whether a poll of the thread's helpers' pools waits for a running job, read at the span's opening.
+    pub(super) waits: bool,
+}
+
+impl<'r> HitSpan<'r> {
+    /// A span that starts with the load. Its samples file opens with `header` and the run's name, and holds at most
+    /// `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// The cut of a header line that the file does not take.
+    pub(super) fn new(
+        played: Played<'r>,
+        (header, run, limit): (&Header, &str, u64),
+    ) -> Result<Self, Cut> {
+        let mut samples = Samples::bounded(limit);
+        samples.header(header, run)?;
+        Ok(Self {
+            stage: Stage::Loads,
+            front: Front::load(played.load, played.objects, played.flights),
+            played,
+            passes: Passes::default(),
+            samples,
+            counts: Counted::default(),
+            waits: true,
+            cut: None,
+        })
+    }
+
+    /// One turn of the watch. `clock` never goes back. Returns whether the span is over, from which on a call does
+    /// nothing. A cut ends it, and stands in what the span leaves.
+    pub(super) fn turn(
+        &mut self,
+        turn: &Turn<'_, '_>,
+        clock: &mut dyn FnMut() -> Option<u64>,
+    ) -> bool {
+        if self.stage != Stage::Over
+            && let Err(cut) = self.stepped(turn, clock)
+        {
+            self.cut = Some(cut);
+            self.stage = Stage::Over;
+        }
+        self.stage == Stage::Over
+    }
+
+    fn stepped(
+        &mut self,
+        turn: &Turn<'_, '_>,
+        clock: &mut dyn FnMut() -> Option<u64>,
+    ) -> Result<(), Cut> {
+        // The load has its phase from the first turn on, since no turn ahead of it reads the clock.
+        if self.stage == Stage::Loads && self.samples.whole() {
+            let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
+            self.samples.begin("load", at_us, None)?;
+        }
+        let samples = &mut self.samples;
+        let mut take = |sample: Sample| match sample.outcome {
+            Outcome::Miss => Err(Cut::new(format!(
+                "steady: the get of key {} missed, and the hit span sends no fill",
+                sample.key
+            ))),
+            _ => samples.take(sample),
+        };
+        // A front whose rows have ended turns the client alone, which keeps its session.
+        let ended = (self.front).step(&mut turn.client.borrow_mut(), clock, &mut take);
+        if self.stage == Stage::Plays {
+            self.counts = self.front.counts();
+        }
+        let ended = ended?;
+        let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
+        self.passes.turn(at_us, turn);
+        self.stage = match self.stage {
+            Stage::Loads if ended => {
+                self.samples.end(at_us)?;
+                Stage::Loaded
+            }
+            Stage::Loaded if self.passes.opens().map_err(Cut::new)? => {
+                self.waits = WAIT_RECOVERY.get();
+                if self.waits {
+                    return Err(Cut::new(
+                        "steady: a helpers' pool waits for its running job",
+                    ));
+                }
+                let begin_us = self.passes.open(Requests::Hits);
+                self.samples.begin(PHASE, begin_us, None)?;
+                let Played {
+                    hits,
+                    objects,
+                    flights,
+                    ..
+                } = self.played;
+                self.front = Front::tape((hits, begin_us), objects, flights);
+                Stage::Plays
+            }
+            Stage::Plays if ended => {
+                self.samples.end(self.passes.close())?;
+                Stage::Closed
+            }
+            Stage::Closed if self.passes.whole() => {
+                for (phase, command_us) in [
+                    ("saturation", None),
+                    ("restart", Some(at_us)),
+                    ("refill", Some(at_us)),
+                ] {
+                    self.samples.begin(phase, at_us, command_us)?;
+                    self.samples.end(at_us)?;
+                }
+                Stage::Over
+            }
+            stage => stage,
+        };
+        Ok(())
+    }
+
+    /// What the span leaves, over or not.
+    pub(super) fn left(self) -> Left {
+        let cut = match self.stage {
+            Stage::Over => self.cut,
+            stage => Some(Cut::new(format!(
+                "the tenure ended while the span {stage:?}"
+            ))),
+        };
+        Left {
+            span: Spanned {
+                row: HIT,
+                flight: self.passes.flight(),
+                counts: self.counts,
+                cut,
+            },
+            samples: self.samples,
+            used: self.passes.named(),
+            waits: self.waits,
+        }
+    }
+}
