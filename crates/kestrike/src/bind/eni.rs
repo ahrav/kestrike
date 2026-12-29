@@ -2305,7 +2305,8 @@ impl Host {
 /// way to a refusal. The runs of a read that takes a MAC therefore have
 /// 90 seconds together, and those of one that refuses 120 seconds and the
 /// 5 seconds that a run it stops is awaited. The read's wait, the start
-/// of each run, the readings of the device's index and of the count of
+/// of each run, the last pass of each run's capture (`capture` in
+/// `tool.rs`), the readings of the device's index and of the count of
 /// uevents, and the reading of the listings stand outside those sums: no
 /// deadline holds the read as a whole.
 ///

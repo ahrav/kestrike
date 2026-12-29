@@ -354,6 +354,23 @@ fn sh(script: &str) -> Command {
     command
 }
 
+/// The count of bytes a case has `child` write to its standard output
+/// ahead of the run's first read of it: 20,000, or what that pipe holds
+/// where it holds less, by the capacity the kernel reports for it
+/// (`F_GETPIPE_SZ`). A tool that writes more than its pipe holds stands
+/// in that write until a read makes room, so it does not end while
+/// nothing reads. A pipe of the kernel's default size holds 16 pages, and
+/// one that the kernel made while its user held more pipe pages than the
+/// soft limit (`/proc/sys/fs/pipe-user-pages-soft`) holds a page or two.
+fn room(child: &Child) -> usize {
+    let pipe = child.stdout.as_ref().expect("the tool's standard output");
+    // SAFETY: `fcntl` with `F_GETPIPE_SZ` takes a descriptor and touches no memory of the caller.
+    let held = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let held = usize::try_from(held)
+        .unwrap_or_else(|_| panic!("F_GETPIPE_SZ: {}", std::io::Error::last_os_error()));
+    held.min(20_000)
+}
+
 /// A missing `/proc/{pid}` entry shows the kernel released the process.
 /// `await_release` panics on a lookup error, or where it finds the entry
 /// once [`RELEASE`] has passed.
@@ -1419,13 +1436,21 @@ fn a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no
 /// first reading of the clock, which
 /// finds the deadline passed with every byte and each stream's end unread
 /// in the pipes. The case below holds the pass's place behind a reading
-/// for a deadline that lies ahead at the run's start. The first tool writes 20,000 bytes, which three reads
-/// take, with the stream's end in a fourth: the run returns them behind
+/// for a deadline that lies ahead at the run's start. The first tool
+/// writes the count of bytes its fed line names: 20,000, or what its
+/// output pipe holds where that is less ([`room`]), since nothing reads
+/// that pipe until the tool has ended. The run returns them behind
 /// one wait, which found the exit, and the tool is no child of this
 /// process any more. A capture that stopped at the passed deadline with
 /// no pass refuses this run as past its deadline, and so does a pass of
-/// one read or two of each pipe, which leaves bytes or the stream's end
-/// unread. The second tool writes a line to its standard error and exits
+/// one read of each pipe, which leaves bytes or the stream's end unread,
+/// whatever the pipe holds. Where the pipe holds the 20,000 bytes, as a
+/// pipe of the kernel's default size does, three reads take them, with
+/// the stream's end in a fourth, and the case rejects a pass of two reads
+/// of each pipe as well. Where it holds less, fewer reads take them, and
+/// where it holds 8,192 bytes or fewer, the size of one read, one read
+/// takes them and a second the stream's end, so there a pass of two
+/// reads passes the case. The second tool writes a line to its standard error and exits
 /// 3: the run fails with that line, as a failed tool's run does ahead of
 /// its deadline. The third run is the first again behind a filter that
 /// fails each `ppoll` of this thread with `EPERM`: a pass that went
@@ -1442,8 +1467,9 @@ fn a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_be
             let held_past = |script: &str, unpolled: bool| {
                 let child = spawn_sh(script);
                 let pid = child.id();
+                let count = room(&child);
                 let mut running = Running::new(child);
-                running.feed("go\n");
+                running.feed(&format!("{count}\n"));
                 await_state(pid, None, 'Z');
                 let _new = tool::acts();
                 if unpolled {
@@ -1454,15 +1480,16 @@ fn a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_be
                     .run()
                     .map(|output| (output.len(), output.bytes().all(|byte| byte == 0)))
                     .map_err(|error| (error.kind(), error.to_string()));
-                (answer, tool::acts(), is_child(pid))
+                (answer, tool::acts(), is_child(pid), count)
             };
             let exit = [polled(By::Descriptor, Found::Exited)];
-            let wrote = "read line; head -c 20000 /dev/zero";
-            let (answer, acts, unreaped) = held_past(wrote, false);
-            assert_eq!(answer, Ok((20_000, true)), "the run's answer");
+            let wrote = "read count; head -c \"$count\" /dev/zero";
+            let (answer, acts, unreaped, count) = held_past(wrote, false);
+            assert_eq!(answer, Ok((count, true)), "the run's answer");
             assert_eq!(acts, exit, "the run's one wait, which found the exit");
             assert!(!unreaped, "the run left its tool unreaped");
-            let (answer, acts, unreaped) = held_past("read line; echo refused >&2; exit 3", false);
+            let (answer, acts, unreaped, _) =
+                held_past("read line; echo refused >&2; exit 3", false);
             assert_eq!(
                 answer,
                 Err((ErrorKind::Other, "refused\n".to_owned())),
@@ -1473,10 +1500,10 @@ fn a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_be
                 "the failed tool's one wait, which found the exit"
             );
             assert!(!unreaped, "the run left its failed tool unreaped");
-            let (answer, acts, unreaped) = held_past(wrote, true);
+            let (answer, acts, unreaped, count) = held_past(wrote, true);
             assert_eq!(
                 answer,
-                Ok((20_000, true)),
+                Ok((count, true)),
                 "the run's answer with no `ppoll`"
             );
             assert_eq!(acts, exit, "the run's one wait with no `ppoll`");
@@ -1487,8 +1514,11 @@ fn a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_be
 
 /// The capture's last pass stands behind the reading of the clock that
 /// found the deadline reached, and one look ahead of that reading does not
-/// stand for it. The tool here reads its fed line, writes 20,000 bytes and
-/// ends, under a deadline that lies five seconds ahead at the run's start.
+/// stand for it. The tool here reads its fed line, writes the count of
+/// bytes that line names and ends, under a deadline that lies five
+/// seconds ahead at the run's start: 20,000 bytes, or what its output
+/// pipe holds where that is less ([`room`]), since the listener keeps
+/// every byte unread until the tool has ended.
 /// A listener holds the capture's first read of standard output, which a
 /// turn makes ahead of the deadline, until the tool has ended and the
 /// deadline has passed, and then answers that read as one that would
@@ -1498,7 +1528,10 @@ fn a_tool_that_wrote_and_ended_ahead_of_its_deadline_gives_the_run_its_result_be
 /// wait, which found the exit, and the tool is no child of this process
 /// any more. A capture that stopped at the passed deadline with no pass
 /// refuses this run as past its deadline, and so does one that drains the
-/// pipes at the head of each turn and reads the clock behind that drain.
+/// pipes at the head of each turn and reads the clock behind that drain:
+/// each of the two stops the run with the held read's bytes unread,
+/// whatever their count, so the case rejects both on a pipe that holds
+/// less than the 20,000 bytes as well.
 /// A form with two looks ahead of the reading passes the case, since no
 /// call shows where the clock is read. The case reads as its premise that
 /// the held read stood ahead of the deadline: a stall of this thread of
@@ -1510,13 +1543,14 @@ fn a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_
         "bind::tool_tests::a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_the_last_pass",
         CHILD_DEADLINE,
         || {
-            let child = spawn_sh("read line; head -c 20000 /dev/zero");
+            let child = spawn_sh("read count; head -c \"$count\" /dev/zero");
             let pid = child.id();
+            let count = room(&child);
             let output = child.stdout.as_ref().map(AsRawFd::as_raw_fd);
             let output = output.and_then(|output| u32::try_from(output).ok());
             let output = output.expect("the tool's standard output");
             let mut running = Running::new(child);
-            running.feed("go\n");
+            running.feed(&format!("{count}\n"));
             let deadline = Instant::now() + Duration::from_secs(5);
             // Whether the capture's first read of standard output came ahead of the deadline.
             let mut ahead = None;
@@ -1549,7 +1583,7 @@ fn a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_
                 Some(true),
                 "premise: the capture's first read of standard output stood ahead of the deadline"
             );
-            assert_eq!(answer, Ok((20_000, true)), "the run's answer");
+            assert_eq!(answer, Ok((count, true)), "the run's answer");
             assert_eq!(
                 acts,
                 [polled(By::Descriptor, Found::Exited)],
