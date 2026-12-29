@@ -356,12 +356,49 @@ the first count of its device kind a pass's paced writes alone take longer,
 so a request received at such a pass's start, over a cut outside that
 reach, ends `resumed-deadline`. An
 operator reads that status in the owner's `entries.exit.status` and sends
-the request again: the second request takes the pass that the first left
-running, or its checkpoint, and a wave halts `resumed-twice` where the
-second resumes too
+the request again, and a wave halts `resumed-twice` where the second
+resumes too
 ([RB-wave step 6](runbooks/failover/RB-wave.md#step-6-resume);
 [RB-handoff step 2](runbooks/failover/RB-handoff.md#step-2-request-the-handoff)
 gives the time a request needs).
+
+A restart request that the owner receives inside 60 seconds of a restart's
+`resumed-deadline` reads a wider reach (`Duties::stands_apart` in
+`crates/kestrike/src/host/duties_roll.rs`): twice the half, 16,386 blocks,
+less the blocks that one pass lets in at the tenure's pace and the margin of
+128, and never less than the half. Over a checkpoint of the tenure inside
+that reach it drops a pass whose Publish is unsent and runs none, as the
+list's second entry states for the half; with no pass under way it runs
+none. The start behind it reads the blocks above that cut again. The next
+tenure opens with the region less those blocks and starts a pass at its
+open, and past its room each PUT fails until that pass publishes: the reach
+is the widest at which that pass fits the room at the pace the tenure
+measured, so no PUT fails for the room while that pace holds. Past the
+reach, and behind a pass's Publish, the
+request waits as a first request does. A transfer, a roll and a restart
+request 60 seconds or more behind the resume read the half.
+
+Another session ran a restart request, and a second one 22 s behind it, at
+seven instants of an owner of 7,142,858 objects of 2,048 bytes on the
+plan's simulated EBS volume, under 300 changes a second, with every request
+reading the half. Its passes took 23.44 s and followed one another 1.21 s
+apart. At four instants both requests ended `resumed-deadline`: the second
+met the next pass with 14 to 20 s left, and by that session's arithmetic
+the head stood about 8,400, 9,000, 9,600 and 10,200 blocks above the cut.
+A pass of that owner lets in 7,032 blocks at 300 a second, so its wider
+reach is 9,226 blocks where the tenure's projection counts that pace and
+that pass. By that figure the first two of the four stand inside it: the
+second request ends there at once, and the next start reads 132 and 141
+commands of 262,144 bytes above the cut, where a full region takes 257. The
+last two stand past it and resume again, so the instants at which both
+requests resume fall from 33 to 19 in 100. A third request sent at the
+second resume meets the same pass with at most 7.3 s left and ends behind
+its Publish. The projection reads the fastest of the tenure's last windows
+and its last pass's measured time, so it can count more than that figure
+and leave a narrower reach: the second of the four stands about 200 blocks
+inside, which a pace 4 in 100 higher takes away. These figures are
+arithmetic over that session's rows: no run of the wider reach on an owner
+of that size stands behind them.
 
 A pass's time holds a turn of the owner for each 41 key slots of its walk
 ([How a tenure ends](#how-a-tenure-ends)), so it grows with the time of a
