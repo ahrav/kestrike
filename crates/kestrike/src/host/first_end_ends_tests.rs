@@ -389,7 +389,7 @@ fn a_resume_whose_acquire_never_completes_returns_its_table_and_requests_the_fli
             false => Exit::Retire(bumped),
         };
         assert_eq!((ran.exit, bumped.attempts), (exit, 2), "{sours}");
-        let acquire = Cause::Fresh(Check::Acquire(Failed(None)));
+        let acquire = Cause::Late(Box::new(Cause::Fresh(Check::Acquire(Failed(None)))));
         assert_eq!(ran.cause, Some(acquire), "{sours}");
         assert_eq!(ran.sent, ["report", "report", "register", "acquire"]);
         assert_eq!((ran.release, ran.marked), ("table", false), "{sours}");
