@@ -45,7 +45,10 @@
 //!   largest command; and, under the clients' key, a client count the write share of the command table does
 //!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
 //!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
-//!   refusal at the engine budget names the three sizing keys and `engine_bytes`.
+//!   refusal at the engine budget names the three sizing keys and `engine_bytes`. Behind the constructor's words
+//!   of three refusals that one sizing value reaches by itself, the plan adds its own, which name the key to
+//!   move: a prefix too wide for its volume, a volume of no whole units, and the floor of free slots of a plan
+//!   of no key (`layout_words`, `storage_words`).
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -180,8 +183,8 @@ use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
 use crate::failover::poll::Holder;
 use crate::failover::records::{
-    Layout, MAX_CHAIN, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix, UNIT_ENTRIES,
-    VolumeRecord, delta_blocks, prefix_floor, slot_units,
+    Layout, LayoutRefusal, MAX_CHAIN, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix,
+    UNIT_ENTRIES, VolumeRecord, delta_blocks, prefix_floor, slot_units,
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
@@ -201,8 +204,8 @@ use crate::storage::portable::{ProviderShape, StartReading};
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
-    CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
+    ConfigError, CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant,
+    HostShare, HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
     PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
     ReservationLimits, SMALL_EXTENT, SMALL_UNITS, ServingClock, ShapeRefusal, Shaped, Slice,
     SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig,
@@ -488,6 +491,40 @@ pub(crate) fn recovery_cpus_below(limit: u32) -> Result<(CpuSet, u32), String> {
         ));
     }
     Ok((cpus, owner))
+}
+
+/// The words of a layout the records' rule refuses: the rule's own and, behind a prefix that is too wide, the
+/// plan's on the keys that move its two figures. The prefix's units are the layout's, which [`layout`] counts
+/// from the entry cap, and the bound is the volume's own or the widest prefix of any volume
+/// ([`Layout::check_created_on`]).
+fn layout_words(refusal: &LayoutRefusal) -> String {
+    match refusal {
+        LayoutRefusal::TooWide { .. } => format!(
+            "layout: {refusal:?}; the layout's prefix takes `units` units of {IO_UNIT} bytes, which grow with \
+             the entry cap, `keys_max` and the spare slots, and `max` is the widest prefix that the volume of \
+             `volume_bytes` holds beside its least payload, or that any volume holds, so fewer keys pass it, \
+             and so does a larger `volume_bytes` where `max` is that volume's"
+        ),
+        other => format!("layout: {other:?}"),
+    }
+}
+
+/// The words of a storage configuration its constructor refuses for a plan over `keys` keys: the constructor's
+/// own and, behind the two refusals that one sizing value reaches by itself, the plan's on that key. The
+/// constructor's `raw_bytes` is the configuration's `volume_bytes`. Its floor of free slots is
+/// [`free_slots`]' count, which is the spare slots for a plan of no key and so the storage's whole slot count.
+fn storage_words(error: &ConfigError, keys: usize) -> String {
+    match error {
+        ConfigError::RawBytesNotUnitMultiple { .. } => format!(
+            "storage config: {error:?}; `raw_bytes` is `volume_bytes`, which counts whole units of {IO_UNIT} \
+             bytes: state a multiple of {IO_UNIT}"
+        ),
+        ConfigError::MinFreeSlotsOutOfRange { .. } if keys == 0 => format!(
+            "storage config: {error:?}; the floor of free slots lies below the storage's slot count, and a \
+             `keys_max` of 0 plans the {SPARE} spare slots alone, which are that floor: state 1 key or more"
+        ),
+        other => format!("storage config: {other:?}"),
+    }
 }
 
 /// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
@@ -806,7 +843,7 @@ fn watermarked(
     (requests, puts): (u32, (u32, u32)),
     share: usize,
 ) -> Result<(StorageConfig, ValidatedConfig), String> {
-    let refused = |error| format!("storage config: {error:?}");
+    let refused = |error: ConfigError| storage_words(&error, keys);
     let (large, small) = puts;
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
@@ -1100,7 +1137,7 @@ impl Plan {
         // The records' rule for a volume the control plane creates holds the layout on the configuration's
         // volume: the slots' floor, a delta block, and a prefix that leaves the storage's least payload.
         let created = layout.check_created_on((bytes / IO_UNIT) as u64);
-        created.map_err(|refusal| sizing(format!("layout: {refusal:?}")))?;
+        created.map_err(|refusal| sizing(layout_words(&refusal)))?;
         let payload = bytes / IO_UNIT - layout.units as usize;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {

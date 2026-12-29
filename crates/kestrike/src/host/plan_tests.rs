@@ -1485,7 +1485,13 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         volume_bytes: 4221 * IO_UNIT as u64,
         ..configured()
     };
-    let words = "layout: TooWide { units: 4220, max: 4219 }".to_owned();
+    // The prefix that is too wide carries the plan's words behind the rule's: which key the prefix grows with
+    // and whose bound `max` is. A plan that printed the rule's words alone would name no key to move.
+    let widened = "; the layout's prefix takes `units` units of 4096 bytes, which grow with the entry cap, \
+        `keys_max` and the spare slots, and `max` is the widest prefix that the volume of `volume_bytes` holds \
+        beside its least payload, or that any volume holds, so fewer keys pass it, and so does a larger \
+        `volume_bytes` where `max` is that volume's";
+    let words = format!("layout: TooWide {{ units: 4220, max: 4219 }}{widened}");
     assert_eq!(refusal(&narrow), (sizing.clone(), words.clone()));
     let small = Config {
         object_bytes: 1 << 10,
@@ -1503,7 +1509,10 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         volume_bytes: (1 << 30) + 1,
         ..configured()
     };
-    let words = "storage config: RawBytesNotUnitMultiple { raw_bytes: 1073741825 }".to_owned();
+    let words =
+        "storage config: RawBytesNotUnitMultiple { raw_bytes: 1073741825 }; `raw_bytes` is \
+        `volume_bytes`, which counts whole units of 4096 bytes: state a multiple of 4096"
+            .to_owned();
     assert_eq!(refusal(&off_unit), (sizing.clone(), words));
     // The entry cap is counted from the keys and the largest object's extents, and the volume's bytes are no
     // part of it, so its refusal names those two keys.
@@ -1575,7 +1584,10 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         keys_max: 0,
         ..configured()
     };
-    let words = "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }".to_owned();
+    let words = "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }; the floor of free slots lies \
+        below the storage's slot count, and a `keys_max` of 0 plans the 64 spare slots alone, which are that \
+        floor: state 1 key or more"
+        .to_owned();
     assert_eq!(refusal(&none), (sizing.clone(), words));
     // A payload of 200 units behind the lab's prefix holds the largest object's charge and the reserve, and
     // not the structural floor of the cap. An object of one extent with its metadata charges 63 units, the

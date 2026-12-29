@@ -3371,7 +3371,11 @@ mod plan_word {
             (Some(1), typed.to_owned(), String::new())
         );
         let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096 engine_bytes=268435456\n\
-            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 4220, max: 0 }\n";
+            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 4220, max: 0 }; \
+            the layout's prefix takes `units` units of 4096 bytes, which grow with the entry cap, `keys_max` and \
+            the spare slots, and `max` is the widest prefix that the volume of `volume_bytes` holds beside its \
+            least payload, or that any volume holds, so fewer keys pass it, and so does a larger `volume_bytes` \
+            where `max` is that volume's\n";
         assert_eq!(
             plan("0", "1024", "4096"),
             (Some(1), unheld.to_owned(), String::new())

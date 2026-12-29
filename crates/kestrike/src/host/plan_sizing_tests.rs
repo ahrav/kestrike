@@ -115,7 +115,9 @@ fn a_refused_sizing_returns_the_plan_s_own_refusal() {
             0,
             4096,
             &SIZING[..],
-            "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }",
+            "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }; the floor of free slots lies below \
+             the storage's slot count, and a `keys_max` of 0 plans the 64 spare slots alone, which are that \
+             floor: state 1 key or more",
         ),
     ] {
         let refused = Sizing::of(volume, keys, object, ENGINE_BYTES).unwrap_err();
