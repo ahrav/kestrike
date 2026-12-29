@@ -52,6 +52,19 @@ impl Pattern {
 pub(crate) struct Wide<'s> {
     pub(crate) shape: &'s Shape,
     pub(crate) width: u32,
+    /// Under a cut's record, the fills beyond the pattern's that the journal is sized for.
+    pub(crate) cut: Option<u64>,
+}
+
+impl Wide<'_> {
+    /// The tenure's suffix bounds: the gated owner's, and under a cut the plan's for a delta region of its
+    /// size, which admit a PUT's journal room for each of the shape's open writes.
+    pub(crate) fn bounds(&self) -> SuffixBounds {
+        match self.cut {
+            Some(_) => crate::host::plan::SUFFIX,
+            None => super::owner::BOUNDS,
+        }
+    }
 }
 
 impl std::ops::Deref for Wide<'_> {
@@ -111,7 +124,7 @@ pub(crate) fn sized(
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-    let delta = log_bound(records, bounds)?;
+    let delta = log_bound(records.saturating_add(shape.cut.unwrap_or(0)), bounds)?;
     let units = (floor.checked_add(delta))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("pattern: the prefix")?;

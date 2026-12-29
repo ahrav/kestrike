@@ -4302,6 +4302,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
             let wide = sizing::Wide {
                 shape: &shape,
                 width,
+                cut: None,
             };
             let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
             let built = sizing::storage(&wide, pattern, &layout);
@@ -4455,6 +4456,7 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     let handed = sizing::Wide {
         shape: &shape,
         width,
+        cut: None,
     };
     let config = super::owner::endpoint(&handed, &roomy);
     assert_eq!(
