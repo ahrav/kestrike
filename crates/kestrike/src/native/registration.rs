@@ -30,6 +30,8 @@ pub enum RegistrationStep {
     Capacity(Capacity),
     /// A backing page's physical address lookup fails, or its IOVA violates hugepage alignment.
     Address,
+    /// In no-IOMMU mode, registration stops before frame lookup if the process's pin refuses the arena's range.
+    Pin,
     ExtmemRegister,
     SpdkRegister,
     /// `map` ran before, or the container refused the mapping.
@@ -306,6 +308,8 @@ pub struct ArenaRegistration<'a> {
     report: DmaReport,
     iovas: Vec<u64>,
     page_shift: u32,
+    /// Whether this registration's own call pinned the arena's range.
+    pinned: bool,
     mapped: bool,
     /// Whether every page's translation verified and no recheck since found one changed.
     verified: Readiness,
@@ -433,6 +437,8 @@ impl<'a> ArenaRegistration<'a> {
             return refuse(hold, RegistrationStep::Capacity(capacity), None, None);
         }
         let pages = extent / page;
+        // Whether this call pinned the arena's range: a range that stood in the table is another holder's, as a start's or a live registration's, and stays.
+        let mut pinned = false;
         let (iovas, physical_pages): (Vec<u64>, usize) = match mode {
             DmaMode::Iommu => (
                 (0..pages)
@@ -440,18 +446,37 @@ impl<'a> ArenaRegistration<'a> {
                     .collect(),
                 0,
             ),
-            DmaMode::NoIommu => match port.physical_addresses(base, page, pages) {
-                Ok(addresses) => {
-                    let found = addresses.len();
-                    (addresses, found)
+            DmaMode::NoIommu => {
+                // A frame is the page's device address only while the pin holds the page there.
+                match port.pin(base, extent) {
+                    Ok(own) => pinned = own,
+                    Err(code) => return refuse(hold, RegistrationStep::Pin, Some(code), None),
                 }
-                Err(index) => return refuse(hold, RegistrationStep::Address, None, Some(index)),
-            },
+                match port.physical_addresses(base, page, pages) {
+                    Ok(addresses) => {
+                        let found = addresses.len();
+                        (addresses, found)
+                    }
+                    Err(index) => {
+                        if pinned {
+                            port.unpin(base, extent);
+                        }
+                        return refuse(hold, RegistrationStep::Address, None, Some(index));
+                    }
+                }
+            }
+        };
+        // A refusal behind this call's own pin gives the range back: no device was given a frame of it.
+        let unpinned = |port: &mut Box<dyn DmaPort>| {
+            if pinned {
+                port.unpin(base, extent);
+            }
         };
         if let Some(index) = iovas
             .iter()
             .position(|iova| !iova.is_multiple_of(page as u64))
         {
+            unpinned(&mut port);
             return refuse(hold, RegistrationStep::Address, None, Some(index));
         }
         let mut table = env.table();
@@ -459,6 +484,7 @@ impl<'a> ArenaRegistration<'a> {
         // outstanding, and a hold that never ends keeps it mapped for the
         // process's life; `iovas` has one IOVA per backing page.
         if let Err(code) = unsafe { port.extmem_register(base, extent, &iovas, page) } {
+            unpinned(&mut port);
             return refuse(hold, RegistrationStep::ExtmemRegister, Some(code), None);
         }
         // From here native state may outlive a failure, so the environment counts it.
@@ -468,6 +494,7 @@ impl<'a> ArenaRegistration<'a> {
             let spdk_undone = code == libc::EBUSY || port.spdk_unregister(base, extent).is_ok();
             if spdk_undone && port.extmem_unregister(base, extent).is_ok() {
                 table.unregistered();
+                unpinned(&mut port);
                 return refuse(hold, RegistrationStep::SpdkRegister, Some(code), None);
             }
             return Err(error(
@@ -498,6 +525,7 @@ impl<'a> ArenaRegistration<'a> {
             report,
             iovas,
             page_shift: page.trailing_zeros(),
+            pinned,
             mapped: false,
             verified: Readiness::default(),
             devices: 0,
@@ -761,6 +789,11 @@ impl<'a> ArenaRegistration<'a> {
                 error: error(step, code, None, true),
                 registration: Box::new(self),
             });
+        }
+        // Every leased device proved its stop ahead of the undo, so the arena's frames are no device's address any more, and the pin this registration made ends.
+        if self.pinned {
+            let (base, extent) = self.range();
+            self.port.unpin(base, extent);
         }
         self.hold.end();
         Ok(Unregistered(self.id, PhantomData))
