@@ -85,9 +85,11 @@
 //!   request receipt, of the roll's start and of [`Input::Clock`], so a deadline counts the time the host spent
 //!   suspended. The serving loop samples that clock once a turn, at the turn's start, and the roll's step reads it
 //!   again (STEP-READING in `duties.rs`). A request's receipt is the reading at its acceptance, and a bound roll's
-//!   start the reading at the step that builds its machine. On each turn in which a request waits accepted or a
-//!   machine runs, one reading at the roll's step is the time the deadline is judged on, and the one time the
-//!   machine is handed in that turn. So a withdrawal can follow the deadline by the rest of the roll's step behind
+//!   start the reading at the step that builds its machine. Where the roll's step finds a request accepted,
+//!   it reads the clock once and judges the request's deadline on that reading; the machine it starts for the
+//!   request is built on the receipt. Where it finds a machine that has not withdrawn, it reads the clock once:
+//!   the deadline is judged on that reading, and the machine takes no other time in that turn. For a withdrawn
+//!   transfer it reads no clock. So a withdrawal can follow the deadline by the rest of the roll's step behind
 //!   that reading, any suspension inside it included, and by none of the turn's work ahead of the step. The start
 //!   conditions of ROLL-START, the retry of a refused start and an awaited admission read the turn's sample and can
 //!   come one turn late (TURN-SAMPLE in `duties.rs`). The deadline bounds the decision to withdraw; a transfer
