@@ -63,6 +63,7 @@ pub(super) enum Owner {
     Metadata(u32),
     /// The `following` module maps the following-read token to `Owner::Following`.
     Following,
+    Rewrite(u32),
 }
 
 /// Token bindings a volume keeps, reserved at attach so recording one allocates nothing.
@@ -364,7 +365,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) arena: &'a BufferArena<P>,
     pub(super) table: CommandTable<'a, D>,
     pub(super) crc: Crc32c,
-    /// The tenure's session the bootstrap wrote, which every payload record header this volume writes carries; zero until both RESET roots are persisted or the warm bootstrap commits allocation readiness, which writes no root.
+    /// The tenure's session the bootstrap wrote, which every payload record header a fill of this volume writes carries; zero until both RESET roots are persisted or the warm bootstrap commits allocation readiness, which writes no root.
     pub(super) session: u64,
     pub(super) metadata: Metadata<'a>,
     /// The recovery report as the attach records it.
@@ -409,6 +410,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) whole_unit: bool,
     pub(super) one_copy: bool,
     pub(super) touches: Option<super::touches::Touches>,
+    pub(super) rewrite: bool,
+    pub(super) rewrites: super::rewrite::Rewrites,
+    pub(super) fill_waits: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
@@ -744,6 +748,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             whole_unit,
             one_copy,
+            rewrite: counts,
+            rewrites: super::rewrite::Rewrites::new(),
+            fill_waits: false,
             touches: counts.then(|| {
                 let bytes = composed.geometry.volume_units() * IO_UNIT as u64;
                 super::touches::Touches::new(composed.slot_count, bytes)
@@ -1664,7 +1671,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ahead: Aheads::new(),
             right,
             holder: Holder::stored(holder),
-            due: false,
             sequence,
             lent: None,
         };
@@ -1711,7 +1717,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Frees the read in `slot`, which holds no command, releasing its right with [`release_right`].
     pub(super) fn free_read(&mut self, slot: u32) {
-        if self.seconds.reading(slot) {
+        if self.seconds.reading(slot) || self.rewrites.of_read(slot) {
             self.ready.set(slot, false);
             self.waiting.set(slot, false);
             return;
@@ -1816,6 +1822,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some((_, record)) = self.reads.slot_mut(slot) else {
             return Err(Refusal::Closed.into());
         };
+        if self.rewrites.any() && record.right.is_some_and(|id| self.rewrites.names(id)) {
+            return Err(Unsubmitted::Rewrite);
+        }
         if ahead && !record.ahead.placed() {
             let Some(places) = self.places.pop() else {
                 unreachable!("a volume that reads ahead keeps places for each read operation")
@@ -1939,6 +1948,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         }
         if self.seconds.reads(object) || self.seconds.full() || self.share_full() {
+            return;
+        }
+        if self.rewrites.names(object) {
             return;
         }
         let range = (self.descriptor).device_range(command.start_unit, command.offset, command.len);
