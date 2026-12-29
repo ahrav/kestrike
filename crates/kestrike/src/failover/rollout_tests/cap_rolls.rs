@@ -177,7 +177,7 @@ fn a_rolling_host_that_the_gate_holds_counts_on_the_gate_and_on_each_gate_built_
         ("a gate that takes the record", successor),
     ];
     type Hold = fn(&mut Gate, &mut World);
-    let cases: [(&str, Hold, u32, u32); 4] = [
+    let cases: [(&str, Hold, u32, usize); 4] = [
         ("nothing held", |_, _| {}, 2, 1),
         ("an unreleased handoff of the host", handed, 2, 0),
         ("an unreleased handoff onto the host", handed, 4, 0),
@@ -201,7 +201,7 @@ fn a_rolling_host_that_the_gate_holds_counts_on_the_gate_and_on_each_gate_built_
             let gate = take(&first, &world);
             let flight = gate.flight(&world.observation());
             assert!(flight.hosts.contains(&host(u64::from(rolling))));
-            assert_eq!(flight.rolls, rolls, "{name}, {road}");
+            assert_eq!(flight.rolls.len(), rolls, "{name}, {road}");
         }
     }
 }
@@ -214,7 +214,7 @@ fn a_rolling_host_with_an_abandoned_action_a_slot_or_a_move_counts() {
     for gate in [successor(&first, &world), first] {
         assert_eq!(gate.abandoned().count(), 1);
         let flight = gate.flight(&world.observation());
-        assert_eq!((flight.hosts, flight.rolls), (vec![host(2)], 0));
+        assert_eq!((flight.hosts, flight.rolls.len()), (vec![host(2)], 0));
     }
 
     let (mut gate, mut world, action) = unsent();
@@ -226,7 +226,7 @@ fn a_rolling_host_with_an_abandoned_action_a_slot_or_a_move_counts() {
     assert_eq!(released.reason, Some(Reason::Busy));
     assert_eq!(gate.unreleased().count(), 0);
     let flight = gate.flight(&world.observation());
-    assert_eq!((flight.hosts, flight.rolls), (vec![host(1)], 0));
+    assert_eq!((flight.hosts, flight.rolls.len()), (vec![host(1)], 0));
 
     let (mut gate, mut world) = (gate_with(2, 1), ownerless());
     roll(&mut world, 3);
@@ -236,7 +236,10 @@ fn a_rolling_host_with_an_abandoned_action_a_slot_or_a_move_counts() {
     left.roll_active = Some(true);
     world.departed.push((host(4), left));
     let flight = gate.flight(&world.observation());
-    assert_eq!((flight.hosts, flight.rolls), (vec![host(3), host(4)], 1));
+    assert_eq!(
+        (flight.hosts, flight.rolls.len()),
+        (vec![host(3), host(4)], 1)
+    );
 }
 
 #[test]
@@ -261,7 +264,85 @@ fn a_roll_counts_once_its_tenure_has_shown_it_past_its_longest_time() {
         }
         for (mut anew, wanted) in [(gate.clone(), 0), (successor(&gate, &world), 1)] {
             anew.tick(&world.observation(), Vec::new());
-            assert_eq!(anew.flight(&world.observation()).rolls, wanted);
+            assert_eq!(anew.flight(&world.observation()).rolls.len(), wanted);
         }
+    }
+}
+
+#[test]
+fn a_rollback_restarts_each_owner_whose_roll_outlasted_its_longest_time() {
+    let fix = [0x2F; 32];
+    let command = |target| {
+        let mut release = release(3, target);
+        release.formats.push((fix, FormatSet::current()));
+        let (release, authorization) = (
+            release,
+            Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target,
+                until_us: u64::MAX,
+            },
+        );
+        match target == OLD {
+            true => Command::Rollback {
+                release,
+                authorization,
+                order: mint(),
+            },
+            false => Command::Start {
+                release,
+                authorization,
+                order: mint(),
+            },
+        }
+    };
+    let whole = [(1, 1), (1, 5), (2, 2)];
+    for (name, target, stood_us, wanted) in [
+        (
+            "a rollback behind the bound",
+            OLD,
+            LONGEST_ROLL_US + 1,
+            &whole[..],
+        ),
+        (
+            "a rollback inside the bound",
+            OLD,
+            LONGEST_ROLL_US - 200,
+            &[],
+        ),
+        ("a start behind the bound", fix, LONGEST_ROLL_US + 1, &[]),
+    ] {
+        let mut world = World::new();
+        let mut gate = gate();
+        let mut commands = vec![start(A, release(1, NEW))];
+        for _ in 0..4 {
+            world.later(20);
+            let read = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+            read.admitted
+                .iter()
+                .for_each(|action| world.complete(action));
+        }
+        [1, 2].into_iter().for_each(|at| roll(&mut world, at));
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(stood_us);
+        let mut commands = vec![command(target)];
+        let (mut order, mut waiting) = (Vec::new(), Vec::new());
+        for _ in 0..8 {
+            let read = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+            let accepted = |decision: &Decision| *decision == Decision::Accepted;
+            assert!(read.decisions.iter().all(accepted), "{name}");
+            assert!(gate.unreleased().count() < 2, "{name}: {order:?}");
+            order.extend(admitted_pairs(&read));
+            for action in &std::mem::replace(&mut waiting, read.admitted) {
+                world.complete(action);
+                world.hosts.get_mut(&action.host).unwrap().digest = Some(target);
+            }
+            world.later(20);
+        }
+        assert_eq!(order, wanted, "{name}");
     }
 }
