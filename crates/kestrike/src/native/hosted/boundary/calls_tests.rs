@@ -308,7 +308,7 @@ const UNFORMED: &[Unformed] = &[
         stated.record.pools = stated.pools.as_ptr();
     }),
     ("a pool of a kind behind the last", |stated| {
-        stated.pools[0].kind = abi::pool_kind(PoolKind::Reservation) + 1;
+        stated.pools[0].kind = abi::pool_kind(PoolKind::ReceiveSmall) + 1;
         stated.record.pools = stated.pools.as_ptr();
     }),
     ("a null list of nodes beside a count", |stated| {

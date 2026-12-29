@@ -21,7 +21,7 @@
 //! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
 //! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
 //! that moves a committed row, a row of the table or the list. No case here
-//! enforces that rule: the cases hold the table's number, 3, equal to the
+//! enforces that rule: the cases hold the table's number, 4, equal to the
 //! boundary's constant, the header's, its initializer's second head word and
 //! the version call's answer, and they pass a change that moves a row and
 //! not the number. The controls plant a defect for each check and show
@@ -514,7 +514,7 @@ macro_rules! values {
 /// no enumeration holds it. The rows of [`LITERAL`] stand on their literals
 /// and the two compilers.
 const VALUES: &[Value] = values! {
-    KESTRIKE_ABI_VERSION = 3, boundary::VERSION;
+    KESTRIKE_ABI_VERSION = 4, boundary::VERSION;
     KESTRIKE_OK = 0, boundary::OK;
     KESTRIKE_REFUSED = 1, boundary::REFUSED;
     KESTRIKE_PANICKED = 2, boundary::PANICKED;
@@ -616,6 +616,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_POOL_PACKET_RECEIVE = 4, boundary::pool_kind(PoolKind::PacketReceive);
     KESTRIKE_POOL_PACKET_HEADER = 5, boundary::pool_kind(PoolKind::PacketHeader);
     KESTRIKE_POOL_RESERVATION = 6, boundary::pool_kind(PoolKind::Reservation);
+    KESTRIKE_POOL_RECEIVE_SMALL = 7, boundary::pool_kind(PoolKind::ReceiveSmall);
     KESTRIKE_PAGE_2M = 1, boundary::page(HugepageSize::TwoMiB);
     KESTRIKE_PAGE_1G = 2, boundary::page(HugepageSize::OneGiB);
     KESTRIKE_NO_IOMMU_REFUSED = 1, boundary::no_iommu(false);

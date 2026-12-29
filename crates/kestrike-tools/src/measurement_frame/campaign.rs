@@ -1,8 +1,8 @@
-//! The module checks a campaign's shape, derives its id, admits its hosts and checks its registration
-//! at its commit.
+//! The module checks a campaign's shape, derives its id, admits its hosts and checks, at its
+//! commit, its registration and the target the commit registers.
 //!
-//! [`admit_hosts`] reads the outcome file each host names, and [`registration`] reads blobs through the
-//! caller's `held`.
+//! [`admit_hosts`] reads the outcome file each host names, and [`registration`] and
+//! [`unregistered`] read blobs through the caller's `held`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -11,16 +11,19 @@ use super::patterns::COMMIT;
 use super::records::evidence_problem;
 use super::values::{ValueTest, digest, is_pin, is_ref, text, texts};
 use super::vocabulary::{
-    CAMPAIGN_KEYS, CONTRASTS, HEADER, KINDS, MAX_CELLS, MAX_HOSTS, ORDERS, RECORDS_PATH, SETS,
+    CAMPAIGN_KEYS, CLAIMED_IMPROVEMENT, CONTRASTS, HEADER, KINDS, MAX_CELLS, MAX_HOSTS, ORDERS,
+    RECORDS_PATH, SETS,
 };
+use crate::hit_gate::parse::decoded;
 use crate::hit_gate::{Kind, PHASES, Refusal, integer};
-use crate::json::{Integer, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, hexdigest, repr, str_of};
 use crate::text::{Text, text};
 
 static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
 
-/// The stratum part of a campaign id whose target's stratum is none of [`PHASES`].
+/// The stratum part of a campaign id whose target's stratum is none of [`PHASES`], and the stratum
+/// a commit registers for such a target.
 const ALL: &str = "all";
 
 /// Whether `stratum` names one posture, a phase of [`PHASES`].
@@ -29,6 +32,13 @@ const ALL: &str = "all";
 /// `all` in the place of any other.
 pub(super) fn is_phase(stratum: &Text) -> bool {
     PHASES.iter().any(|phase| *stratum == *phase)
+}
+
+/// The three parts of the term that a cell key's words name: the class and the field as they
+/// stand, and the stratum where it is one of [`PHASES`] or `all` where it is not. `all` is the text
+/// of [`ALL`], which the caller holds for as long as it holds the parts.
+fn projected<'t>([class, field, stratum]: [&'t Text; 3], all: &'t Text) -> [&'t Text; 3] {
+    [class, field, if is_phase(stratum) { stratum } else { all }]
 }
 
 /// Returns `measure-` and the first 16 hexadecimal digits of the SHA-256 of the UTF-8 bytes of the
@@ -51,8 +61,14 @@ pub(super) fn is_phase(stratum: &Text) -> bool {
 ///
 /// The id seeds the order of every block. A campaign that lists its blocks in the order one target
 /// seeds holds blocks off the order another target seeds wherever the two orders differ. The listed
-/// order is the driver's declaration, so blocks in the seeded order show neither that they ran in
-/// that order nor when the target was named.
+/// order is the driver's declaration, so blocks in the seeded order do not show that they ran in
+/// that order. For a campaign whose id takes its target, the tree of the measured commit fixes at
+/// most one term, as `unregistered` states: a campaign that names another term there draws a
+/// reason, also where its whole blocks are relisted in the order that term's id seeds. The
+/// registered term can be one the commit inherits and no choice made anew, and it dates neither
+/// the commit nor the blocks. A second commit that registers the other term gives no such reason,
+/// and the bound verdict of a campaign at that commit leaves H undecided without gate runs of its
+/// own.
 ///
 /// # Errors
 ///
@@ -82,10 +98,7 @@ pub fn campaign_id(
         )));
     }
     let all = Text::from(ALL);
-    let term = target.map(|[class, field, stratum]| {
-        let posture = if is_phase(stratum) { stratum } else { &all };
-        [class, field, posture]
-    });
+    let term = target.map(|words| projected(words, &all));
     let parts = revisions().chain(term.into_iter().flatten());
     let mut id = hexdigest(Text::join("/", parts).as_bytes());
     id.truncate(16);
@@ -623,6 +636,106 @@ fn pin_of<'a>(campaign: &'a Value, kind: &str) -> Option<(&'a Integer, &'a Text)
         (Some(Value::Integer(version)), Some(sha256)) => Some((version, sha256)),
         _ => None,
     }
+}
+
+/// `unregistered` returns why `commit` does not register the term that a campaign's target names,
+/// or `None` where it registers that term. `named` holds the class, the field and the stratum of
+/// the target's cell key as the key spells them, or `None` for a key that names no term, which no
+/// record registers. `held` returns the blob at a commit and a repository path, `None` where the
+/// commit lacks the path; `unregistered` asks it once, for [`CLAIMED_IMPROVEMENT`] at `commit`, and
+/// `held` keeps the bound on the blob's size.
+///
+/// The record is one JSON object of exactly the members `class`, `field` and `stratum`, each a
+/// [`text()`] taken as written, the stratum one of [`PHASES`] or `all`. `unregistered` decodes the
+/// bytes with [`decoded`], one byte order mark dropped and then UTF-8, and reads the text with
+/// [`json::try_parse_unique`], so an object that repeats a member, at any depth, is off that form.
+/// Bytes that are no UTF-8, a syntax error and a repeated member each give the one reason of a
+/// record off its form: the reader's error is dropped as it stands, with no sentence built from
+/// it, and the sentence of a few dozen bytes that [`decoded`] words for bytes that are no UTF-8 is
+/// dropped with it. The commit registers the campaign's term where the record's three words equal
+/// the key's class, its field and the projection of its stratum that [`campaign_id`] hashes. The
+/// record's own stratum is compared as it stands, and its class is held to no list. The reasons:
+/// a commit that holds no record; a [`Kind::Refused`] refusal of `held`, whose sentence opens the
+/// reason; bytes off the record's form; and a record of another term, which the reason names.
+///
+/// The record is a file of the commit's tree like any other: a commit holds the one its parent
+/// held until a change replaces or removes it, so a registered term shows neither that it was
+/// chosen anew for this commit nor when, and it dates no block. A commit registers at most one
+/// term: none where it holds no record or one off the form. The check binds each campaign that
+/// measures the commit and names a target under a policy pin above
+/// [`LAST_TARGETLESS`](super::vocabulary::LAST_TARGETLESS), for which naming another term takes
+/// another commit; no other campaign reads the record.
+///
+/// # Errors
+///
+/// `unregistered` returns the fault a read of `held` returns, and [`Refusal::unfit`] where the
+/// reader of the record's text is refused a reservation that [`json::try_parse_unique`] lists
+/// under its errors.
+pub(super) fn unregistered(
+    commit: &Text,
+    named: Option<[&Text; 3]>,
+    mut held: impl FnMut(&Text, &Text) -> Result<Option<Vec<u8>>, Refusal>,
+) -> Result<Option<Text>, Refusal> {
+    let path = Text::from(CLAIMED_IMPROVEMENT);
+    let data = match held(commit, &path) {
+        Ok(Some(data)) => data,
+        Ok(None) => {
+            return Ok(Some(text!(
+                "commit ",
+                commit,
+                " holds no ",
+                path,
+                ", so it registers no target"
+            )));
+        }
+        Err(refusal) if refusal.kind() == Kind::Refused => {
+            return Ok(Some(text!(
+                refusal.sentence(),
+                ", so the registered target is unestablished"
+            )));
+        }
+        Err(fault) => return Err(fault),
+    };
+    let record = match decoded(&data, &path) {
+        Ok((_, text)) => json::try_parse_unique(text)?.ok(),
+        Err(refusal) if refusal.kind() == Kind::Refused => None,
+        Err(fault) => return Err(fault),
+    };
+    let members = match &record {
+        Some(Value::Object(members)) if exact(members, &["class", "field", "stratum"]) => {
+            Some(members)
+        }
+        _ => None,
+    };
+    let word = |name: &str| match members?.get(name).filter(|word| text(word)) {
+        Some(Value::String(word)) => Some(word),
+        _ => None,
+    };
+    let stratum = word("stratum").filter(|stratum| is_phase(stratum) || **stratum == ALL);
+    let (Some(class), Some(field), Some(stratum)) = (word("class"), word("field"), stratum) else {
+        return Ok(Some(text!(
+            "commit ",
+            commit,
+            " holds a ",
+            path,
+            " that is not one object of a class, a field and a stratum, so it registers no target"
+        )));
+    };
+    let all = Text::from(ALL);
+    if named.map(|words| projected(words, &all)) == Some([class, field, stratum]) {
+        return Ok(None);
+    }
+    Ok(Some(text!(
+        "commit ",
+        commit,
+        " registers the target ",
+        class,
+        "/",
+        field,
+        "/",
+        stratum,
+        ", which the campaign does not name"
+    )))
 }
 
 #[cfg(test)]
