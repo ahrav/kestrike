@@ -1165,6 +1165,7 @@ mod format_words {
 
     const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
+  the answer's line ends with the question it answers: command=, the direction, then present= and target=, the executable-sha256 line's digest of the set each file held as the word read it; hold the two digests to the two builds compared
   --command names the direction the answer is for, start where it is not given, and for a command that names a gate's installed release it is the word of the command that installed that release: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
@@ -1240,11 +1241,20 @@ mod format_words {
             Ok(sets) => sets,
             Err(sentence) => return refused(sentence),
         };
+        let digits = |digest: [u8; 32]| -> String {
+            digest.iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        let asked = format!(
+            "command={} present={} target={}",
+            if rollback { "rollback" } else { "start" },
+            digits(present.digest),
+            digits(target.digest)
+        );
         match compatible(&present.set, &target.set, rollback) {
-            Ok(()) => put("format-compare", "compatible\n", 0),
+            Ok(()) => put("format-compare", &format!("compatible {asked}\n"), 0),
             Err(refusal) => put(
                 "format-compare",
-                &format!("incompatible refusal={refusal:?}\n"),
+                &format!("incompatible refusal={refusal:?} {asked}\n"),
                 1,
             ),
         }

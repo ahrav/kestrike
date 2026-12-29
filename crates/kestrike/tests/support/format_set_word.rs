@@ -240,7 +240,8 @@ pub fn printed_set(program: &Path, name: &str) -> String {
 
 /// Holds `set`, a text a program's `format-set` printed, to the inspector's comparing word: `inspector`,
 /// started as `format-compare` with a file of the text as the present set and as the target, exits 0 with
-/// the one line `compatible` and nothing on standard error. A set of another form than the inspector's own
+/// the one line that opens `compatible` and names the command `start` and, for both files, the digest on
+/// the text's second line, and nothing on standard error. A set of another form than the inspector's own
 /// ends 2 there.
 pub fn read_by_format_compare(inspector: &Path, set: &str) {
     let dir = working_directory();
@@ -261,7 +262,13 @@ pub fn read_by_format_compare(inspector: &Path, set: &str) {
     fs::remove_dir(&dir).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{set}: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "compatible\n");
+    let digest = (set.lines().nth(1))
+        .and_then(|line| line.strip_prefix("executable-sha256="))
+        .unwrap_or_else(|| panic!("{set}: no digest line"));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("compatible command=start present={digest} target={digest}\n")
+    );
     assert_eq!(stderr, "");
 }
 

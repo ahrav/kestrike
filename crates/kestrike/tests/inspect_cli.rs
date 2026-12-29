@@ -2770,6 +2770,7 @@ mod format_words {
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
     const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
+  the answer's line ends with the question it answers: command=, the direction, then present= and target=, the executable-sha256 line's digest of the set each file held as the word read it; hold the two digests to the two builds compared
   --command names the direction the answer is for, start where it is not given, and for a command that names a gate's installed release it is the word of the command that installed that release: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
@@ -2834,6 +2835,34 @@ mod format_words {
         format!("kestrike-inspect: format-compare: {name} {path:?}: {said}\n")
     }
 
+    /// `expected` with the question that a verdict's line ends with: behind the verdict of an answer that
+    /// ends 0 or 1 stand the command, `start` where none is given, and the digest that each of the two
+    /// texts states on its second line, `present` ahead of `target`. An answer that ends 2 gives no verdict
+    /// and stays as it is.
+    fn named(
+        expected: (Option<i32>, String, String),
+        present: &str,
+        target: &str,
+        command: Option<&str>,
+    ) -> (Option<i32>, String, String) {
+        let (ends, said, error) = expected;
+        if ends == Some(2) {
+            return (ends, said, error);
+        }
+        let digest = |set: &str| {
+            let line = set.lines().nth(1).unwrap();
+            line.strip_prefix("executable-sha256=").unwrap().to_owned()
+        };
+        let line = format!(
+            "{} command={} present={} target={}\n",
+            said.strip_suffix('\n').unwrap(),
+            command.unwrap_or("start"),
+            digest(present),
+            digest(target)
+        );
+        (ends, line, error)
+    }
+
     #[test]
     fn format_set_prints_the_digest_of_the_inspector_s_file_and_a_row_for_each_family_of_this_build()
      {
@@ -2870,9 +2899,10 @@ mod format_words {
         assert_ne!(wide.lines().nth(1), ahead.lines().nth(1));
         let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
         for (present, target) in [(&wide, &ahead), (&ahead, &wide), (&own, &own)] {
+            let passed = (Some(0), "compatible\n".to_owned(), String::new());
             assert_eq!(
                 compared(&dir, present, target),
-                (Some(0), "compatible\n".to_owned(), String::new())
+                named(passed, present, target, None)
             );
         }
         let _ = fs::remove_dir_all(&dir);
@@ -2905,7 +2935,15 @@ mod format_words {
             assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{args:?}");
             let ended = status(&output);
             let said = String::from_utf8(output.stdout).unwrap();
-            assert_eq!((ended, said), expected, "{args:?}");
+            let (ends, verdict) = expected;
+            let text = |path: &Path| fs::read_to_string(path).unwrap();
+            let expected = named(
+                (ends, verdict, String::new()),
+                &text(present),
+                &text(target),
+                command,
+            );
+            assert_eq!((ended, said, String::new()), expected, "{args:?}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2920,8 +2958,14 @@ mod format_words {
             let answer = format!("incompatible refusal={refusal}(Census)\n");
             (Some(1), answer, String::new())
         };
-        assert_eq!(compared(&dir, &old, &new), said("PresentReads"));
-        assert_eq!(compared(&dir, &new, &old), said("TargetReads"));
+        assert_eq!(
+            compared(&dir, &old, &new),
+            named(said("PresentReads"), &old, &new, None)
+        );
+        assert_eq!(
+            compared(&dir, &new, &old),
+            named(said("TargetReads"), &new, &old, None)
+        );
         let both = (new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n"))
             .replace(&"ab".repeat(32), &"cd".repeat(32));
         assert_ne!(old.lines().nth(1), both.lines().nth(1));
@@ -2931,7 +2975,10 @@ mod format_words {
         assert_eq!(lines[3], "family=SuffixRun reads=1-1 writes=1-1");
         assert_eq!(lines[8], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
-        assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
+        assert_eq!(
+            compared(&dir, &old, &reversed),
+            named(said("PresentReads"), &old, &reversed, None)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2957,9 +3004,10 @@ mod format_words {
             ),
         );
         for (present, target) in [(&wider, &ahead), (&ahead, &wider)] {
+            let passed = (Some(0), "compatible\n".to_owned(), String::new());
             assert_eq!(
                 compared(&dir, present, target),
-                (Some(0), "compatible\n".to_owned(), String::new())
+                named(passed, present, target, None)
             );
         }
         let (old, new) = (dir.join("present.set"), dir.join("target.set"));
@@ -2978,6 +3026,7 @@ mod format_words {
                 (&ahead, &own, unread("TargetReads")),
             ] {
                 let read = commanded(&dir, present, target, command);
+                let expected = named(expected, present, target, command);
                 assert_eq!(read, expected, "{command:?}");
             }
         }
@@ -3018,6 +3067,7 @@ mod format_words {
                 (&rowless, &reader, unset("--present", &old)),
             ] {
                 let read = commanded(&dir, present, target, command);
+                let expected = named(expected, present, target, command);
                 assert_eq!(read, expected, "{command:?}");
             }
         }
