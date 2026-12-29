@@ -1116,6 +1116,15 @@ write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
 buffers: 73,400,320 bytes, 35 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
+A record of one page, as an object of 1,000 bytes gives, shares its write
+command with others. Such records take adjoining units of one part of the
+payload, up to 32 in a row, and those that wait together go out as one command
+of at most 131,072 bytes. The newest command stays open for more pages while
+three joined commands stand at the device; with fewer it goes in the turn that
+opened it. A record of two pages or more is a command of its own, or two past
+131,072 bytes. The count of three is each owner's own, also where several
+owners share a drive.
+
 The gets of this kind are counted by bytes. A get reads once its record's
 bytes fit under the 7,300,000 bytes of records that the owner's reads hold out
 at once, and while fewer than 168 reads are out. The kind's row holds the
