@@ -4620,7 +4620,7 @@
         "storage::device::spdk::reservation_tests::a_volume_over_an_authority_disk_opens_through_its_own_gate_pass"
       ],
       "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: a failed attach detaches but retains its address claim. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, storage::device::spdk::attach_tests::each_attach_refusal_detaches_the_controller_and_frees_its_address passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/attach_tests.rs:416: `!attached().contains(bdf)` was false for `scripted:namespace` after the detach.",
+      "no_control": "A disposable source patch, not a compiled control: a controller of another serial is refused and stays attached. On Linux aarch64 at e60de7c02c2cf4c87b4d7282b346257c72a9ae64, storage::device::spdk::attach_tests::each_attach_refusal_detaches_the_controller_and_frees_its_address passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/attach_tests.rs:401: `order.last() == Some(&Call::Detach)` read `Some(Registers)` for `Some(Detach)` on `scripted:serial`.",
       "reference": "scripted Native call order"
     },
     {
@@ -7442,7 +7442,7 @@
         "net::upload_tests::close_returns_the_transport_with_device_references_held"
       ],
       "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: the upload does not free its source slot when both retention and device custody have ended. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, net::upload_tests::a_slot_frees_only_after_both_its_receipt_and_its_device_return passed unpatched and failed with the patch at crates/kestrike/src/net/upload_tests.rs:2492: `held(&scene) == 0` read one held source after receipt and device return.",
+      "no_control": "A disposable source patch, not a compiled control: the upload frees its source slot at the receipt, while the device still holds it. On Linux aarch64 at e60de7c02c2cf4c87b4d7282b346257c72a9ae64, net::upload_tests::a_slot_frees_only_after_both_its_receipt_and_its_device_return passed unpatched and failed with the patch at crates/kestrike/src/net/upload_tests.rs:2488: `receipt alone leaves the device reference` read zero held sources for one.",
       "reference": "the per-buffer oracle the seeded history rebuilds from the test's own holders, and the upload oracle's byte and custody judgment"
     },
     {
@@ -26985,7 +26985,7 @@
         "storage::device::spdk::reservation_tests::persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse"
       ],
       "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: a valid self-preempt returns acceptance without a submitted command. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, storage::device::spdk::reservation_tests::persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/reservation_tests.rs:3230: `out.len() == 1` read zero terminals for the accepted command; the foreign-issuer guard was unchanged.",
+      "no_control": "A disposable source patch, not a compiled control: the disk admits a self-preempt whose issuer pair is not its authority's. On Linux aarch64 at e60de7c02c2cf4c87b4d7282b346257c72a9ae64, storage::device::spdk::reservation_tests::persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/reservation_tests.rs:3236: `result.unwrap_err()` read `Ok(())` for the refusal `NotVerified`.",
       "reference": "storage/device/reservation.rs SelfPreempt and LineagePreempt, storage/device/spdk/disk.rs submit_reservation, and failover/takeover.rs Takeover::run"
     },
     {
