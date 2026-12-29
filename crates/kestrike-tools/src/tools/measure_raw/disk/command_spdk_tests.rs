@@ -708,13 +708,13 @@ fn a_drive_whose_serial_opens_with_a_space_is_refused_under_a_mark_without_it() 
 
 const DEAF: &str = "trap 'echo INT >> \"$dir/signals\"' INT\n\
                     trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                    ( trap 'echo group >> \"$dir/signals\"' INT; sleep 20 & wait ) &\n\
-                    sleep 20 & for turn in 1 2 3; do wait; done\n";
+                    ( trap 'echo group >> \"$dir/signals\"' INT; sleep 20 & wait ) > /dev/null 2>&1 &\n\
+                    sleep 20 2> /dev/null & for turn in 1 2 3; do wait; done\n";
 const OBEYING: &str = "trap 'echo INT >> \"$dir/signals\"; exit 128' INT\n\
                        trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                       ( trap 'echo group >> \"$dir/signals\"' INT; sleep 20 & wait ) &\n\
+                       ( trap 'echo group >> \"$dir/signals\"' INT; sleep 20 & wait ) > /dev/null 2>&1 &\n\
                        echo > \"$dir/ready\"\n[ ! -f \"$dir/stop\" ] || kill -TERM $PPID\n\
-                       sleep 20 & for turn in 1 2 3; do wait; done\n";
+                       sleep 20 2> /dev/null & for turn in 1 2 3; do wait; done\n";
 
 struct Deaf(i32);
 
