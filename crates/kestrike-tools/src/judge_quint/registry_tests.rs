@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 243] = [
+const CITED: [(&str, &str, &str); 244] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1183,72 +1183,77 @@ const CITED: [(&str, &str, &str); 243] = [
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-eviction-queued-and-checksum-unasked",
+        "payload-control-fill-ahead-of-the-closed-end",
         "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-eviction-in-the-drive-s-cache-and-checksum-unasked",
+        "payload-control-own-suffix-asked-and-not-answered",
         "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-eviction-queued-under-a-body-made-to-match",
+        "payload-control-own-suffix-ahead-of-the-raised-end",
         "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-piece-ahead-over-an-uncertified-eviction",
-        "violation UncheckedOverNoNamed",
+        "payload-control-closed-suffix-read-past-its-end",
+        "violation HitReturnsItsOwnBytes",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
-        "payload-control-uncertified-eviction-s-object-served",
+        "payload-control-empty-index-taken-for-a-closed-log",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-misread-row-behind-the-own-suffix-alone",
         "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-Publish-asked-and-not-answered",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-Publish-that-still-names-the-object",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-eviction-freed-at-its-flush",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-REPLACE-s-old-half-freed-at-its-flush",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-removal-with-no-record-freed-at-once",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-entry-that-a-load-omits-freed-at-once",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-removal-that-the-start-misread-counted",
+        "violation HandedOutIsUnnamed",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-end-raised-by-an-unanswered-write",
-        "violation UncheckedOverNoNamed",
+        "violation HandedOutIsUnnamed",
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
         "payload-control-damage-below-the-end-read-as-the-tail",
-        "violation HitReturnsItsOwnBytes",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-debt-cleared-by-a-failed-fill",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-REPLACE-s-old-half-uncertified",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-piece-ahead-under-another-tenure-s-record",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-omitted-entry-served-over-a-piece-ahead",
-        "violation HitReturnsItsOwnBytes",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-empty-index-taken-for-a-cleared-record",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-reach-ended-by-the-first-Publish-alone",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-omitted-entry-read-with-checksum-unasked",
         "violation HitReturnsItsOwnBytes",
     ),
     (
