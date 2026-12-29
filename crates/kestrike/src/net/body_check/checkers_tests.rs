@@ -1,5 +1,8 @@
 //! `Checkers::start` starts one checker per selected CPU or one inline checker when `cpus` is empty.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crate::net::auth::BodyKeys;
 use crate::net::auth_tests::KEY;
 use crate::net::packet::test_pool;
 use crate::storage::{CpuSet, Crc32c};
@@ -7,6 +10,8 @@ use crate::storage::{CpuSet, Crc32c};
 use super::checker::Checker;
 use super::checker_tests::{body, job, keyed, packet, sealed, within};
 use super::checkers::{BodyCheckers, Checkers};
+use super::job::{Job, Verdict, pass};
+use super::worker::Empty;
 
 fn last_two() -> Vec<usize> {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
@@ -83,4 +88,72 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
     assert_eq!(set.take().map(|verdict| verdict.place), Some(1));
     assert_eq!(set.take().map(|verdict| verdict.place), Some(3));
     assert_eq!(set.take().map(|verdict| verdict.place), None);
+}
+
+/// Four jobs of 8,192 bytes go out with none taken: by the bytes owed the first and the third to one checker and the second and the fourth to the other. `end` returns four verdicts, each place once and each passed, and every buffer is free once the leases drop. A set that ended one checker alone would return two verdicts.
+#[test]
+fn the_end_of_two_threads_returns_the_verdict_of_every_job_out() {
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(8, 1).unwrap();
+    let cpus = last_two();
+    let mut set: BodyCheckers<'static, u32> =
+        Checkers::start(4, &cpus, &ring).expect("the set starts");
+    assert_eq!(set.threads(), cpus.len());
+    let mut leases = Vec::new();
+    for place in 0..4 {
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(8192)));
+        let pushed = job(place, 1, &lease, &hold);
+        leases.push(lease);
+        assert!(set.push(hold, pushed).is_ok(), "place {place}");
+    }
+    if cpus.len() == 2 {
+        assert_eq!(set.owes(), [2 * 8192, 2 * 8192]);
+    }
+    let rest = set.end();
+    assert!(rest.iter().all(|verdict| verdict.passed));
+    let mut places: Vec<u32> = rest.iter().map(|verdict| verdict.place).collect();
+    places.sort_unstable();
+    assert_eq!(places, [0, 1, 2, 3]);
+    drop(leases);
+    assert_eq!(pool.report().free, 8);
+}
+
+/// The second of two threads panics in its first pass. Place 0 goes to the first thread and comes back, so the next take begins at the second. Place 1, of 8,192 bytes, goes to the first thread, which owes nothing, and place 2 to the second, which then owes less. The set reads failed, the take resumes the thread's panic with both jobs still out, and the set's drop frees their buffers. A set that read its first thread alone would not read failed, and one that passed over an ended thread would leave place 2 out with no verdict.
+#[test]
+fn a_thread_of_two_that_panics_fails_the_set_and_resumes_its_panic_in_take() {
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(4, 1).unwrap();
+    let cpu = *last_two().last().expect("a permitted CPU");
+    let planted = |_: &BodyKeys, _: &Job<u32>| -> Verdict<u32> { panic!("planted in the pass") };
+    // SAFETY: the checker keeps each job's hold until this case takes its verdict or drops the set.
+    let checked = |keys: &BodyKeys, job: &Job<u32>| unsafe { pass(keys, job) };
+    let first = Checker::started(4, cpu, &ring, checked, Empty).expect("the first starts");
+    let second = Checker::started(4, cpu, &ring, planted, Empty).expect("the second starts");
+    let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![first, second]);
+    let mut leases = Vec::new();
+    let mut push = |set: &mut BodyCheckers<'static, u32>, place: u32, len: usize| {
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
+        let pushed = job(place, 1, &lease, &hold);
+        leases.push(lease);
+        assert!(set.push(hold, pushed).is_ok(), "place {place}");
+        set.publish();
+    };
+    push(&mut set, 0, 100);
+    let mut back = None;
+    within("the first thread's verdict", || {
+        back = set.take().map(|verdict| verdict.place);
+        back.is_some()
+    });
+    assert_eq!(back, Some(0));
+    push(&mut set, 1, 8192);
+    push(&mut set, 2, 100);
+    assert_eq!(set.owes(), [8192, 100]);
+    within("the second thread's end", || set.failed());
+    let resumed = catch_unwind(AssertUnwindSafe(|| set.take().map(|verdict| verdict.place)));
+    let payload = resumed.expect_err("a take that reaches the ended thread with its job out");
+    assert_eq!(payload.downcast_ref(), Some(&"planted in the pass"));
+    assert_eq!(set.out(), 2);
+    drop(set);
+    drop(leases);
+    assert_eq!(pool.report().free, 4);
 }
