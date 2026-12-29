@@ -166,7 +166,12 @@ with nothing to do spends nothing. The most matters where
 readers come back to most of what is stored. A get marks the object it
 reads. The eviction hand clears a mark and passes on, so an object that was
 read since the hand's last round stays for one more round, and the hand
-evicts nothing while it crosses a run of marked objects. On a simulated
+evicts nothing while it crosses a run of marked objects. That holds until the
+volume lacks more than one part in 8 of its free-slot or its low-unit mark,
+with the evictions in flight counted as done: the hand then takes the 64th
+marked object in a row, and each 64th behind it until the volume lacks one
+part in 8 or less. On `hdd` the hand takes objects in the order of place and
+reads no mark. The next figures are of a hand without that bound. On a simulated
 device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500
 puts a second while its gets read each object soon after its put met such a
 run each time the hand came round. At the least work a turn it made no room

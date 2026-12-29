@@ -1454,6 +1454,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     // The window reads up to `PASS` slots per maintenance turn.
     const PASS: u64 = crate::storage::WINDOW_PASS as u64;
+    use crate::storage::{OWED_PART, READ_ROW};
     assert_eq!(put.run_waiters, put.puts);
     let widest = sized(4 * GIB, most_keys(4 * GIB, 4096), 4096);
     let slots = u64::from(widest.layout.entries);
@@ -1511,7 +1512,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
          volume with room takes the least, and on `ebs` and on `hdd` every call takes the most."
     ));
     page.states(&format!(
-        "On a simulated device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500 puts a \
+        "That holds until the volume lacks more than one part in {OWED_PART} of its free-slot or its low-unit \
+         mark, with the evictions in flight counted as done: the hand then takes the {READ_ROW}th marked object \
+         in a row, and each {READ_ROW}th behind it until the volume lacks one part in {OWED_PART} or less."
+    ));
+    page.states(&format!(
+        "The next figures are of a hand without that bound. On a simulated device, a full owner of 1,000,000 \
+         objects of 4,096 bytes that took 27,500 puts a \
          second while its gets read each object soon after its put met such a run each time the hand came \
          round. At the least work a turn it made no room for 178 ms at a turn of 20 microseconds, past the \
          {} ms a put waits; at {} times the least it made none for 9 ms and refused 508 of 2,200,000 puts \

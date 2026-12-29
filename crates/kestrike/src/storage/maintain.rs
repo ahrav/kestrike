@@ -172,6 +172,9 @@ const KEPT_MOST: u32 = 64;
 
 const UNPRESSED_VICTIMS: usize = 2;
 
+/// Evictions owe a mark where the volume lacks more than one part in `OWED_PART` of it.
+pub(crate) const OWED_PART: u64 = 8;
+
 const FIT_MOST: u8 = 16;
 
 const PROBE_EVERY: u64 = 16;
@@ -515,6 +518,14 @@ impl DomainReport {
         self.longest_run < self.kept_run
             || 2 * self.free_slots < self.min_free_slots
             || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units
+    }
+
+    /// True where the volume lacks more than one part in [`OWED_PART`] of its slots' or its units' mark, with the
+    /// slots being filled and those of the evictions in flight counted as [`lacks`](Self::lacks) counts them.
+    fn owes(&self) -> bool {
+        let slots = self.free_slots + self.filling_slots + self.in_flight;
+        let over = |mark: u64, counted| mark.saturating_sub(counted) > mark.div_ceil(OWED_PART);
+        over(self.min_free_slots as u64, slots as u64) || over(self.low_units, self.counted_units())
     }
 
     /// True when `members * charge_units > 8 * used_units`: the mean member holds under an eighth of
@@ -1448,6 +1459,10 @@ impl<P: Platform> Storage<P> {
                         }
                         Admit::Policy
                     }
+                    admit => admit,
+                };
+                let admit = match admit {
+                    Admit::Policy if read.owes() => Admit::Owed,
                     admit => admit,
                 };
                 report.domain = Some(read);
