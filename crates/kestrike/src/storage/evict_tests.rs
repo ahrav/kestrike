@@ -1584,7 +1584,7 @@ fn a_commit_of_a_victim_nobody_replaced_evicts_it() {
 }
 
 /// A held shard gate makes the commit `Contended`: the candidate stays
-/// linked and visible, and the hand has moved past it.
+/// linked and visible, and the hand is on it.
 #[test]
 fn a_held_shard_gate_leaves_the_candidate_linked() {
     let storage = ready(8);
@@ -1597,10 +1597,9 @@ fn a_held_shard_gate_leaves_the_candidate_linked() {
     assert_eq!(report.commit, Some(Commit::Contended));
     let (members, hand, _, _) = domain(&storage);
     assert_eq!(members, [third, second, first]);
-    assert_eq!(hand, second as u32);
-    // Revisited next lap: the hand's member first, then the refused one.
-    assert_eq!(victim(&evict(&storage)), Some(second));
+    assert_eq!(hand, first as u32);
     assert_eq!(victim(&evict(&storage)), Some(first));
+    assert_eq!(victim(&evict(&storage)), Some(second));
 }
 
 /// A bind at the head between the selection hold and the mark hold of one

@@ -719,6 +719,93 @@ impl<'a> ListRun<'a> {
     }
 }
 
+/// [`Listing`] caches whether the run's recorded pools are compatible with the table's pools across calls to [`list`](Self::list) and [`list_padded`](Self::list_padded).
+pub(crate) struct Listing<'r, 'a> {
+    holds: &'r mut Vec<NicHold<'a>>,
+    /// `slots[n]` and `places[n]` take reference `n`'s list entry and identity bytes; both slices end at the run's limit.
+    slots: &'r mut [DmaRange],
+    places: &'r mut [[u8; HOLD_BYTES]],
+    /// `words` borrows `run.bytes`, `run.front` (the pending header length), and `run.pools` (the recorded pools), in that order.
+    words: (&'r mut u32, &'r mut u32, &'r mut Option<&'a Pools>),
+    pools: Option<&'a Pools>,
+    /// `most` is the device's maximum transfer in bytes minus the pending header length, floored at zero.
+    most: u32,
+    count: usize,
+    bytes: u32,
+}
+
+impl<'r, 'a> Listing<'r, 'a> {
+    /// # Errors
+    ///
+    /// As [`CommandTable::list`].
+    #[inline]
+    pub(crate) fn list(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.add(hold, false)
+    }
+
+    /// # Errors
+    ///
+    /// As [`CommandTable::list_padded`].
+    #[inline]
+    pub(crate) fn list_padded(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.add(hold, true)
+    }
+
+    pub(crate) fn drain(self) -> std::vec::Drain<'r, NicHold<'a>> {
+        (*self.words.0, *self.words.1) = (0, 0);
+        self.holds.drain(..)
+    }
+
+    #[inline(always)]
+    fn add(&mut self, mut hold: NicHold<'a>, pad: bool) -> Result<(), (NicHold<'a>, Refusal)> {
+        let unit = IO_UNIT as u32;
+        let (offset, len) = hold.span();
+        let count = self.count;
+        let front = match count {
+            0 if !pad => hold.fronting(),
+            _ => 0,
+        };
+        let padded = match pad {
+            true => len.checked_next_multiple_of(unit),
+            false => Some(len),
+        };
+        let bytes = padded
+            .and_then(|len| self.bytes.checked_add(len))
+            .filter(|sum| sum.checked_add(front).is_some_and(|sum| sum <= self.most));
+        let room = count < self.slots.len() && self.holds.len() < self.holds.capacity();
+        let (Some(bytes), true) = (bytes, room) else {
+            return Err((hold, Refusal::TooLong));
+        };
+        if !self.pools.is_some_and(|pools| hold.belongs_to(pools)) {
+            return Err((hold, Refusal::ForeignArena));
+        }
+        if pad && !hold.pad_back() {
+            return Err((hold, Refusal::Unaligned));
+        }
+        let (offset, len) = match pad {
+            true => hold.span(),
+            false => (offset - front, len + front),
+        };
+        if !offset.is_multiple_of(unit) || !len.is_multiple_of(unit) || len == 0 {
+            return Err((hold, Refusal::Unaligned));
+        }
+        let ((kind, index, incarnation), memory) = (hold.identity(), hold.memory());
+        self.holds.push(hold);
+        let place = &mut self.places[count];
+        place[..8].copy_from_slice(&incarnation.to_le_bytes());
+        place[8..12].copy_from_slice(&index.to_le_bytes());
+        place[12..].copy_from_slice(&(kind.index() as u32).to_le_bytes());
+        self.slots[count] = memory;
+        (self.count, self.bytes) = (count + 1, bytes);
+        (*self.words.0, *self.words.2) = (bytes, self.pools);
+        if front != 0 {
+            *self.words.1 += front;
+            self.most -= front;
+        }
+        Ok(())
+    }
+}
+
 /// The count of whole runs of [`RUN`] records at the start of `records` that hold no command.
 /// Always inlined: the scan runs inside the drain's loop, which lets the compiler keep the loop's cursor and counts in registers across it.
 #[inline(always)]
@@ -1039,12 +1126,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// # Errors
     ///
     /// Each refusal returns `hold` and leaves `run` unchanged. `TooLong`: the run is full or adding `hold` would exceed the device's maximum transfer. `ForeignArena`: `hold` belongs to a pool outside `self.pools`, or `run.pools` identifies a different `Pools` instance.
+    #[inline]
     pub fn list(
         &self,
         run: &mut ListRun<'a>,
         hold: NicHold<'a>,
     ) -> Result<(), (NicHold<'a>, Refusal)> {
-        self.listed(run, hold, false)
+        self.listing(run).list(hold)
     }
 
     /// Like [`list`](Self::list), but uses [`NicHold::pad_back`] to extend the reference to an [`IO_UNIT`] boundary. `TooLong` and `ForeignArena` return `hold` before padding, preserving its range and buffer bytes.
@@ -1053,7 +1141,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         run: &mut ListRun<'a>,
         hold: NicHold<'a>,
     ) -> Result<(), (NicHold<'a>, Refusal)> {
-        self.listed(run, hold, true)
+        self.listing(run).list_padded(hold)
     }
 
     /// `front` prepends `header` to the first reference and lists the extended range. It returns `false` and leaves `run` unchanged if `run.holds` is empty, `run.front` is zero, `header.len()` differs from `run.front`, or [`NicHold::put_front`] refuses the header.
@@ -1069,60 +1157,31 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         true
     }
 
-    fn listed(
-        &self,
-        run: &mut ListRun<'a>,
-        mut hold: NicHold<'a>,
-        pad: bool,
-    ) -> Result<(), (NicHold<'a>, Refusal)> {
-        let unit = IO_UNIT as u32;
-        let (offset, len) = hold.span();
-        let count = run.holds.len();
-        let front = match count {
-            0 if !pad => hold.fronting(),
-            _ => 0,
-        };
-        let padded = match pad {
-            true => len.checked_next_multiple_of(unit),
-            false => Some(len),
-        };
-        let bytes = padded
-            .and_then(|len| run.bytes.checked_add(len))
-            .filter(|sum| {
-                (sum.checked_add(run.front + front))
-                    .is_some_and(|sum| sum <= self.geometry.max_transfer())
-            });
-        let room = count + 2 < run.pieces.len() && count < run.holds.capacity();
-        let (Some(bytes), true) = (bytes, room) else {
-            return Err((hold, Refusal::TooLong));
-        };
-        let checked = run
-            .pools
-            .is_none_or(|pools| std::ptr::eq(pools, self.pools));
-        if !checked || !hold.belongs_to(self.pools) {
-            return Err((hold, Refusal::ForeignArena));
+    /// The listing of `run` under this table's pools and largest transfer.
+    #[inline]
+    pub(crate) fn listing<'r>(&self, run: &'r mut ListRun<'a>) -> Listing<'r, 'a> {
+        let ListRun {
+            holds,
+            pieces,
+            identities,
+            bytes,
+            front,
+            pools,
+        } = run;
+        let (places, _) = identities.as_chunks_mut::<HOLD_BYTES>();
+        let slots = pieces.get_mut(1..).unwrap_or_default();
+        let limit = (slots.len().saturating_sub(1)).min(places.len());
+        let checked = pools.is_none_or(|pools| std::ptr::eq(pools, self.pools));
+        Listing {
+            pools: checked.then_some(self.pools),
+            most: self.geometry.max_transfer().saturating_sub(*front),
+            count: holds.len(),
+            bytes: *bytes,
+            slots: &mut slots[..limit],
+            places: &mut places[..limit],
+            holds,
+            words: (bytes, front, pools),
         }
-        if pad && !hold.pad_back() {
-            return Err((hold, Refusal::Unaligned));
-        }
-        let (offset, len) = match pad {
-            true => hold.span(),
-            false => (offset - front, len + front),
-        };
-        if !offset.is_multiple_of(unit) || !len.is_multiple_of(unit) || len == 0 {
-            return Err((hold, Refusal::Unaligned));
-        }
-        let (kind, index, incarnation) = hold.identity();
-        let place = &mut run.identities[count * HOLD_BYTES..(count + 1) * HOLD_BYTES];
-        place[..8].copy_from_slice(&incarnation.to_le_bytes());
-        place[8..12].copy_from_slice(&index.to_le_bytes());
-        place[12..].copy_from_slice(&(kind.index() as u32).to_le_bytes());
-        run.pieces[count + 1] = hold.memory();
-        run.bytes = bytes;
-        run.front += front;
-        run.pools = Some(self.pools);
-        run.holds.push(hold);
-        Ok(())
     }
 
     pub fn submit_write_list(

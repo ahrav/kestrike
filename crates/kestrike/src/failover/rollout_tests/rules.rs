@@ -1261,6 +1261,37 @@ fn a_rebuild_refuses_a_logged_row_and_a_record_s_row_whose_baseline_no_accepted_
             failed.push(format!("the record's row, {name}: {handed:?}"));
         }
     }
+    // `rebuild` validates a logged copy's `seen` before it compares the copy with the held or the handed row: a
+    // refused pair ends `Malformed`, and an accepted pair that differs from the row's ends `Conflict`.
+    let malformed = Err(RebuildError::Malformed(action.id));
+    let conflict = Err(RebuildError::Conflict(action.id));
+    let pair = |seen| Action {
+        seen: Some(seen),
+        ..action
+    };
+    let copies = [
+        ("the row", action, Ok(())),
+        ("a zero boot", pair(([0; 16], own.1)), malformed),
+        ("sequence 0", pair((own.0, 0)), malformed),
+        ("the smallest accepted pair", pair(least), conflict),
+        (
+            "another retry count",
+            Action { retry: 1, ..action },
+            conflict,
+        ),
+    ];
+    for (name, copy, expected) in copies {
+        let mut holder = first.clone();
+        let held = holder.rebuild([copy], [], None, world.now_us);
+        if (held, holder.rebuilt()) != (expected, expected.is_ok()) {
+            failed.push(format!("a copy of a held row, {name}: {held:?}"));
+        }
+        let mut heir = Gate::new(bounds());
+        let handed = heir.rebuild([copy], [], first.handover(), world.now_us);
+        if (handed, heir.rebuilt()) != (expected, expected.is_ok()) {
+            failed.push(format!("a copy of a handed row, {name}: {handed:?}"));
+        }
+    }
     let (rows, lines) = (failed.len(), failed.join("\n"));
     assert!(failed.is_empty(), "{rows} rows failed:\n{lines}");
 }
