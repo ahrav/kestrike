@@ -72,6 +72,8 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["siblings"],
     &["reopen"],
     &["payload"],
+    &["rewrite"],
+    &["tail"],
     &["displaced"],
 ];
 
@@ -156,6 +158,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("register", &super::register::FAMILY),
     ("reopen", &super::overlap::REOPEN),
     ("report", &super::report::FAMILY),
+    ("rewrite", &super::rewrite::FAMILY),
     ("route", &super::detect_route::FAMILY),
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
@@ -164,6 +167,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("standbys", &super::standbys::FAMILY),
     ("starting", &super::starting::FAMILY),
     ("suffix", &suffix::SUFFIX),
+    ("tail", &super::tail::FAMILY),
     ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),

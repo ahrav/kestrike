@@ -714,10 +714,10 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
         ("put", "4294967295"),
         ("registrant_max", "65535"),
         ("retry_max", "4294967295"),
-        ("window_us", "18446744073709551615"),
-        ("report_deadline_us", "4294967296"),
-        ("report_period_us", "4294967297"),
-        ("clock_error_us", "4294967298"),
+        ("window_us", "75758564"),
+        ("report_deadline_us", "30000000"),
+        ("report_period_us", "30000001"),
+        ("clock_error_us", "15758562"),
         ("preempt_deadline_us", "18446744073709551615"),
         ("volume_bytes", "18446744073709551615"),
         ("keys_max", "18446744073709551614"),
@@ -732,10 +732,10 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
     let bounds = Bounds::new(
         65_535,
         u32::MAX,
-        u64::MAX,
-        ABOVE_32_BITS,
-        ABOVE_32_BITS + 1,
-        ABOVE_32_BITS + 2,
+        75_758_564,
+        30_000_000,
+        30_000_001,
+        15_758_562,
     )
     .unwrap();
     let address = |host, port| SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, host), port);
@@ -753,9 +753,9 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
             },
         ],
         put: vec![u32::MAX],
-        limits: ReservationLimits::new(65_535, 2, ABOVE_32_BITS, u64::MAX).unwrap(),
+        limits: ReservationLimits::new(65_535, 2, 30_000_000, u64::MAX).unwrap(),
         bounds,
-        clock_error_us: ABOVE_32_BITS + 2,
+        clock_error_us: 15_758_562,
         periods: Periods::new(&bounds, 2_500_000, 117_250_000, (749_999, 1_000_000)).unwrap(),
         volume_bytes: u64::MAX,
         keys_max: u64::MAX - 1,
@@ -770,6 +770,30 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
                 matches!(parse(&raised), Err(ConfigError::Periods(_, named)) if named == refusal);
             assert!(refused, "{key} at {above}");
         }
+    }
+    let raised = |key: &str, held: u64| parse(&with(key, &(held + ABOVE_32_BITS).to_string()));
+    assert_eq!(
+        raised("window_us", 10_000_000),
+        Err(ConfigError::WindowSettle(Key::Field("window_us")))
+    );
+    for (key, held, needed_above) in [
+        (
+            "report_deadline_us",
+            100_000,
+            2 * (ABOVE_32_BITS + 100_000) + 1_000,
+        ),
+        ("report_period_us", 90_000, ABOVE_32_BITS + 90_000 + 101_000),
+        ("clock_error_us", 1_000, ABOVE_32_BITS + 1_000 + 200_000),
+    ] {
+        let short = BoundsError::WindowTooShort {
+            window: 10_000_000,
+            needed_above,
+        };
+        let refused = raised(key, held);
+        assert!(
+            matches!(&refused, Err(ConfigError::Bounds(_, named)) if *named == short),
+            "{key}: {refused:?}"
+        );
     }
 }
 
@@ -1012,6 +1036,22 @@ fn a_window_at_or_below_the_renewal_bound_is_refused_through_the_owner_file() {
     assert_eq!(loaded(1_000, 2_000, 1, 3_900), short(3_900, 4_001));
     // `2 * report_deadline_us` passes `u64::MAX` while the period plus the deadline fits.
     assert_eq!(loaded(1, 1 << 63, 0, u64::MAX), Err(BoundsError::Overflow));
+}
+
+#[test]
+fn an_owner_file_that_no_zone_file_could_state_is_refused_by_its_key() {
+    let pairs = |value: &str| parse(&with("registrant_max", value)).map(|_| ());
+    let pair_cap = Err(ConfigError::PairCap(Key::Field("registrant_max")));
+    assert_eq!(pairs("1"), pair_cap);
+    assert_eq!(pairs("2"), pair_cap);
+    assert_eq!(pairs("3"), Ok(()));
+    let window = |value: &str| parse(&with("window_us", value)).map(|_| ());
+    let settle = Err(ConfigError::WindowSettle(Key::Field("window_us")));
+    // 75,758,564 × 1.226 = 92,879,999.464 and 75,758,565 × 1.226 = 92,880,000.69, against 120,000,000 × 0.774 =
+    // 92,880,000.
+    assert_eq!(window("75758564"), Ok(()));
+    assert_eq!(window("75758565"), settle);
+    assert_eq!(window("10000000000"), settle);
 }
 
 /// The file's limits and bounds come from the same two keys, so the disagreement is reached through the check
