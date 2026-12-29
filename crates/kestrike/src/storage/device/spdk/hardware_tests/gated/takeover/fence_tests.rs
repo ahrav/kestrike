@@ -100,7 +100,8 @@ fn fence(commands: Vec<Command>) -> Fence {
 
 /// Each row takes one thing from a restart's fence, and the refusal names what the fence then lacks, with the first
 /// command that did not succeed. A rule that read the preempt's presence alone, any command with a listing, any Report
-/// in the place of the nearest, any holder or the pair that the record itself names would pass one of them. A refused
+/// in the place of the nearest, any holder or the pair that the record itself names would pass one of them, and so would
+/// one that read a registrant's key by another rule than the product's codec. A refused
 /// command ahead of a whole sequence and a registrant that holds nothing are none of them. Of two own preempts that
 /// succeeded the last one is judged: a rule that read the first would pass the second pair of rows the other way round.
 #[test]
@@ -178,21 +179,23 @@ fn a_fence_is_a_result_only_with_an_own_preempt_that_succeeded_between_two_repor
     // The listing that the last Report brought does not serve from the preempt's own place.
     let moved = |all: &mut Vec<Command>| all[1].report = all.pop().unwrap().report;
     assert_eq!(judged(&moved), refused(behind));
-    let changes: [&dyn Fn(&mut Report); 11] = [
+    let keyed = |key: u64| Row {
+        key,
+        ..row(foreign(), false)
+    };
+    let changes: [&dyn Fn(&mut Report); 14] = [
         &|report| {
             let third = Row {
                 host_id: hex(&[7; 16]),
-                key: 7,
-                ..row(foreign(), false)
+                ..keyed(foreign().key.encode() + 1)
             };
             report.rows.extend([row(foreign(), false), third]);
         },
-        &|report| {
-            report.rows.push(Row {
-                key: 0,
-                ..row(foreign(), false)
-            })
-        },
+        &|report| report.rows.push(keyed(0)),
+        // An epoch half of 0, an incarnation half of 0, and an incarnation half of the reserved value.
+        &|report| report.rows.push(keyed(1)),
+        &|report| report.rows.push(keyed(2 << 32)),
+        &|report| report.rows.push(keyed((2 << 32) | 0xFFFF_FFFF)),
         &|report| {
             report.rows.push(Row {
                 host_id: hex(&[0; 16]),

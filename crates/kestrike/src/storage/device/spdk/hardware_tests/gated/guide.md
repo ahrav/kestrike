@@ -500,8 +500,9 @@ In the form `self` the successor is a restart: the former ends by `kill` or by t
 `SUCCESSOR <record>`. It exits 1 with no line unless the fence holds a Preempt-and-Abort of the serving host's pair
 that names that pair's key and succeeded, and the nearest Report ahead of it and the last Report behind it each
 succeeded and show that pair alone holding: one row names its host or its key, that row holds, and no other row does.
-A table of more rows than the owner's limits take, or with a row of a zero key or a zero host identifier, shows no
-hold. The printed reason names what is missing and the first command that did not succeed. It exits 1 with no line as
+A table of more rows than the owner's limits take, or with a row of a zero host identifier or of a key that the cache's
+parser does not decode, shows no hold. Such a key has an epoch half or an incarnation half of 0 or of 32 one bits. The
+printed reason names what is missing and the first command that did not succeed. It exits 1 with no line as
 well, and asks for nothing, in three cases: the records show no earlier start of the cycle with an accepted open; a
 start behind the last such one entered its tenure and left no open record; or the last such start left an end record
 that reads clean, so nothing was taken over. For `foreign` and `refused` it exits 2: that successor runs on the second
@@ -518,7 +519,7 @@ named extents at those reads, the later of them no sooner behind the overwrite's
 | Member | Value |
 | --- | --- |
 | `commands` | the reservation commands that the driver took ahead of the tenure's first gate pass, and each whose submit unwound there, in order. Each has its `kind` (`report`, `register`, `acquire`, `preempt-and-abort` or `preempt-ended`), its `issuer`'s pair, the two keys of its payload as `current` and `next`, each `null` where the command takes none (a restart's own preempt names the issuer's key in both), its raw `status`, `null` while it has no terminal, and a `report`, `null` but for a Report that succeeded and whose bytes read: `generation`, `type`, and `rows` with `cntlid`, `holder`, `host_id` and `key` for each registrant |
-| `serving` | the count of the Reports read behind that gate pass, up to the ask that the record answers. One whose bytes do not read, or whose table shows more rows than the owner's limits take, a zero key or a zero host identifier, counts here and is no `lost` |
+| `serving` | the count of the Reports read behind that gate pass, up to the ask that the record answers. One whose bytes do not read, or whose table shows more rows than the owner's limits take, a zero host identifier or a key that the cache's parser does not decode, counts here and is no `lost` |
 | `lost` | `null`, or the first of those, up to that ask, that did not show the own pair alone holding, as `report`, with the reading of `CLOCK_MONOTONIC` there as `at_us`, `null` where the clock gave none |
 
 The crash exercise's `check` (`gated::crash::check`) judges a cycle of a takeover. The word it is given must be

@@ -8,6 +8,7 @@ use super::super::owner::limits;
 use super::super::successor::{Report, Row};
 use super::records::{Answer, Of, Raw};
 use crate::failover::evidence::Pair;
+use crate::failover::identity::Key;
 use crate::storage::ReservationCommand;
 
 /// The reservation commands that the driver took ahead of the tenure's first gate pass and those whose submit unwound,
@@ -210,11 +211,16 @@ impl Command {
 }
 
 impl Report {
-    /// Whether the table is a listing under the owner's limits: no more rows than they take, and none with a zero key or
-    /// a zero host identifier. The driver refuses a table that is none. It refuses some listings too, those that repeat
-    /// the own host or a key, and [`Report::held_by`] refuses each of these with the own pair in it.
+    /// Whether the table is a listing under the owner's limits: no more rows than they take, each under a key that
+    /// [`Key::decode`] takes and a host identifier that is not zero. The cache's parser refuses a table that is none.
+    /// The driver's own check, whose bytes the disk notes ahead of its answer, refuses one of too many rows as well and
+    /// reads the rows of the own host alone, so it passes another host's row under a key that does not decode. The two
+    /// refuse some listings too: the driver's check one that repeats the own host, and the parser one that repeats a
+    /// key under another host. [`Report::held_by`] refuses each of these with the own pair in it.
     fn listing(&self) -> bool {
-        let named = |row: &Row| row.key != 0 && row.host_id.bytes().any(|digit| digit != b'0');
+        let named = |row: &Row| {
+            Key::decode(row.key).is_ok() && row.host_id.bytes().any(|digit| digit != b'0')
+        };
         let bound = limits().map_or(0, |limits| limits.registrants() as usize);
         self.rows.len() <= bound && self.rows.iter().all(named)
     }
