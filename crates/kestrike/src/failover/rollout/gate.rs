@@ -1153,6 +1153,7 @@ struct Admitted {
     unsent: bool,
     ended: Option<InstanceId>,
     tenure_read: Option<(ShardGeneration, u32)>,
+    fell: bool,
 }
 
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -2343,6 +2344,7 @@ impl Gate {
                 unsent: false,
                 ended: None,
                 tenure_read: None,
+                fell: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -4883,6 +4885,7 @@ impl Gate {
             unsent: target(&action).is_none(),
             ended: None,
             tenure_read: Some((action.shard.1, action.shard.2)),
+            fell: false,
         });
         out.push(action);
     }
@@ -6105,20 +6108,20 @@ fn owned<'a>(
     (record.owner == action.host).then_some((record, entry, report.host.build.digest))
 }
 
-fn outrun(row: &Admitted, observation: &Observation<'_>) -> bool {
+fn outrun(row: &mut Admitted, observation: &Observation<'_>) -> bool {
     let ActionKind::Restart { digest, .. } = row.action.kind else {
         return false;
     };
     let (_, generation, attempts) = row.action.shard;
-    owned(&row.action, observation).is_some_and(|(record, entry, build)| {
-        let faulted =
-            Some(record.attempts) == attempts.checked_add(1) && entry.ended == Some(Ended::Fault);
-        build.is_some_and(|build| build != digest)
-            && record.generation == generation
-            && record.attempts > attempts
-            && usable(entry)
-            && (row.unsent || faulted)
-    })
+    let Some((record, entry, Some(build))) = owned(&row.action, observation) else {
+        return false;
+    };
+    if build == digest || record.generation != generation || record.attempts <= attempts {
+        return false;
+    }
+    row.fell |=
+        Some(record.attempts) == attempts.checked_add(1) && entry.ended == Some(Ended::Fault);
+    usable(entry) && (row.unsent || row.fell)
 }
 
 /// The identity of a wave action: a digest of its release, host, shard and `(g, E)`, so a restarted gate derives the
