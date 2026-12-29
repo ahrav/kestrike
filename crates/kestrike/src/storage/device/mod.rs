@@ -243,7 +243,7 @@ pub(crate) use spdk::{
     isolated, on_detach, pause, recorded_attach, recorded_serving_attach, scripted_attached,
     scripted_connect_host_id, scripted_device_commanded, scripted_park, scripted_qpair_requests,
     scripted_registers, scripted_reserving, scripted_silent, scripted_silent_over, scripted_table,
-    withdraw_with,
+    scripted_writes, withdraw_with,
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,

@@ -28,7 +28,7 @@ use crate::storage::device::connect::{
 };
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, pause, recorded_attach, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded,
+    scripted_connect_host_id, scripted_device_commanded, scripted_writes,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -1962,6 +1962,64 @@ impl Sink for Shared {
     fn print(&mut self, record: String) -> std::io::Result<()> {
         direct(self, &record)
     }
+}
+
+const PRINT: &str = "planted in the print";
+
+/// An output whose print panics.
+struct Unwinding;
+
+impl Sink for Unwinding {
+    fn print(&mut self, _: String) -> std::io::Result<()> {
+        panic!("{PRINT}")
+    }
+}
+
+/// A panic between the attach and the proven stop parks the step, with the controller attached and still able to
+/// write host memory: the scripted controller ends its writes at its own disable alone. The panic stands in turn
+/// in the record's print and in the stop's disconnect, ahead of every register read. A step whose unwind reaches
+/// its caller ends the process, which gives its pages back while the controller still writes them.
+#[test]
+fn a_step_that_panics_behind_its_attach_parks_while_its_controller_can_still_write() {
+    child(
+        "a_step_that_panics_behind_its_attach_parks_while_its_controller_can_still_write",
+        || {
+            const DISCONNECT: &str = "planted in the stop's disconnect";
+            for (bdf, planted) in [("0000:5c:1d.1", PRINT), ("0000:5c:1d.2", DISCONNECT)] {
+                let (left, leaving) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let parked = left.clone();
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = parked.send((Some(why.to_owned()), scripted_writes()));
+                    })));
+                    let ran = std::panic::catch_unwind(|| {
+                        if planted == PRINT {
+                            run(0, Live::Recorded, bdf, &mut Unwinding);
+                        }
+                        hooked(0, Live::Recorded, bdf, &mut Watched::default(), || {
+                            Scripted::on_disconnect(Box::new(|| panic!("{DISCONNECT}")));
+                        });
+                    });
+                    drop(ran);
+                    let _ = left.send((None, scripted_writes()));
+                });
+                let (parked, writes) = leaving
+                    .recv_timeout(Duration::from_secs(60))
+                    .expect("the step parks or ends");
+                assert!(
+                    writes && scripted_attached(bdf),
+                    "premise: {planted}: the attached controller can still write"
+                );
+                assert_eq!(
+                    parked,
+                    Some(format!(
+                        "step: {planted}\nkestrike: the step unwound with its controller's stop unproven"
+                    )),
+                    "{planted}: the step ended while its controller can still write host memory"
+                );
+            }
+        },
+    );
 }
 
 /// When the scripted detach fails during attach rollback, the step parks before printing.

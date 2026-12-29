@@ -28721,8 +28721,8 @@
     {
       "id": "soak-stop-proved-before-unregister-and-drain",
       "property": "soak-stop-proved-before-unregister-and-drain",
-      "transition": "drive over a scripted driver and a storage on a logging heap platform, after a registration that fails verification and after one that verifies, attaches the volume and ends NeverServing, each with a stop that succeeds and with a stop refused at unregistration by a second device lease that stays outstanding, and, after a reservation-enable refusal, with a stop refused at the device-stopped record by a driver leased from another registration",
-      "invariant": "once the controller attached, drive drains the storage only after the stop's unregistration succeeded: when the driver's quiesce reads the registers that prove the stop, the controller is attached and every storage mapping is still mapped, and after a stop that succeeded the controller is detached, every storage mapping is unmapped once in reverse order of acquisition and the storage is Drained; in a run that fails verification the environment still counts the run's registration when that quiesce reads the registers and counts none after the run returned; a stop that failed at the device-stopped record or at unregistration returns its error directly, and the storage's mappings stay mapped with the storage short of Drained",
+      "transition": "drive over a scripted driver and a storage on a logging heap platform, after a registration that fails verification and after one that verifies, attaches the volume and ends NeverServing, each with a stop that succeeds and with a stop refused at unregistration by a second device lease that stays outstanding, and, after a reservation-enable refusal, with a stop refused at the device-stopped record by a driver leased from another registration; the run from its first attach on (attach_and_bump) over the same driver, with a panic planted behind the store's bump, in the first write to the receipt or in the stop's disconnect; and the device acceptance step over a scripted driver, with a panic planted in its record's print or in its stop's disconnect",
+      "invariant": "once the controller attached, drive drains the storage only after the stop's unregistration succeeded: when the driver's quiesce reads the registers that prove the stop, the controller is attached and every storage mapping is still mapped, and after a stop that succeeded the controller is detached, every storage mapping is unmapped once in reverse order of acquisition and the storage is Drained; in a run that fails verification the environment still counts the run's registration when that quiesce reads the registers and counts none after the run returned; a stop that failed at the device-stopped record or at unregistration returns its error directly, and the storage's mappings stay mapped with the storage short of Drained; a panic between the attach and the proven stop ends neither the run nor the step: the thread parks with the controller attached, behind a notice that gives the panic's text and says that the run or the step unwound with its controller's stop unproven, while the controller can still write host memory, which the driver's own disable alone ends, CC.EN and CSTS.RDY read clear behind its disconnect, and which no bus master bit shows",
       "job": "workspace",
       "tests": [
         "soak::bound_tests::a_verify_failure_unmaps_the_storage_only_after_the_controller_proved_its_stop",
@@ -28730,10 +28730,17 @@
         "soak::bound_tests::a_stop_refused_at_unregistration_after_a_run_returns_its_error_with_the_storage_mapped",
         "soak::bound_tests::a_stop_refused_at_the_device_stopped_record_returns_its_error_with_the_storage_mapped",
         "soak::bound_tests::a_stop_refused_at_unregistration_after_a_verify_failure_returns_its_error_with_the_storage_mapped",
-        "soak::bound_tests::the_registration_is_still_held_when_the_controller_proves_its_stop"
+        "soak::bound_tests::the_registration_is_still_held_when_the_controller_proves_its_stop",
+        "soak::bound_tests::a_run_that_panics_behind_its_attach_parks_while_its_controller_can_still_write",
+        "soak::acceptance_tests::a_step_that_panics_behind_its_attach_parks_while_its_controller_can_still_write"
       ],
-      "controls": [],
-      "reference": "the test platform's call log, read inside the scripted driver's quiesce just before the registers prove the stop and again after drive returned, with its own mappings in reverse order as the expected unmaps; the process's set of attached controller addresses, read through scripted_attached; the environment's count of live registrations, read from its Debug form before and after the fixture registers, at that quiesce and after drive returned; each refusal comes from the fixture, a second device lease that stays outstanding or a driver lease of another registration"
+      "controls": [
+        {
+          "test": "soak::bound_tests::negative_control_a_run_that_nothing_holds_ends_while_its_controller_can_still_write",
+          "violation": "the run ended while its controller can still write its pages"
+        }
+      ],
+      "reference": "the test platform's call log, read inside the scripted driver's quiesce just before the registers prove the stop and again after drive returned, with its own mappings in reverse order as the expected unmaps; the process's set of attached controller addresses, read through scripted_attached; the environment's count of live registrations, read from its Debug form before and after the fixture registers, at that quiesce and after drive returned; each refusal comes from the fixture, a second device lease that stays outstanding or a driver lease of another registration; for a panic, the scripted driver's own log of its disconnects and register reads (storage/device/spdk/disk_tests.rs scripted_writes), read on the run's thread inside its park, or behind the unwind that reached the thread's own frame, where a program would end; the control drives the run with no frame that holds it (attach_and_drive); no device stands behind the cases, and what a process's end gives back is not read"
     },
     {
       "id": "soak-store-read-returns-a-slot-the-device-holds",

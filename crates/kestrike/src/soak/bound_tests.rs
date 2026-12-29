@@ -31,7 +31,7 @@ use crate::storage::device::sim::{
 use crate::storage::device::{
     Call, DeviceAcceptance, Operation, ReservationLimits, SpdkAttachError, calls, cell_cpus_of,
     scripted_attached, scripted_device_commanded, scripted_registers, scripted_silent,
-    scripted_silent_over,
+    scripted_silent_over, scripted_writes,
 };
 use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
@@ -6804,6 +6804,125 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             }
         },
     );
+}
+
+/// Where a run over an attached controller stopped: parked behind the park's words, or ended by an unwind that
+/// reached its caller, as one ends the process and gives its pages back.
+#[derive(Debug, PartialEq, Eq)]
+enum Left {
+    Parked(String),
+    Ended,
+}
+
+const RECEIPT: &str = "planted in the receipt's write";
+
+/// A receipt whose write panics.
+struct Unwinding;
+
+impl std::io::Write for Unwinding {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        panic!("{RECEIPT}")
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+const BUMP: &str = "planted behind the bump";
+const DISCONNECT: &str = "planted in the stop's disconnect";
+
+/// Runs the soak over a scripted controller at `address` on a thread of its own, with a panic planted at
+/// `planted`, and holds that the run parks with its controller attached and still able to write the run's pages:
+/// the scripted controller ends its writes at its own disable alone. With `held` false the panic leaves
+/// [`attach_and_drive`], which no frame holds.
+fn parks_behind_a_panic(address: &'static str, planted: &'static str, held: bool) {
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    let (left, leaving) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let parked = left.clone();
+        HELD.set(Some(Box::new(move |why: &str| {
+            let _ = parked.send((Left::Parked(why.to_owned()), scripted_writes()));
+        })));
+        let ran = std::panic::catch_unwind(|| {
+            let (storage, mut steps) = first_steps(address, &[(QUEUE_ENTRIES, 262_144)]);
+            let first = (EBS, storage, serving_arena());
+            if !held {
+                return drop(attached_with(&mut steps, first, |_| panic!("{planted}")));
+            }
+            let mut setup = Setup::new();
+            let host = setup.host().clone();
+            mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+            let super::bound::Recorded { nvme, .. } =
+                super::bound::recorded(&host, &setup.lock).unwrap();
+            let (_, _, prepared, _) =
+                super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+            let line = |_, _: &AttachShape| {
+                match planted {
+                    BUMP => panic!("{BUMP}"),
+                    DISCONNECT => crate::storage::device::Scripted::on_disconnect(Box::new(|| {
+                        panic!("{DISCONNECT}")
+                    })),
+                    _ => {}
+                }
+                String::new()
+            };
+            let receipt: Box<dyn std::io::Write> = match planted {
+                RECEIPT => Box::new(Unwinding),
+                _ => Box::new(Vec::new()),
+            };
+            let mut client = None;
+            drop(super::bound::attach_and_bump(
+                &Environment::detached(),
+                first,
+                &mut steps,
+                PATIENT,
+                (serving(), prepared, &mut client, line),
+                &QUICK_BOUND,
+                receipt,
+            ));
+        });
+        drop(ran);
+        let _ = left.send((Left::Ended, scripted_writes()));
+    });
+    let (left, writes) = leaving
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the run parks or ends");
+    assert!(
+        writes && scripted_attached(address),
+        "premise: {planted}: the attached controller can still write"
+    );
+    assert_eq!(
+        left,
+        Left::Parked(format!(
+            "run: {planted}\nkestrike: the run unwound with its controller's stop unproven"
+        )),
+        "the run ended while its controller can still write its pages"
+    );
+}
+
+/// A panic between the attach and the proven stop parks the run. It stands in turn behind the store's bump, in
+/// the soak's first write to its receipt, and in the stop's disconnect, ahead of every register read. A run whose
+/// unwind reaches its caller ends the process, which gives the run's pages back while the controller still writes
+/// them.
+#[test]
+fn a_run_that_panics_behind_its_attach_parks_while_its_controller_can_still_write() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_that_panics_behind_its_attach_parks_while_its_controller_can_still_write",
+        Duration::from_secs(240),
+        || {
+            parks_behind_a_panic("scripted:soak-unwound-bump", BUMP, true);
+            parks_behind_a_panic("scripted:soak-unwound-receipt", RECEIPT, true);
+            parks_behind_a_panic("scripted:soak-unwound-stop", DISCONNECT, true);
+        },
+    );
+}
+
+#[test]
+#[should_panic(expected = "the run ended while its controller can still write its pages")]
+fn negative_control_a_run_that_nothing_holds_ends_while_its_controller_can_still_write() {
+    parks_behind_a_panic("scripted:soak-unwound-unheld", BUMP, false);
 }
 
 struct SingleReach<'l, 'r> {
