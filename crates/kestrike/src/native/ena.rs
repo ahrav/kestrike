@@ -68,9 +68,10 @@
 //!   bounded queue, so the thread waits on no reader there either.
 //! - At most one live port holds each PCI address: [`EnaPort::attach`] takes
 //!   the address's [`PortClaim`] before its port lookup and refuses an
-//!   address with a live claim. The claim lasts for the port's lifetime, so
-//!   the port that holds the claim alone starts, stops and reconfigures the
-//!   driver's queues at that address.
+//!   address with a live claim. The claim lasts at least for the port's
+//!   lifetime, so the port that holds the claim alone starts, stops and
+//!   reconfigures the driver's queues at that address. A port retains its
+//!   [`PortClaim`] when it cannot confirm a stop.
 //! - [`EnaPort::close`] drops the port after the driver's close, whatever
 //!   the status, so each port gets at most one driver close. The close
 //!   admits a stopped port whose registration was undone, and a nonzero
