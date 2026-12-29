@@ -770,7 +770,7 @@ fn retagged(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 #[test]
-fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
+fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_18_kib() {
     let lsn = LSN_LIMIT + 1;
     let zones: Vec<ZonePart> = (1..=MAX_ZONES as u16)
         .map(|zone| {

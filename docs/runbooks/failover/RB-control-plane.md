@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 84 |
+| Revision | 85 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2066,11 +2066,14 @@ for the escalation that the items below name by the source that took the time: a
 the zone takes no lost owner's shard over, replaces no standby and writes no end
 ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). The run reads as `overran` true on
 consecutive documents of one run and as the overrun line of each of those ticks. `overran` and the line's `<d>` hold
-the tick's whole time, the seal included. The survey took `tick_us` or longer on a tick whose line's `<i>`, `<v>`,
-`<s>` and `<w>` come to its `<t>` or more. The zone part counts those ticks in a row as `part.surveys_late`,
-which reads 0 from the first tick whose survey ends in time and in a new run. The row `surveys-late` reads that
-count and fires on the third accepted status in a row that reads it above zero, so one late survey, or two in a
-row, raise nothing. `status-late` fires only where two accepted statuses stand more than its window apart. What
+the tick's whole time, the seal included, so the journal is no clock of the survey: a slow seal alone prints the
+line behind a survey in time, and a survey of exactly `tick_us` counts where the tick prints no line. The zone
+part holds the run: `part.surveys_late` counts the ticks in a row that made no step, by a survey of `tick_us` or
+longer or by an act that the loop refused as too late, and reads 0 in a new run and from a survey in time that
+follows no such refusal. The line's `<i>`, `<v>`, `<s>` and `<w>` say which source took the time. The row
+`surveys-late` fires on the status whose count reads above 2, so one late survey, or two in a row, raise
+nothing. `status-late` fires at the first status or evaluation instant more than its window behind the zone's
+last accepted status. What
 fires later is what the missing steps leave behind them, `enrolling-past-stuck-bound` and `shard-unserved` among
 them: in the loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store call, whose every survey outlasts
 its tick, raises `surveys-late` at tick 4, `no-standby-past-target` at tick 61, `enrolling-past-stuck-bound` at

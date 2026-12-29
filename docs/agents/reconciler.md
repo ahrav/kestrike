@@ -909,8 +909,7 @@ shards' rows keep the states and blockers their records give, so a lost
 owner's row reads `Protected` or `Enrolling` with no blocker. `status.json`
 reads `overran` true on every tick and the journal holds the overrun line
 of each. The zone part counts those ticks as `part.surveys_late`, and the
-row `surveys-late` tickets on the third status in a row that reads the
-count above zero ([a late status](../runbooks/failover/RB-control-plane.md#a-late-status)). `shard-unserved` pages
+row `surveys-late` tickets on the status whose count reads above 2 ([a late status](../runbooks/failover/RB-control-plane.md#a-late-status)). `shard-unserved` pages
 once a shard has stood unserved for its bound and names no cause. The service of this tree surveys and actuates
 nothing, so on it a long survey changes what a status shows and no repair.
 
@@ -1421,21 +1420,31 @@ a step of the loop acts only within `tick_us` of its survey's time
 (TICK-ORDER in `crates/kestrike/src/failover/zone_loop/actuate.rs`), so
 while each tick's survey takes `tick_us` or longer every step is discarded
 and the zone repairs nothing. The zone part counts that state as
-`part.surveys_late`, the ticks in a row whose survey took `tick_us` or
-longer (LATE-RUN in the same file). The loop reads the time its sources
-spent behind each survey (`VolumeSource::spent_us`), counts the tick where
-that is `tick_us` or more, the reading at which `ZoneLoop::admits` refuses
-a step, and ends the run at a lower reading; a loop that actuates also
-counts a tick whose actuation it refuses `Discard::Overrun`, which the
-next part carries, and ends the run at one it admits. A new run starts at
-zero, and the count rises on a tick whose plan holds no step as well.
+`part.surveys_late`, the ticks in a row that made no step (LATE-RUN in the
+same file). The loop reads the time its sources spent behind each survey
+(`VolumeSource::spent_us`) and counts the tick where that is `tick_us` or
+more, the reading at which `ZoneLoop::admits` refuses a step. A loop that
+actuates also counts a tick whose actuation it refuses `Discard::Overrun`,
+once, and the next part carries that tick. A survey that ends inside
+`tick_us`, or whose sources state no time, ends the run, unless the loop
+refused the actuation of the tick before it: a loop whose surveys end just
+inside `tick_us` and whose acts then all come too late counts each tick.
+An actuation that the loop admits ends the run, and a new run starts at
+zero. The count rises on a tick whose plan holds no step as well.
 `overran` is true where one whole tick, its seal included, took more than
-`tick_us`, while `part.surveys_late` counts the ticks in a row whose
-survey alone took `tick_us` or longer, so a tick that its seal carries
-past `tick_us` reads `overran` and counts nothing. The row `surveys-late`
-tickets on the third accepted status in a row that reads the count above
-zero and routes to the same section, so one late survey, or two in a row,
-raise nothing. The rows that the missing steps leave behind them fire
+`tick_us`, while `part.surveys_late` counts ticks in a row by the survey's
+time and by the refused act, so a tick that its seal alone carries past
+`tick_us` reads `overran` and counts nothing. The part is the reading of
+the run, and the journal's overrun line says which source took the time:
+a tick prints that line only where its whole time passed `tick_us`, so a
+slow seal prints it behind a survey in time, and a survey of exactly
+`tick_us` counts where the tick may print none. The row `surveys-late`
+reads the count itself and tickets on the status whose count reads above
+2, and routes to the same section: it joins no late ticks that stand
+apart and no count of an earlier run, and one late survey, or two in a
+row, raise nothing. A zone whose surveys run late, late and in time
+without end reads 1, 2 and 0 and raises no row: it acts on each third
+tick. The rows that the missing steps leave behind them fire
 later, `enrolling-past-stuck-bound` and `shard-unserved` among them: in
 the loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store
 call, whose every survey outlasts its tick, raises `surveys-late` at tick
@@ -3786,10 +3795,15 @@ The files:
   retired carries the blocker `OwnerRetired`, in the warm-up and outside
   it, where its row would carry no blocker or `LossUnconfirmed` for that
   silent owner (`Zone::owner_retired` in
-  `crates/kestrike/src/failover/zone_loop/plan.rs`). The loop gives such a
-  record no need and plans no takeover of it, and a later directory keeps
-  the host retired, so the row names a shard that no host the loop can
-  call on serves or takes. `part.blockers["owner-retired"]` counts those
+  `crates/kestrike/src/failover/zone_loop/plan.rs`). It is the blocker of
+  a row that no earlier rule of the plan names: a row that reads a
+  retirement request, a replacement, an impaired volume or a lost volume
+  whose loss is unconfirmed keeps that state and its blocker over a
+  retired owner as well. The loop gives such a record no need and plans
+  no takeover of it, and it refuses a later directory that lists the host
+  in another state, where a new run takes its first directory as it
+  stands. So the row names a shard that no host the loop can call on
+  serves or takes. `part.blockers["owner-retired"]` counts those
   rows, and no alarm row reads the count. A hold that the owner's entry
   states is named ahead of it on a `Protected` row, and an active volume
   whose record names another shard reads `ForeignVolume` in its place.
@@ -4074,7 +4088,7 @@ The files:
   holds, `volume-lost` once a tick for one lost volume, and a row that
   counts more than one report fires only where that many statuses of its
   zone arrive with none of the other reconciler's between them. Two loops
-  that keep one `tick_us` publish in turn, and the catalog's 16 rows that
+  that keep one `tick_us` publish in turn, and the catalog's 15 rows that
   count more than one report then stay silent for both zones,
   `store-unread`, `shard-blocked`, `volumes-unread` and `warm-up-unended`
   among them. Where the two
@@ -4423,7 +4437,7 @@ columns read this way:
 | `.part.store.alarm` | is one of ["regression","checkpoint","log"] | 1 | - | - | - | `store-regression-reconciler` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the service's store client: `.client` and `.store_alarm`; an `Unobserved` row's `error` names a key only as `Regression(Value(...))` and a shard only as `Regression(Checkpoint(...))`, and `Log` and `Withdrawn` name none | decision table of RB-route-store: read the firing, the stopped run's last ClientWithdrawn line, then client and store_alarm |
 | `.part.store.alarm` | is one of ["namespace"] | 1 | - | - | - | `store-instance-change-reconciler` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the service's store client: `.client` and `.store_alarm` | decision table of RB-route-store: read the stopped run's last ClientWithdrawn line, then client and store_alarm, then RB-store-degraded step R1 |
 | `.part.store.outcomes.unknown` | rises by at least 3 | - | - | - | - | `store-unknown-rate-reconciler` (ticket) | the count since the run began. One document shows no rise, and the row sums the rises of 600 s: see **rises by** | the zone's store client | RB-store-degraded step 1: confirm the outage |
-| `.part.surveys_late` | > 0 | 3 | - | - | - | `surveys-late` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart, or read what the service printed on the earlier ticks from journal: the overrun line `tick <n> took <d> us, longer than tick_us (<t> us)` of each counted tick | the zone; `.part.surveys_late` is the run's length at the document's tick, and the document prints no shard for it | RB-control-plane, a late status: read the unit's state and the overrun line of each tick of the run, then the source that took the time |
+| `.part.surveys_late` | > 2 | 1 | - | - | - | `surveys-late` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the zone; `.part.surveys_late` is the run's length at the document's tick, and the document prints no shard for it | RB-control-plane, a late status: read the unit's state and `.part.surveys_late`, then the overrun line of each counted tick for the source that took the time |
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-absent` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 60 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service |
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-late` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 20 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status |
 | `.part.unnamed_volumes` | > 0 | 3 | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `volume-unnamed` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: no shard names the volume, and the document prints no id of the stranded volume | RB-volume-unnamed step 1: find the stranded volume |
