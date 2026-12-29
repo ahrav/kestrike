@@ -2417,11 +2417,12 @@ when the step's test selection or the nightly pin changes.
   and 719 seconds for 5,531,324 distinct states each, the two that share
   `closedSafety` 753 and 746 for 21,132,893 each, `suffix-attempt-safety` 473 for
   8,605,150 and the two searches behind a lost tenure 652 and 480,
-  the 91 cases of the family `displaced`, which took 3,263 case-seconds at eight
+  the 94 cases of the family `displaced`, which took 3,763 case-seconds at eight
   workers one case at a time on eight CPUs of that host under the same
-  versions, beside two more such runs, `displaced-cleared-no-end` 1,994 seconds
-  for 54,914,131 distinct states on shard 0 and `displaced-attempts-no-end` 227
-  for 5,168,075,
+  versions, beside other searches there, `displaced-cleared-no-end` 2,019
+  seconds for 54,914,131 distinct states and `displaced-bad-end` 179 for
+  3,980,354 on shard 0, `displaced-bad-end-no-end` 325 for 10,935,008 and
+  `displaced-attempts-no-end` 225 for 5,177,059 on shard 1,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,

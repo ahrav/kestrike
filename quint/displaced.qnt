@@ -9,9 +9,9 @@
 ///   publication that the owner saw settle, and a slot is one that the record names no more. And each command of each
 ///   earlier write on it ended in a posted success. The journal gets the room over a block once both hold (`granted`),
 ///   and the rule on second uses reads both there and once more where the later block goes out.
-/// - One other end in this area ends the tenure's second uses of a block and of a slot (`turns`): each new record needs
-///   an LSN of the first region, each slot is used once, and a slot in its second use is not published. A block that the
-///   queue held ahead of that end still goes out.
+/// - One other end in this area stops every later grant of room over a block of the tenure and every second use of a
+///   slot (`turns`). The room that was granted ahead of that end stays usable for journal blocks. Each slot is used
+///   once, and a slot in its second use is not published.
 /// - A block whose own write ended in a posted error goes out again with the same bytes (`resends`). Behind an end that
 ///   the driver made up the device can still take bytes from the command's buffer, so an attempt can land torn, and
 ///   nothing is sent again.
@@ -96,8 +96,9 @@ module displaced {
   /// `out` holds the commands with no terminal yet, and `flying` the attempts that can still land.
   type Disk = { medium: Place -> Stored, out: Set[Write], flying: Set[Attempt], badEnds: int, hidden: int }
   /// The journal: the next LSN, the end of its durable blocks, the cut of the last publication that the owner saw
-  /// settle, the end of the LSNs that it has room for, whether the tenure uses places again, the records of the blocks
-  /// from `durable` on, how often the oldest of them went out, and whether it may go out again.
+  /// settle, the end of the LSNs that it has room for, whether the tenure still gains room over its own blocks and
+  /// writes slots again, the records of the blocks from `durable` on, how often the oldest of them went out, and
+  /// whether it may go out again.
   type Log =
     { top: int, durable: int, cut: int, given: int, turns: bool, queue: List[Record], sent: int, again: bool }
   /// The shard record: the checkpoint, the earlier suffixes, whether the tenure's own suffix stands behind them, and
@@ -118,14 +119,15 @@ module displaced {
   ///   every later load once the tenure's own suffix or a publication of it stands in the record. Those that the load
   ///   lost with a damaged unit of the named checkpoint are `lostRows`, which a publication alone bars.
   /// - `last` names the last write that an owner sent to each metadata place, `doubt` counts the commands of the
-  ///   running tenure on it that lack a posted success, and `seenCut` is the cut of the last publication that the owner
-  ///   saw settle. `bad` says that a command of the tenure on such a place ended in another way than a posted success,
-  ///   `used` holds the slots that the tenure wrote, and `again` says that its last pass took one of them again.
+  ///   running tenure on it that lack a posted success, `seenCut` is the cut of the last publication that the owner saw
+  ///   settle, and `room` is the end of the LSNs that the book saw the journal get room for. `bad` says that a command
+  ///   of the tenure on such a place ended in another way than a posted success, `used` holds the slots that the tenure
+  ///   wrote, and `again` says that its last pass took one of them again.
   /// - `gated` and `same` judge the last grant, record, send or publication by them.
   type Book = { puts: Set[Entry], inserted: Set[(int, int)], acked: Set[(int, int)], written: Set[Stored],
     captured: Set[(int, Set[Entry])], line: int -> Set[Entry], firm: int, omitted: Set[int], lostRows: Set[Entry],
-    barred: Set[int], last: Place -> (int, int), doubt: Place -> int, seenCut: int, bad: bool, used: Set[int],
-    again: bool, gated: bool, same: bool, load: Load }
+    barred: Set[int], last: Place -> (int, int), doubt: Place -> int, seenCut: int, room: int, bad: bool,
+    used: Set[int], again: bool, gated: bool, same: bool, load: Load }
 
   var turn: int
   var owner: Owner
@@ -166,8 +168,8 @@ module displaced {
       stages: 1, loadedEnd: 0 },
     book' = { puts: Set(), inserted: Set(), acked: Set(), written: Set(), captured: Set((1, Set())),
       line: Map(0 -> Set()), firm: 0, omitted: Set(), lostRows: Set(), barred: Set(),
-      last: METADATA.mapBy(p => write(PUBLISHED.get(p))), doubt: METADATA.mapBy(p => 0), seenCut: 0, bad: false,
-      used: Set(1), again: false, gated: true, same: true,
+      last: METADATA.mapBy(p => write(PUBLISHED.get(p))), doubt: METADATA.mapBy(p => 0), seenCut: 0, room: J,
+      bad: false, used: Set(1), again: false, gated: true, same: true,
       load: { kept: true, whole: true, told: true, own: true, shut: true } },
   }
   action tick = turn' = if (COUNTED) turn + 1 else 0
@@ -211,15 +213,15 @@ module displaced {
     }
   }
 
-  /// A new record needs an LSN below the end of the journal's room, and behind a bad end one in the first region.
-  def roomFor(lsn: int): bool = lsn < log.given and (log.turns or lsn < owner.start + J)
+  /// A new record needs an LSN below the end of the journal's room, ahead of a bad end and behind one.
+  def roomFor(lsn: int): bool = lsn < log.given
   def blockGated(lsn: int): bool = book.doubt.get(blockAt(lsn)) == 0 and (lsn < J or lsn - J < book.seenCut)
-  /// Whether the book admits a record at `lsn`: behind a bad end one of the tenure's first region alone.
-  def recordGated(lsn: int): bool = lsn < owner.start + J or not(book.bad)
-  /// Whether `b` admits each LSN that the journal gets room for as that end rises to `end`. The old block lies below a
-  /// settled cut. Past the tenure's first region the old block is the tenure's own: each of its commands ended in a
-  /// posted success, and no command of the tenure ended in another way.
-  def grantGated(b: Book, end: int): bool = log.given.to(end - 1).forall(l => l - J < b.seenCut
+  /// Whether the book admits a record at `lsn`: it lies in the room that the book saw granted.
+  def recordGated(lsn: int): bool = lsn < book.room
+  /// Whether `b` admits a grant up to `end`, for each LSN past the room that it saw granted before. The old block lies
+  /// below a settled cut. Past the tenure's first region the old block is the tenure's own: each of its commands ended
+  /// in a posted success, and no command of the tenure on a block or a slot has ended in another way by the grant.
+  def grantGated(b: Book, end: int): bool = b.room.to(end - 1).forall(l => l - J < b.seenCut
     and (l < owner.start + J or (l - J < b.firm and b.doubt.get(blockAt(l)) == 0 and not(b.bad))))
   def block(lsn: int, r: Record, send: int): Write = {
     place: blockAt(lsn), host: owner.host, send: send,
@@ -339,7 +341,8 @@ module displaced {
       book' = {
         val seen = { ...book, seenCut: if (answered) cut else book.seenCut,
           captured: book.captured.filter(c => c._1 == if (taken) work.pass.n else store.named.n) }
-        val b = { ...seen, gated: not(book.bad and book.again) and grantGated(seen, after.given) }
+        val b = { ...seen, gated: not(book.bad and book.again) and grantGated(seen, after.given),
+          room: greater(seen.room, after.given) }
         if (taken) { ...b, written: b.written.filter(r => r.n >= cut), omitted: Set(), lostRows: Set(),
           barred: b.barred.union(b.omitted).union(numbers(b.lostRows)),
           line: cut.to(log.top).mapBy(l => if (l == cut) rows else b.line.get(l)) }
@@ -375,7 +378,8 @@ module displaced {
         flying: disk.flying.filter(a => if (STAYS_LANDED) a.of != w else a != host) },
       log' = if (area == "block") after else log,
       book' = if (area == "payload") book else
-        { ...judged, gated: area == "slot" or grantGated(judged, after.given) },
+        { ...judged, gated: area == "slot" or grantGated(judged, after.given),
+          room: if (area == "block") greater(judged.room, after.given) else judged.room },
       owner' = owner, store' = store, work' = work,
     }
   }
@@ -495,8 +499,8 @@ module displaced {
       work' = { live: live, filling: NOTHING, withheld: Set(), pass: NO_CHECKPOINT,
         possible: if (named) Set(store.named.slot) else Set(), wrote: Set(), stages: work.stages,
         loadedEnd: if (held or count == 0) 0 else firstHole(count) },
-      book' = { ...book, doubt: METADATA.mapBy(p => 0), seenCut: store.named.cut, bad: false, used: Set(),
-        again: false, captured: book.captured.filter(c => c._1 == store.named.n),
+      book' = { ...book, doubt: METADATA.mapBy(p => 0), seenCut: store.named.cut, room: store.named.cut + J,
+        bad: false, used: Set(), again: false, captured: book.captured.filter(c => c._1 == store.named.n),
         omitted: numbers(book.puts.exclude(live).exclude(lostRows)), lostRows: lostRows,
         load: {
           kept: owed.exists(l => live == owes(l, Set())), whole: not(held) and not(slotDamage),
@@ -599,9 +603,9 @@ module displaced {
   /// Each block, slot and payload unit is taken again behind the gates that the book reads, and no place has two
   /// commands with no terminal. For a block and a slot, no command of the tenure on the place lacks its posted success.
   /// The old block lies below a cut that the owner saw settle, and the slot is not the named one. The journal gets room
-  /// over a block, takes a record past its first region and writes or publishes a slot again only while each command of
-  /// the tenure on such a place ended in a posted success or is still out. A payload unit is taken where no entry set of
-  /// the tenure from its last durable block on has an entry on it.
+  /// over a block of the tenure and writes or publishes a slot again only while each command of the tenure on such a
+  /// place ended in a posted success or is still out, and each record lies in the room that was granted. A payload unit
+  /// is taken where no entry set of the tenure from its last durable block on has an entry on it.
   val SecondUseIsGated = book.gated and disk.out.forall(w => disk.out.forall(x => x == w or x.place != w.place))
   /// A block that goes out again holds the bytes of each attempt of it that can still land.
   val ResendHoldsTheSameBytes = book.same
