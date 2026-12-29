@@ -791,8 +791,10 @@ impl Fleet<'_> {
     ///
     /// `built` holds the statuses the turn made ahead of this call, less each sample of a deposed tenure: the
     /// fleet stamps such a sample with the run its supervisor holds at the sampling
-    /// ([`Fleet::serving_status`]), which is no publication of that run, so a sample drops no status that
-    /// waits in its volume's cell. The fleet makes them outside the volume's cell, where a run of the product
+    /// ([`Fleet::serving_status`]), which is no publication of that run, so a sample drops no status that an
+    /// incarnation published itself and that waits in its volume's cell; the hand-over's take in
+    /// [`Fleet::statuses`] still reads a sample as a later publication. The fleet makes them outside the
+    /// volume's cell, where a run of the product
     /// publishes to the cell, and its first publication is its `Starting` status, ahead of its role read
     /// (`host::incarnation::begin`). That status goes to the cell's first slot, where it replaces an untaken
     /// status and discards a final status of an earlier incarnation from the second (`StatusCell::publish`): a

@@ -5133,7 +5133,8 @@ impl<'c> Fleet<'c> {
             statuses.push(status);
         }
         // A deposed tenure's sample carries the run its supervisor holds at the sampling, which that run did not
-        // publish: the take reads the turn's other statuses alone as later publications.
+        // publish: the take of the incarnations' statuses reads the turn's other statuses alone as later
+        // publications. The hand-over's take above still reads the sample as one.
         let later: Vec<LinkStatus> = (statuses.iter())
             .filter(|built| !deposed.contains(&(built.shard, built.tenure)))
             .copied()
