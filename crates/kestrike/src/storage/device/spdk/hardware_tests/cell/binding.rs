@@ -2779,3 +2779,11 @@ pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
         ..super::super::CONFIG
     }
 }
+
+/// The runs of `volume` that wait for a flush.
+#[inline]
+pub(crate) fn waiting_runs<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> u32 {
+    volume.waiting_runs()
+}

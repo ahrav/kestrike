@@ -2617,3 +2617,11 @@ pub(crate) fn asked_of(depth: u16, _pairs: Option<u32>) -> SpdkConfig {
         ..super::super::CONFIG
     }
 }
+
+/// No run, for every volume: the start commit's volume joins no writes into runs, so none waits for a flush.
+#[inline]
+pub(crate) fn waiting_runs<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> u32 {
+    0
+}
