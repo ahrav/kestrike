@@ -26,6 +26,7 @@ fn byte(unit: u64) -> u8 {
 enum How {
     Plan(u64),
     Panic(u64),
+    FailedFill,
 }
 
 type Lease<'l> = SpdkDisk<'l, Scripted, Lent>;
@@ -172,6 +173,9 @@ impl Rig {
             proof,
         };
         let ending = owner_body::body(self, start);
+        if how == How::FailedFill {
+            return ending;
+        }
         let (turned, polled) = self.holder();
         let phase = self.drive.borrow().shared.phase(0);
         assert_eq!(
@@ -300,6 +304,66 @@ impl Rig {
         }
     }
 
+    fn failed<'l>(&self, mut disk: Lease<'l>, pages: &mut [u8]) -> Tenure<(), Lease<'l>> {
+        let at = &self.at;
+        let unit = self.landed.borrow()[0];
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(WRITE_FAULT));
+        page(pages, 0).fill(0x5a);
+        assert_eq!(submit(&mut disk, pages, true, 0, unit + OPENED), Ok(()));
+        let refused = picks(&mut disk, 1, 8);
+        assert_eq!(
+            refused,
+            [(0, WRITE_FAULT)],
+            "{at}: the fill's status passes through"
+        );
+        page(pages, 1).fill(UNREAD);
+        assert_eq!(submit(&mut disk, pages, false, 1, unit), Ok(()));
+        let hit = picks(&mut disk, 1, 8) == [(1, 0)]
+            && page(pages, 1).iter().all(|&got| got == byte(unit));
+        assert!(hit, "{at}: the range serves on behind its failed fill");
+        assert_eq!(self.holder().0, Turn::Lending, "{at}");
+        assert_eq!(disk.quiesce(), QuiesceStatus::Failed(None), "{at}");
+        assert!(
+            disk.stop_proof().is_none(),
+            "{at}: a failed write gives no proof"
+        );
+        assert_eq!(
+            self.holder().0,
+            Turn::Closing,
+            "{at}: the drive closes for both owners"
+        );
+        let closed = self.drive.borrow_mut().lend(0).err();
+        assert_eq!(closed, Some(LendRefusal::Closed), "{at}");
+        self.load.borrow_mut().turn(at);
+        assert_eq!(
+            controller_calls(),
+            0,
+            "{at}: no disable ahead of the last seat: {:?}",
+            calls()
+        );
+        {
+            let mut load = self.load.borrow_mut();
+            assert_eq!(load.owner.disk.quiesce(), QuiesceStatus::Stopped, "{at}");
+            let proof = load.owner.disk.stop_proof();
+            let proof = proof.expect("the neighbour drained its own pairs");
+            load.owner.registration.device_stopped(proof).unwrap();
+        }
+        let stopped = (1..8).any(|_| self.holder().0 == Turn::Stopped);
+        assert!(
+            stopped,
+            "{at}: the one disable is proven within eight turns"
+        );
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped, "{at}");
+        Tenure {
+            label: Some(Ended::Fault),
+            planned: false,
+            unpublished: None,
+            client: Some(()),
+            proof: disk.stop_proof(),
+            returned: Some(disk),
+        }
+    }
+
     fn drained_behind_the_unwind(&self) {
         let at = &self.at;
         let phase = |rig: &Self| rig.drive.borrow().shared.phase(0);
@@ -419,6 +483,10 @@ impl owner_body::Owner for Rig {
                 let earlier = self.serve(number, &mut disk, pages, open);
                 held.stop.store(true, Ordering::Release);
                 self.stopped((number, &earlier), disk, pages, open)
+            }
+            How::FailedFill => {
+                self.serve(number, &mut disk, pages, 0);
+                self.failed(disk, pages)
             }
             How::Panic(open) => {
                 self.serve(number, &mut disk, pages, open);
@@ -921,5 +989,38 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
             Err(crate::bind::BootMarkRefusal::Taken)
         ),
         "the mark stands"
+    );
+}
+
+#[test]
+fn under_its_body_an_owner_whose_fill_failed_ends_the_drive_for_both_owners_and_undoes_behind_the_one_disable()
+ {
+    let rig = Rig::new("body-failed-fill");
+    let ending = rig.run(1, None, How::FailedFill);
+    let end = rig.ends.borrow_mut().pop().expect("the body tells the end");
+    assert!(
+        end.kept.is_none() && end.undo.is_none() && !end.unproven && !end.unwound,
+        "the end undoes its registration on the proof behind the disable: {end:?}"
+    );
+    assert_eq!(
+        (ending.label, ending.planned, ending.held, ending.last),
+        (Some(Ended::Fault), false, false, false)
+    );
+    assert_eq!(
+        rig.waits.get(),
+        0,
+        "the tenure held its driver to the proof"
+    );
+    let turned = rig.drive.borrow_mut().turn(rig.now.get() + 1);
+    assert_eq!(
+        (turned, count(Call::Free)),
+        (Turn::Stopped, 4),
+        "the drive ended for both owners"
+    );
+    assert!(controller_calls() > 0, "the controller was disabled once");
+    let load = rig.load.borrow();
+    assert!(
+        load.hits == load.sent && load.owner.registration.devices() == 0,
+        "the neighbour got each hit it sent ahead of its stop and returned its lease"
     );
 }
