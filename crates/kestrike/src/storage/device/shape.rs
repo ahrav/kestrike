@@ -258,7 +258,6 @@ const TODAY: (u32, u32, u32) = (64, 8, 4);
 pub(crate) struct KindFacts {
     /// The largest transfer the kind's driver is expected to grant, in bytes.
     pub(crate) transfer: u32,
-    /// `queue` bounds the number of commands the kind's table can hold at once.
     pub(crate) queue: u32,
     pub(crate) follows: Follows,
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
@@ -300,7 +299,8 @@ pub(crate) struct KindFacts {
 pub(crate) enum Follows {
     /// Where a rate is stated of the volume.
     Stated,
-    /// Where a rate is stated of the volume, and at every grant of a device with no Reports.
+    /// `Always` satisfies the `follows` check when the host states a command rate, or when `driver.report` is `None`
+    /// and the host grants at least one read or write byte.
     Always,
 }
 
@@ -1286,6 +1286,8 @@ impl AttachShape {
     }
 
     /// The rule's body over one kind's row and that kind's `today`.
+    ///
+    /// When the host states no command rate and grants zero read and write bytes, the row returns `today`.
     ///
     /// A row returns `today` where it does not follow its grants ([`Follows`]): at every grant, where no rate is
     /// stated of the volume, or on a device with Reports whose volume states none, since the bound on that
