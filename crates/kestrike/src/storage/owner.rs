@@ -33,6 +33,7 @@
 //! handoff; engine initialization accounts for other components' storage
 //! separately.
 
+use super::area_listing::{HugeShare, huge_shares, listing};
 use super::closing::CloseCursor;
 use super::finalize::{FinalizeCursor, Phase};
 use super::free::{WINDOW, WINDOW_LINES, window_of};
@@ -43,7 +44,7 @@ use super::image::{
 };
 use super::init::{InitFailure, initialize};
 use super::ledger::{EngineBudget, PoolLedger};
-use super::mapping::{Mapping, RetainedMapping};
+use super::mapping::{Mapping, Region, RetainedMapping};
 use super::os::Platform;
 use super::placement::{NodeMask, PlacementConfig};
 use super::policy::PendingMark;
@@ -717,6 +718,18 @@ impl<P: Platform> Storage<P> {
     /// for a drained owner.
     pub fn index_extent(&self) -> Option<usize> {
         Some(self.index()?.mapping.len())
+    }
+
+    pub fn huge_shares(&self) -> Vec<HugeShare> {
+        let Some(pool) = self.live_pool() else {
+            return Vec::new();
+        };
+        let mut tables = vec![(Region::Control, &pool.control)];
+        tables.extend(self.index().map(|index| (Region::Index, &index.mapping)));
+        let range = |(region, table): (Region, &Mapping)| {
+            (region, table.base().as_ptr() as usize, table.len())
+        };
+        huge_shares(listing(), &Vec::from_iter(tables.into_iter().map(range)))
     }
 
     /// The validated index geometry, or `None` without an index or for a
