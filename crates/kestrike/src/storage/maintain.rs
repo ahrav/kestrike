@@ -258,6 +258,8 @@ pub(super) struct MaintainCursor {
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
     pub(super) hand_back: AtomicU64,
+    pub(super) refused: AtomicU64,
+    pub(super) hand_backs: AtomicU64,
     window: std::sync::Mutex<Window>,
     /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.
     seen: Seen,
@@ -289,6 +291,8 @@ impl MaintainCursor {
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
             hand_back: AtomicU64::new(super::evict::NO_HAND_BACK),
+            refused: AtomicU64::new(0),
+            hand_backs: AtomicU64::new(0),
             window: std::sync::Mutex::new(Window::idle()),
             seen: Seen::none(),
         }
@@ -355,6 +359,8 @@ pub struct MaintainTotals {
     pub evicted_units: u64,
     /// `placed` counts window steps that commit `Evicted`.
     pub placed: u64,
+    pub refused: u64,
+    pub hand_backs: u64,
 }
 
 /// What one stage's unit did in this call.
@@ -996,6 +1002,8 @@ impl<P: Platform> Storage<P> {
             short_stages: self.maintain.short_stages.load(Ordering::Relaxed),
             evicted_units: self.maintain.evicted_units.load(Ordering::Relaxed),
             placed: self.maintain.by_place.load(Ordering::Relaxed),
+            refused: self.maintain.refused.load(Ordering::Relaxed),
+            hand_backs: self.maintain.hand_backs.load(Ordering::Relaxed),
         }
     }
 
