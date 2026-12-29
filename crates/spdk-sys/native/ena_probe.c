@@ -49,7 +49,10 @@
  * port, stop it and close it beside the running stand-in, the second with a
  * reset through `spdk_sys_eth_register_write` ahead of the close. The
  * program prints the addresses that the device holds behind the close and
- * how many of them name no reserved zone.
+ * how many of them name no reserved zone. `start-stop-refused-deletes`
+ * resets as the second does, and its stand-in refuses the stop's deletes.
+ * `start-stop-silent-deletes` leaves the first of them without a completion,
+ * and the driver sends no command behind it.
  *
  * The register offsets and the admin entries' layouts are the device's
  * interface. The exit status is 2 where the program could not start the
@@ -71,7 +74,6 @@
 #include <rte_devargs.h>
 #include <rte_ethdev.h>
 #include <rte_mbuf.h>
-#include <rte_memory.h>
 #include <rte_memzone.h>
 #include <rte_timer.h>
 #include <spdk/env.h>
@@ -647,6 +649,8 @@ static const struct {
 	{"start-refused-deletes", 3, 0, true},
 	{"start-stop-close", 0, 0, false},
 	{"start-stop-reset-close", 0, 0, false},
+	{"start-stop-refused-deletes", 0, 0, true},
+	{"start-stop-silent-deletes", 0, 5, false},
 };
 
 struct started {
@@ -724,6 +728,9 @@ static void report(const struct device *d, const struct started *started)
 	printf("stop: %d\n", rte_eth_dev_stop(started->port));
 	printf("zones-kept-behind-the-stop: %d\n", (int)(zones() - started->zones));
 	printf("buffers-out-behind-the-stop: %u\n", rte_mempool_in_use_count(started->pool));
+	printf("close: %d\n", rte_eth_dev_close(started->port));
+	rings = io_rings(d, &freed);
+	printf("rings-kept-behind-the-close: %u\n", rings - freed);
 }
 
 int spdk_sys_eth_register_read(uint16_t port_id, uint64_t offset, uint32_t *value);
@@ -746,30 +753,27 @@ static int awaited(uint16_t port, uint32_t in_progress)
 	return refused("the status did not change");
 }
 
-int spdk_sys_keep_pages(void);
-void eal_memalloc_mem_event_notify(enum rte_mem_event event, const void *start, size_t len);
-
-static int kept_pages(void)
+static int neighbours(const struct device *d)
 {
-	const struct rte_memzone *zone = rte_memzone_reserve_aligned("kept-pages", 4 * PAGE, SOCKET_ID_ANY, 0, PAGE);
-	struct rte_memseg *pages[3];
-	unsigned i;
+	static const size_t rings[] = {4096, 4096, 4096, 2048};
+	char name[RTE_MEMZONE_NAMESIZE];
+	const struct rte_memzone *zone;
+	unsigned i, queue, given = 0;
 
-	if (zone == NULL) {
-		return refused("no zone of four pages");
-	}
-	for (i = 0; i < 3; i++) {
-		pages[i] = rte_mem_virt2memseg((char *)zone->addr + i * PAGE, NULL);
-		if (pages[i] == NULL || pages[i]->hugepage_sz != PAGE) {
-			return refused("the zone does not lie in pages of 4 KiB");
+	for (i = 0; i < RTE_DIM(rings); i++) {
+		snprintf(name, sizeof(name), "neighbour_%u", i);
+		if (rte_memzone_reserve_aligned(name, rings[i], SOCKET_ID_ANY,
+						RTE_MEMZONE_IOVA_CONTIG, RTE_CACHE_LINE_SIZE) == NULL) {
+			return -1;
 		}
-		pages[i]->flags = 0;
 	}
-	eal_memalloc_mem_event_notify(RTE_MEM_EVENT_ALLOC, pages[0]->addr, 2 * PAGE);
-	for (i = 0; i < 3; i++) {
-		printf("page-%u-kept: %d\n", i, (pages[i]->flags & RTE_MEMSEG_FLAG_DO_NOT_FREE) != 0);
+	for (queue = 0; queue < IO_QUEUES; queue++) {
+		zone = zone_of(d->io_cq[queue]);
+		given += zone != NULL && strncmp(zone->name, "neighbour_", 10) == 0;
+		zone = zone_of(d->io_sq[queue]);
+		given += zone != NULL && strncmp(zone->name, "neighbour_", 10) == 0;
 	}
-	return 0;
+	return (int)given;
 }
 
 static int stopped(const struct device *d, const struct started *started, bool resets)
@@ -780,6 +784,8 @@ static int stopped(const struct device *d, const struct started *started, bool r
 	printf("start: %d\n", started->rc);
 	printf("stop: %d\n", rte_eth_dev_stop(started->port));
 	printf("rings-behind-the-stop: %u\n", io_rings(d, &freed));
+	printf("rings-freed-behind-the-stop: %u\n", freed);
+	printf("rings-given-to-a-neighbour: %d\n", neighbours(d));
 	if (resets) {
 		if (spdk_sys_eth_register_write(started->port, REG_DEV_CTL, DEV_CTL_RESET) != 0 ||
 		    awaited(started->port, DEV_STS_RESET_IN_PROGRESS) != 0 ||
@@ -846,8 +852,7 @@ int main(int argc, char **argv)
 		device.deaf = true;
 	} else if (strcmp(argv[1], "old-version") == 0) {
 		controller = CONTROLLER_VERSION_REFUSED;
-	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0 &&
-		   strcmp(argv[1], "kept-pages") != 0) {
+	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0) {
 		return refused("the first word names no stand-in");
 	}
 	device.takes = (unsigned)strtoul(argv[2], NULL, 10);
@@ -887,14 +892,8 @@ int main(int argc, char **argv)
 	opts.no_huge = true;
 	opts.mem_size = 64;
 	opts.shm_id = -1;
-	if (spdk_sys_keep_pages() != 0) {
-		return refused("the event of the library's memory did not register");
-	}
 	if (spdk_env_init(&opts) != 0) {
 		return refused("the environment did not initialize");
-	}
-	if (strcmp(argv[1], "kept-pages") == 0) {
-		return kept_pages();
 	}
 	driver = spdk_sys_pci_driver("net_ena");
 	if (driver == NULL) {
@@ -960,7 +959,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (rc == 0 && strncmp(argv[1], "start-stop-", 11) == 0) {
-		rc = stopped(&device, &started, strcmp(argv[1], "start-stop-reset-close") == 0);
+		rc = stopped(&device, &started, strcmp(argv[1], "start-stop-close") != 0);
 		fflush(stdout);
 		_exit(rc);
 	}

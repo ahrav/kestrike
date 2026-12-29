@@ -1332,7 +1332,7 @@ fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
 fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark() {
     const STATISTICS: &str = "ena_xstats_return_failed_command";
     const PROBE: &str = "ena_probe_reset_before_free";
-    const START: &str = "ena_start_keeps_held_queues";
+    const START: &str = "ena_start_and_stop_keep_held_queues";
     const CONFIGURED: [&str; 2] = [
         "cargo::rustc-cfg=spdk_sys_ena_probe_marked",
         "cargo::rustc-cfg=spdk_sys_ena_start_marked",
