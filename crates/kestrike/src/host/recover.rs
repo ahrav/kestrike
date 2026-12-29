@@ -448,8 +448,9 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// ends with [`Exit::Retired`]; [`Role::Standby`] and
 /// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer holds no device, and end [`Exit::Fault`] with its
 /// driver or table otherwise: their caller hands them a fencer whose connect has not run, and
-/// `incarnation::begin` hands this function no waiting role, whose wait it runs through [`stand_by`]: for a
-/// fencer whose connect had already returned an attach error the call returns
+/// `incarnation::begin` hands this function no waiting role: it ends one whose record's reach or whose device
+/// parts it does not serve on a fault, with the connect uncalled, and runs every other one's wait through
+/// [`stand_by`]. For a fencer whose connect had already returned an attach error the call returns
 /// [`Recovery::Waits`] and drops the [`Release::Refused`] it released. A role or refusal that reaches no device
 /// step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
