@@ -55,19 +55,33 @@ has acknowledged a certified end above their removal. Those slots and the
 whose entry cap, volume or engine budget does not hold those slots is laid
 out without them, as the most keys of the table below are and as every
 volume of an earlier build is: its `entries` are `keys_max` and 64 more, and
-the slots of its removals stand among them. On a full cache the
-floor's slots stay free: those 64, or where they are more one slot in 1,024
-of the entries, up to 1,024, with the slots that the plan rests for removals:
-98 with no stated rate, and 1,638 in a plan with small places. So an owner
-of 1,048,576 entries or more rests at most `keys_max` less 2,598 objects. On
-an NVMe device and a rotating disk the
-floor is one slot in
-256, up to 4,096: 3,906 at 1,000,000 keys, where the removals of a full
+the slots of its removals stand among them.
+
+**One rule gives the objects that rest where the slots bind: the `entries`,
+less the slots that maintenance keeps free.** Those are the slots above
+`keys_max`, or where that is more, the device kind's share of `keys_max` and
+64 with the slots that removals hold on top (`free_slots` in
+`crates/kestrike/src/host/plan.rs`). The share is one slot in 1,024, up to
+1,024, on an EBS volume. On an NVMe device and a rotating disk it is one slot
+in 256, up to 4,096: 3,906 at 1,000,000 keys, where the removals of a full
 journal queue of 128 blocks hold 2,816 slots at 22 fills a block and those
-of 1,100 blocks 24,200, above the floor on a rotating disk
+of 1,100 blocks 24,200, above the share on a rotating disk
 (`free_slot_share` in `crates/kestrike/src/storage/device/shape.rs`). A
 PUT takes a free slot while the slot of
-the object it evicts waits for the journal's block.
+the object it evicts waits for the journal's block. An owner's start with
+objects of 1,000 bytes on 64 GiB rests:
+
+| `keys_max` | `ebs`, no stated rate | `ebs`, 4,000,000,000 stated bytes a second | `nvme` and `hdd` |
+| --- | --- | --- | --- |
+| 410,000 | 409,664 | 403,866 | 408,463 |
+| 1,048,576 | 1,047,616 | 1,041,672 | 1,044,544 |
+| 4,000,000 | 3,999,040 | 3,993,096 | 3,995,968 |
+
+An owner that is sent `keys_max` objects evicts the rest, and each of those
+costs a client a read of the source. The plan of the table below maps no
+device and holds 1,638 slots for removals, or 98 where it has no small
+places. Its most keys leave no slots above them, so an owner of 1,048,576
+entries or more rests `keys_max` less 2,598 objects there.
 
 Size `keys_max` for the smallest objects that the volume may come to hold.
 A count sized for larger objects leaves the units past the last slot empty
@@ -226,13 +240,19 @@ nine tenths of its objects.
   two journal blocks hold the REMOVE records of 110 objects. Where the
   largest object is 253,888 bytes the allowance reaches that value from
   887,168 payload units on. Above the allowance the plan holds the units that
-  the volume's stated rate fills in 120 ms, 1,638 where the configuration states no
-  rate, and at most one part in 32 of the payload. The low-unit mark holds
+  the volume's stated rate fills in 120 ms, and at most one part in 32 of the
+  payload. This table's plan maps no device and states no rate, and holds
+  1,638 units there. The low-unit mark holds
   both free, so
   the counts of the table where the units bind are lower by it. At that
   value the mark is 8,822 units, of which 6,931 are the allowance and 1,638
   the units of the rate, so its
   larger part is held for removed objects and not for a free run.
+- **An owner's start rests fewer objects than the table.** It plans over its
+  mapped device and keeps the room for removals that the device's kind asks,
+  or the volume's stated bytes. At 1,831,821 keys on 16 GiB with objects of
+  1,000 bytes 1,823,845 rest on `ebs` with no stated rate and 1,820,773 on
+  `nvme` and on `hdd`, where the table's plan rests 1,829,223.
 - **A volume as large as a drive plans.** The warm load's guard holds one
   bit for each object slot and each unit of 4 KiB, and the start's
   allowance counts it in the recovery's input bytes and in the slot's
@@ -267,6 +287,17 @@ nine tenths of its objects.
 A workload of more objects than one owner rests under that budget takes a
 larger `engine_bytes` or more owners, whatever the volume size. Neither
 lifts the largest object.
+
+On local NVMe drives those two ways buy two zones of different size:
+200,000,000 objects of 1,000 bytes take 110 owners of 1,831,821 keys on 110
+drives, with 550 CPUs and 590 GB of memory for their starts, or 20 owners of
+10,004,096 keys on 20 drives, with 100 CPUs and 211 GB. The first owner lays
+out a volume of 16 GiB, and the second one of 64 GiB under an `engine_bytes`
+of 1,557,237,088. No device has run an owner of 10,004,096 keys. On a
+simulated drive one filled, served 20,000 gets a second and published 1,000
+changes a second beside them. A restart request that ran a pass of its own
+ended `resumed-deadline` there: its 10,011,176 entries stand above the count
+that [A larger owner](#a-larger-owner) gives for such a request.
 
 ## A larger owner
 
@@ -980,6 +1011,49 @@ sizing: the two keys change no layout, and a volume under the least size
 above is refused under the example's rates and plans with no rate where it
 holds that plan's layout and mark.
 
+## What ends a full EBS volume first
+
+This section is for the person who picks a volume for an owner whose cache is
+full, so that each PUT of a new key evicts. Five things can bind, each in a
+unit of its own. Work out your load in each row: the figure that it reaches
+first is the one that the volume ends on.
+
+| What binds | Its figure | What a full cache asks of it | More |
+| --- | --- | --- | --- |
+| The volume's bytes | The stated bytes a second. 4,194,304,000 are 16,253 PUTs of 253,888 bytes | The units of each PUT and the bytes of each hit, one unit for each journal block, and a pass's units | [Under a stated rate](#under-a-stated-rate) |
+| Its operations | The stated operations a second, 64,000 on that volume | One for each hit, at most two for each PUT, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
+| The journal's room | 16,384 blocks, which hold the blocks of two passes: about 3,000 blocks a second at 1.53 million objects on the one device read | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
+| The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The table below |
+| The owner's one thread | 108,000 PUTs of 4,096 bytes a second. 2,980 MB of PUTs a second where that thread checks the bodies itself | Each PUT | [Under a stated rate](#under-a-stated-rate) |
+
+Past the first two a request takes longer. Past the journal's room and past
+the certified end a PUT waits and then ends refused, with none of its bytes
+sent, and the caller sends it again.
+
+**A slow store ends such a volume while its journal has room.** Runs of
+another session, one a row, on a simulated volume and store: 14,400 PUTs a
+second in 2,400 blocks a second for a minute, on an owner of 1,532,000
+objects, with the store slow from the thirtieth second on. Their build's pass
+keeps two unit commands out.
+
+| A call of the store takes | PUTs refused, of 864,000 | Blocks free at the least |
+| --- | --- | --- |
+| 50 ms | 0 | 2,968 |
+| 100 ms | 0 | 1,988 |
+| 150 ms | 2,790 | not read |
+| 200 ms | 63,708 | 326 |
+| 1,000 ms | 360,048 | 3,561 |
+
+No PUT of these rows was refused for want of the region's blocks, and the
+bound of 2,048 blocks is the same on every volume of 2,048 keys or more. So
+neither a shorter pass nor a larger volume mends it. A store that answers
+sooner does, or fewer blocks a second.
+
+**A step of load can be refused in part while the pass is late.** In another
+session's runs, one each, a full volume whose load stepped from a mix of
+requests to 12,000 large PUTs a second refused 648 of them while its pass was
+late, and 98 on a build whose pass keeps two unit commands out.
+
 ## On a local NVMe device
 
 On a device of the kind `nvme` the plan takes the same rule with neither
@@ -1086,11 +1160,18 @@ under 112,256 slots on `nvme`, 74,848 on `ebs` and 10,096 on `hdd`, and of a
 payload under 1,874,992, 1,250,000 and 168,736 units. A larger volume keeps
 what its kind's rate retires in 80 ms: 7,016, 4,678 and 631 slots and 117,187,
 78,125 and 10,546 units. An `ebs` volume whose file states its bytes keeps what
-that rate fills in 120 ms in place of its kind's figure
-([Under a stated rate](#under-a-stated-rate)). The mark falls with `object_bytes`,
+that rate fills in 120 ms in place of its kind's figure, and at most one part
+in 32 ([Under a stated rate](#under-a-stated-rate)). The mark falls with `object_bytes`,
 since the plan builds it from the units of the largest object. So fewer
 objects rest on the volume than the table above gives, and the plan refuses a
 volume whose units do not hold the mark and one largest object beside it.
+
+On `nvme` that room is a sixteenth of a payload under 7.15 GiB and 458 MiB of
+a larger one: 0.71 in 100 of a volume of 64 GiB and 0.12 of one of 400 GB. By
+another session's figures a reader that spreads its gets evenly over the keys
+loses at most 0.5 in 100 of its hits to it at 64 GiB and 0.08 at 400 GB, and
+none where the keys that it reads take less than eight tenths of what the
+volume holds.
 
 Bodies that step up in size meet that wait. In another session's runs on a
 simulated device, an `nvme` volume near full whose bodies stepped from one
