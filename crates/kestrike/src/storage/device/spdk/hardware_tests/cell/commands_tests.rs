@@ -19940,6 +19940,13 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         })
     };
     let alone = || sample().without_volume().with_eni();
+    let fifth = |marks: &'static [&'static str]| -> Edit {
+        Box::new(move |text| {
+            let text = text.replacen("format=4\n", "format=5\n", 1);
+            let marks: String = marks.iter().map(|mark| format!("{mark}\n")).collect();
+            format!("{text}{marks}")
+        })
+    };
     let whole = || Ok(Some(sample_serial()));
     let refused = |why: &str| Err(why.to_owned());
     let same = || -> Edit { Box::new(str::to_owned) };
@@ -20086,6 +20093,83 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             "an ENI alone with a blank last line",
             alone(),
             added(""),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with the volume's mark",
+            sample(),
+            fifth(&["nvme.mark=4711"]),
+            whole(),
+        ),
+        (
+            true,
+            "format 5 with a mark that ends in CR LF",
+            sample(),
+            fifth(&["nvme.mark=4711\r"]),
+            whole(),
+        ),
+        (
+            true,
+            "format 5 with no mark",
+            sample(),
+            fifth(&[]),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with the volume's mark twice",
+            sample(),
+            fifth(&["nvme.mark=4711", "nvme.mark=4711"]),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with a mark of a leading zero",
+            sample(),
+            fifth(&["nvme.mark=04711"]),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with the mark of an ENI beside a volume alone",
+            sample(),
+            fifth(&["nvme.mark=4711", "eni.mark=4712"]),
+            Ok(None),
+        ),
+        (
+            true,
+            "a mark in format 4",
+            sample(),
+            added("nvme.mark=4711"),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with a volume, an ENI and both marks",
+            sample().with_eni(),
+            fifth(&["nvme.mark=4711", "eni.mark=4712"]),
+            refused("an ENI"),
+        ),
+        (
+            true,
+            "format 5 with a volume, an ENI and the volume's mark alone",
+            sample().with_eni(),
+            fifth(&["nvme.mark=4711"]),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with an ENI alone and its mark",
+            alone(),
+            fifth(&["eni.mark=4712"]),
+            refused("an ENI"),
+        ),
+        (
+            true,
+            "format 5 with an ENI alone and both marks",
+            alone(),
+            fifth(&["nvme.mark=4711", "eni.mark=4712"]),
             Ok(None),
         ),
     ];

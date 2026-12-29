@@ -992,6 +992,10 @@ fn parsed(text: &str) -> Result<Mappings, MappingsError> {
 
 const STATED: [&str; 3] = ["nvme.kind=", "nvme.serial=", "nvme.pci="];
 
+/// A format 5 record holds one `MARKS` line for each device it records: `nvme.mark` for its volume and `eni.mark`
+/// for its ENI.
+const MARKS: [&str; 2] = ["nvme.mark=", "eni.mark="];
+
 /// `stated_whole` returns true where the three values that a format 4 record states for its volume are well formed.
 /// `kind` is `ebs`, `nvme` or `hdd`. `serial` is 1 to 20 printable ASCII bytes with no space and no `=`, or `vol`
 /// and hexadecimal digits of any count. `pci` is two numbers of four lowercase hexadecimal digits joined by `:`.
@@ -1014,15 +1018,38 @@ fn stated_whole(kind: &str, serial: &str, pci: &str) -> bool {
 /// volume lacks one of the three, where a record of no volume holds one, and where `stated_whole` returns false.
 fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
     let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();
-    let format = text.lines().find(|line| *line == "format=4")?;
+    let format = (text.lines()).find(|line| matches!(*line, "format=4" | "format=5"))?;
     let version = at(format) + "format=".len();
     let mut stated: [Option<&str>; 3] = [None; 3];
-    let mut volume = false;
+    let mut marks: [Option<&str>; 2] = [None; 2];
+    let mut recorded = [false; 2];
     for line in text.lines() {
-        match STATED.iter().position(|key| line.starts_with(key)) {
-            Some(field) if stated[field].replace(line).is_some() => return None,
-            Some(_) => {}
-            None => volume |= line.starts_with("nvme."),
+        let field = STATED.iter().position(|key| line.starts_with(key));
+        let device = MARKS.iter().position(|key| line.starts_with(key));
+        match (field, device) {
+            (Some(field), _) if stated[field].replace(line).is_some() => return None,
+            (_, Some(device)) if marks[device].replace(line).is_some() => return None,
+            (None, None) => {
+                recorded[0] |= line.starts_with("nvme.");
+                recorded[1] |= line.starts_with("eni.");
+            }
+            _ => {}
+        }
+    }
+    let volume = recorded[0];
+    for (device, line) in marks.iter().enumerate() {
+        let owed = format == "format=5" && recorded[device];
+        let mark = line.map(|line| &line[MARKS[device].len()..]);
+        let whole = |mark: &str| {
+            mark.parse::<u64>()
+                .is_ok_and(|read| read.to_string() == mark)
+        };
+        let held = match mark {
+            Some(mark) => owed && whole(mark),
+            None => !owed,
+        };
+        if !held {
+            return None;
         }
     }
     let value = |field: usize| stated[field].map(|line| &line[STATED[field].len()..]);
@@ -1034,7 +1061,7 @@ fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
         _ => return None,
     };
     let mut cuts = vec![(version, version + 1, "3")];
-    for line in stated.into_iter().flatten() {
+    for line in stated.into_iter().chain(marks).flatten() {
         let end = at(line) + line.len();
         let ending = match &text[end..] {
             rest if rest.starts_with("\r\n") => 2,
@@ -2048,6 +2075,10 @@ impl Record {
             }
             _ => format!("the mappings record: Format({key:?})"),
         }
+    }
+
+    pub(crate) fn in_format_3(text: &str) -> Option<Option<String>> {
+        Some(format_3_of(text).map(|(converted, _)| converted))
     }
 
     pub(crate) fn write_in_the_other_format(&self, state: &Path) {

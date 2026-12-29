@@ -1786,7 +1786,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 83] = [
+const REPLACEMENTS: [(&str, &str, &str); 84] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2327,6 +2327,10 @@ const REPLACEMENTS: [(&str, &str, &str); 83] = [
             "\n",
             "const STATED: [&str; 3] = [\"nvme.kind=\", \"nvme.serial=\", \"nvme.pci=\"];\n",
             "\n",
+            "/// A format 5 record holds one `MARKS` line for each device it records: `nvme.mark` for its volume and `eni.mark`\n",
+            "/// for its ENI.\n",
+            "const MARKS: [&str; 2] = [\"nvme.mark=\", \"eni.mark=\"];\n",
+            "\n",
             "/// `stated_whole` returns true where the three values that a format 4 record states for its volume are well formed.\n",
             "/// `kind` is `ebs`, `nvme` or `hdd`. `serial` is 1 to 20 printable ASCII bytes with no space and no `=`, or `vol`\n",
             "/// and hexadecimal digits of any count. `pci` is two numbers of four lowercase hexadecimal digits joined by `:`.\n",
@@ -2349,15 +2353,38 @@ const REPLACEMENTS: [(&str, &str, &str); 83] = [
             "/// volume lacks one of the three, where a record of no volume holds one, and where `stated_whole` returns false.\n",
             "fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {\n",
             "    let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();\n",
-            "    let format = text.lines().find(|line| *line == \"format=4\")?;\n",
+            "    let format = (text.lines()).find(|line| matches!(*line, \"format=4\" | \"format=5\"))?;\n",
             "    let version = at(format) + \"format=\".len();\n",
             "    let mut stated: [Option<&str>; 3] = [None; 3];\n",
-            "    let mut volume = false;\n",
+            "    let mut marks: [Option<&str>; 2] = [None; 2];\n",
+            "    let mut recorded = [false; 2];\n",
             "    for line in text.lines() {\n",
-            "        match STATED.iter().position(|key| line.starts_with(key)) {\n",
-            "            Some(field) if stated[field].replace(line).is_some() => return None,\n",
-            "            Some(_) => {}\n",
-            "            None => volume |= line.starts_with(\"nvme.\"),\n",
+            "        let field = STATED.iter().position(|key| line.starts_with(key));\n",
+            "        let device = MARKS.iter().position(|key| line.starts_with(key));\n",
+            "        match (field, device) {\n",
+            "            (Some(field), _) if stated[field].replace(line).is_some() => return None,\n",
+            "            (_, Some(device)) if marks[device].replace(line).is_some() => return None,\n",
+            "            (None, None) => {\n",
+            "                recorded[0] |= line.starts_with(\"nvme.\");\n",
+            "                recorded[1] |= line.starts_with(\"eni.\");\n",
+            "            }\n",
+            "            _ => {}\n",
+            "        }\n",
+            "    }\n",
+            "    let volume = recorded[0];\n",
+            "    for (device, line) in marks.iter().enumerate() {\n",
+            "        let owed = format == \"format=5\" && recorded[device];\n",
+            "        let mark = line.map(|line| &line[MARKS[device].len()..]);\n",
+            "        let whole = |mark: &str| {\n",
+            "            mark.parse::<u64>()\n",
+            "                .is_ok_and(|read| read.to_string() == mark)\n",
+            "        };\n",
+            "        let held = match mark {\n",
+            "            Some(mark) => owed && whole(mark),\n",
+            "            None => !owed,\n",
+            "        };\n",
+            "        if !held {\n",
+            "            return None;\n",
             "        }\n",
             "    }\n",
             "    let value = |field: usize| stated[field].map(|line| &line[STATED[field].len()..]);\n",
@@ -2369,7 +2396,7 @@ const REPLACEMENTS: [(&str, &str, &str); 83] = [
             "        _ => return None,\n",
             "    };\n",
             "    let mut cuts = vec![(version, version + 1, \"3\")];\n",
-            "    for line in stated.into_iter().flatten() {\n",
+            "    for line in stated.into_iter().chain(marks).flatten() {\n",
             "        let end = at(line) + line.len();\n",
             "        let ending = match &text[end..] {\n",
             "            rest if rest.starts_with(\"\\r\\n\") => 2,\n",
@@ -2899,6 +2926,11 @@ const REPLACEMENTS: [(&str, &str, &str); 83] = [
             "            _ => format!(\"the mappings record: Format({key:?})\"),\n",
             "        }\n",
         ),
+    ),
+    (
+        ADAPTER,
+        concat!("        let _ = text;\n", "        None\n"),
+        "        Some(format_3_of(text).map(|(converted, _)| converted))\n",
     ),
     (
         ADAPTER,
@@ -15596,6 +15628,108 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(read().is_err(), "a directory at the record's path");
+}
+
+/// The start form converts a format 5 record to the format 3 text of its format 4 twin, byte for byte.
+#[test]
+fn a_format_5_record_converts_to_the_format_3_text_of_its_format_4_twin() {
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    assert_eq!(Record::in_format_3("").is_none(), head, "the start form");
+    if head {
+        return;
+    }
+    let scratch = Scratch::new();
+    let path = mappings_path(&scratch.anchored());
+    let converted = |text: &str| Record::in_format_3(text).unwrap();
+    let twin = |record: Record| {
+        record.write(&scratch.anchored());
+        let three = std::fs::read_to_string(&path).unwrap();
+        record.write_in_the_other_format(&scratch.anchored());
+        let four = std::fs::read_to_string(&path).unwrap();
+        assert!(four.starts_with("format=4\n"), "{four}");
+        assert_eq!(converted(&four).as_ref(), Some(&three), "the twin");
+        (four, three)
+    };
+    let marked = |four: &str, volume: Option<&str>, eni: Option<&str>| {
+        let five = four.replacen("format=4\n", "format=5\n", 1);
+        let at = five.find("\neni.").map_or(five.len(), |feed| feed + 1);
+        let (ahead, behind) = five.split_at(at);
+        let line = |key: &str, mark: Option<&str>| {
+            mark.map_or_else(String::new, |mark| format!("{key}={mark}\n"))
+        };
+        let (volume, eni) = (line("nvme.mark", volume), line("eni.mark", eni));
+        format!("{ahead}{volume}{behind}{eni}")
+    };
+    let (four, three) = twin(Record::sample().with_eni());
+    let five = marked(&four, Some("4711"), Some("4712"));
+    let lines = |text: &str| text.lines().count();
+    assert_eq!(lines(&five), lines(&four) + 2, "{five}");
+    assert_eq!(lines(&four), lines(&three) + 3, "{four}");
+    assert_eq!(converted(&five), Some(three.clone()), "both marks");
+    let ended = five.replace('\n', "\r\n");
+    assert_eq!(
+        converted(&ended),
+        Some(three.replace('\n', "\r\n")),
+        "CR LF endings"
+    );
+    let open = five.strip_suffix('\n').unwrap();
+    assert_eq!(converted(open), Some(three.clone()), "no last line feed");
+    for mark in ["0", "18446744073709551615"] {
+        let five = marked(&four, Some(mark), Some(mark));
+        assert_eq!(converted(&five), Some(three.clone()), "{mark}");
+    }
+    let unformed = [
+        "",
+        "04711",
+        "+4711",
+        "-1",
+        "0x1f",
+        " 4711",
+        "4711 ",
+        "4711\r\r",
+        "47=11",
+        "18446744073709551616",
+    ];
+    for mark in unformed {
+        let volume = marked(&four, Some(mark), Some("4712"));
+        assert_eq!(converted(&volume), None, "nvme.mark={mark:?}");
+        let eni = marked(&four, Some("4711"), Some(mark));
+        assert_eq!(converted(&eni), None, "eni.mark={mark:?}");
+    }
+    let refused = [
+        ("a second nvme.mark", format!("{five}nvme.mark=4711\n")),
+        ("a second eni.mark", format!("{five}eni.mark=4712\n")),
+        ("no nvme.mark", marked(&four, None, Some("4712"))),
+        ("no eni.mark", marked(&four, Some("4711"), None)),
+        ("no mark", marked(&four, None, None)),
+        (
+            "both marks in format 4",
+            five.replacen("format=5\n", "format=4\n", 1),
+        ),
+        ("nvme.mark in format 4", format!("{four}nvme.mark=4711\n")),
+        ("eni.mark in format 4", format!("{four}eni.mark=4712\n")),
+        (
+            "a format line of 6",
+            five.replacen("format=5\n", "format=6\n", 1),
+        ),
+        ("a bare CR at the text's end", format!("{open}\r")),
+    ];
+    for (what, text) in refused {
+        assert_ne!(text, five, "{what}");
+        assert_eq!(converted(&text), None, "{what}");
+    }
+    let (four, three) = twin(Record::sample());
+    let alone = marked(&four, Some("4711"), None);
+    assert_eq!(converted(&alone), Some(three), "a volume alone");
+    let stray = marked(&four, Some("4711"), Some("4712"));
+    assert_eq!(converted(&stray), None, "a volume alone with eni.mark");
+    assert_eq!(converted(&marked(&four, None, None)), None, "no nvme.mark");
+    let (four, three) = twin(Record::sample().with_eni().without_volume());
+    let alone = marked(&four, None, Some("4712"));
+    assert_eq!(converted(&alone), Some(three), "an ENI alone");
+    let stray = marked(&four, Some("4711"), Some("4712"));
+    assert_eq!(converted(&stray), None, "an ENI alone with nvme.mark");
+    assert_eq!(converted(&marked(&four, None, None)), None, "no eni.mark");
 }
 
 /// `recorded_serial` checks the stored boot ID's form. It refuses an empty or malformed ID with the record's bytes in place, and returns the stored serial for a well-formed ID of an earlier boot.
