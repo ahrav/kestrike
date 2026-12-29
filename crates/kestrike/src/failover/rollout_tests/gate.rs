@@ -684,8 +684,13 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
 /// This build places a key's coverage page by format 2, writes that format alone and reads format 1 beside it, so
 /// its table declares page reads of 1 to 2 over writes of 2. The gate refuses it beside a build that reads and
 /// writes page format 1 alone, which cannot read a format-2 page: as the target of a release over that build, and
-/// as the present build where the older binary returns. It admits it, in both directions, beside a build that
-/// reads both formats and writes format 1.
+/// as the present build where the older binary returns. Its range rule admits it, in both directions, beside a
+/// build that reads both formats and writes format 1. Those two rows state what the comparison of ranges answers
+/// and not that the pair serves: a tenure of this build takes a format-1 page only where the page keeps its
+/// meaning, and refuses the shard for any other (PLACEMENT in `storage::cache::coverage`), so the tenure's check
+/// and not the gate is what refuses the pages such a writer leaves with an entry or a saturation in a shard of
+/// several pages. No build of this tree is that writer, and the staged way across the page's format step needs a
+/// gate rule of its own from the work on format-step migrations.
 #[test]
 fn a_build_that_reads_page_format_1_alone_is_refused_beside_this_build() {
     let current = FormatSet::current();
