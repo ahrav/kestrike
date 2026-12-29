@@ -5790,27 +5790,20 @@ shows the check of its property fire.
 ### A first line without a device
 
 Steps 1, 10 and 11 of [the road](#the-measurement-road) need no device: a dry run on the stand-in and
-the lines that `measure-pair` reads from its samples file. The stand-in keeps every object of the
-load in memory, the workload file's `population_objects` times the mean of its `object_bytes` by
-their `weights`: 890,000 objects of a mean 68,255.5 bytes for `workload-io2-served.json`, 60.7 GB,
-and 28.0 GB for `workload-hdd.json`, the least among the workload files of
-`verification/measurement/targets/` that `plan` takes. A host with less memory makes a copy of the
-workload file outside the checkout with a smaller `population_objects` and names the copy in the
-first, the second and the fifth command below. At 1,000 objects the load is 68 MB. Beside its
-load a run holds its rows and the fills behind the steady phase's misses, which at this file's
-rates are about 6,000 objects, 0.4 GB. The lines are then the copy's, whose digest the tape, the
-plan and the samples header carry.
-
-The commands run in the checkout's top level. `TAPE`, `PLAN` and `SAMPLES` stand for three paths
-that the caller chooses in a directory outside the checkout, and `SAMPLES` names a file that does
-not exist yet. The last command prints seven `MEASURE` lines on standard output:
+the lines that `measure-pair` reads from its samples file. The commands below run in the checkout's
+top level on the tree's small workload file of the kind `io2-served`, the fixture of the cases of the
+program `kestrike-end-to-end`: 8 objects, and one second for the steady phase and for the saturation.
+`TAPE`, `PLAN` and `SAMPLES` stand for three paths that the caller chooses in a directory outside
+the checkout, and `SAMPLES` names a file that does not exist yet. The last command prints two
+`MEASURE` lines on standard output, of `hit-latency-p50` and of `fill-throughput`, and on standard
+error a note for each of the kind's five other rows, whose samples in so short a run give no line:
 
 ```sh
-bash scripts/tool.sh measure-tape tape --workload verification/measurement/targets/workload-io2-served.json --seed 1 > TAPE
-bash scripts/tool.sh measure-drive plan --workload verification/measurement/targets/workload-io2-served.json --run first-1 > PLAN
+bash scripts/tool.sh measure-tape tape --workload crates/kestrike/benches/end_to_end/fixture/workload.json --seed 1 > TAPE
+bash scripts/tool.sh measure-drive plan --workload crates/kestrike/benches/end_to_end/fixture/workload.json --run first-1 > PLAN
 cargo build --locked --release -p kestrike-tools
 target/release/kestrike-tools "$PWD" measure-drive dry --plan PLAN --tape TAPE --samples SAMPLES
-bash scripts/tool.sh measure-pair lines --workload verification/measurement/targets/workload-io2-served.json --samples SAMPLES --sustained-bits-per-second 3750000000
+bash scripts/tool.sh measure-pair lines --workload crates/kestrike/benches/end_to_end/fixture/workload.json --samples SAMPLES --sustained-bits-per-second 3750000000
 ```
 
 - The fourth command starts a release build of the tools by the binary's path. Its first word is
@@ -5818,22 +5811,26 @@ bash scripts/tool.sh measure-pair lines --workload verification/measurement/targ
   the tools with debug assertions on, so a dry run that it starts states `debug_assertions` as
   true in the samples header, and `measure-pair lines` prints no line from such a file: it exits 0
   with an empty standard output and one note, which names the debug assertions.
-- Where a limit on the process's memory refuses an allocation of the dry run, the allocator writes
-  `memory allocation of N bytes failed` on standard error and a signal ends the run, with no exit
-  status of the tool's. The samples file that the run created stays, and the next run at that
-  path refuses it as an entry, so the next run names another path.
-- The run waits out neither `steady_s` nor `saturation_s`: the stand-in answers on its own clock,
-  each request at the next turn of 1,000 microseconds.
 - `--sustained-bits-per-second` is the sustained rate of the client host's class, which the order
   of a measured run states. A dry run has no client host, and 3,750,000,000 is the rate for which
   the usage text of `measure-pair` works its two caps.
+- With `verification/measurement/targets/workload-io2-served.json` in the three places of the
+  workload file, the last command prints the kind's seven lines. The stand-in keeps every object
+  of the load in memory, the workload file's `population_objects` times the mean of its
+  `object_bytes` by their `weights`: 890,000 objects of a mean 68,255.5 bytes for that file,
+  60.7 GB, and 28.0 GB for `workload-hdd.json`, the least among the workload files of that
+  directory that `plan` takes. Where a limit on the process's memory refuses an allocation of the
+  dry run, the allocator writes `memory allocation of N bytes failed` on standard error and a
+  signal ends the run, with no exit status of the tool's. The samples file that the run created
+  stays, and the next run at that path refuses it as an entry.
+- The run waits out neither `steady_s` nor `saturation_s`: the stand-in answers on its own clock,
+  each request at the next turn of 1,000 microseconds.
 
-Each line carries the members `stand_in` and `no_install` at 1, and none states a cache. The five
-latency lines follow from the stand-in's turns. The two throughput lines print the caps of the rate
-given, which the stand-in's own rates stand above. The dry run prints `samples_sha256` and the
-file's digest on standard output, and on standard error one line of progress at each 65,536 fills
-of the load. `measure-pair lines` writes its notes and its observation of the steady phase on
-standard error.
+Each line carries the members `stand_in` and `no_install` at 1, and none states a cache: a
+latency line follows from the stand-in's turns, and a throughput line prints no more than the cap
+of the rate given. The dry run prints `samples_sha256` and the file's digest on standard output,
+and on standard error one line of progress at each 65,536 fills of the load. `measure-pair lines`
+writes its notes and its observation of the steady phase on standard error.
 
 ## The tool measure-pair
 
