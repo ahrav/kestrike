@@ -1,5 +1,5 @@
 use crate::storage::owner_fixture::{
-    Device, Shape, arena, publish, sequence_storage_for_puts, storage,
+    Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
 };
 use crate::storage::{CpuSet, Crc32c, EngineBudget};
 
@@ -168,9 +168,13 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
             turn,
             6_000_000,
             |clients| {
-                std::thread::yield_now();
+                let had = bytes.len();
                 collect(clients[0], id, &mut bytes);
-                clients[0].outcome(id).is_some()
+                let ended = clients[0].outcome(id).is_some();
+                if !ended && bytes.len() == had {
+                    rest();
+                }
+                ended
             },
         );
         assert_eq!(client.outcome(id), Some(Outcome::Complete));
@@ -192,10 +196,82 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
     );
 }
 
+#[test]
+fn the_owner_counts_each_hit_s_bytes_under_the_keyed_hash_and_under_the_crc() {
+    let sizes = [
+        (10, 1_000),
+        (64, 4_096),
+        (0, 2 * FRAGMENT),
+        (10, 3 * FRAGMENT + 5),
+    ];
+    let storage = storage_filling(4, 4);
+    let buffers = crate::storage::volume_fixture::arena_with(8, 5);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let mut device = Device::new(&storage, &buffers);
+    let mut objects = Vec::new();
+    for (name, (metadata, body)) in (1u8..).zip(sizes) {
+        let object = payload(metadata + body, 44 + u64::from(name));
+        publish(&storage, &mut device, &key(name), metadata, &object);
+        objects.push((name, metadata, body, object));
+    }
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    owner
+        .check_bodies_on(&[cpu], &mut EngineBudget::new(1 << 20))
+        .expect("the checking thread starts");
+    assert!(owner.hits_checked_apart());
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    assert_eq!(owner.hits_hashed(), (0, 0));
+    let mut asked = 0;
+    for (name, metadata, body, object) in &objects {
+        let (now, wait) = (turn * 100, 600_000_000);
+        let id = client
+            .get(key(*name), *metadata as u32, *body as u32, now, wait)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            6_000_000,
+            |clients| {
+                std::thread::yield_now();
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        assert_eq!(client.outcome(id), Some(Outcome::Complete));
+        assert_eq!(&bytes, object);
+        assert!(client.retire(id), "the finished GET retires");
+        asked += (metadata + body) as u64;
+        assert_eq!(
+            owner.hits_hashed(),
+            (asked, asked),
+            "behind the hit of {metadata} and {body} bytes"
+        );
+    }
+    assert_eq!(asked, 1_010 + 4_160 + 16_384 + 24_591);
+    assert_eq!(owner.hits_hashed(), (46_145, 46_145));
+}
+
 const PEER: usize = 1;
 const OTHER: usize = 0;
 
+/// An upload's own 30 s end it after 300,000 rounds of the scene's clock.
 const ROUNDS: u64 = 400_000;
+
+fn rest() {
+    std::thread::sleep(std::time::Duration::from_micros(50));
+}
 
 fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
     let mut header: [u8; HEADER_LEN] = *frame.first_chunk().expect("a whole header");
@@ -211,6 +287,8 @@ struct Fill<'o> {
     sent: u32,
     grant: u32,
     wrong: Option<u32>,
+    wrongs: u64,
+    refused: u64,
     results: u32,
     errors: Vec<u16>,
 }
@@ -230,6 +308,8 @@ impl<'o> Fill<'o> {
             sent: 0,
             grant: count.min(THREE.put.window),
             wrong: wrong.then_some(count / 2),
+            wrongs: 0,
+            refused: unauthenticated(scene),
             results: 0,
             errors: Vec::new(),
         }
@@ -239,18 +319,30 @@ impl<'o> Fill<'o> {
         self.results > 0 || !self.errors.is_empty()
     }
 
+    /// A refusal that finds the wrong fragment in the lane frees its place and leaves the upload open, so an
+    /// upload still open behind each refusal sends that fragment again.
     fn offer(&mut self, scene: &mut Scene<'_, '_>) {
-        if self.ended() || self.sent >= self.grant.min(self.count) {
+        if self.ended() {
             return;
         }
+        if self.wrongs > 0 && unauthenticated(scene) - self.refused >= self.wrongs {
+            self.send(scene, self.count / 2);
+        }
+        if self.sent < self.grant.min(self.count) {
+            self.send(scene, self.sent);
+            self.sent += 1;
+        }
+    }
+
+    fn send(&mut self, scene: &mut Scene<'_, '_>, at: u32) {
         let peer = self.upload.peer;
-        let (header, body) = piece(scene, self.upload, self.object, self.sent);
+        let (header, body) = piece(scene, self.upload, self.object, at);
         let mut frame = scene.sealed(peer, &header, &body, |_| {});
-        if self.wrong == Some(self.sent) {
+        if self.wrong == Some(at) {
             frame = wrongly_tagged(scene, peer, &frame);
+            self.wrongs += 1;
         }
         scene.nets[peer].borrow_mut().inject(1, &frame);
-        self.sent += 1;
     }
 
     fn hear(&mut self, peer: usize, replies: &[Header]) {
@@ -268,16 +360,22 @@ impl<'o> Fill<'o> {
 
 fn run(scene: &mut Scene<'_, '_>, fills: &mut [Fill<'_>]) {
     for _ in 0..ROUNDS {
+        let sent: u32 = fills.iter().map(|fill| fill.sent).sum();
         fills.iter_mut().for_each(|fill| fill.offer(scene));
+        let offered: u32 = fills.iter().map(|fill| fill.sent).sum();
+        let mut idle = sent == offered;
         scene.turns(1);
         for peer in [OTHER, PEER] {
             let replies = scene.replies(peer);
+            idle &= replies.is_empty();
             fills.iter_mut().for_each(|fill| fill.hear(peer, &replies));
         }
         if fills.iter().all(Fill::ended) {
             return;
         }
-        std::thread::yield_now();
+        if idle {
+            rest();
+        }
     }
     let left: Vec<_> = (fills.iter())
         .map(|fill| (fill.sent, fill.grant, fill.count, fill.results))
@@ -292,13 +390,16 @@ fn hit(scene: &mut Scene<'_, '_>, name: u8) -> (Option<Outcome>, Vec<u8>, usize)
         .expect("the client admits the GET");
     let (mut bytes, mut outcome) = (Vec::new(), None);
     for _ in 0..ROUNDS {
+        let had = bytes.len();
         scene.read_round(OTHER);
         collect(&mut scene.clients[OTHER], id, &mut bytes);
         outcome = scene.clients[OTHER].outcome(id);
         if outcome.is_some() {
             break;
         }
-        std::thread::yield_now();
+        if bytes.len() == had {
+            rest();
+        }
     }
     assert!(scene.clients[OTHER].retire(id), "the ended GET retires");
     for _ in 0..RECEIPT_TURNS {
@@ -365,8 +466,13 @@ fn fills_cross_on_the_checking_thread(len: usize, ahead: bool, wrong: bool) {
                 [(0, refusal), (1, vec![]), (1, vec![])],
                 "{case}: the wrong tag ends its own upload, and the two bodies beside it publish"
             );
-            assert_eq!(unauthenticated(&scene) - refused, 1, "{case}");
+            let wrongs = fills[0].wrongs;
+            assert!(
+                (1..=wrongs).contains(&(unauthenticated(&scene) - refused)),
+                "{case}: {wrongs} frames with a wrong tag"
+            );
             let least = whole + fills[0].count / 2 + 1;
+            let sent = sent + wrongs as u32 - 1;
             assert!(
                 (least..=sent).contains(&taken),
                 "{case}: the thread made {taken} verdicts of {sent} fragments sent"
