@@ -1948,9 +1948,9 @@ fn a_held_sample_is_judged_by_each_reading_s_own_clocks() {
     assert_eq!(reader.host_mut().segment_reads, sampled);
 }
 
-/// A snapshot that one reading found ahead of its monotonic sample is trusted by no later reading, on a host with no recorded writer and on one that admits its writer. The coarse clock that stamps `as_of` never leads the fine one, so an `as_of` ahead of the sample dates nothing, and the body stood in the segment at construction: once the clock passes that `as_of` the same bytes read as no writer update, and as suspended behind a detected suspend, also where the reading that detected the suspend read another update. A later update is judged by its own `as_of`, also one below the refused `as_of`. The memory is the pair: the refused generation over a body that differs in its bound alone, and another generation over the refused body, are each judged by their own `as_of`.
+/// The last snapshot that a reading found ahead of its monotonic sample is trusted by no later reading, on a host with no recorded writer and on one that admits its writer. The coarse clock that stamps `as_of` never leads the fine one, so an `as_of` ahead of the sample dates nothing, and the body stood in the segment at construction: once the clock passes that `as_of` the same bytes read as no writer update, and as suspended behind a detected suspend, also where the reading that detected the suspend read another update. A later update is judged by its own `as_of`, also one below the refused `as_of`. The memory is the pair: the refused generation over a body that differs in its bound alone, and another generation over the refused body, are each judged by their own `as_of`.
 #[test]
-fn a_snapshot_that_a_reading_found_ahead_of_the_clock_is_trusted_by_no_later_reading() {
+fn the_last_snapshot_that_a_reading_found_ahead_of_the_clock_is_trusted_by_no_later_reading() {
     const SECOND: u64 = NANOS_PER_SECOND;
     let refused = |recorded: Option<ClockWriter>| {
         let now = Rc::new(Cell::new(CONSTRUCTED));
@@ -3419,7 +3419,7 @@ fn a_segment_on_a_file_system_that_outlives_a_boot_reads_unordered_at_every_read
     }
 }
 
-/// For the on-disk segment, the reader reports `NoWriterUpdate` for a body older than its floor, so a start keeps waiting. The reader reports `UnorderedWriter` for the daemon's next publication, which ends the wait. A snapshot that a reading found ahead of the clock reports `NoWriterUpdate` once the clock has passed its `as_of`, ahead of the writer's order, so a start keeps waiting until a publication that differs from it.
+/// For the on-disk segment, the reader reports `NoWriterUpdate` for a body older than its floor, so a start keeps waiting. The reader reports `UnorderedWriter` for the daemon's next publication, which ends the wait. The snapshot that a reading last found ahead of the clock reports `NoWriterUpdate` once the clock has passed its `as_of`, ahead of the writer's order, so a start keeps waiting until a publication that differs from it.
 #[test]
 fn a_body_older_than_the_floor_on_such_a_file_system_leaves_the_wait_open_until_a_publication() {
     use super::clock::PhysicalClock;

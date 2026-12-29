@@ -1927,7 +1927,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     later than the reader's monotonic sample (`Malformed`), a monotonic sample past `void_after` (`Stale`),
     disruption support off (`DisruptionSupportOff`), a marker device that gives no marker
     (`MarkerUnavailable`) or another marker than the snapshot's (`MarkerMismatch`), an `as_of` earlier than
-    the reader's floor, or a snapshot whose `as_of` an earlier reading found later than its monotonic sample (`Suspended` behind a detected suspend, `NoWriterUpdate` otherwise), and last the
+    the reader's floor, or the generation and body the reader last found ahead of the clock, with an `as_of` later than a monotonic sample taken behind their read (`Suspended` behind a detected suspend, `NoWriterUpdate` otherwise), and last the
     writer's order of stores (`UnorderedWriter`). The snapshot's `as_of` and `void_after` are instants of
     `CLOCK_MONOTONIC_COARSE` that the daemon writes, and the reader holds them to its own `CLOCK_MONOTONIC`
     sample: it trusts a snapshot up to its `void_after` and reads `Stale` past it. Each 2.x release of the daemon
