@@ -120,7 +120,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         concurrency: 2,
         fills: 2,
         journal: Default::default(),
-        shipped: None,
+        lives: Vec::new(),
         cut: None,
     };
     let judged = || Ok(Vec::new());

@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::Scope;
@@ -8,8 +9,8 @@ use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::{Reader, volume_rates};
 use super::loads::{
-    self, Answer, Ask, Beside, Flags, Life, Load, Pace, Planned, Running, Said, Stated, Tenure,
-    Waits,
+    self, Answer, Ask, Beside, Flags, Life, Load, Pace, Planned, Running, SENDS_MOST, Said, Stated,
+    Tenure, Waits,
 };
 use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, samples};
 use super::memory::{Far, PEERS};
@@ -17,7 +18,6 @@ use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
 use super::peer::{Form, Peer, Setup, Watch, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
-use super::record::{SHIPPED, Shipped};
 use super::samples::Samples;
 use super::shipped::{
     Behind, Card, Control, Custody, ENGINE_BYTES, Marks, Plan, Report, STORE_MS, Seats, Sizes,
@@ -42,7 +42,7 @@ const LAY: &str = "lay";
 const BESIDE_A_PEER: usize = 2;
 
 /// The words of a run of the shipped owner beside those of the measure command.
-pub(crate) struct Turned {
+pub(super) struct Turned {
     store_ms: u64,
     listing_ms: u64,
     sends: u64,
@@ -137,13 +137,22 @@ impl Turned {
 }
 
 fn turn_cpu(var: Var<'_>) -> Result<Option<u32>, String> {
-    let Some(word) = var(&Reader::name(TURN_CPU)) else {
-        return Ok(None);
-    };
     let limit = spdk_sys::RTE_MAX_LCORE;
-    let cpu = word.to_str().and_then(|word| word.parse::<u32>().ok());
-    let rule = || format!("{}: a processor below {limit}", Reader::name(TURN_CPU));
-    cpu.filter(|cpu| *cpu < limit).ok_or_else(rule).map(Some)
+    let cpu = counted(&Reader(var), TURN_CPU, 0..=u64::from(limit) - 1)?;
+    Ok(cpu.and_then(|cpu| u32::try_from(cpu).ok()))
+}
+
+fn counted(
+    reader: &Reader<'_>,
+    name: &str,
+    bounds: RangeInclusive<u64>,
+) -> Result<Option<u64>, String> {
+    let count = (reader.set(name)?)
+        .map(|_| reader.number(name))
+        .transpose()?;
+    let rule = format!("{} to {}", bounds.start(), bounds.end());
+    let held = |count| Reader::held(name, count, &rule, bounds.contains(&count));
+    count.map_or(Ok(()), held).map(|()| count)
 }
 
 /// Refuses a run of several owners in the boot of a run on the same state directory that gave no word of its controller.
@@ -185,15 +194,65 @@ const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
 const WATCH: &str = "WATCH";
+const SERIAL: &str = "ADMITTED_SERIAL";
+const CAPACITY: &str = "CAPACITY_BYTES";
+const HOSTS: &str = "ATTACHED_HOSTS";
+const KINDS: &str = "the cell starts it on the kinds ebs, nvme and hdd alone";
+const NO_OWNER: &str = "the product's owner starts in a lab build of this program alone";
+
+const OWN: [&str; 20] = [
+    STORE,
+    LISTING,
+    SENDS,
+    Ask::VARIABLE,
+    PLAYS,
+    YOUNG,
+    ABOVE,
+    ENGINE,
+    ANSWERS,
+    ZEROED,
+    TRIMMED,
+    BESIDE,
+    PEER,
+    WATCH,
+    CAPACITY,
+    HOSTS,
+    OWNERS,
+    OWNERS_STATE,
+    OWNERS_SEATS,
+    OWNERS_RECORD,
+];
+const STANDING: [&str; 6] = [
+    "SHAPE",
+    "ENDS",
+    "FILLS_IN_FLIGHT",
+    "GETS_IN_FLIGHT",
+    "JOURNAL",
+    "BODIES",
+];
+const LIVES: [u64; 2] = [1, 2];
+
+fn life_dir(dir: &Path, life: u64) -> PathBuf {
+    dir.join(format!("life-{life}"))
+}
+
+fn answering(dir: String) -> Result<PathBuf, String> {
+    let dir = Reader::absolute(ANSWERS, dir)?;
+    let vacant = |life| {
+        let read = std::fs::symlink_metadata(life_dir(&dir, life));
+        read.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    let free = dir.is_dir() && LIVES.into_iter().all(vacant);
+    let rule = "an existing directory with no entry life-1 or life-2";
+    Reader::held(ANSWERS, dir.display(), rule, free)?;
+    Ok(dir)
+}
 
 /// The words of `var` send the run to the product's owner over the workload's tape.
 pub(super) fn plays(var: Var<'_>) -> bool {
     let named = var(&Reader::name(OWNER));
     named.is_some_and(|word| word == PRODUCT) && var(&Reader::name(PLAYS)).is_some()
 }
-const SERIAL: &str = "ADMITTED_SERIAL";
-const CAPACITY: &str = "CAPACITY_BYTES";
-const HOSTS: &str = "ATTACHED_HOSTS";
 const OWNERS: &str = "OWNERS";
 const OWNERS_STATE: &str = "OWNERS_STATE";
 const OWNERS_SEATS: &str = "OWNERS_SEATS";
@@ -337,77 +396,84 @@ impl Several {
 }
 
 pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
-    let word =
-        |name: &str| var(&Reader::name(name)).map(|word| word.to_string_lossy().into_owned());
-    match word(OWNER).as_deref() {
-        None => return Ok(None),
-        Some(PRODUCT) => {}
-        Some(other) => {
-            let name = Reader::name(OWNER);
-            return Err(format!("{name}: {other}: the one word is {PRODUCT}"));
-        }
+    let reader = Reader(var);
+    let set = |names: &[&'static str]| {
+        let set = |name: &&str| var(&Reader::name(name)).is_some();
+        names.iter().copied().find(set).map(Reader::name)
+    };
+    let product = format!("{}={PRODUCT}", Reader::name(OWNER));
+    let Some(word) = reader.set(OWNER)? else {
+        return set(&OWN).map_or(Ok(None), |name| {
+            Err(format!("{name}: a word beside {product} alone"))
+        });
+    };
+    Reader::held(OWNER, &word, "the one word is product", word == PRODUCT)?;
+    Reader::held(OWNER, &word, NO_OWNER, super::shipped::STARTS)?;
+    if let Some(name) = set(&STANDING) {
+        return Err(format!("{name}: no word beside {product}"));
     }
-    let refused = |name: &str, rule: &str| format!("{}: {rule}", Reader::name(name));
-    let count = |name: &str| {
-        let digits = word(name).map(|digits| digits.parse::<u64>());
-        digits.transpose().map_err(|_| refused(name, "a count"))
-    };
-    let trimmed = count(TRIMMED)?.ok_or_else(|| {
-        refused(
-            TRIMMED,
-            "the bytes written to the drive since its last trim, a count",
-        )
+    let count = |name: &str, bounds| counted(&reader, name, bounds);
+    let any = 0..=u64::MAX;
+    let trimmed = count(TRIMMED, any.clone())?.ok_or_else(|| {
+        let name = Reader::name(TRIMMED);
+        format!("{name} is not set: the bytes written to the drive since its last trim")
     })?;
-    let beside = match word(BESIDE) {
+    let beside = match reader.set(BESIDE)? {
         None => serde_json::json!("not measured"),
-        Some(text) => serde_json::from_str(&text).map_err(|_| refused(BESIDE, "a JSON value"))?,
+        Some(text) => serde_json::from_str(&text)
+            .map_err(|_| Reader::refused(BESIDE, &text, "a JSON value"))?,
     };
-    let road = (word(PLAYS))
-        .map(|said| Road::worded(&said).ok_or_else(|| refused(PLAYS, Road::RULE)))
-        .transpose()?;
+    let road = reader
+        .set(PLAYS)?
+        .map(|said| Road::worded(&said).ok_or_else(|| Reader::refused(PLAYS, &said, Road::RULE)));
+    let road = road.transpose()?;
+    if let Some(name) = road.and_then(|_| set(&[SENDS, Ask::VARIABLE])) {
+        let plays = Reader::name(PLAYS);
+        return Err(format!(
+            "{name}: no word beside {plays}, whose word states the sends"
+        ));
+    }
+    let peer = reader.set(PEER)?;
+    let ahead = match peer.as_deref() {
+        None | Some("ahead") => true,
+        Some("client") => false,
+        Some(other) => return Err(Reader::refused(PEER, other, "ahead or client")),
+    };
     let life = match road {
         Some(Road::Tape(_)) => Life::Fresh,
         Some(Road::Restart { .. }) | None => Life::Asked,
     };
     Ok(Some(Turned {
-        store_ms: count(STORE)?.unwrap_or(STORE_MS),
-        listing_ms: match count(LISTING)?.unwrap_or(0) {
-            ms @ 0..=1_000 => ms,
-            _ => return Err(refused(LISTING, "a count of 0 to 1000")),
-        },
-        sends: count(SENDS)?.unwrap_or(20_000),
+        store_ms: count(STORE, any.clone())?.unwrap_or(STORE_MS),
+        listing_ms: count(LISTING, 0..=1_000)?.unwrap_or(0),
+        sends: count(SENDS, 1..=SENDS_MOST)?.unwrap_or(20_000),
         asks: Ask::named(var)?,
-        young_keys: count(YOUNG)?,
-        engine_bytes: count(ENGINE)?.unwrap_or(ENGINE_BYTES),
-        keys_above: count(ABOVE)?.unwrap_or(0),
-        zeroed: count(ZEROED)?,
-        answers: word(ANSWERS).map(PathBuf::from),
+        young_keys: count(YOUNG, 1..=u64::MAX)?,
+        engine_bytes: count(ENGINE, any.clone())?.unwrap_or(ENGINE_BYTES),
+        keys_above: count(ABOVE, any.clone())?.unwrap_or(0),
+        zeroed: count(ZEROED, any)?,
+        answers: reader.set(ANSWERS)?.map(answering).transpose()?,
         said: Said::checked(trimmed, Some(beside))?.of(life),
         road,
-        ahead: match word(PEER).as_deref() {
-            None | Some("ahead") => true,
-            Some("client") => false,
-            Some(_) => return Err(refused(PEER, "ahead or client")),
-        },
-        compare: match var(&Reader::name(Compare::VARIABLE)) {
+        ahead,
+        compare: match reader.set(Compare::VARIABLE)? {
             None => Compare::Edges,
             Some(_) => Compare::named(var)?,
         },
-        watch: match word(WATCH).as_deref() {
-            None => Watch::None,
-            Some(said) => Watch::worded(said).ok_or_else(|| refused(WATCH, Watch::RULE))?,
-        },
         turn_cpu: turn_cpu(var)?,
-        commit: word("COMMIT"),
+        watch: match reader.set(WATCH)? {
+            None => Watch::None,
+            Some(said) => {
+                Watch::worded(&said).ok_or_else(|| Reader::refused(WATCH, &said, Watch::RULE))?
+            }
+        },
+        commit: reader.set("COMMIT")?,
         several: Several::asked(var)?,
         rates: volume_rates(var)?,
         called: Called {
-            serial: word(SERIAL),
-            capacity: count(CAPACITY)?,
-            hosts: match count(HOSTS)? {
-                Some(0) => return Err(refused(HOSTS, "a count of 1 or more")),
-                hosts => hosts,
-            },
+            serial: reader.set(SERIAL)?,
+            capacity: count(CAPACITY, 1..=u64::MAX)?,
+            hosts: count(HOSTS, 1..=u64::MAX)?,
         },
     }))
 }
@@ -447,6 +513,89 @@ pub(super) fn metadata() -> Box<dyn Metadata> {
             Box::new(Unanswered)
         }
     }
+}
+
+impl Turned {
+    fn seated_on(&self, phases: &Phases) -> Result<(), String> {
+        let took = phases.shape.cpus.map(|cpus| cpus.owner());
+        let (Some(cpu), Some(took)) = (self.turn_cpu, took) else {
+            return Ok(());
+        };
+        let rule = format!("the run took processor {took} for its turn");
+        Reader::held(TURN_CPU, cpu, &rule, cpu == took)
+    }
+
+    fn sizes(&self, phases: &Phases, volume_bytes: u64) -> Result<Sizes, String> {
+        let largest = phases.shape.classes.iter().map(|class| class.body).max();
+        Ok(Sizes {
+            volume_bytes,
+            keys_max: (phases.shape.keys.checked_add(self.keys_above))
+                .ok_or("the keys above the population pass u64")?,
+            object_bytes: largest.ok_or("the shape states no class")? as u64,
+            engine_bytes: self.engine_bytes,
+            rates: self.rates,
+        })
+    }
+
+    fn held(&self, phases: &Phases, volume_bytes: u64, kind: &str) -> Result<(), String> {
+        self.seated_on(phases)?;
+        let rows = crate::bind::Host::system().identity_rows();
+        let row = DeviceKind::parse(kind)
+            .and_then(|kind| rows.into_iter().find(|row| row.kind == kind))
+            .ok_or_else(|| Reader::refused(OWNER, PRODUCT, KINDS))?;
+        self.called.whole(kind)?;
+        if let Some(young) = self.young_keys {
+            let laid = phases.shape.keys;
+            let rule = format!("at most the {laid} keys that the workload lays");
+            Reader::held(YOUNG, young, &rule, young <= laid)?;
+        }
+        let whole = (crate::host::config::OWNERS, 0);
+        let of = (self.several.as_ref()).map_or(whole, |several| (several.seats.len() as u8, 0));
+        let mut names = vec![STORE, ENGINE, ABOVE];
+        names.extend((of != whole).then_some(OWNERS));
+        let names = names.into_iter().map(Reader::name).collect::<Vec<_>>();
+        let refused = |why: String| format!("{}: {why}", names.join(", "));
+        let planned = NvmeBinding {
+            volume: "vol-000000000000000".to_owned(),
+            bdf: String::new(),
+            nsid: 1,
+            sector_size: 4096,
+            capacity: volume_bytes,
+            original_driver: String::new(),
+            original_override: None,
+            kind: row.kind,
+            serial: String::new(),
+            pci: row.identity.pci,
+        };
+        let instance = InstanceId::new("i-00000000").ok_or("the plan's instance")?;
+        let recovery = phases
+            .shape
+            .cpus
+            .map_or(CpuSet::empty(), |cpus| cpus.recovery());
+        let seats = Seats {
+            owner: None,
+            recovery,
+            node: None,
+            peers: Vec::new(),
+            form: form_of(self.ahead, row.kind),
+            watch: self.watch,
+        };
+        let sizes = self.sizes(phases, volume_bytes).map_err(refused)?;
+        let at = (Path::new("/"), instance);
+        let plan = Plan::of_owner(&sizes, &planned, at, seats, self.store_ms, of);
+        plan.map(drop).map_err(refused)
+    }
+}
+
+pub(crate) fn owner_worded(var: Var<'_>) -> Result<(), String> {
+    asked(var).map(drop)
+}
+
+pub(crate) fn owner_planned(
+    var: Var<'_>,
+    (phases, bytes, kind): (&Phases, u64, &str),
+) -> Result<(), String> {
+    asked(var)?.map_or(Ok(()), |turned| turned.held(phases, bytes, kind))
 }
 
 struct Unanswered;
@@ -721,8 +870,7 @@ pub(super) fn seated(
 }
 
 struct Lives {
-    lived: Vec<(Tenure<Report>, bool)>,
-    asked: usize,
+    lived: Vec<Tenure<Report>>,
     samples: Option<Samples>,
     left_out: Option<u64>,
     boot: String,
@@ -741,13 +889,7 @@ fn turn(
         .shape
         .cpus
         .ok_or("recovery-cpus: the shape states none")?;
-    if let Some(cpu) = turned.turn_cpu.filter(|cpu| *cpu != cpus.owner()) {
-        return Err(format!(
-            "{}: {cpu}: the run took processor {} for its turn",
-            Reader::name(TURN_CPU),
-            cpus.owner()
-        ));
-    }
+    turned.seated_on(phases)?;
     let (lock, _) = bench.sessions.lent();
     let lock = &lock.0;
     let mappings = lock
@@ -769,15 +911,7 @@ fn turn(
         watch: turned.watch,
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
-    let largest = phases.shape.classes.iter().map(|class| class.body).max();
-    let sizes = Sizes {
-        volume_bytes: bytes,
-        keys_max: (phases.shape.keys.checked_add(turned.keys_above))
-            .ok_or("the keys above the population pass u64")?,
-        object_bytes: largest.ok_or("the shape states no class")? as u64,
-        engine_bytes: turned.engine_bytes,
-        rates: turned.rates,
-    };
+    let sizes = turned.sizes(phases, bytes)?;
     let state = lock.directory().anchored();
     let plan = Plan::of(&sizes, &mapped, (&state, instance), seats, turned.store_ms)?;
     let plan = plan.listing(turned.listing_ms)?;
@@ -830,8 +964,8 @@ fn turn(
         (None, Some((ahead, behind))) => vec![(1, &ahead[..]), (2, &behind[..])],
         (None, None) => vec![(1, &fresh[..]), (2, &warm[..])],
     };
-    let (asked, mut lives, mut sampled) = (planned.len(), Vec::new(), None);
-    for (incarnation, asks) in planned {
+    let mut sampled = None;
+    let mut live = |incarnation: u64, asks: &[Ask<'_>]| -> Result<Tenure<Report>, String> {
         // The assignment is checked against the instance at each start, and a session ends after 60 s.
         let metadata = metadata();
         let custody = Custody {
@@ -845,7 +979,7 @@ fn turn(
         let control = Control::default();
         let (card, far, wires) = Card::laid(&plan);
         let (mut started, mut unstopped) = (Vec::new(), false);
-        let kept = (turned.answers.as_ref()).map(|dir| dir.join(format!("life-{incarnation}")));
+        let kept = (turned.answers.as_ref()).map(|dir| life_dir(dir, incarnation));
         if let Some(dir) = &kept {
             let made = std::fs::create_dir(dir);
             made.map_err(|error| format!("{}: {error}", dir.display()))?;
@@ -869,19 +1003,34 @@ fn turn(
         let (mut tenure, rounds) = tenure?;
         if let Some(named) = &named {
             let to = (tape.header(), phases.run.as_str(), phases.samples_limit);
-            sampled = Some(samples(to, named, load.classes(), &rounds)?);
+            match samples(to, named, load.classes(), &rounds) {
+                Ok(samples) => {
+                    let mismatched = samples.mismatched();
+                    if mismatched > 0 {
+                        let why = || format!("{mismatched} gets of the tape ended mismatched");
+                        tenure.cut.get_or_insert_with(why);
+                    }
+                    sampled = Some(samples);
+                }
+                Err(why) => drop(tenure.cut.get_or_insert(why)),
+            }
         }
         if let Ok(report) = &tenure.report {
             logged(report, &mut tenure.phases);
             load.stopped(report.evicted_behind("held", &tenure.phases));
         }
-        let failed = tenure.phases.iter().any(|phase| phase.failed.is_some());
-        let closed = tenure
-            .report
-            .as_ref()
-            .is_ok_and(|report| report.closed_cleanly);
-        let whole = closed && tenure.cut.is_none();
-        lives.push((tenure, whole && !failed));
+        Ok(tenure)
+    };
+    let mut lives = Vec::new();
+    for (incarnation, asks) in planned {
+        let lived = live(incarnation, asks).unwrap_or_else(|why| Tenure {
+            report: Err(why),
+            phases: Vec::new(),
+            cut: None,
+        });
+        let closed = (lived.report.as_ref()).is_ok_and(|report| report.closed_cleanly);
+        let whole = closed && lived.cut.is_none();
+        lives.push(lived);
         // A late phase fails the run, and the next life still runs behind it.
         if !whole {
             break;
@@ -889,7 +1038,6 @@ fn turn(
     }
     Ok(Lives {
         lived: lives,
-        asked,
         samples: sampled,
         left_out: sections.as_ref().map(Sections::left_out),
         boot,
@@ -955,15 +1103,7 @@ fn owned(
         let name = Reader::name(OWNERS_SEATS);
         return Err(format!("{name}: {cpu}: the process may not run there"));
     }
-    let largest = phases.shape.classes.iter().map(|class| class.body).max();
-    let sizes = Sizes {
-        volume_bytes: bench.bytes,
-        keys_max: (phases.shape.keys.checked_add(turned.keys_above))
-            .ok_or("the keys above the population pass u64")?,
-        object_bytes: largest.ok_or("the shape states no class")? as u64,
-        engine_bytes: turned.engine_bytes,
-        rates: turned.rates,
-    };
+    let sizes = turned.sizes(phases, bench.bytes)?;
     let count = u8::try_from(several.seats.len()).map_err(|error| error.to_string())?;
     let store = Behind::new(turned.store_ms);
     let classes = &phases.shape.classes;
@@ -1045,10 +1185,10 @@ fn owned(
         }
         let failed = tenure.phases.iter().any(|phase| phase.failed.is_some());
         let whole = tenure.cut.is_none() && !failed;
-        let (passed, mut stated) = said(turned, (1, None, &mappings.boot), tenure);
+        let mut stated = said(turned, (1, None, &mappings.boot), tenure);
         stated["owner"] = at.into();
         records.push(stated.clone());
-        (whole && passed, stated)
+        (whole && stated["exit"] == 0, stated)
     };
     let made: (_, owners::Made<'_>) = (&seats, &mut made);
     let (stands, record) = owners::record(served, &run, made, ("one drive", &closed));
@@ -1100,17 +1240,26 @@ pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
 /// The record of one life. A life with no report, or with one that the record refuses, states why.
 pub(super) fn said(
     turned: &Turned,
-    (life, left_out, boot): (usize, Option<u64>, &str),
+    (life, left_out, boot): (u64, Option<u64>, &str),
     tenure: Tenure<Report>,
-) -> (bool, serde_json::Value) {
+) -> serde_json::Value {
     let Tenure {
         report,
         mut phases,
-        cut,
+        mut cut,
     } = tenure;
-    let zeroed = turned.zeroed.map_or("not stated".into(), Into::into);
+    if let Ok(report) = &report
+        && !report.closed_cleanly
+    {
+        let why = || {
+            let (ended, stopped) = (&report.ended_by, &report.stopped);
+            format!("the owner did not close clean: {ended}, stopped {stopped:?}")
+        };
+        cut.get_or_insert_with(why);
+    }
     let hosts = (turned.called.hosts).map_or("not stated".into(), Into::into);
     let build = super::shipped::build(turned.commit.as_deref());
+    let zeroed = turned.zeroed.map_or("not stated".into(), Into::into);
     let laid = (report.as_ref()).is_ok_and(|report| report.seats["peers_run"] == Form::Laid.word());
     let begins = match laid {
         true => "at its BEGIN, every fragment ready",
@@ -1133,22 +1282,26 @@ pub(super) fn said(
     if let Some(gets) = left_out {
         base.insert("gets_left_out".to_owned(), gets.into());
     }
-    let mut unmade = base.clone();
     let ended_by = report.as_ref().map(|report| report.ended_by.clone()).ok();
     let made = report.and_then(|report| {
         let owner = serde_json::to_value(report).map_err(|error| error.to_string())?;
-        loads::record(base, &turned.said, &owner, &mut phases, cut.as_deref())
-            .map_err(|why| format!("{why}; the owner's report: {owner}"))
+        loads::record(
+            base.clone(),
+            &turned.said,
+            &owner,
+            &mut phases,
+            cut.as_deref(),
+        )
+        .map_err(|why| format!("{why}; the owner's report: {owner}"))
     });
-    match made {
-        Ok(record) => (record["exit"] == 0, record),
-        Err(why) => {
-            unmade.insert("failed".to_owned(), why.into());
-            unmade.insert("ended_by".to_owned(), ended_by.into());
-            unmade.insert("cut".to_owned(), cut.into());
-            (false, unmade.into())
-        }
-    }
+    made.unwrap_or_else(|why| {
+        let mut failed = serde_json::Value::Object(base);
+        failed["failed"] = why.into();
+        failed["ended_by"] = ended_by.into();
+        failed["cut"] = cut.into();
+        failed["exit"] = 1.into();
+        failed
+    })
 }
 
 /// The run of the product's owner over `bench`, and `None` where the command's words name no such owner.
@@ -1165,43 +1318,40 @@ pub(crate) fn ran(
         .and_then(|turned| turned.several.clone());
     if let (Some(several), Ok(turned)) = (several, &turned) {
         let ran = owned((turned, &several), bench, (phases, tape, step), var);
-        let (records, cut) = match ran {
-            Ok((records, true)) => (records, None),
-            Ok((records, false)) => {
-                let why = "an owner of several failed, or the process did not close clean";
-                (records, Some(Cut::new(why)))
-            }
+        let (lives, cut) = match ran {
+            Ok((lives, stands)) => (standing(lives, stands), None),
             Err(why) => (Vec::new(), Some(Cut::new(why))),
         };
-        return Some(left(phases, (None, &records), cut));
+        return Some(left(phases, (None, lives), cut));
     }
     let lived = turned.and_then(|turned| {
         let lives = turn(&turned, bench, (phases, tape, step), var)?;
-        Ok((turned, lives))
+        let (samples, left_out, boot) = (lives.samples, lives.left_out, lives.boot);
+        let stated = (1..)
+            .zip(lives.lived)
+            .map(|(life, tenure)| said(&turned, (life, left_out, &boot), tenure));
+        Ok((stated.collect(), samples))
     });
-    let (mut sampled, mut records) = (None, Vec::new());
-    let cut = match lived {
-        Ok((turned, lives)) => {
-            sampled = lives.samples;
-            let left_out = lives.left_out;
-            let mut whole = lives.lived.len() == lives.asked;
-            for (at, (tenure, clean)) in lives.lived.into_iter().enumerate() {
-                let (passed, stated) = said(&turned, (at + 1, left_out, &lives.boot), tenure);
-                whole &= clean && passed;
-                let line = stated.to_string();
-                let _ = super::measure::tagged(&mut super::tools::Printed, SHIPPED, &line);
-                records.push(stated);
-            }
-            (!whole).then(|| Cut::new("a life of the shipped owner failed or did not close clean"))
-        }
-        Err(why) => Some(Cut::new(why)),
+    let (lives, sampled, cut) = match lived {
+        Ok((lives, sampled)) => (lives, sampled, None),
+        Err(why) => (Vec::new(), None, Some(Cut::new(why))),
     };
-    Some(left(phases, (sampled, &records), cut))
+    Some(left(phases, (sampled, lives), cut))
+}
+
+/// The records of several owners. Where the process fell and each owner's record stands, the last record states the cut.
+pub(super) fn standing(mut lives: Vec<serde_json::Value>, stands: bool) -> Vec<serde_json::Value> {
+    let whole = lives.iter().all(|life| life["exit"] == 0);
+    if let Some(last) = lives.last_mut().filter(|_| !stands && whole) {
+        last["cut"] = "the process of several owners did not close clean".into();
+        last["exit"] = 1.into();
+    }
+    lives
 }
 
 fn left(
     phases: &Phases,
-    (sampled, records): (Option<Samples>, &[serde_json::Value]),
+    (sampled, lives): (Option<Samples>, Vec<serde_json::Value>),
     cut: Option<Cut>,
 ) -> Ran {
     Ran {
@@ -1216,7 +1366,7 @@ fn left(
         concurrency: phases.shape.concurrency,
         fills: phases.fills.unwrap_or(phases.shape.concurrency),
         journal: super::journal::Journaled::default(),
-        shipped: Some(Shipped::of(records)),
+        lives,
         cut,
     }
 }

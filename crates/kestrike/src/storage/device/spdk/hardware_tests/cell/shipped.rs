@@ -77,7 +77,7 @@ use crate::storage::{
     ReportCounts, ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
 
-pub(super) use super::record::OWNER_CODE;
+pub(super) use super::loads::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 const START_ORDER: &str = "the cell's, not the owner program's";
 pub(super) const STORE_MS: u64 = 20;
@@ -1152,6 +1152,8 @@ pub(super) fn build(commit: Option<&str>) -> serde_json::Value {
         "kestrike_lab": cfg!(kestrike_lab),
     })
 }
+
+pub(super) const STARTS: bool = cfg!(any(test, kestrike_lab));
 
 #[cfg(test)]
 fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {

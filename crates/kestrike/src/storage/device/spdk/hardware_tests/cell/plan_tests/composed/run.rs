@@ -994,7 +994,7 @@ pub(super) fn gated<'a, B: Bench<'a>>(
             concurrency: plan.shape.concurrency,
             fills: plan.shape.filling(),
             journal: runner.journals.stated,
-            shipped: None,
+            lives: Vec::new(),
             cut,
         },
         composed: runner.lines.map(Lines::into_text),

@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::cap::Capped;
-use super::counted::{Seated, Several, asked as asked_of, late_ns, load_of, unattended, unmarked};
+use super::counted::{
+    Seated, Several, asked as asked_of, late_ns, load_of, standing, unattended, unmarked,
+};
 use super::lent::entered;
 use super::loads::{Answer, Ask, End, Load, Pace, Planned, Stated, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
@@ -1252,4 +1254,15 @@ fn several_owners_start_in_no_boot_whose_mark_of_an_unproven_stop_stands() {
         Ok(()),
         "one owner's start reads the mark at its own proof"
     );
+}
+
+#[test]
+fn a_process_that_fell_behind_whole_owners_cuts_the_last_owner_s_record() {
+    let life = |exit: i32| serde_json::json!({"cut": null, "exit": exit});
+    let ended = |exits: [i32; 2], stands| standing(exits.map(life).to_vec(), stands);
+    assert_eq!(ended([0, 0], true), [life(0), life(0)]);
+    let cut = "the process of several owners did not close clean";
+    let cut = serde_json::json!({"cut": cut, "exit": 1});
+    assert_eq!(ended([0, 0], false), [life(0), cut]);
+    assert_eq!(ended([1, 0], false), [life(1), life(0)]);
 }

@@ -1705,7 +1705,8 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 20] = [
     ("VOLUME_BYTES_PER_SEC", RATE),
 ];
 
-const BEHIND: [(&str, &str); 7] = [
+const BEHIND: [(&str, &str); 8] = [
+    ("OWNER", "the one word is product"),
     ("COMPARE", "whole or edges"),
     ("ENDS", "saturation"),
     ("CLOCK", super::binding::CLOCK_WORDS),

@@ -1233,8 +1233,9 @@ pub(super) struct Told {
     pub(super) index: usize,
 }
 
+pub(super) const OWNER_CODE: &str = "of the product";
 const OWNER_SAYS: [(&str, &str); 3] = [
-    ("owner_code", super::record::OWNER_CODE),
+    ("owner_code", OWNER_CODE),
     ("card", "left out"),
     ("network", "left out"),
 ];
@@ -1495,7 +1496,10 @@ pub(super) fn record(
         ("phases", json!(phases)),
         ("drive_seconds", json!(drive_seconds)),
         ("held_back", held_back),
-        ("generator", super::record::Shipped::generator()),
+        (
+            "generator",
+            json!({"share_ppm": 0, "threads": "the peer's"}),
+        ),
         ("conditioned", json!(CONDITIONED)),
         ("since_trim_bytes", json!(said.since_trim_bytes)),
         ("executable", json!(Said::executable())),

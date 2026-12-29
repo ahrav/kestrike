@@ -528,7 +528,7 @@ fn the_record_states_for_each_second_how_long_the_limits_held_commands_back() {
         phases: lived.phases,
         cut: lived.cut,
     };
-    let (_, record) = said(&turned, (1, None, BOOT), tenure);
+    let record = said(&turned, (1, None, BOOT), tenure);
     let held_back = &record["held_back"];
     assert_eq!(
         (&held_back["every_ms"], &held_back["failed"]),
@@ -693,8 +693,8 @@ fn a_second_registrant_s_preempt_ends_the_run_by_name() {
         phases: lived.phases,
         cut: lived.cut,
     };
-    let (passed, record) = said(&turned, (1, None, BOOT), tenure);
-    assert!(!passed, "{record}");
+    let record = said(&turned, (1, None, BOOT), tenure);
+    assert_eq!(record["exit"], 1, "{record}");
     assert_eq!(
         (&record["attached_hosts"], &record["boot_id"]),
         (&2.into(), &BOOT.into())
@@ -740,7 +740,7 @@ fn a_call_that_leaves_out_one_rate_or_a_word_of_the_volume_is_refused_by_name() 
         let why = format!("KESTRIKE_CELL_{word}: unset: a run of kind ebs states it");
         assert_eq!(refused(&[(word, "")]), Some(why));
     }
-    let none = "KESTRIKE_CELL_ATTACHED_HOSTS: a count of 1 or more";
+    let none = "KESTRIKE_CELL_ATTACHED_HOSTS: 0: 1 to 18446744073709551615";
     assert_eq!(refused(&[("ATTACHED_HOSTS", "0")]), Some(none.to_owned()));
 }
 

@@ -46,6 +46,9 @@ pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>, Reach)
             "kind hdd with {serial}: these cases run on a local NVMe disk and on an st1 volume alone"
         ));
     }
+    if let Err(why) = super::super::super::counted::owner_worded(var) {
+        return usage(&why);
+    }
     let volume = Reader::name(VOLUME);
     let stated_volume = |name: &str| match name == volume {
         true => Some(stated.volume.clone().into()),

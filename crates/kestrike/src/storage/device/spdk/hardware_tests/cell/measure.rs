@@ -57,7 +57,7 @@ pub(crate) const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 #[cfg(test)]
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
-const UNPUBLISHED: &str = "the samples file was not published";
+pub(crate) const UNPUBLISHED: &str = "the samples file was not published";
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
@@ -2475,17 +2475,11 @@ pub(crate) fn sealed_by(
     retire: impl FnOnce(&[File]) -> bool,
     settle: impl Fn(&str),
 ) -> Ended {
-    let line = format!("{}\n", ended.record);
-    let (first, published) = publish(line.as_bytes());
+    let (first, published) = publish(ended.text().as_bytes());
     let Err(error) = published else {
         return ended;
     };
-    ended.exit = 1;
-    ended.measures.clear();
-    ended.record["exit"] = 1.into();
-    ended.record["measures"] = 0.into();
-    ended.record["verdict"] = serde_json::Value::Null;
-    ended.record["unsynced"] = format!("{:?}", error.kind()).into();
+    ended.unsynced(error.kind());
     let replaced = |error: &io::Error| {
         let replaced = state::replaced(error);
         if replaced {
@@ -2497,8 +2491,7 @@ pub(crate) fn sealed_by(
     let (second, settled) = match settled || state::foreign_staging(&error) {
         true => (None, settled),
         false => {
-            let amended = format!("{}\n", ended.record);
-            let (second, published) = publish(amended.as_bytes());
+            let (second, published) = publish(ended.text().as_bytes());
             let Err(again) = published else {
                 return ended;
             };
@@ -2574,7 +2567,10 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
             let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
             tagged(out, tag, text)
         })
-        .and_then(|()| tagged(out, "RECORD", &ended.record.to_string()));
+        .and_then(|()| {
+            let mut lines = ended.lines().into_iter();
+            lines.try_for_each(|(tag, line)| tagged(out, tag, &line))
+        });
     match printed {
         Ok(()) => ended.exit,
         Err(error) => {
@@ -3029,6 +3025,11 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
+    binding::head_form! {
+        if arena == Arena::Cell {
+            super::counted::owner_worded(var)?;
+        }
+    }
     let (mut compare, end, clock, fills) = match arena {
         Arena::Cell => (
             Compare::named(var)?,
@@ -3141,8 +3142,17 @@ pub(crate) fn checked_over(
         None => record,
     };
     plan.shape.record = budgeted(None, plan.shape.concurrency);
-    (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    let stating = match budget {
+        Some(_) => "KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_WORKLOAD",
+        None => "KESTRIKE_CELL_WORKLOAD",
+    };
+    (plan.shape.prefix()).map_err(|error| format!("{stating}: {error}"))?;
     workload.held(&plan.shape)?;
+    binding::head_form! {
+        if arena == Arena::Cell {
+            super::counted::owner_planned(var, (&plan, inputs.bytes, &workload.kind))?;
+        }
+    }
     // A stated rate is judged here whether or not a shape record is named, under the reservation limits the
     // command's owner serves under: the plan's refusal of the rate, or of the table it derives, ends the run
     // ahead of the state directory.
