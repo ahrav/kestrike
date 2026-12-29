@@ -1956,7 +1956,15 @@ behind such a write:
   pressed pass lets in no more than that half. On a simulated volume of 2.2 ms
   a unit command an owner of 1,532,000 objects that wrote 2,400 blocks a
   second had some 4,600 of them left at the least, about 1.9 seconds of a
-  volume that stalls beside the pass. Where the volume's operations or bytes a
+  volume that stalls beside the pass. On an NVMe device a pass that begins while
+  the log's head rises is due half the region's blocks ahead of that last block
+  at the latest, and one that lets in more is due as soon as the one ahead of it
+  has ended. A load that grows beside a pass lengthens it, and the passes behind
+  it do not tell that ahead. The start carries a pass of up to half the region's
+  time, 7.9 s at 4,150 blocks a second, and no start carries a longer one. The
+  price falls on a load under that: a simulated owner of 1.78 million objects at
+  47,000 fills a second began 4.6 passes a minute where it began 2.8. Where an EBS
+  volume's operations or bytes a
   second are stated, the pass is due at least as early as a pressed pass over
   the same objects needs at the most blocks a second that those rates carry,
   each block one command of 4,096 bytes, and at that same half at the
