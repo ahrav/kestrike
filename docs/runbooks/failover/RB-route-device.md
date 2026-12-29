@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -208,17 +208,22 @@ shard, and every shard of the host moves once its heartbeats stop.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the `read-defect` row's escalation has handed over an image: a volume made from a snapshot
-  of the volume, or the volume itself once `kestrike-bind` has released it. A bound volume has no block device.
+  of the volume, the volume itself once `kestrike-bind` has released it, or a regular file that holds a copy
+  of the volume's bytes. A bound volume has no block device.
   The handover says what keeps the image unwritten while this step runs. With no image or no such word, record
   that and stop: this step makes none.
 - **Target proof:** the handover names the image, the alarm series' volume as its source, and the value the
   scan compares: the handed-over EBS volume's id without its hyphen, an instance-storage device's stated
-  serial in its bind's record, or a file's SHA-256. With one missing, stop.
+  serial in its bind's record, or, for a file, its SHA-256 beside the source volume's size in bytes. With one
+  missing, stop.
 - **Action:** `kestrike-inspect --image <image>` with `--serial <serial>` for a device or `--sha256 <digest>`
   for a file, run alone under `set -C`, with each stream sent by `>` to a new file outside the image; keep
   both files, the status the shell reports behind the scan and the inspector's SHA-256.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
-  `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
+  `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed. A file's
+  report covers the volume only where its `image` line reads `<size> bytes` and its `scanned` line opens
+  `scanned [0, <size>)`, with the size in bytes that the handover names for the source volume: a scan of a
+  stated digest covers the file's whole length, and a digest that was taken of a short copy holds for that copy.
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
 - **Deviation:** by the exit status. Exit 1 with a `failed` verdict on a `record at` line: that record's bytes
   fail the check the words name; by the `failed:` line it can be a record the cache freed, which the scan
@@ -237,7 +242,10 @@ shard, and every shard of the host moves once its heartbeats stop.
   output of exit 0 or 1 that lacks the closing lines: the scan was ended from outside and no report stands;
   keep what was written as incomplete and, once no process of the scan runs, scan
   again behind the target proof, in a session that a dropped login does not end. Any other status: no report
-  stands and nothing shows its cause; keep what was written as incomplete and give it to the escalation. On any complete report, a slot of the `roots:` line
+  stands and nothing shows its cause; keep what was written as incomplete and give it to the escalation. A
+  complete report of a file whose `scanned` line names another interval than `[0, <size>)` for the
+  handover's size, whatever its exit: the file is no whole copy of the volume, and the report is none of
+  the volume; keep it as incomplete and check the target proof again. On any complete report, a slot of the `roots:` line
   that names a version of another encoding, without `another role`, goes to the escalation with that version.
   Give what the step kept to the escalation.
 - **Retry or reconcile:** the scan may repeat behind the target proof. Two complete reports of one image under
