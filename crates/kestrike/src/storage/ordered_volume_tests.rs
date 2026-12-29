@@ -38,7 +38,7 @@ use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
 use super::reserve::Restored;
 use super::seeded::SplitMix64;
-use super::tables::{SlotIndex, Turn};
+use super::tables::SlotIndex;
 use super::test_platform::TestPlatform;
 use super::word;
 use super::{AllocationId, ExtentLease};
@@ -468,15 +468,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
         lane.install(binding, WRITER).expect("premise: the install");
     }
     let folds = vec![lane.done()];
-    if tables.fold_lanes(
-        live,
-        &capture,
-        folds,
-        Some(Turn {
-            writer: WRITER,
-            hand: None,
-        }),
-    ) {
+    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     drop(capture);

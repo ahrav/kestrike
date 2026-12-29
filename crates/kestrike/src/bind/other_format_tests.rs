@@ -15,7 +15,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::mappings::{Mappings, MappingsError};
-use super::mappings_tests::{eni, sample};
+use super::mappings_tests::{eni, marked, sample};
 
 /// How one read of a file ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,9 +66,9 @@ fn records() -> [(&'static str, Mappings); 3] {
     client.nvme = None;
     client.eni = Some(eni(1));
     [
-        ("owner", owner),
-        ("owner with ENI", both),
-        ("client", client),
+        ("owner", marked(owner)),
+        ("owner with ENI", marked(both)),
+        ("client", marked(client)),
     ]
 }
 

@@ -104,7 +104,8 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
-    let found = blob_id::<sha1::Sha1>(&super::sweep_tests::path_bytes(file).unwrap());
+    let bytes = super::sweep_tests::path_bytes(file).unwrap();
+    let found = blob_id::<sha1::Sha1>(&bytes[..super::forms::opening_end(&bytes)]);
     (found != id).then_some(found)
 }
 

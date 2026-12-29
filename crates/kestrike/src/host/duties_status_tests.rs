@@ -1974,7 +1974,10 @@ pub(super) enum Refused {
 /// for [`Refused::Region`], one later tenure's reservation that ends at the region's bound over the cut. The later
 /// tenures wrote no block.
 pub(super) fn refusing_volume(refused: Refused) -> (Shared, Media) {
-    let (store, media) = warm_volume_certified(0);
+    refusing(warm_volume_certified(0), refused)
+}
+
+pub(super) fn refusing((store, media): (Shared, Media), refused: Refused) -> (Shared, Media) {
     let record = shard_record(&store);
     let first = record.ancestry.as_slice()[0];
     let ends: Vec<u64> = match refused {
@@ -2012,43 +2015,47 @@ struct Owing {
 /// takes the same turns in every run.
 fn owing(refused: Refused, policy: Option<crate::storage::CapturePolicy>, limit: usize) -> Owing {
     let volume = refusing_volume(refused);
-    let serve = || {
-        staged_over(volume, |mut stage| {
-            let link = leaked();
-            let duties = super::step_tests::step_duties(&stage, policy);
-            let mut duties = duties.linked(linked(link));
-            let (storage, store) = (stage.storage, stage.store.clone());
-            let mut entries = Vec::new();
-            let mut closed = false;
-            let (served, _) = stage.serve_until(
-                |_, _, _| {},
-                |owner, now| {
-                    let exit = duties.turn(owner, now);
-                    closed |= duties.open_again;
-                    if let Some(status) = link.status.take() {
-                        entries.extend(status.entry);
-                    }
-                    if exit.is_some() {
-                        return exit;
-                    }
-                    (entries.len() >= limit).then_some(Exit::Stopped)
-                },
-            );
-            let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
-            Owing {
-                exit: served.exit,
-                entries,
-                closed,
-                published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
-                ended: (
-                    duties.open(),
-                    open,
-                    shard_record(&store).ancestry.as_slice().len(),
-                ),
-            }
-        })
-    };
+    let serve = || staged_over(volume, |stage| owed_on(stage, policy, limit));
     crate::host::serve::tests::inline(serve)
+}
+
+fn owed_on(
+    mut stage: Stage<'_>,
+    policy: Option<crate::storage::CapturePolicy>,
+    limit: usize,
+) -> Owing {
+    let link = leaked();
+    let duties = super::step_tests::step_duties(&stage, policy);
+    let mut duties = duties.linked(linked(link));
+    let (storage, store) = (stage.storage, stage.store.clone());
+    let mut entries = Vec::new();
+    let mut closed = false;
+    let (served, _) = stage.serve_until(
+        |_, _, _| {},
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            closed |= duties.open_again;
+            if let Some(status) = link.status.take() {
+                entries.extend(status.entry);
+            }
+            if exit.is_some() {
+                return exit;
+            }
+            (entries.len() >= limit).then_some(Exit::Stopped)
+        },
+    );
+    let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
+    Owing {
+        exit: served.exit,
+        entries,
+        closed,
+        published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
+        ended: (
+            duties.open(),
+            open,
+            shard_record(&store).ancestry.as_slice().len(),
+        ),
+    }
 }
 
 /// `publication-stuck` after a suffix reservation refused for `refused`. A capturing tenure whose reservation
@@ -2139,6 +2146,150 @@ fn a_held_publication_at_a_chain_at_its_cap_gives_the_publication_stuck_row() {
 #[test]
 fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Region);
+}
+
+/// A wire PUT under a tenure whose suffix reservation was refused. The record's required history fills the delta
+/// region, so the open settles with the log closed and the capture owes the Publish that reopens it. Every capture
+/// start is refused, so the Publish stays owed and the owner's entry reads `publication_due` true, the value the
+/// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT of an empty object
+/// waits for the open ahead of its grant: the owner counts one PREPARE that began a wait for journal room and no
+/// reservation refused under a cause of the log, so the PUT reached its PREPARE and was granted nothing, and from
+/// its start to its end the volume submits no payload write, where a granted PUT of an empty object submits the
+/// write of its record's header. This stage's owner waits longer for the room than the client waits for an
+/// answer, so the client's upload ends `Unknown` at the end of its own span.
+#[test]
+fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_publish_is_owed() {
+    use super::capture_tests::policy_bounded;
+    use super::step_tests::NEVER;
+    use crate::net::UploadOutcome;
+    use crate::storage::CacheVersion;
+    use crate::storage::warm_sim::object_key;
+    /// Rounds the upload gets from its start.
+    const ROUNDS: u64 = 4_000;
+    let volume = refusing_volume(Refused::Region);
+    let serve = || {
+        staged_over(volume, |mut stage| {
+            let link = leaked();
+            let duties = super::step_tests::step_duties(&stage, Some(policy_bounded(NEVER, 1)));
+            let mut duties = duties.linked(linked(link));
+            let storage = stage.storage;
+            // What each turn of the owner shows the client's side: whether the open settled closed with its
+            // Publish owed, the payload writes the volume submitted, the PREPAREs that began a wait for journal
+            // room and the reservations the owner refused under a cause of the log so far, the log's requirement
+            // and opening, and the entry's `publication_due`.
+            let (owed, counts) = (Cell::new(false), Cell::new((0_u64, 0_u64, 0_u64)));
+            let (log, due) = (Cell::new(None), Cell::new(None));
+            // The upload, with whether it is prepared, its first round and the three counts at its start.
+            let mut upload = None;
+            let mut ended = None;
+            let (served, _) = stage.serve_until(
+                |rounds, turn, stop| {
+                    let mut client = rounds.client.borrow_mut();
+                    if !owed.get() || client.state() != SessionState::Active {
+                        return;
+                    }
+                    let (id, prepared, from, before) = upload.get_or_insert_with(|| {
+                        let begun = client.put(
+                            object_key(200),
+                            CacheVersion(0),
+                            turn * ROUND_US,
+                            30_000_000,
+                        );
+                        let id = begun.expect("premise: the client starts its PUT");
+                        (id, false, turn, counts.get())
+                    });
+                    *prepared = *prepared || client.prepare(*id, 0, 0, 60_000).is_ok();
+                    if let Some(outcome) = client.put_outcome(*id) {
+                        let (writes, waits, causes) = counts.get();
+                        let rose = (writes - before.0, waits - before.1, causes - before.2);
+                        ended = Some((outcome, rose, owed.get(), log.get(), due.get()));
+                        stop.store(true, Ordering::Release);
+                    }
+                    assert!(turn < *from + ROUNDS, "the client decides its PUT");
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let owes = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
+                    owed.set(duties.open_again && owes);
+                    let puts = owner.put_report();
+                    counts.set((
+                        owner.volume_report().writes_submitted,
+                        puts.journal_waits,
+                        puts.reserve_refused_history_unready + puts.reserve_refused_history_full,
+                    ));
+                    log.set((storage.with_suffix(|log| (log.required(), log.is_open()))).ok());
+                    let entry = owner.report_entry(now, &duties.observed());
+                    due.set(entry.and_then(|entry| entry.publication_due));
+                    exit
+                },
+            );
+            (served.exit, ended)
+        })
+    };
+    let (exit, ended) = crate::host::serve::tests::inline(serve);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        ended,
+        Some((
+            UploadOutcome::Unknown,
+            (0, 1, 0),
+            true,
+            Some((true, false)),
+            Some(true)
+        )),
+        "the PUT's outcome, its payload writes, its wait for journal room and its refusals under a cause of the log, the owed Publish, the log required and unopened, and the entry's publication_due"
+    );
+}
+
+#[test]
+fn a_refused_capture_start_pages_over_a_lost_unit_beside_a_damaged_one_and_not_over_the_damage_alone()
+ {
+    use super::capture_tests::{policy_bounded, staged_losing_a_unit};
+    use super::step_tests::NEVER;
+    use crate::failover::report::Damage;
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::storage::warm_sim::layout;
+    for (lost, account) in [
+        (true, (Some(Damage::Unread), 1, 1)),
+        (false, (Some(Damage::Header), 1, 0)),
+    ] {
+        let volume = refusing(crate::host::serve::tests::warm_volume_wide(), Refused::Cap);
+        let named = shard_record(&volume.0).checkpoint.expect("a checkpoint");
+        let counts = layout()
+            .prefix_unit(named.slot, 0)
+            .expect("the slot's unit 0");
+        volume.1.borrow_mut()[counts as usize * crate::storage::IO_UNIT] ^= 0xff;
+        let policy = Some(policy_bounded(NEVER, 1));
+        let owing = crate::host::serve::tests::inline(|| match lost {
+            true => staged_losing_a_unit(volume, |stage| owed_on(stage, policy, 6)),
+            false => staged_over(volume, |stage| owed_on(stage, policy, 6)),
+        });
+        let entries = &owing.entries;
+        assert_eq!(
+            (&owing.exit, owing.published),
+            (&Exit::Stopped, 0),
+            "lost {lost}"
+        );
+        let refused: Vec<_> = entries.iter().map(|entry| entry.captures.refused).collect();
+        assert!(
+            refused.last() > refused.first(),
+            "lost {lost}, premise: a capture start is refused between two reports: {refused:?}"
+        );
+        assert_eq!(
+            ["retention-damage", "replacement-refused"].map(|id| fired_on_entries(id, entries)),
+            [1, usize::from(lost)],
+            "lost {lost}: {refused:?}"
+        );
+        for entry in entries {
+            let kept = entry.retention.expect("the load's account");
+            assert_eq!(
+                (kept.first_damage, kept.failed_units, kept.unread_units),
+                account,
+                "lost {lost}"
+            );
+            assert_eq!(entry.publication_due, Some(true), "lost {lost}");
+        }
+    }
 }
 
 /// The `publication_due` a tenure's entry reads in each of `states`: whether the capture holds a publication due,
