@@ -1827,6 +1827,35 @@ fn roads_that_tie_are_told_apart_by_their_p99() {
 }
 
 #[test]
+fn a_p99_in_fio_s_last_bin_reads_null_for_its_road_and_loses_a_tie() {
+    let mut cell = seated("measure-raw-last-bin");
+    cell.host.clock = |_, asked| asked + Duration::from_secs(5);
+    let late = "latency=$((unit + flight + 100 * number + ${late:-0}))";
+    let stand_in = STAND_IN.replace("latency=$((unit + flight + 100 * number))", late);
+    assert!(stand_in.contains(late));
+    crate::stand_in::executable(&cell.at("fio"), &stand_in);
+    cell.write("spdk-behavior", "cap=4\ngain=2\nlate=17112760320\n");
+    let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+    ran(&cell, Word::Sweep, "both", &line).expect("the sweep ends");
+    let record = cell.record();
+    let ceilings = items(of(&record, "ceilings"));
+    assert_eq!(ceilings.len(), 27);
+    for ceiling in ceilings {
+        let rates = [0, 1].map(|at| of(ceiling, &format!("roads.{at}.bytes_per_s")).clone());
+        assert_eq!(rates[0], rates[1]);
+        assert_eq!(*of(ceiling, "roads.1.bound"), text("drive"));
+        assert_eq!(*of(ceiling, "roads.1.p99_ns"), Value::Null);
+        assert_eq!(*of(ceiling, "road"), text("kernel"));
+    }
+    let climbs = items(of(&record, "climbs"));
+    let spdk = climbs
+        .iter()
+        .find(|climb| *of(climb, "road") == text("spdk"));
+    let rungs = items(of(spdk.expect("a climb"), "rungs"));
+    assert_eq!(*of(&rungs[0], "read.p99_ns"), Value::Null);
+}
+
+#[test]
 fn a_drive_that_the_binder_refuses_reads_none_and_the_kernel_s_plateau_stands() {
     let cell = seated("measure-raw-none");
     let refusing = "[ \"$1\" = --release ] || \
@@ -1917,27 +1946,34 @@ fn a_binder_with_no_answer_ends_the_sweep_and_leaves_no_ceiling() {
         assert_eq!(*of(ceiling, "roads.0.bound"), text("drive"));
         assert_eq!(*of(ceiling, "road"), Value::Null);
         assert_eq!(*of(ceiling, "ceiling"), Value::Null);
+        assert_eq!(items(of(ceiling, "roads")).len(), 2);
+        assert_eq!(*of(ceiling, "roads.1.road"), text("spdk"));
+        assert_eq!(*of(ceiling, "roads.1.bound"), text("cut"));
+        for figure in ["bytes_per_s", "p99_ns"] {
+            assert_eq!(*of(ceiling, &format!("roads.1.{figure}")), Value::Null);
+        }
+    }
+}
+
+#[test]
+fn a_sweep_whose_first_rung_lacks_pages_is_refused_ahead_of_its_condition() {
+    for road in ["spdk", "both"] {
+        let cell = seated("measure-raw-sweep-memory");
+        pages(&cell, 256);
+        let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+        let refusal = ran(&cell, Word::Sweep, road, &line).expect_err("a page too few");
+        let expected = "the run needs 257 free pages of 2 MiB, and the host has 256";
+        assert_eq!(refusal, expected, "{road}");
+        assert!(
+            lines(&cell, "order").is_empty() && state_dirs(&cell) == 0,
+            "{road}"
+        );
+        assert!(!cell.at("record").exists(), "{road}");
     }
 }
 
 #[test]
 fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
-    let cell = seated("measure-raw-memory");
-    pages(&cell, 256);
-    let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
-    let refusal = ran(&cell, Word::Sweep, "both", &line).expect_err("no road is compared");
-    assert_eq!(refusal, "27 loads and sizes hold no ceiling on both roads");
-    assert!(lines(&cell, "binds").is_empty());
-    let record = cell.record();
-    let climbs = items(of(&record, "climbs")).iter();
-    let spdk: Vec<_> = climbs
-        .filter(|climb| *of(climb, "road") == text("spdk"))
-        .collect();
-    assert_eq!(spdk.len(), 27);
-    assert_eq!(*of(spdk[0], "ran_out"), text("memory"));
-    assert_eq!(*of(spdk[0], "pages.needed"), Value::Integer(257));
-    assert_eq!(*of(spdk[0], "pages.free"), Value::Integer(256));
-    assert_eq!(*of(&record, "ceilings.0.ceiling"), Value::Null);
     let cell = seated("measure-raw-memory-later");
     pages(&cell, 257);
     let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
@@ -1950,9 +1986,12 @@ fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
     let last: Vec<_> = last
         .filter(|climb| *of(climb, "road") == text("spdk"))
         .collect();
+    assert_eq!(last.len(), 3);
     assert_eq!(*of(last[0], "bound"), text("unsettled"));
+    assert_eq!(*of(last[0], "ran_out"), text("memory"));
     assert_eq!(items(of(last[0], "rungs")).len(), 2);
     assert_eq!(*of(last[0], "pages.needed"), Value::Integer(258));
+    assert_eq!(*of(last[0], "pages.free"), Value::Integer(257));
     let ceilings = items(of(&record, "ceilings"));
     for (at, road, rate) in [
         (5, text("spdk"), 8_000),
@@ -2065,6 +2104,53 @@ fn a_sweep_on_both_roads_makes_preconditioned_ahead_of_each_road_s_writes() {
 }
 
 #[test]
+fn a_drive_that_the_binder_refused_is_passed_over_no_further_time() {
+    let cell = seated("measure-raw-passes-refused");
+    let refusing = "[ \"$1\" = --release ] || \
+                    { echo 'kestrike-bind: identity: namespaces count=2' >&2; exit 1; }\n";
+    cell.write("binder-behavior", refusing);
+    let line = format!("{} --condition preconditioned {COMMON}", cell.drive(0));
+    ran(&cell, Word::Sweep, "both", &line).expect("the kernel's sweep ends");
+    let order = lines(&cell, "order");
+    let mut acts: Vec<&str> = order
+        .iter()
+        .map(|line| match line.as_str() {
+            "fio pass" | "bind wc-manifest" => line.as_str(),
+            _ => "fio kernel",
+        })
+        .collect();
+    acts.dedup_by(|next, prior| next == prior && *next == "fio kernel");
+    let expected = [
+        "fio pass",
+        "fio pass",
+        "fio kernel",
+        "bind wc-manifest",
+        "fio kernel",
+    ];
+    assert_eq!(acts, expected, "{order:?}");
+    assert_eq!(items(of(&cell.record(), "ceilings")).len(), 27);
+}
+
+#[test]
+fn the_available_memory_bounds_the_condition_and_the_kernel_s_climbs_of_a_sweep_alone() {
+    let run = |road: &str, kib: u64| {
+        let cell = seated("measure-raw-spdk-buffers");
+        cell.write("proc/meminfo", &format!("MemAvailable: {kib} kB\n"));
+        cell.write("spdk-behavior", "error=5\n");
+        let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+        ran(&cell, Word::Sweep, road, &line).expect_err("no sweep ends well")
+    };
+    let ended = run("spdk", 8_192);
+    assert!(ended.contains("error 5"), "{ended}");
+    let short = run("spdk", 8_191);
+    let expected = "fio's buffers take 4194304 bytes at depth 32 on 1 queues";
+    assert!(short.contains(expected), "{short}");
+    let short = run("both", 2 * 2 * 256 * 1_024 - 1);
+    let expected = "fio's buffers take 536870912 bytes at depth 256 on 2 queues";
+    assert!(short.contains(expected), "{short}");
+}
+
+#[test]
 fn queues_that_spdk_names_of_one_parity_send_the_climb_to_twice_as_many() {
     for (ids, wide, bound, ceiling) in [
         ("1 3 2 4 5 6 7 8", "[48]", "drive", Value::Integer(16_000)),
@@ -2103,7 +2189,7 @@ fn a_road_is_compared_by_the_rung_that_held_and_not_by_a_burst() {
     let rung = |depth, bytes_per_s, p99_ns| Rung {
         shape: (depth, 1),
         bytes_per_s,
-        p99_ns,
+        p99_ns: Some(p99_ns),
         queue_ids: Vec::new(),
         rates: String::new(),
         text: String::new(),
@@ -2123,8 +2209,8 @@ fn a_road_is_compared_by_the_rung_that_held_and_not_by_a_burst() {
     };
     let reached = |bound| climb(bound).reached().expect("a rung");
     let read = |reached: Reached| (reached.bytes_per_s, reached.p99_ns);
-    assert_eq!(read(reached(Bound::Drive)), (101, 10));
-    assert_eq!(read(reached(Bound::Unsettled("queues"))), (120, 9));
+    assert_eq!(read(reached(Bound::Drive)), (101, Some(10)));
+    assert_eq!(read(reached(Bound::Unsettled("queues"))), (120, Some(9)));
 }
 
 #[test]

@@ -15,6 +15,16 @@ pub(super) enum Bound {
     Cut,
 }
 
+impl Bound {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Bound::Drive => "drive",
+            Bound::Unsettled(_) => "unsettled",
+            Bound::Cut => "cut",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ClimbLimits {
     pub(super) depth: u64,
@@ -117,16 +127,17 @@ pub(super) fn reaches(ceiling: u64, rate: u64) -> bool {
     u128::from(rate) * 100 >= u128::from(ceiling) * PLATEAU_PERCENT
 }
 
+/// `p99_ns` is `None` for a p99 in fio's last latency bin, which holds every longer request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Reached {
     pub(super) bound: Bound,
     pub(super) bytes_per_s: u64,
-    pub(super) p99_ns: u64,
+    pub(super) p99_ns: Option<u64>,
 }
 
 /// Among `Bound::Drive` roads within 2 percent of the highest `bytes_per_s` across all roads,
-/// `better` returns the index with the lowest `p99_ns`. It returns `None` if the candidate set is
-/// empty or any road has `Bound::Cut`.
+/// `better` treats a `p99_ns` of `None` as `u64::MAX` and returns the first index with the lowest
+/// resulting value. It returns `None` if the candidate set is empty or any road has `Bound::Cut`.
 pub(super) fn better(roads: &[Reached]) -> Option<usize> {
     if roads.iter().any(|road| road.bound == Bound::Cut) {
         return None;
@@ -136,7 +147,8 @@ pub(super) fn better(roads: &[Reached]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, road)| road.bound == Bound::Drive && reaches(most, road.bytes_per_s));
-    near.min_by_key(|(_, road)| road.p99_ns).map(|(at, _)| at)
+    near.min_by_key(|(_, road)| road.p99_ns.unwrap_or(u64::MAX))
+        .map(|(at, _)| at)
 }
 
 #[cfg(test)]

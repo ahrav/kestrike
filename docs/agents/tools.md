@@ -4990,7 +4990,10 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
 
 - The command runs as root, as `kestrike-bind` does. The host meets that program's requirements, which
   `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the buffers of the largest
-  rung, which are its queues times its depth times its request size. With `--allow-no-iommu` it holds
+  rung. A rung's buffers are its queues times its depth times its request size. A point takes them
+  over every drive, and a point at `--rate` for each of its sizes; a rung that draws a workload's
+  sizes counts the largest of them. A sweep whose first rung, 4 KiB on one queue of depth 1, finds
+  too few pages is refused ahead of its condition. With `--allow-no-iommu` the host holds
   no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
   ahead of the bind and again behind it. The command reserves 1,048,577 bytes for the standard error
   of fio and of each `kestrike-bind` ahead of their start, and refuses, ahead of its first write, a
@@ -5013,12 +5016,15 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   `drives[].spdk.refused`.
   A point and a sweep on `--road spdk` then exit 1. A sweep on `--road both` goes on without this
   road: each load and size that ran no climb through SPDK reads `none` as this road's `bound`, and
-  the kernel's plateau stands. `Group` and `Posture` are no such refusal, since `kestrike-bind` also
-  gives them for a read that failed.
+  the kernel's plateau stands. Behind such a refusal `preconditioned` is not made again ahead of a
+  load that writes, as on a sweep of the kernel's road alone. `Group` and `Posture` are no such
+  refusal, since `kestrike-bind` also gives them for a read that failed.
 - Read `ceilings`. Each entry holds a load and size, `road`, the `ceiling` of that road, and `roads`
   with an object for each road: its `bound`, its rate and its p99. The rate is a plateau where `bound`
   reads `drive`, and the best rung that ran where it reads `unsettled` or `cut`. Both figures are null
-  for a road that ran no rung, and the object whose `bound` reads `none` holds neither. `ceiling` is
+  for a road that ran no rung, which reads `cut` where the command ended ahead of that road's climb,
+  and the object whose `bound` reads `none` holds neither. A p99 in fio's last bin reads null, here
+  as in a rung, and loses a tie to a p99 that reads a figure. `ceiling` is
   null where the roads give none, and the sweep then exits 1. A sweep that ended well exits 0 beside an
   `unsettled` climb where the other road gives the ceiling.
 - `ran_out` can also read `queues` and `queues and depth`, for the drive's own count, which more
