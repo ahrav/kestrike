@@ -871,14 +871,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
-        let binding = &Self::current_entry(host, lock, checked)?;
+        let (binding, recorded) = &Self::current_entry(host, lock, checked)?;
         let claimed = (reservation_limits, claim, within);
         Self::connect_entry(
             host,
             lock,
             registration,
             config,
-            (checked, binding),
+            (checked, binding, *recorded),
             claimed,
         )
     }
@@ -887,7 +887,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `checked` supplies, where it supplies one; the host's instance and boot; and the presence of a device entry,
     /// which for `Checked::Mapped` equals the admitted entry in every field. The install on a withheld attachment
     /// runs these checks through this function, so it and the connect hold the file to the running host by one
-    /// piece of code.
+    /// piece of code. `current_entry` returns the entry and the controller's mark from one read of the file.
     ///
     /// # Errors
     ///
@@ -899,7 +899,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         host: &Host,
         lock: &OwnerLock,
         checked: Checked<'_>,
-    ) -> Result<NvmeBinding, SpdkAttachError> {
+    ) -> Result<(NvmeBinding, Option<crate::bind::InstanceMark>), SpdkAttachError> {
         let mappings = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
         if let Checked::Read {
             instance,
@@ -925,7 +925,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
-        Ok(binding.clone())
+        Ok((binding.clone(), mappings.marks.nvme))
     }
 
     /// Connects the controller of `binding`, the device entry [`current_entry`](Self::current_entry) returned for
@@ -952,7 +952,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         _lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (checked, binding): (Checked<'_>, &NvmeBinding),
+        (checked, binding, recorded): (
+            Checked<'_>,
+            &NvmeBinding,
+            Option<crate::bind::InstanceMark>,
+        ),
         (reservation_limits, claim, mut within): (
             Option<ReservationLimits>,
             Option<DeviceClaim>,
@@ -973,7 +977,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             "the attach outlived its deadline ahead of its device lock",
         );
         let device = match claim {
-            None => DeviceClaim::acquire(host, binding)?.lock,
+            None => DeviceClaim::acquire_marked(host, binding, recorded)?.lock,
             Some(claim)
                 if claim.bdf == binding.bdf
                     && claim.dir == host.under_root(Path::new(DEVICE_LOCKS)) =>
@@ -1168,7 +1172,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         debug_assert!(self.authority.is_none() && self.own.is_none() && self.medium_withheld);
         debug_assert_eq!(self.address, entry.bdf);
         let install = |error| InstallRefusal::Unready(Unready::Install(error));
-        let current =
+        let (current, _) =
             Self::current_entry(host, lock, Checked::Mapped(&authority)).map_err(install)?;
         if &current != entry {
             return Err(install(SpdkAttachError::Authority(AdmissionError::Binding)));
@@ -1303,6 +1307,28 @@ impl DeviceClaim {
         })
     }
 
+    /// `acquire_marked` holds the claim's lock while it checks the instance mark at `nvme`'s address against
+    /// `mark`. A `mark` of `None` takes the claim as [`acquire`](Self::acquire) does.
+    ///
+    /// # Errors
+    ///
+    /// `acquire_marked` propagates errors from [`acquire`](Self::acquire). It returns
+    /// `Identity(IdentityPart::Instance)` and releases the lock when `mark` is `Some` and the host shows another
+    /// mark or `None`.
+    pub fn acquire_marked(
+        host: &Host,
+        nvme: &NvmeBinding,
+        mark: Option<crate::bind::InstanceMark>,
+    ) -> Result<Self, SpdkAttachError> {
+        let claim = Self::acquire(host, nvme)?;
+        match mark {
+            Some(recorded) if host.instance_mark(&nvme.bdf) != Some(recorded) => {
+                Err(SpdkAttachError::Identity(IdentityPart::Instance))
+            }
+            _ => Ok(claim),
+        }
+    }
+
     /// `share` returns another claim on the same device lock.
     pub fn share(&self) -> Result<Self, SpdkAttachError> {
         let lock = self.lock.share().map_err(SpdkAttachError::of_device_lock)?;
@@ -1339,11 +1365,7 @@ impl BoundClaim {
         mark: Option<crate::bind::InstanceMark>,
     ) -> Result<Self, SpdkAttachError> {
         let recorded = mark.ok_or(SpdkAttachError::Identity(IdentityPart::Unmarked))?;
-        let claim = DeviceClaim::acquire(host, nvme)?;
-        if host.instance_mark(&nvme.bdf) != Some(recorded) {
-            return Err(SpdkAttachError::Identity(IdentityPart::Instance));
-        }
-        Ok(Self(claim))
+        DeviceClaim::acquire_marked(host, nvme, Some(recorded)).map(Self)
     }
 }
 

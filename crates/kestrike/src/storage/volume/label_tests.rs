@@ -1,7 +1,7 @@
 use super::super::device::sim::media;
 use super::super::recovery::{FormatId, Labeled, MetadataOutcome, Root, Slot};
 use super::super::volume_fixture::MEDIA;
-use super::bootstrap_tests::{FORMAT, LAYOUT, arena, attach_with, over, place, tick, writes};
+use super::bootstrap_tests::{FORMAT, LAYOUT, arena, attach_with, over, place, run, tick, writes};
 use super::volume_tests::storage as plain;
 
 const OTHER: FormatId = FormatId([0x5a; 16]);
@@ -467,6 +467,128 @@ fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
 }
 
 const READ: super::super::device::Operation = super::super::device::Operation::Read;
+
+fn read_of(
+    session: &crate::storage::Session,
+    label: Option<(crate::failover::records::LabelState, FormatId)>,
+) -> crate::storage::store::Read<crate::failover::records::ShardRecord> {
+    let label = label.map(|(state, id)| crate::failover::records::Label { state, id });
+    crate::storage::store_tests::labeled_read(session, label)
+}
+
+/// The current tenure's pending-label read authorizes formatting and supplies the format ID for both roots. Refused requests leave the media unchanged across subsequent ticks.
+#[test]
+fn a_labeled_volume_formats_only_under_a_read_of_its_tenure_s_pending_label() {
+    use super::super::volume_fixture::{decoded_roots, fixture_format};
+    use crate::failover::records::LabelState::{Committed, Pending};
+    for attached in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+        let arena = arena();
+        let store = media(MEDIA);
+        let storage = plain(2);
+        let (disk, control) = over(&store);
+        let session = crate::storage::session_at(1, 7);
+        let refused = [
+            read_of(&crate::storage::session_at(1, 8), Some((Pending, OTHER))),
+            read_of(&session, Some((Committed, OTHER))),
+            read_of(&session, None),
+        ];
+        let pending = read_of(&session, Some((Pending, OTHER)));
+        let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(attached);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        let unformatted = Err(MetadataOutcome::Unformatted);
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+        let before = store.borrow().clone();
+        assert_eq!(volume.format(), unformatted, "{attached:?}");
+        assert_eq!(
+            volume.format_from(fixture_format),
+            unformatted,
+            "{attached:?}"
+        );
+        for read in &refused {
+            assert_eq!(
+                volume.format_under(read),
+                unformatted,
+                "{attached:?}: {read:?}"
+            );
+        }
+        for _ in 0..8 {
+            tick(&mut volume, &control);
+        }
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Unformatted);
+        assert!(
+            writes(&control).is_empty(),
+            "{attached:?}: a refused format stages no RESET"
+        );
+        assert!(
+            *store.borrow() == before,
+            "{attached:?}: both root slots keep their bytes"
+        );
+        assert_eq!(volume.format_under(&pending), Ok(()), "{attached:?}");
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+        let formats = decoded_roots(&store, LAYOUT).map(|root| root.map(|(format, _)| format));
+        assert_eq!(
+            (formats, volume.format_id()),
+            ([Some(OTHER); 2], Some(OTHER)),
+            "{attached:?}: both roots carry the ID of the read's pending label"
+        );
+    }
+}
+
+/// The current tenure's committed-label read of the volume's format ID authorizes replay. Refused requests leave the readiness at `Loaded`.
+#[test]
+fn a_labeled_volume_begins_replay_only_under_a_read_of_its_tenure_s_committed_label_of_its_format()
+{
+    use super::super::readiness::{ReadinessError, State};
+    use crate::failover::records::LabelState::{Committed, Pending};
+    for attached in [
+        Labeled::Unlabeled,
+        Labeled::Pending(FORMAT),
+        Labeled::Committed(FORMAT),
+    ] {
+        let arena = arena();
+        let store = match attached {
+            Labeled::Unlabeled => media(MEDIA),
+            _ => rooted(FORMAT, below()),
+        };
+        let storage = plain(2);
+        let (disk, control) = over(&store);
+        let session = crate::storage::session_at(1, 7);
+        let refused = [
+            read_of(&session, Some((Pending, FORMAT))),
+            read_of(&session, Some((Committed, OTHER))),
+            read_of(&crate::storage::session_at(1, 8), Some((Committed, FORMAT))),
+            read_of(&session, None),
+        ];
+        let committed = read_of(&session, Some((Committed, FORMAT)));
+        let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(attached);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        if run(&mut volume, &control) == MetadataOutcome::Unformatted {
+            assert_eq!(volume.format_under(&refused[0]), Ok(()), "{attached:?}");
+        }
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+        assert_eq!(
+            (volume.format_id(), volume.readiness()),
+            (Some(FORMAT), State::Loaded),
+            "premise, {attached:?}: a loaded volume whose roots carry FORMAT"
+        );
+        let feed = storage.feed_contract();
+        let not_ready = Err(ReadinessError::NotReady);
+        assert_eq!(volume.begin_replay(feed, 0), not_ready, "{attached:?}");
+        for read in &refused {
+            assert_eq!(
+                volume.begin_replay_under(read, feed, 0),
+                not_ready,
+                "{attached:?}: {read:?}"
+            );
+        }
+        assert_eq!(volume.readiness(), State::Loaded, "{attached:?}");
+        assert_eq!(
+            volume.begin_replay_under(&committed, feed, 0),
+            Ok(State::Live),
+            "{attached:?}"
+        );
+    }
+}
 
 /// `ATOMIC_SCAN` lists device byte offsets in cold-attach read order after the two nominal slots.
 const ATOMIC_SCAN: [u64; 6] = [8192, 12_288, 16_384, 20_480, 24_576, 28_672];
