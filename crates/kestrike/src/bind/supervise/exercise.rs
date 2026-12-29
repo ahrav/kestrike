@@ -91,8 +91,12 @@ impl Killed {
             && (start.pid, start.at_us) == (self.pid, self.start_us)
     }
 
-    /// The note of a kill file's bytes: the file's one line, as [`Display`](fmt::Display) writes it, and
-    /// nothing behind its line feed.
+    /// The note of a kill file's bytes: one line, which the file's last byte, a line feed, ends, of the
+    /// words `kill`, `volume=`, `incarnation=`, `pid=`, `start_us=`, `before_us=` and `after_us=` in that
+    /// order, one space between two and no word behind them. The volume is a volume's ID and the
+    /// incarnation a number above 0. Each number is held to the form its type parses, which takes a `+`
+    /// or zeros ahead of its digits, and no further: the reader compares no value with a record or a
+    /// clock, and takes a note that [`Display`](fmt::Display) would write otherwise.
     fn read(note: &[u8]) -> Option<Self> {
         let line = std::str::from_utf8(note.strip_suffix(b"\n")?).ok()?;
         let mut words = line.split(' ');
@@ -183,10 +187,15 @@ impl std::error::Error for Unkilled {}
 /// holds the state directory once: the record is read and the kill file replaced through that one hold,
 /// so the note lands beside the record that was read, whatever the directory's path names by then. The
 /// hold freezes no record: the supervisor appends to the record beside the read. The target is the
-/// newest child of the record as read once, at the call's start. Behind its refusals and ahead of the
-/// signal the call removes the kill file through the same hold, so a kill that is refused keeps an
-/// earlier kill's note, and a kill under way leaves none: where its own note's write fails, no kill file
-/// stands, and a reader takes no other kill's note for this one's.
+/// newest child of the record as read once, at the call's start, and the record is one that root or the
+/// state directory's owner owns and no other user can write: another is refused unread. Behind its
+/// refusals of the record and of the process and ahead of the signal, the call removes the kill file
+/// through the same hold. A kill that is refused ahead of that removal keeps an earlier kill's note, and
+/// so does one refused at the removal ([`Unkilled::Earlier`]); one whose signal the kernel refused
+/// ([`Unkilled::Signal`]) has removed it and writes none. Behind a signal that was sent no earlier
+/// kill's note stands, so a reader takes no other kill's note for this one's: this kill's note stands
+/// where its write was confirmed, and can stand where it was not, since the write installs the file and
+/// then syncs the directory.
 ///
 /// Behind a signal that was sent it returns the note with the result of the kill file's write. `Ok` says
 /// that the kernel took the `SIGKILL` for the recorded child, whatever the second value holds, and no
@@ -290,7 +299,9 @@ fn command_line(proc: &Path, pid: u32) -> Option<Vec<u8>> {
 ///
 /// The error of the hold of the state directory, `NotFound` for a directory that does not stand among
 /// them; the error of the file's open, other than for a state directory with no kill file, and of the
-/// read; `InvalidData` for a file that holds no note as [`kill`] writes it.
+/// read; `InvalidData` for a file longer than [`READ_BYTES`] and for one whose bytes are no note as the
+/// reader of a note takes one (`Killed::read`), which holds each field to its form and not to the bytes
+/// that [`kill`] writes.
 pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
     let state = HeldDirectory::open(state)?;
     let file = match state.regular(OsStr::new(KILL_NAME), false) {
