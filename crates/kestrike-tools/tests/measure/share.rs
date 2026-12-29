@@ -2109,10 +2109,20 @@ fn a_drive_that_worked_in_the_burst_alone_voids_its_pair_and_an_early_imbalance_
     let stalled: Edit = |name, text| match name {
         "cache-3" => {
             let own = "\"serial\": \"DRIVE1\", \"bytes\": 65536000000, \"bytes_per_s\": 6553600000";
-            swapped(
+            let text = swapped(
                 text,
                 own,
                 "\"serial\": \"DRIVE1\", \"bytes\": 0, \"bytes_per_s\": 0",
+            );
+            let text = swapped(
+                text,
+                "\"bytes\": 131072000000, \"begin_us\"",
+                "\"bytes\": 65536000000, \"begin_us\"",
+            );
+            swapped(
+                text,
+                "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\": 13107200000}",
+                "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\": 6553600000}",
             )
         }
         _ => text,
