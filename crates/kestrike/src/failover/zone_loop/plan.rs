@@ -5001,7 +5001,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     };
     flight.retain(|(_, step)| !held(step));
     steps.extend(flight.iter().map(|(_, step)| *step));
-    let mut flown = steps.len();
+    let flown = steps.len();
     let gone = |step: &Step| matches!(step, Step::ReleaseAttach { .. });
     steps.extend(reclaims.iter().copied().filter(|step| !gone(step)));
     steps.extend(reclaims.iter().copied().filter(gone));
@@ -5096,53 +5096,6 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             zone.name_silent(&mut shards[at], start.records, standby);
         }
     }
-    let mut renewals = Vec::new();
-    for &(_, start) in &queue {
-        let Some(
-            next @ (Step::RecordAttach {
-                shard,
-                host,
-                target,
-            }
-            | Step::Attach {
-                shard,
-                host,
-                target,
-            }
-            | Step::Designate {
-                shard,
-                host,
-                target,
-            }),
-        ) = start.next.filter(|step| !held(step))
-        else {
-            continue;
-        };
-        let reserve = Step::Reserve {
-            shard,
-            host,
-            target,
-        };
-        if let Some(admitted) = steps.iter().position(|step| *step == reserve) {
-            steps.remove(admitted);
-            renewals.push(reserve);
-            flight.push((start.need, next));
-        }
-    }
-    if !renewals.is_empty() {
-        renewals.sort_by_key(Step::shard);
-        flight.sort_by_key(|(need, step)| (*need != Need::Fresh, step.shard()));
-        let ahead = |(need, _): &&(Need, Step)| *need == Need::Fresh;
-        let first = flight.iter().filter(ahead);
-        let rest = flight.iter().filter(|held| !ahead(held));
-        let laid: Vec<Step> = (first.map(|(_, step)| *step))
-            .chain(renewals)
-            .chain(rest.map(|(_, step)| *step))
-            .collect();
-        let renewed = laid.len();
-        steps.splice(..flown, laid);
-        flown = renewed;
-    }
     let mut asked = Vec::new();
     for (at, host, records, barred) in standing {
         let shard = shards[at].shard;
@@ -5182,6 +5135,53 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         .extend(stood.filter(|step| !paged(step.shard())));
     steps.extend(replaces);
     steps.extend(zone.release_outside(context.tick));
+    let mut room = (context.bounds.config().writes_per_tick as usize).saturating_sub(steps.len());
+    let mut renewals = Vec::new();
+    for &(_, start) in &queue {
+        let Some(
+            next @ (Step::RecordAttach {
+                shard,
+                host,
+                target,
+            }
+            | Step::Attach {
+                shard,
+                host,
+                target,
+            }
+            | Step::Designate {
+                shard,
+                host,
+                target,
+            }),
+        ) = start.next.filter(|step| room > 0 && !held(step))
+        else {
+            continue;
+        };
+        let reserve = Step::Reserve {
+            shard,
+            host,
+            target,
+        };
+        if let Some(admitted) = steps.iter().position(|step| *step == reserve) {
+            steps.remove(admitted);
+            renewals.push(reserve);
+            flight.push((start.need, next));
+            room -= 1;
+        }
+    }
+    if !renewals.is_empty() {
+        renewals.sort_by_key(Step::shard);
+        flight.sort_by_key(|(need, step)| (*need != Need::Fresh, step.shard()));
+        let ahead = |(need, _): &&(Need, Step)| *need == Need::Fresh;
+        let first = flight.iter().filter(ahead);
+        let rest = flight.iter().filter(|held| !ahead(held));
+        let laid: Vec<Step> = (first.map(|(_, step)| *step))
+            .chain(renewals)
+            .chain(rest.map(|(_, step)| *step))
+            .collect();
+        steps.splice(..flown, laid);
+    }
     let kept_back = |step: &Step| {
         matches!(*step, Step::End { shard, host, fenced: false }
             if context.withheld.get(&shard).is_some_and(|&target| target != host))

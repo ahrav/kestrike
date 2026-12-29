@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -387,7 +387,10 @@ escalate to `{escalation_owner}` with the rows.
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
   - `Enrolling` rows print the need (`Standby` or `Fresh`). The hold stops a row in phase `Unreserved` whose
     candidate needs a new attach, a row in phase `Reserved` at its `RecordAttach` and a row in phase `Recorded` at
-    its `Attach`. It stops neither a row in phase `Attached`, which waits on its host to enroll its pair, nor the
+    its `Attach`. It stops at its `Attach` too a row in phase `Unreserved` whose `need` reads `Standby` and whose
+    host holds a recorded attach of the active volume under a census entry at an earlier attempt of the record's
+    owner: the loop writes that reservation again at the record's target, which needs no new attach, and sends no
+    attach request behind it. It stops neither a row in phase `Attached`, which waits on its host to enroll its pair, nor the
     designation of a row in phase `Enrolled`.
   - `Replacing` rows get a `Replace` under the hold only when its one write is the correlated hold or the mark of a
     judged tenure. [The rule above](#a-replacing-row-that-waits-for-the-hold-alone) tells the row that waits for the

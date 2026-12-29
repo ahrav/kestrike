@@ -4813,6 +4813,26 @@ fn reservations_that_bring_a_step_stand_behind_the_fresh_needs_steps_and_ahead_o
         ("record", 3, 16, 2),
     ];
     assert_eq!(steps, expected);
+    let kinds = |writes: u32| {
+        let bounds = bounds_with(|config| config.writes_per_tick = writes);
+        let plan = scene.plan_under(&bounds);
+        let kind = |step: &Step| match *step {
+            Step::Reserve { shard, .. } => ("reserve", shard.get()),
+            Step::RecordAttach { shard, .. } => ("record", shard.get()),
+            other => panic!("{other:?}"),
+        };
+        plan.steps.iter().map(kind).collect::<Vec<_>>()
+    };
+    let alone = [("record", 2), ("reserve", 1), ("reserve", 3)];
+    assert_eq!(
+        kinds(3),
+        alone,
+        "three writes cover the three steps and no fourth"
+    );
+    let one = [("record", 2), ("reserve", 1), ("record", 1), ("reserve", 3)];
+    assert_eq!(kinds(4), one, "a fourth write covers shard 1's step");
+    let both = expected.map(|(kind, shard, ..)| (kind, shard));
+    assert_eq!(kinds(5), both, "a fifth write covers shard 3's step");
 }
 
 /// The zone host hold needs more lost or unknown hosts than the largest partition holds, counted over the hosts
@@ -6970,6 +6990,46 @@ fn every_planned_step_carries_its_shard_record_target() {
         target: Target::of(&stale.shards[0].record),
     };
     assert_eq!(stale.plan().steps, [reserve]);
+    let former = ShardRecord {
+        owner: host(13),
+        attempts: 1,
+        ..stale.shards[0].record
+    };
+    stale.census = census_of(&[(former, 16)]);
+    assert_eq!(stale.plan().steps, [reserve], "a slot of another owner");
+}
+
+#[test]
+fn the_operator_hold_stops_the_attach_request_behind_a_reservation_at_a_later_attempt() {
+    let mut scene = hold_scene(0);
+    for held in &mut scene.shards[1..] {
+        held.record.attempts = 2;
+    }
+    scene.listing.zone_hold = true;
+    let plan = scene.plan();
+    assert!(plan.holds.operator && !plan.holds.zone_host);
+    let target = Target {
+        generation: record().generation,
+        owner: host(OWNER),
+        attempts: 2,
+    };
+    let c = c_host();
+    let reserve = |number: u32| Step::Reserve {
+        shard: shard(number),
+        host: c,
+        target,
+    };
+    let designate = Step::Designate {
+        shard: shard(2),
+        host: c,
+        target,
+    };
+    assert_eq!(
+        plan.steps,
+        [reserve(2), designate, reserve(3)],
+        "{:?}",
+        plan.steps
+    );
 }
 
 #[test]
