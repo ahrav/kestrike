@@ -897,12 +897,15 @@ pub(super) fn restart_record_read_fails_on(root: u64) {
     // The rerun served a tenure the shard activated by its arm run whole: no rule of this cell reads a served
     // tenure against the activations, so with the rerun's activation removed the report passes every rule and lacks
     // the witness. The rerun logged with no reservation command fails the minted rule first, and the witness read
-    // from the list is unreached.
+    // from the list is unreached. The rerun's tenure publishes at its open, so its Publish goes with the activation.
     let unactivated: fn(&mut Report) = |r| {
         let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
         let mut seen = false;
         (r.evidence.activations)
             .retain(|(of, ..)| *of != s3 || !std::mem::replace(&mut seen, true));
+        for tenure in hosts::publishers(r, SHARD) {
+            hosts::carried(r, SHARD, tenure, None);
+        }
     };
     assert_eq!(missing(unactivated), unwitnessed);
     assert_eq!(

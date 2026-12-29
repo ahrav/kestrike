@@ -5046,7 +5046,9 @@ impl<'c> Fleet<'c> {
     /// status its successor built, behind the successor's `Starting` status where its `begin` published one.
     ///
     /// Beside the statuses the fleet makes, the agent receives each status the incarnations of the host's
-    /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`
+    /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]), but one that still
+    /// waits in its cell where the fleet made a status of the volume this turn under a newer run, a deposed
+    /// tenure's sample apart: a `Starting`
     /// status the link side took inside its incarnation's `begin`, the held status of a restart held behind its
     /// bump, and the held final status of a bring-up that ended short of `Live`. A turn can so hold several
     /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the first
@@ -5059,6 +5061,9 @@ impl<'c> Fleet<'c> {
         let flat = self.config.planted_at(Plant::FlatProgress, member);
         let cells = self.cells.len();
         let mut statuses: Vec<LinkStatus> = Vec::new();
+        // The shard and tenure of each sample of a deposed tenure: the take of the incarnations' statuses reads
+        // such a sample as no later publication of its volume.
+        let mut deposed = Vec::new();
         for (slot, serving) in live.iter().enumerate() {
             let (at, runs_on) = match slot.checked_sub(cells) {
                 None => (slot, self.cells[slot].holder),
@@ -5071,7 +5076,11 @@ impl<'c> Fleet<'c> {
             if serving.rising.is_some() || short {
                 continue;
             }
-            statuses.push(self.serving_status(serving, (at, member), t, flat));
+            let status = self.serving_status(serving, (at, member), t, flat);
+            if slot >= cells {
+                deposed.push((status.shard, status.tenure));
+            }
+            statuses.push(status);
             self.planted |= flat;
         }
         let holds: Vec<(usize, super::volumes::Held)> = self.holds(live, member).collect();
@@ -5239,7 +5248,14 @@ impl<'c> Fleet<'c> {
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);
         }
-        let announced = self.announced(member);
+        // A deposed tenure's sample carries the run its supervisor holds at the sampling, which that run did not
+        // publish: the take of the incarnations' statuses reads the turn's other statuses alone as later
+        // publications. The hand-over's take above still reads the sample as one.
+        let later: Vec<LinkStatus> = (statuses.iter())
+            .filter(|built| !deposed.contains(&(built.shard, built.tenure)))
+            .copied()
+            .collect();
+        let announced = self.announced(member, &later);
         let stopped = statuses.len();
         let since = self.round - self.host_start;
         let restarts =
@@ -6082,7 +6098,7 @@ impl<'c> Fleet<'c> {
                 && !self.refused_first()
                 && !self.fresh_first()
                 && fresh.is_empty()
-                && !self.double_win_due()
+                && !self.double_win_due(live)
                 && !self.stall_open()
                 && !self.ring_open()
                 && !self.ended_open()
