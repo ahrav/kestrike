@@ -1197,11 +1197,12 @@ impl Plan {
         let created = layout.check_created_on((bytes / IO_UNIT) as u64);
         created.map_err(|refusal| sizing(format!("layout: {refusal:?}")))?;
         let payload = bytes / IO_UNIT - layout.units as usize;
-        // The rest follows the rate of a kind the configuration maps; a volume it maps to no kind states no rate
-        // and keeps the marks of its PUT cap.
-        let rest = mapped.map_or(Rest::NONE, |entry| {
-            AttachShape::rest(entry.kind, payload as u64, slots)
-        });
+        // The reserve covers payload units and object slots that removals hold until the store acknowledges a
+        // certified end above them.
+        let rest = match mapped {
+            Some(entry) => AttachShape::rest(entry.kind, payload as u64, slots),
+            None => AttachShape::rest_stated(config.volume_bytes_per_sec, payload as u64, slots),
+        };
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
             raw_bytes: bytes,

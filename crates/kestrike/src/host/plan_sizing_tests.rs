@@ -703,6 +703,50 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "At most {} writes stand open at the device at once, one for each put.",
         shaped.open_writes
     ));
+    let marks = raised.storage.volume().maintenance;
+    let marks = marks.expect("the rated plan's watermarks");
+    let waited = rates.1 * 80 / 1_000;
+    let kept = raised.storage.geometry().payload_units() / 32;
+    assert!(kept < waited / 4_096, "{kept}");
+    page.states(&format!(
+        "It keeps free what its stated bytes fill in 80 ms, the time in which a removed object's units and its \
+         slot return behind one journal write, the wait for the store and one store step at 20 ms a call: {} \
+         bytes, which are {} units and {} objects of 68,400 bytes, and at most one part in 32 of the volume's \
+         own units and object slots, {} units on this volume of 1 GiB. Its retired allowance is {} units and \
+         its low-unit mark {}.",
+        grouped(waited),
+        grouped(waited / 4_096),
+        grouped(waited / 68_400),
+        grouped(kept),
+        grouped(marks.retired_units),
+        grouped(marks.low_units)
+    ));
+    let wide = Config {
+        volume_iops: Some(64_000),
+        volume_bytes_per_sec: Some(4_000_000_000),
+        ..configured(10 * GIB, 200_000, 253_888, ENGINE_BYTES).unwrap()
+    };
+    let held = Plan::of(&wide, CpuSet::empty(), None).expect("the rated plan over 10 GiB");
+    let wide_marks = held.storage.volume().maintenance;
+    let wide_marks = wide_marks.expect("its watermarks");
+    let charge = held.storage.largest_geometry().total_units();
+    let put = held.owner.put;
+    let promised = u64::from(put.puts - put.small_puts) * charge + u64::from(put.small_puts) * 4;
+    let removes = 2 * 55 * charge + 1;
+    let units = wide_marks.low_units - promised - 1 - removes;
+    let slots = wide_marks.min_free_slots - held.storage.volume().slot_count / 1_024;
+    page.states(&format!(
+        "The free-slot mark holds that count of objects above its share of the slots, or one part in 32 of \
+         the slots where that is less. At {} stated bytes a second the \
+         figures are {} bytes, {} units and {} objects, and a volume of 10 GiB or more holds them whole: {} \
+         fewer objects of 253,888 bytes rest on it, and {} fewer where its keys bind first.",
+        grouped(4_000_000_000),
+        grouped(4_000_000_000 * 80 / 1_000),
+        grouped(units),
+        grouped(slots as u64),
+        grouped(units / charge),
+        grouped(slots as u64)
+    ));
     // The client host page states what such a session takes of a client: its slots, and its gets among them.
     let client_page = document("../../docs/client-host.md");
     let session = format!(
