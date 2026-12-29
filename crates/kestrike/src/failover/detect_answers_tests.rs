@@ -1,10 +1,9 @@
 use super::*;
 
-fn heard(request: ProbeRequest, prober: u64, hearing: Hearing) -> Heard {
+fn heard(request: ProbeRequest, prober: u64) -> Heard {
     Heard {
         request,
         prober: host(prober),
-        hearing,
     }
 }
 
@@ -20,10 +19,10 @@ fn held() -> (Watch, Nominated) {
 #[test]
 fn a_heard_answer_withholds_the_owner_s_nomination_for_a_vote_s_life_and_leaves_the_count() {
     let (mut w, named) = held();
-    let ask = w.asks().next().expect("the silent owner has a target");
-    assert_eq!(ask, request_for(&w, 11));
+    assert!(w.asks(host(11)), "the silent owner has a target");
+    let ask = request_for(&w, 11);
     let probed: Vec<ProbeRequest> = w.probes().collect();
-    w.hear(heard(ask, 24, Hearing::Heard), 41).unwrap();
+    w.hear(heard(ask, 24), 41).unwrap();
     assert!(!valid(&w, &named, 41), "host 24 hears the owner");
     assert_eq!(w.census().suspected, 1);
     assert_eq!(
@@ -54,33 +53,39 @@ fn a_heard_answer_withholds_the_owner_s_nomination_for_a_vote_s_life_and_leaves_
 }
 
 #[test]
-fn a_silent_or_cannot_answer_leaves_the_detector_as_it_was() {
+fn a_copy_of_a_heard_answer_adds_no_hold_past_a_window_and_the_jitter_behind_its_ask() {
     let (mut w, named) = held();
-    let ask = w.asks().next().unwrap();
-    let before = w.snapshot();
-    for hearing in [Hearing::Silent, Hearing::Cannot] {
-        w.hear(heard(ask, 24, hearing), 41).unwrap();
-        assert_eq!(w.snapshot(), before, "{hearing:?}");
+    let ask = request_for(&w, 11);
+    assert_eq!(ask.issued, 40);
+    w.hear(heard(ask, 24), 41).unwrap();
+    for t in [50, 60, 70, 80, 90] {
+        answer(&mut w, t - 5, SILENT);
+        w.hear(heard(ask, 24), t - 5).unwrap();
+        tick(&mut w, t);
     }
-    assert!(valid(&w, &named, 41));
+    assert!(!valid(&w, &named, 89));
+    assert!(
+        valid(&w, &named, 90),
+        "a copy at 55 or later counts from 55, a window and the jitter behind the ask of 40, through 89"
+    );
 }
 
 #[test]
 fn a_heard_answer_to_an_earlier_cycle_s_ask_withholds_the_nomination() {
     let (mut w, named) = held();
-    let ask = w.asks().next().unwrap();
+    let ask = request_for(&w, 11);
     let earlier = ProbeRequest {
         cycle: ask.cycle + 7,
         ..ask
     };
-    w.hear(heard(earlier, 24, Hearing::Heard), 41).unwrap();
+    w.hear(heard(earlier, 24), 41).unwrap();
     assert!(!valid(&w, &named, 41));
 }
 
 #[test]
 fn an_answer_of_another_generation_or_from_a_host_that_casts_no_vote_is_refused() {
     let (mut w, named) = held();
-    let ask = w.asks().next().unwrap();
+    let ask = request_for(&w, 11);
     let before = w.snapshot();
     let generation = ObservationGeneration(ask.generation.0 + 1);
     let stale = [
@@ -89,13 +94,17 @@ fn an_answer_of_another_generation_or_from_a_host_that_casts_no_vote_is_refused(
             suspect: host(21),
             ..ask
         },
+        ProbeRequest {
+            issued: ask.issued + 1,
+            ..ask
+        },
     ];
     for request in stale {
-        let refused = w.hear(heard(request, 24, Hearing::Heard), 41);
+        let refused = w.hear(heard(request, 24), 41);
         assert_eq!(refused, Err(WatchRefusal::Stale), "{request:?}");
     }
     for prober in [OWN, 11, 12, 99] {
-        let refused = w.hear(heard(ask, prober, Hearing::Heard), 41);
+        let refused = w.hear(heard(ask, prober), 41);
         assert_eq!(refused, Err(WatchRefusal::Prober), "{prober}");
     }
     assert_eq!(w.snapshot(), before);
@@ -143,31 +152,25 @@ fn the_observer_asks_about_a_silent_owner_it_stands_by_for_and_about_no_other_su
     assert_eq!(failure(23), Some(Failure::Declared));
     let mut probed: Vec<u64> = w.probes().map(|request| request.suspect.get()).collect();
     probed.sort_unstable();
-    let asked: Vec<u64> = w.asks().map(|request| request.suspect.get()).collect();
+    let asked = |h: &u64| w.asks(host(*h));
+    let asked: Vec<u64> = probed.iter().copied().filter(asked).collect();
     assert_eq!((probed, asked), (vec![11, 12, 23], vec![11]));
 }
 
 #[test]
 fn a_host_answers_from_its_reading_of_a_tracked_suspect_and_from_its_receipt_of_any_other() {
     let w = suspect();
-    let at = |suspect: u64, age: Option<u64>| w.hearing(host(suspect), age, 31, clock(31));
-    assert_eq!(at(11, Some(29)), Hearing::Cannot, "below the onset of 30");
-    assert_eq!(at(11, Some(30)), Hearing::Silent);
-    assert_eq!(at(11, None), Hearing::Cannot);
-    let untrusted = w.hearing(host(11), Some(30), 31, Clock::Untrusted);
-    assert_eq!(untrusted, Hearing::Cannot);
-    assert_eq!(at(24, Some(15)), Hearing::Heard, "a window and the jitter");
-    assert_eq!(at(24, Some(16)), Hearing::Cannot);
-    assert_eq!(at(24, Some(30)), Hearing::Silent);
+    let at = |suspect: u64, age: Option<u64>| w.hearing(host(suspect), age, 31);
+    assert!(!at(11, Some(2)), "the detector reads host 11 silent");
+    assert!(at(24, Some(15)), "a window and the jitter");
+    assert!(!at(24, Some(16)));
+    assert!(!at(24, None));
 
     let mut w = watch(&[record(1, 11, 2)]);
     w.heartbeat(&beat(11, 1, 1, &[]), key, 8).unwrap();
-    let heard = w.hearing(host(11), Some(2), 10, clock(10));
-    assert_eq!(heard, Hearing::Heard);
-    let later = w.hearing(host(11), Some(2), 24, clock(24));
-    assert_eq!(
-        later,
-        Hearing::Cannot,
+    assert!(w.hearing(host(11), Some(2), 10));
+    assert!(
+        !w.hearing(host(11), Some(2), 24),
         "the detector's own receipt of a tracked host is sixteen old"
     );
 }

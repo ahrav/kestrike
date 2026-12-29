@@ -44,11 +44,8 @@ fn messages() -> Vec<Message> {
     (bounds().into_iter())
         .flat_map(|request| {
             let replies = readings.map(|reading| Message::Reply { request, reading });
-            let answers = HEARINGS.map(|hearing| Message::Answer { request, hearing });
-            [Message::Request(request), Message::Ask(request)]
-                .into_iter()
-                .chain(replies)
-                .chain(answers)
+            let bare = [Message::Request, Message::Ask, Message::Answer];
+            (bare.into_iter().map(move |kind| kind(request))).chain(replies)
         })
         .collect()
 }
@@ -147,15 +144,9 @@ fn the_probe_codec_matches_its_layout() {
         [3, 0],
         "an ask is kind 3 with reading 0"
     );
-    for (hearing, code) in [
-        (Hearing::Heard, 1),
-        (Hearing::Silent, 2),
-        (Hearing::Cannot, 3),
-    ] {
-        let answer = coded(Message::Answer { request, hearing });
-        assert_eq!(answer[2..4], [4, code], "{hearing:?}");
-        assert_eq!(answer[4..TAG_AT], request_bytes[4..TAG_AT], "{hearing:?}");
-    }
+    let answer = coded(Message::Answer(request));
+    assert_eq!(answer[2..4], [4, 0], "an answer is kind 4 with reading 0");
+    assert_eq!(answer[4..TAG_AT], request_bytes[4..TAG_AT]);
     let tag: String = bytes[TAG_AT..].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         tag, "456f785a6a227cccb34306d5da5f0b8a3317fe271cfa8f3852a996bcde51f337",
@@ -231,14 +222,14 @@ fn each_field_outside_its_encoding_returns_its_refusal_in_check_order() {
     asked[READING_AT] = 1;
     let read = resealed(asked, host(8), host(9));
     assert_eq!(decode(&read, host(9), keys), Err(ProbeError::Field));
-    for hearing in [0, 4, u8::MAX] {
+    for reading in [1, 2, u8::MAX] {
         let mut answer = request_bytes;
-        (answer[KIND_AT], answer[READING_AT]) = (4, hearing);
+        (answer[KIND_AT], answer[READING_AT]) = (4, reading);
         let answer = resealed(answer, host(8), host(9));
         assert_eq!(
             decode(&answer, host(9), keys),
             Err(ProbeError::Field),
-            "answer hearing {hearing}"
+            "answer reading {reading}"
         );
     }
     let mut unnamed = bytes;

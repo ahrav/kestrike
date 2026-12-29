@@ -11,9 +11,6 @@ use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::storage::seeded::SplitMix64;
 
 const AT: u64 = 12 * H;
-const SILENT: u8 = 2;
-const HEARD: u8 = 1;
-const NONE: (bool, u8) = (false, 0);
 const LOT: u64 = 1_000_000;
 const NEW: u64 = 10_000_000;
 
@@ -224,8 +221,9 @@ pub(crate) fn play(drawn: &Drawn) -> Hosts {
         let cut = |(links, from, until, what): &Cut| {
             let kind = [true, sent.kind == 0, sent.kind != 0, true, sent.kind == 3];
             let kind = kind[usize::from(*what)];
-            let carries = *what == 3 && ((sent.at.saturating_sub(*until)) / H).is_multiple_of(3);
-            let held = (*from..*until).contains(&sent.at) || (sent.at >= *until && !carries);
+            let behind = sent.at.saturating_sub(*until) / H;
+            let third = *what == 3 && sent.at >= *until && !behind.is_multiple_of(3);
+            let held = (*from..*until).contains(&sent.at) || third;
             kind && held && links.contains(&link)
         };
         if cuts.iter().any(cut) || draw % 1000 < lost {
@@ -246,7 +244,7 @@ pub(crate) fn play(drawn: &Drawn) -> Hosts {
             Act::Stop(h) => hosts.nodes[node(h)].stopped = true,
             Act::Start(h, lower) => {
                 let key = key_of(h, keyed.contains(&h));
-                hosts.restart_agent_keyed(node(h), lower, key, at);
+                hosts.restart_agent_keyed(node(h), lower, key);
             }
             Act::Pause(h, until) => {
                 let paused = &mut hosts.nodes[node(h)].paused_until;
@@ -259,7 +257,7 @@ pub(crate) fn play(drawn: &Drawn) -> Hosts {
                     let turns = rekeyed.contains(&h) != keyed.contains(&h);
                     if turns && !hosts.nodes[node(h)].stopped {
                         let key = key_of(h, rekeyed.contains(&h));
-                        hosts.restart_agent_keyed(node(h), false, key, at);
+                        hosts.restart_agent_keyed(node(h), false, key);
                     }
                 }
                 keyed = rekeyed.to_vec();
@@ -271,234 +269,55 @@ pub(crate) fn play(drawn: &Drawn) -> Hosts {
     hosts
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Code {
-    Heard,
-    Behind,
-    Unanswered,
-    Standing,
-    Once,
-    Early,
-    Untrue,
-    Boot,
-    Pause,
-    Outside,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Finding {
-    pub(crate) code: Code,
     pub(crate) observer: u64,
     pub(crate) owner: u64,
     pub(crate) at: u64,
-    pub(crate) host: u64,
-    pub(crate) when: u64,
-    pub(crate) suspecting: bool,
-    pub(crate) told: bool,
-    pub(crate) reading: u8,
-}
-
-fn newer_heartbeats(hosts: &Hosts) -> BTreeMap<(usize, usize), Vec<u64>> {
-    let mut heard: BTreeMap<(usize, usize), Vec<u64>> = BTreeMap::new();
-    let mut newest: BTreeMap<(usize, usize), u64> = BTreeMap::new();
-    for taken in &hosts.first_deliveries {
-        let last = newest.entry((taken.to, taken.from)).or_insert(0);
-        if taken.sent >= *last {
-            heard
-                .entry((taken.to, taken.from))
-                .or_default()
-                .push(taken.turn);
-        }
-        *last = (*last).max(taken.sent);
-    }
-    heard
-}
-
-struct Standing<'a> {
-    newest: &'a Wire,
-    since: Option<u64>,
-    run: Vec<&'a Wire>,
-}
-
-fn standing<'a>(answers: impl Iterator<Item = &'a Wire>) -> Option<Standing<'a>> {
-    let mut held: Option<Standing<'a>> = None;
-    for answer in answers {
-        let (mut since, mut run) = match held.take() {
-            Some(before) if answer.sent <= before.newest.sent => {
-                held = Some(before);
-                continue;
-            }
-            Some(before) => (before.since, before.run),
-            None => (None, Vec::new()),
-        };
-        match answer.reading == SILENT {
-            true => {
-                since.get_or_insert(answer.taken);
-                run.push(answer);
-            }
-            false => (since, run) = (None, Vec::new()),
-        }
-        held = Some(Standing {
-            newest: answer,
-            since,
-            run,
-        });
-    }
-    held
+    pub(crate) hearer: u64,
+    pub(crate) issued: u64,
 }
 
 pub(crate) fn check(hosts: &Hosts) -> Vec<Finding> {
-    let onset = u64::from(watch_bounds().detect.d) * H;
-    let heard = newer_heartbeats(hosts);
+    let bounds = watch_bounds();
+    let life = u64::from(bounds.arbiter.rounds) * H + bounds.detect.jitter;
     let mut findings = Vec::new();
     for witness in &hosts.witnesses {
-        let (o, own) = (witness.observer, hosts.nodes[witness.observer].host);
-        let Some(x) = hosts.nodes.iter().position(|n| n.host == witness.owner) else {
-            continue;
-        };
+        let (o, owner) = (witness.observer, witness.owner.get());
+        let own = hosts.nodes[o].host;
         let before = |at: &u64| *at <= witness.at;
         let view = (hosts.views.iter().rev()).find(|(at, node, _)| *node == o && before(at));
-        let counted = (hosts.counts.iter().rev()).find(|(at, node, ..)| *node == o && before(at));
-        let (Some((_, _, view)), Some((_, _, counted, _))) = (view, counted) else {
+        let Some((_, _, view)) = view else {
             continue;
         };
         let Some(&(_, inside)) = view.iter().find(|(h, _)| *h == witness.owner) else {
             continue;
         };
-        let node_of = |h: Host| hosts.nodes.iter().position(|n| n.host == h);
-        let outside: Vec<(usize, Host)> = (view.iter())
-            .filter(|(h, at)| *at != inside && *h != own)
-            .filter_map(|(h, _)| Some((node_of(*h)?, *h)))
-            .collect();
-        let mut found = |code: Code, host: u64, when: u64, (told, reading): (bool, u8)| {
+        let outside = |from: usize| {
+            let hearer = hosts.nodes[from].host;
+            hearer != own && view.iter().any(|(h, at)| *h == hearer && *at != inside)
+        };
+        let asked = |m: &&Wire| {
+            let asks = m.from == o && m.from_boot == witness.boot && m.kind % 2 == 1;
+            asks && m.suspect == owner && before(&m.sent)
+        };
+        let newest = hosts.wire.iter().filter(asked).max_by_key(|m| m.sent);
+        let generation = newest.map(|m| m.generation);
+        let issued = |m: &Wire| m.issued.saturating_sub(hosts.nodes[o].clock_skew);
+        let holds = |m: &&Wire| {
+            let taken = m.verified && m.to == o && m.asker_boot == witness.boot;
+            let heard = m.kind == 4 && m.suspect == owner && Some(m.generation) == generation;
+            let counted = m.taken.min(issued(m) + H + bounds.detect.jitter);
+            taken && before(&m.taken) && heard && outside(m.from) && counted + life > witness.at
+        };
+        if let Some(m) = hosts.wire.iter().find(holds) {
             findings.push(Finding {
-                code,
                 observer: own.get(),
-                owner: witness.owner.get(),
+                owner,
                 at: witness.at,
-                host,
-                when,
-                suspecting: witness.suspecting,
-                told,
-                reading,
+                hearer: hosts.nodes[m.from].host.get(),
+                issued: issued(m),
             });
-        };
-        let about = |m: &&Wire| {
-            m.verified && m.to == o && m.suspect == witness.owner.get() && before(&m.taken)
-        };
-        let asked = hosts.asked.get(&(o, witness.owner.get()));
-        let last = asked.and_then(|times| times.iter().rev().find(|at| **at < witness.at));
-        let last = last.copied().unwrap_or(witness.at);
-        for &(r, name) in &outside {
-            let times = heard.get(&(r, x)).map_or(&[][..], |times| &times[..]);
-            let recent = times
-                .iter()
-                .rev()
-                .find(|u| **u <= last && **u + onset > last);
-            if let Some(&u) = recent {
-                let said = |m: &&Wire| m.from == r && m.kind.is_multiple_of(2) && m.sent >= u;
-                let told = hosts.wire.iter().filter(about).any(|m| said(&m));
-                let heard = |m: &Wire| said(&m) && m.kind == 4 && m.reading == HEARD;
-                let heard = hosts.wire.iter().filter(about).any(heard);
-                found(Code::Heard, name.get(), u, (told, u8::from(heard)));
-            }
-        }
-        if !witness.suspecting {
-            let bounds = watch_bounds();
-            let rest = u64::from(bounds.arbiter.rounds) * H + bounds.detect.jitter;
-            let asked = |m: &&Wire| {
-                let asks = m.from == o && m.from_boot == witness.boot && m.kind % 2 == 1;
-                asks && m.suspect == witness.owner.get() && before(&m.sent)
-            };
-            let newest = hosts.wire.iter().filter(asked).max_by_key(|m| m.sent);
-            let generation = newest.map(|m| m.generation);
-            let vetoes = |m: &&Wire| {
-                let answers =
-                    m.asker_boot == witness.boot && outside.iter().any(|(r, _)| *r == m.from);
-                let heard = m.kind == 4 && m.reading == HEARD && Some(m.generation) == generation;
-                heard && answers && m.taken + rest > witness.at
-            };
-            if let Some(m) = hosts.wire.iter().filter(about).find(vetoes) {
-                found(Code::Behind, hosts.nodes[m.from].host.get(), m.taken, NONE);
-            }
-            continue;
-        }
-        let required = (outside.iter()).filter(|(_, h)| counted.iter().all(|(c, _)| c != h));
-        let mut first = 0;
-        let mut whole = true;
-        let mut lasts = Vec::new();
-        for &(r, name) in required {
-            let answers = hosts.wire.iter().filter(about);
-            let answers =
-                answers.filter(|m| m.from == r && m.kind == 4 && m.to_boot == witness.boot);
-            let Some(held) = standing(answers) else {
-                found(Code::Unanswered, name.get(), 0, NONE);
-                whole = false;
-                continue;
-            };
-            let Some(since) = held.since else {
-                found(
-                    Code::Standing,
-                    name.get(),
-                    held.newest.taken,
-                    (false, held.newest.reading),
-                );
-                whole = false;
-                continue;
-            };
-            first = first.max(since);
-            let times = heard.get(&(r, x)).map_or(&[][..], |times| &times[..]);
-            for answer in &held.run {
-                let untrue = times
-                    .iter()
-                    .find(|u| **u <= answer.sent && **u + onset > answer.sent);
-                if let Some(&u) = untrue {
-                    found(Code::Untrue, name.get(), u, NONE);
-                }
-            }
-            let later = |boot: u8| boot > held.newest.from_boot;
-            let beats = hosts.first_deliveries.iter();
-            let known = (beats.filter(|t| t.to == o && t.from == r && before(&t.turn)))
-                .any(|t| later(t.boot))
-                || (hosts.wire.iter())
-                    .any(|m| m.to == o && m.from == r && before(&m.taken) && later(m.from_boot));
-            if known {
-                found(Code::Boot, name.get(), held.newest.sent, NONE);
-            }
-            lasts.push((name, held.newest.sent, held.run.len()));
-        }
-        if !whole {
-            continue;
-        }
-        let mut twice = witness.at >= first.saturating_add(H);
-        if !twice {
-            found(Code::Early, 0, first, NONE);
-        }
-        for &(name, sent, answers) in &lasts {
-            if sent < first || answers < 2 {
-                found(Code::Once, name.get(), sent, NONE);
-                twice = false;
-            }
-        }
-        if !twice {
-            continue;
-        }
-        let sent = lasts.iter().map(|(_, sent, _)| *sent).min();
-        let start = sent.map_or(u64::MAX, |sent| sent.min(witness.at - H));
-        let paused = |&&(node, _, to): &&(usize, u64, u64)| node == o && to > start && before(&to);
-        if let Some(&(_, _, to)) = hosts.gaps.iter().find(paused) {
-            found(Code::Pause, 0, to, NONE);
-        }
-        let counts: Vec<_> = (hosts.counts.iter())
-            .filter(|(at, node, ..)| *node == o && before(at))
-            .collect();
-        for (at, (when, _, counted, _)) in counts.iter().enumerate() {
-            let stood = counts.get(at + 1).is_none_or(|next| next.0 > start);
-            let apart = counted.iter().find(|(_, at)| *at != inside);
-            if let (true, true, Some((y, _))) = (witness.suspecting, stood, apart) {
-                found(Code::Outside, y.get(), *when, NONE);
-                break;
-            }
         }
     }
     findings
@@ -945,12 +764,6 @@ pub(crate) fn told(drawn: &Drawn) -> String {
     lines.join("\n  ")
 }
 
-fn faults(hosts: &Hosts) -> Vec<Finding> {
-    let kept =
-        |finding: &Finding| finding.code != Code::Heard || (finding.suspecting && finding.told);
-    check(hosts).into_iter().filter(kept).collect()
-}
-
 fn sweep(seeds: std::ops::Range<u64>) {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16)) as u64;
     let found = std::sync::Mutex::new(Vec::new());
@@ -960,11 +773,10 @@ fn sweep(seeds: std::ops::Range<u64>) {
             scope.spawn(move || {
                 for seed in seeds.filter(|seed| seed % threads == thread) {
                     let drawn = draw(seed);
-                    let Some(first) = faults(&play(&drawn)).first().copied() else {
+                    let Some(first) = check(&play(&drawn)).first().copied() else {
                         continue;
                     };
-                    let same = |f: &Finding| f.code == first.code;
-                    let small = shrink(drawn, &|next| faults(&play(next)).iter().any(same));
+                    let small = shrink(drawn, &|next| !check(&play(next)).is_empty());
                     let line = format!("seed {seed}: {first:?}\n  {}", told(&small));
                     found.lock().unwrap().push(line);
                 }
@@ -1060,13 +872,51 @@ fn an_owner_that_two_hosts_past_the_draw_of_eight_hear_is_named_by_nobody() {
         BTreeMap::new(),
         "hosts 10 and 12 answer HEARD"
     );
-    assert_eq!(faults(&hosts), []);
+    assert_eq!(check(&hosts), []);
     let named: Vec<(u64, u64)> = firsts(&play(&unasked(drawn))).into_keys().collect();
     assert_eq!(
         named,
         [(3, 1)],
         "with every ask lost, the eight requests of host 3 pass hosts 10 and 12 and nine hosts answer DEAD"
     );
+}
+
+fn apart(hosts: std::ops::RangeInclusive<u64>) -> Vec<Event> {
+    let once = |host: u64| {
+        let from = AT - 3 * H - Q - host * 7 % 24 * Q;
+        Event::Down {
+            host,
+            from,
+            until: from + Q,
+            lower: false,
+        }
+    };
+    hosts.map(once).collect()
+}
+
+#[test]
+fn an_owner_that_two_hosts_hear_is_named_by_nobody_where_each_agent_started_at_its_own_time() {
+    let version = Version::even(&[4; 4]);
+    let deaf: Vec<u64> = (version.outside(0).into_iter())
+        .filter(|h| *h != 10 && *h != 12)
+        .collect();
+    let mut events = apart(1..=16);
+    events.push(Event::Cut {
+        links: both_ways(&[1], &deaf),
+        from: AT,
+        until: u64::MAX,
+        what: 0,
+    });
+    let mut drawn = fixed(&[4; 4], full(&version), events, 4);
+    drawn.delay = Q;
+    let named = |hosts: &Hosts| -> Vec<u64> {
+        let of_host_1 = firsts(hosts).into_keys().filter(|(_, owner)| *owner == 1);
+        of_host_1.map(|(standby, _)| standby).collect()
+    };
+    let hosts = play(&drawn);
+    assert_eq!(named(&hosts), [0; 0], "hosts 10 and 12 answer HEARD");
+    assert_eq!(check(&hosts), []);
+    assert_ne!(named(&play(&unasked(drawn))), [0; 0], "with every ask lost");
 }
 
 #[test]
@@ -1082,17 +932,19 @@ fn a_lost_host_is_named_at_the_same_turn_with_the_asks_and_with_every_ask_lost()
             until: u64::MAX,
             lower: false,
         };
-        let drawn = fixed(&sizes, full(&version), vec![down], seed);
-        let asked = firsts(&play(&drawn));
         let standbys = full(&version)
             .iter()
             .filter(|(owner, _)| *owner == 1)
             .count();
-        assert_eq!(asked.len(), standbys, "{sizes:?}, seed {seed}: {asked:?}");
-        assert_eq!(
-            asked,
-            firsts(&play(&unasked(drawn))),
-            "{sizes:?}, seed {seed}"
-        );
+        let together = vec![down.clone()];
+        let mut started_apart = apart(2..=version.placed.len() as u64);
+        started_apart.push(down);
+        for (events, starts) in [(together, "in one turn"), (started_apart, "apart")] {
+            let drawn = fixed(&sizes, full(&version), events, seed);
+            let asked = firsts(&play(&drawn));
+            let said = format!("{sizes:?}, seed {seed}, agents started {starts}");
+            assert_eq!(asked.len(), standbys, "{said}: {asked:?}");
+            assert_eq!(asked, firsts(&play(&unasked(drawn))), "{said}");
+        }
     }
 }
