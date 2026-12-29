@@ -5240,7 +5240,9 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
   that every unit's `cell-record` holds, its `phases` under the name `run_phases`, since the record's own `phases`
   holds the windows. One that no unit states reads `unstated`, as in a record of a build from before it; beside
   exit 1 each is null, and a record that states the text `unstated` or a null for one of them is refused as
-  `missing`. Units that differ in one of the five, one that lacks it among them, are refused as `unlike`.
+  `missing`. Units that differ in one of the five are refused as `unlike`, a unit of an earlier build that lacks it
+  among them. A record that lacks one beside a member of a later build is refused as `missing`, as the second point
+  below says.
 - `fills_in_flight` is the count of fills that `load` and `refill` hold in flight at once, 1 to 1024, so the rate of
   `load` stands under it. `steady` and `saturation` hold the workload file's `concurrency`.
 - Units that differ in `pool_bytes` or `concurrency` are refused as `unlike` as well, and so is a unit that states
