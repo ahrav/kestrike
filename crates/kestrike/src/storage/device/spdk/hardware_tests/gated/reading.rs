@@ -314,6 +314,7 @@ pub(crate) fn refusal(name: &str) -> Option<RefusalReason> {
         "DeviceGone" => RefusalReason::DeviceGone,
         "NotVerified" => RefusalReason::NotVerified,
         "Unsupported" => RefusalReason::Unsupported,
+        "HolderOnly" => RefusalReason::HolderOnly,
         _ => return None,
     };
     Some(reason)

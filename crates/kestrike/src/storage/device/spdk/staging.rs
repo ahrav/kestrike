@@ -30,6 +30,10 @@ use super::certify::{self, Record};
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
+/// A Report's record holds this range. No read of the namespace adjoins it, and it keeps a failed Report apart
+/// from a failed write.
+pub(crate) const REPORT_RANGE: (u64, u64) = (u64::MAX - 1, u64::MAX - 1);
+
 const PINS: usize = 256;
 
 pub(crate) const LIST_PIECES: usize = crate::storage::device::LIST_HOLDS + 2;

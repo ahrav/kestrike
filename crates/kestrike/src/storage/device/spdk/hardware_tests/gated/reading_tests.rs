@@ -581,10 +581,11 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
         RefusalReason::InvalidRange => RefusalReason::DeviceGone,
         RefusalReason::DeviceGone => RefusalReason::NotVerified,
         RefusalReason::NotVerified => RefusalReason::Unsupported,
-        RefusalReason::Unsupported => RefusalReason::QueueFull,
+        RefusalReason::Unsupported => RefusalReason::HolderOnly,
+        RefusalReason::HolderOnly => RefusalReason::QueueFull,
     };
     let mut reason = RefusalReason::QueueFull;
-    for _ in 0..5 {
+    for _ in 0..6 {
         assert_eq!(refusal(&format!("{reason:?}")), Some(reason));
         reason = next(reason);
     }
