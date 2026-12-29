@@ -1662,7 +1662,8 @@ fn an_exclusion_by_an_unknown_outcome_is_inconclusive() {
 /// a member that a hit serves or damage excuses. The judgment stays
 /// inconclusive with the fact behind the activation or on another label,
 /// with both facts, and with a binding beside another unanswered effect that
-/// may have removed the entry. The history with no fact row is the timed-out
+/// may have removed the entry; a further invalidation that cannot cover the
+/// entry leaves the binding to decide. The history with no fact row is the timed-out
 /// arm of [`an_exclusion_by_an_unknown_outcome_is_inconclusive`]. Another
 /// entry is captured ahead in every case, under a cancelled invalidation. An
 /// exclusion takes it out beside a timed-out publication of another label,
@@ -1689,6 +1690,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         BothRestored,
         Replaced,
         InvalidatedAgain,
+        InvalidatedElsewhere,
     }
     let revived = "a recovery-safe exclusion was revived after restart";
     let unserved = "a retained entry outside every damage set was never served after host loss";
@@ -1712,11 +1714,14 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         (Edit::BothRestored, Err(Some(revived))),
         (Edit::Replaced, Err(None)),
         (Edit::InvalidatedAgain, Err(None)),
+        (Edit::InvalidatedElsewhere, Err(Some(unserved))),
     ];
     for (edit, expected) in cases {
         let mut s = Script::new();
         s.publish(J, C, BODY);
-        s.publish(K, A, BODY);
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(3);
+        s.close(publication, Some(ACK));
         s.captured(RECOVERED, (J, C), cut, (0, 2));
         let captured = s.captured(RECOVERED, (K, A), cut, (0, 1));
         s.invalidate(J, cancelled);
@@ -1747,8 +1752,15 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             Edit::Behind => {}
             _ => s.fact(RECOVERED, K, A, bound),
         }
-        if edit == Edit::InvalidatedAgain {
-            s.invalidate(K, timed_out);
+        if matches!(edit, Edit::InvalidatedAgain | Edit::InvalidatedElsewhere) {
+            // The entry stands at version 3, which the second one covers or does not.
+            let version = if edit == Edit::InvalidatedAgain { 3 } else { 7 };
+            let mut open = s.begin_invalidate(K);
+            open.set_covers(Cover::Range {
+                lo: version,
+                hi: version,
+            });
+            s.close(open, Some(timed_out));
         }
         if matches!(edit, Edit::Surfaced | Edit::Excused) {
             s.damaged(RECOVERED, Some(1));
