@@ -107,6 +107,7 @@ impl Planned {
                 queue_blocks: QUEUE_BLOCKS,
                 oldest_ns: STALL_NS,
                 uncertified: journal,
+                rest_ns: 50_000_000,
             },
             step: journal,
             margin: 0,

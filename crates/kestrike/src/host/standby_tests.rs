@@ -5638,5 +5638,60 @@ fn a_witness_in_the_period_of_a_renewal_starts_its_takeover_and_the_period_write
     assert_eq!(volume_now(&store).stated(c_host()), None);
 }
 
+#[test]
+fn a_renewal_whose_vetting_step_refuses_writes_its_limits_unadmitted_once_and_ends_the_wait() {
+    type Step<'s> = &'s dyn Fn(&VolumeRecord, &ShardRecord) -> Result<(), String>;
+    let (small, large) = (limits_of(17), limits_of(62));
+    let refusing: Step<'_> = &|_, _| Err("the step refuses".to_owned());
+    let unwinding: Step<'_> = &|_, _| panic!("the vetting step unwinds");
+    let fault = Exit::Fault(format!("{UNVETTED}: the step refuses"));
+    let store = store(shard_record(), with_c_and_b());
+    fence_page_zero(&store);
+    state_b(&store, Some(admitted(small)));
+    designate(&store, Some(b_host()));
+    let rows = [
+        (
+            "a step that unwinds",
+            unwinding,
+            Exit::Rerun(Rerun::Unwound),
+            admitted(small),
+            false,
+        ),
+        ("the first refusal", refusing, fault.clone(), large, true),
+        ("the next start's", refusing, fault, large, false),
+    ];
+    for (case, vet, exit, stated, writes) in rows {
+        let (registry, now) = (own_holds(), Cell::new(0));
+        let stood = stood(
+            &store,
+            &Standby {
+                stated: Some(large),
+                vet,
+                ..standby(b_host(), stored_b().0.unwrap(), &registry, &now)
+            },
+            &mut |period, stop| {
+                stop.store(period == 4, Ordering::Release);
+                None
+            },
+            &persist_b,
+        );
+        assert_eq!(stood.exit, Some(exit), "{case}");
+        assert_eq!(stood.vets, [2], "{case}: one call, behind the role read");
+        let issued = match writes {
+            true => renewal(),
+            false => two_reads(),
+        };
+        assert_eq!(stood.calls, issued, "{case}");
+        assert_eq!(stood.persists.len(), usize::from(writes), "{case}");
+        let now_stated = volume_now(&store).stated(b_host());
+        assert_eq!(now_stated, Some(stated), "{case}");
+        let able = now_stated.is_some_and(|stated| stated.holds(&admitted(large)));
+        assert!(
+            !able,
+            "{case}: an owner of the process's limits reads a target that holds"
+        );
+    }
+}
+
 #[path = "standby_listing_tests.rs"]
 mod listing;
