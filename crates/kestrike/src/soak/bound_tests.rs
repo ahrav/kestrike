@@ -5687,9 +5687,6 @@ fn shipped_under<'l, 'r>(
         nvme,
         limits,
         claim,
-        policy: crate::native::DmaPolicy {
-            allow_no_iommu: true,
-        },
         built: (&SMOKE, &QUICK_BOUND, crate::storage::test_recovery()),
         held: None,
         native: std::marker::PhantomData,

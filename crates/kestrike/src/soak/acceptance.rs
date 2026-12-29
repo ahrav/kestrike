@@ -20,8 +20,8 @@ use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
-    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, NativeDma, Reserved,
-    Watchdog, pci_address, write_signals_blocked,
+    ArenaRegistration, Disarm, DmaObserved, EnvConfig, Environment, NativeDma, Reserved, Watchdog,
+    pci_address, write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
@@ -385,8 +385,7 @@ fn inspected(
         Ok(env) => env,
         Err(error) => return Err(behind(error, release(arena)).into()),
     };
-    let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
-    {
+    let registration = match ArenaRegistration::register(&env, &arena, start.policy()) {
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(

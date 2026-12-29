@@ -844,9 +844,6 @@ fn bound_run<'l, W: Write>(
         nvme: &nvme,
         limits,
         claim,
-        policy: DmaPolicy {
-            allow_no_iommu: bound.allow_no_iommu,
-        },
         built: (&config, bound, recovery),
         held: Some(start),
         native: std::marker::PhantomData,
@@ -1008,7 +1005,6 @@ pub(super) struct Shipped<'l, 'r, N> {
     pub(super) limits: Option<ReservationLimits>,
     /// Each attach uses a share of `claim`, so `claim` keeps the device locked between attaches.
     pub(super) claim: DeviceClaim,
-    pub(super) policy: DmaPolicy,
     /// The inputs of [`storage`] that every build shares.
     pub(super) built: (
         &'r SoakConfig,
@@ -1019,13 +1015,22 @@ pub(super) struct Shipped<'l, 'r, N> {
     pub(super) native: std::marker::PhantomData<N>,
 }
 
+impl<N> Shipped<'_, '_, N> {
+    pub(super) fn policy(&self) -> DmaPolicy {
+        let unheld = DmaPolicy {
+            allow_no_iommu: false,
+        };
+        self.held.as_deref().map_or(unheld, Start::policy)
+    }
+}
+
 impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
     fn register<'a>(
         &mut self,
         env: &'a Environment,
         arena: &'a BufferArena<LinuxPlatform>,
     ) -> Result<ArenaRegistration<'a>, String> {
-        ArenaRegistration::register(env, arena, self.policy)
+        ArenaRegistration::register(env, arena, self.policy())
             .map_err(|error| format!("registration: {}", error.refusal()))
     }
 

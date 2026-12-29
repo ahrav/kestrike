@@ -6,6 +6,7 @@ use crate::bind::{
     ArenaReleased, BootMark, BootMarkRefusal, HeldEntry, HeldRecord, HeldStart, Host, NodePages,
     NvmeBinding, OwnerLock,
 };
+use crate::native::DmaPolicy;
 
 pub(super) const POOL: &str = "/dev/hugepages";
 
@@ -242,6 +243,12 @@ pub(super) fn admitted<'l>(
 impl Start<'_> {
     pub(super) fn files(&self) -> Option<&HeldStart> {
         self.files.as_ref()
+    }
+
+    pub(super) fn policy(&self) -> DmaPolicy {
+        DmaPolicy {
+            allow_no_iommu: self.files.is_some(),
+        }
     }
 
     pub(super) fn build(&mut self) -> Result<(), String> {

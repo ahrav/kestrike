@@ -704,3 +704,71 @@ fn the_run_s_steps_are_told_of_a_stop_at_one_place_behind_the_stop_the_release_a
         "the second build is the next statement: {behind}"
     );
 }
+
+#[test]
+fn the_registration_s_no_iommu_permission_comes_from_a_start_that_holds_files_and_from_nothing_else()
+ {
+    use super::super::bound::Shipped;
+    use super::super::bound_tests::shipped;
+    use crate::native::DmaPolicy;
+    use crate::storage::device::recorded_serving_attach;
+    let rig = Rig::over(recorded_serving_attach("0000:6a:1a.5"));
+    let permits = |allow_no_iommu| DmaPolicy { allow_no_iommu };
+    let unheld = admitted(rig.setup.host(), &rig.setup.lock, &rig.pool, None, 1);
+    let Ok(mut unheld) = unheld else {
+        panic!("premise: a start with no files is admitted");
+    };
+    let mut held = start(&rig);
+    assert_eq!(
+        (held.policy(), unheld.policy()),
+        (permits(true), permits(false)),
+        "(a start that holds files; a start that holds none)"
+    );
+    fn of<'l>(rig: &'l Rig, held: Option<&mut Start<'l>>) -> DmaPolicy {
+        let steps = Shipped {
+            held,
+            ..shipped(&rig.setup, &rig.nvme)
+        };
+        steps.policy()
+    }
+    assert_eq!(
+        (
+            of(&rig, None),
+            of(&rig, Some(&mut unheld)),
+            of(&rig, Some(&mut held))
+        ),
+        (permits(false), permits(false), permits(true)),
+        "the shipped steps: (with no start; with a start that holds no files; with a start that holds \
+         files)"
+    );
+    assert_eq!((held.ended(), unheld.ended()), (Ok(()), Ok(())));
+    assert_eq!(rig.held(), Vec::new());
+
+    use crate::oracle::guard_tests::tokens;
+    let rows = [
+        (
+            include_str!("bound.rs"),
+            "\nimpl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {",
+            "ArenaRegistration::register(env,arena,self.policy())",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\nfn inspected(",
+            "ArenaRegistration::register(&env,&arena,start.policy())",
+        ),
+    ];
+    for (source, head, registers) in rows {
+        let text = &source[source.find(head).unwrap()..];
+        let body = tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+        assert_eq!(
+            (
+                body.matches("ArenaRegistration::register(").count(),
+                body.matches(registers).count(),
+                body.matches("DmaPolicy{").count()
+            ),
+            (1, 1, 0),
+            "{head}: (the registrations in the body; those that take the start's policy; the policies \
+             the body writes out)"
+        );
+    }
+}
