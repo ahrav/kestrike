@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-warm-expiry-and-read-session-counts",
+  "kind": "contract-change",
+  "changed": "Two items that rows of verification/models/links.json cite. First, `convert` in crates/kestrike/src/storage/volume/warm.rs, which the row of the action Recover of tla/Recovery.tla cites: the conversion leaves the same entries out of a warm load as before and now keeps two counts of them. `expired` takes an entry that the tenure's fenced coverage leaves in and whose pair Recovery::retained judges Expired; `omitted` takes every other entry the conversion leaves out, the absent pair's and the coverage's, and the coverage is read ahead of the pair's verdict. Second, the arm `Stage::Ending(status) =>` of the scan in crates/kestrike/src/storage/volume/tick.rs, which the row of the action RDone of tla/Lifecycle.tla cites: a read that ends Complete adds one to VolumeReport.complete_earlier where the session of the record's verified identity differs from the reader's own session.",
+  "property_action": {
+    "action": "none",
+    "reason": "Neither change adds a property or alters one that a model states. The membership Recover models is unchanged: a load restores, leaves out or refuses each entry as it did, and the model holds no count of the entries left out. The delivery RDone models is unchanged: the arm delivers Done once for an ending read and keeps the record as it did, and the model holds no counter of reads. Neither model checks the two counts. Their cases are storage::volume::warm::tests::the_conversion_counts_an_entry_expired_only_on_a_trusted_verdict_outside_the_coverage and storage::volume::warm::tests::a_complete_read_counts_earlier_over_a_recovered_record_and_not_over_the_reader_s_own."
+  }
+}

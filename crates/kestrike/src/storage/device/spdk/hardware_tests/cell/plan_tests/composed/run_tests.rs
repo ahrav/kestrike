@@ -278,7 +278,8 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
         assert!(count(&steady["ended"][word]["acked"]) > 0, "{steady}");
     }
     let invalidated = count(&steady["ended"]["invalidate"]["acked"]);
-    assert!(count(&steady["absent"]) <= invalidated, "{steady}");
+    let looked = count(&steady["held"]) + count(&steady["absent"]);
+    assert!(looked <= invalidated, "{steady}");
     for phase in ["load", "refill"] {
         let acked = count(&phased(&ran, phase)["ended"]["fill"]["acked"]);
         assert_eq!(acked, population, "{phase}");
@@ -287,9 +288,9 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
     let restart = phased(&ran, "restart");
     let open = count(&restart["open"]) as usize;
     assert_eq!(ran.cell.opens[open].open, Opened::Warm);
-    let in_progress: u64 = (refused(&restart).iter())
+    let ahead: u64 = (refused(&restart).iter())
         .map(|(cause, times)| {
-            assert_eq!(cause, "begin InProgress", "{restart}");
+            assert_eq!(cause, "reserve Bootstrapping", "{restart}");
             times
         })
         .sum();
@@ -297,11 +298,12 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
         .map(|word| count(&restart["ended"][word]["refused"]))
         .sum();
     let history = count(&restart["history"]);
-    assert!(history > 0 && history + in_progress == unacked, "{restart}");
+    assert!(history > 0 && history + ahead == unacked, "{restart}");
     let acked = MUTATIONS.map(|word| count(&restart["ended"][word]["acked"]));
     let absent = count(&restart["absent"]);
     assert_eq!(acked, [0, 0, absent], "{restart}");
     assert!(absent > 0, "{restart}");
+    assert_eq!(count(&restart["held"]), 0, "{restart}");
     assert_eq!(count(&restart["evicted"]), 0);
 }
 
@@ -470,6 +472,7 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
             "elapsed_us",
             "ended",
             "evicted",
+            "held",
             "history",
             "issued",
             "maintained",
@@ -616,6 +619,26 @@ fn a_run_charges_each_attach_for_the_population_s_history_where_the_tape_s_keys_
 }
 
 #[test]
+fn a_run_s_record_states_the_count_that_its_phases_held_in_flight() {
+    use super::cell::measure_tests::{inputs, provenance, released};
+    use super::cell::record::{Attached, Unjudged, cell_ended};
+    let (plan, ran) = full_run(895, 531, 8);
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((plan.shape.concurrency, ran.cell.concurrency), (8, 8));
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let run = (&inputs, "made-composed");
+    let stated = |ran: Result<&phases::Ran, String>| {
+        let judge = || Ok::<_, Unjudged>(Vec::new());
+        let scripted = Attached::scripted();
+        let end = cell_ended(run, ran, released(), judge, provenance(), scripted);
+        end.record["concurrency"].clone()
+    };
+    assert_eq!(stated(Ok(&ran.cell)), serde_json::json!(8));
+    assert_eq!(stated(Err("no tenure".to_owned())), Value::Null);
+}
+
+#[test]
 fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_stands() {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
@@ -697,13 +720,18 @@ fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
     let mut tally = Tally {
         issued: [1, 2, 3, 4],
         history: 5,
+        held: 17,
         absent: 6,
         restarted: 7,
         writes_failed: 8,
         ..Tally::default()
     };
-    tally.ended[1][2] = 9;
-    tally.ended[3][3] = 10;
+    tally.ended = [
+        [20, 21, 22, 23, 24, 25],
+        [30, 31, 32, 33, 34, 35],
+        [40, 41, 42, 43, 44, 45],
+        [50, 51, 52, 53, 54, 55],
+    ];
     tally.refused.insert("revoked".to_owned(), 11);
     tally.maintained.insert("open", (12, 13));
     let phased = Phased {
@@ -717,17 +745,25 @@ fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
     assert_eq!(lines.phase(&phased), Ok(()));
     let text = lines.into_text();
     let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
-    let none = || serde_json::json!({"hit": 0, "miss": 0, "acked": 0, "refused": 0, "error": 0, "mismatched": 0});
-    let (mut fill, mut replace) = (none(), none());
-    (fill["acked"], replace["refused"]) = (9.into(), 10.into());
+    let ended = |hit: u64| {
+        serde_json::json!({
+            "hit": hit,
+            "miss": hit + 1,
+            "acked": hit + 2,
+            "refused": hit + 3,
+            "error": hit + 4,
+            "mismatched": hit + 5,
+        })
+    };
     let stated = serde_json::json!({
         "phase": "steady",
         "open": 14,
         "rows": 0,
         "issued": {"get": 1, "fill": 2, "invalidate": 3, "replace": 4},
-        "ended": {"get": none(), "fill": fill, "invalidate": none(), "replace": replace},
+        "ended": {"get": ended(20), "fill": ended(30), "invalidate": ended(40), "replace": ended(50)},
         "refused": {"revoked": 11},
         "history": 5,
+        "held": 17,
         "absent": 6,
         "restarted": 7,
         "evicted": 15,
@@ -935,7 +971,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
  {
     use super::file::seal;
     let mut text = GOLDEN_COMPOSED.to_owned();
-    let samples = "dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd";
+    let samples = "f47b2ad7bab593a49f0a9b6826f9f8a9233b091610f05d0215fb79b02fd84b33";
     assert_eq!(sha256_of(GOLDEN_SAMPLES.as_bytes()), samples);
     assert_eq!(seal(&mut text, samples), Ok(()));
     assert_eq!(text, include_str!("fixtures/composed-sealed.jsonl"));
@@ -961,7 +997,7 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
     );
     assert_eq!(of_a_whole_run, text);
     let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
-    let composed = "a0971d9d0dfe6c8a78c88a886e15c72012b9907d7c3d3fcac55bf09fb7b64df1";
+    let composed = "738ac727d50fb2a0acbb62f431158d9cc1b81768cbbfcf7490731be716cd97c7";
     let stated =
         format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
     assert_eq!(line, stated);

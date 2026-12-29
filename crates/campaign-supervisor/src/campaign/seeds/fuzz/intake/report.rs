@@ -241,13 +241,23 @@ fn error_type(output: &str) -> Option<String> {
     (!named.is_empty()).then_some(named)
 }
 
-pub(super) fn paired(output: &str) -> BTreeMap<String, (String, String)> {
-    let mut pairs = BTreeMap::new();
-    let mut pair = |file: &str, report: &str| {
-        if let Some(named) = place(report).zip(error_type(report)) {
-            pairs.entry(file.to_owned()).or_insert(named);
-        }
-    };
+const AUDITED: &str = "fuzz: audited and tore down ";
+
+const RETAINED: &str = " teardowns; retained ";
+
+/// The worker prints `fuzz: audited and tore down TARGET: CLAIM; N
+/// teardowns; retained KEPT` for a failure it judged. The first `: `
+/// behind [`AUDITED`] ends the target, and the last
+/// `; N teardowns; retained `, with N in decimal digits, ends the claim.
+fn claim(line: &str) -> Option<&str> {
+    let (_, judged) = line.strip_prefix(AUDITED)?.split_once(": ")?;
+    let (judged, _) = judged.rsplit_once(RETAINED)?;
+    let (claim, teardowns) = judged.rsplit_once("; ")?;
+    let counted = !teardowns.is_empty() && teardowns.bytes().all(|byte| byte.is_ascii_digit());
+    counted.then_some(claim)
+}
+
+fn reports<'a>(output: &'a str, mut found: impl FnMut(&'a str, std::ops::Range<usize>)) {
     let (mut report_awaiting_file, mut timeout_awaiting_report) = (None, None);
     let mut end = 0;
     for line in output.split_inclusive('\n') {
@@ -263,7 +273,7 @@ pub(super) fn paired(output: &str) -> BTreeMap<String, (String, String)> {
             continue;
         }
         if let Some((timeout, Some(report))) = timeout_awaiting_report {
-            pair(timeout, &output[report..start]);
+            found(timeout, report..start);
             timeout_awaiting_report = None;
         }
         match file {
@@ -273,7 +283,7 @@ pub(super) fn paired(output: &str) -> BTreeMap<String, (String, String)> {
             }
             Some(file) => {
                 if let Some(report) = report_awaiting_file.take() {
-                    pair(file, &output[report..start]);
+                    found(file, report..start);
                 }
                 timeout_awaiting_report = None;
             }
@@ -291,9 +301,36 @@ pub(super) fn paired(output: &str) -> BTreeMap<String, (String, String)> {
         }
     }
     if let Some((timeout, Some(report))) = timeout_awaiting_report {
-        pair(timeout, &output[report..end]);
+        found(timeout, report..end);
     }
+}
+
+pub(super) fn paired(output: &str) -> BTreeMap<String, (String, String)> {
+    let mut pairs = BTreeMap::new();
+    reports(output, |file, report| {
+        let report = &output[report];
+        if let Some(named) = place(report).zip(error_type(report)) {
+            pairs.entry(file.to_owned()).or_insert(named);
+        }
+    });
     pairs
+}
+
+/// `claimed` associates a claim with the report's input file when the
+/// claim line and a `fuzz: ` counts line immediately precede the report,
+/// in that order.
+pub(super) fn claimed(output: &str) -> BTreeMap<String, String> {
+    let mut claims = BTreeMap::new();
+    reports(output, |file, report| {
+        let mut ahead = output[..report.start].lines().rev();
+        let counted = ahead.next().is_some_and(|line| line.starts_with("fuzz: "));
+        if let Some(claim) = ahead.next().filter(|_| counted).and_then(claim) {
+            claims
+                .entry(file.to_owned())
+                .or_insert_with(|| claim.to_owned());
+        }
+    });
+    claims
 }
 
 #[cfg(test)]

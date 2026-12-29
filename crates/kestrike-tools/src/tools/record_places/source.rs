@@ -1,4 +1,5 @@
-//! [`standing`] matches `words` only within individual lines of `text`.
+//! [`standing`] matches `words` within individual lines of `text` and returns `None` if more
+//! than `most` lines match.
 //!
 //! [`in_tree`] and [`committed`] return one file as a [`Body`] of at most `most` bytes.
 //! [`in_tree`] reads up to `most.saturating_add(1)` bytes to detect an oversized file.
@@ -13,7 +14,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::tools::no_python::{Start, output, output_of};
+use crate::tools::no_python::{Start, output_of};
 use crate::tools::tracker_references::binary;
 
 #[cfg(test)]
@@ -71,12 +72,13 @@ fn position(text: &[u8], needle: &[u8]) -> Option<usize> {
     (!found.is_null()).then(|| found.addr() - text.as_ptr().addr())
 }
 
-/// `standing` returns the 1-based line numbers in `text` that contain `words`. Empty `words`
-/// and `words` that hold a line feed match nothing.
-pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
+/// `standing` returns the 1-based line numbers in `text` that contain `words`, or `None` if
+/// more than `most` lines contain them. Empty `words` and `words` that hold a line feed match
+/// nothing.
+pub(super) fn standing(text: &[u8], words: &str, most: usize) -> Option<Vec<usize>> {
     let needle = words.as_bytes();
     if needle.is_empty() || needle.contains(&b'\n') {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let mut found = Vec::new();
     // `rest` starts at the first byte of line `line`.
@@ -87,6 +89,9 @@ pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
             line += 1;
             ahead = &ahead[feed + 1..];
         }
+        if found.len() == most {
+            return None;
+        }
         found.push(line);
         let Some(feed) = position(behind, b"\n") else {
             break;
@@ -94,8 +99,10 @@ pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
         line += 1;
         rest = &behind[feed + 1..];
     }
-    found
+    Some(found)
 }
+
+const ONE_LINE: u64 = 128;
 
 /// `commit` succeeds when `id` is the full id of a commit in the object store.
 ///
@@ -105,7 +112,7 @@ pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
 pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
     let peeled = format!("{id}^{{commit}}");
     let args = ["rev-parse", "--verify", "--end-of-options", &peeled];
-    let reply = output(start, &args)
+    let reply = output_of(start, &args, ONE_LINE)
         .map_err(|said| format!("the object store holds no commit {id}: {said}"))?;
     match reply.strip_suffix(b"\n") {
         Some(found) if found == id.as_bytes() => Ok(()),
@@ -122,8 +129,8 @@ pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
 /// the look-up names another object.
 pub(crate) fn resolved(start: Start<'_>, commit: &str, path: &str, id: &str) -> Result<(), String> {
     let place = format!("{commit}:{path}");
-    let args = ["rev-parse", "--verify", "--end-of-options", &place];
-    let reply = output(start, &args)?;
+    let args = ["rev-parse", "--verify", "--default", &place];
+    let reply = output_of(start, &args, ONE_LINE)?;
     match reply.strip_suffix(b"\n") {
         Some(found) if found == id.as_bytes() => Ok(()),
         _ => {
@@ -150,7 +157,7 @@ pub(super) fn committed(
     path: &str,
     most: u64,
 ) -> Result<Option<Body>, String> {
-    let kind = output(start, &["cat-file", "-t", id])?;
+    let kind = output_of(start, &["cat-file", "-t", id], ONE_LINE)?;
     match kind.as_slice() {
         b"blob\n" => {}
         b"tag\n" | b"tree\n" | b"commit\n" => return Ok(None),
@@ -159,7 +166,7 @@ pub(super) fn committed(
             return Err(format!("{path}: git cat-file -t states the type {kind:?}"));
         }
     }
-    let stated = output(start, &["cat-file", "-s", id])?;
+    let stated = output_of(start, &["cat-file", "-s", id], ONE_LINE)?;
     let size = stated
         .strip_suffix(b"\n")
         .filter(|size| size.iter().all(u8::is_ascii_digit))

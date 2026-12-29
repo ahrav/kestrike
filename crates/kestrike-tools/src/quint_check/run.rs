@@ -574,12 +574,8 @@ impl<'a> Runner<'a> {
                 Value::Integer(Integer::from(u64::from(port)))
             }),
         );
-        let constants = dispatch.constants(case).map_err(|e| e.0)?;
-        let mut members = Object::new();
-        for (key, value) in constants.entries() {
-            members.insert(key.as_str(), string(value));
-        }
-        record.insert("constants", Value::Object(members));
+        let (member, stated) = dispatch.stated(case).map_err(|e| e.0)?;
+        record.insert(member, Value::Object(stated));
         for (key, value) in facts.into_members() {
             record.insert(key, value);
         }

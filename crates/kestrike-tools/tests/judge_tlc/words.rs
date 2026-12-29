@@ -433,8 +433,8 @@ fn a_usage_fault_exits_2_before_the_evidence_is_read() {
         assert!(printed.err().contains(text), "{printed}");
         assert!(!fixture.evidence.join("report.json").exists());
     };
-    let choices = "argument command: invalid choice: 'verdict' (choose from 'identity', 'judge', \
-                   'pins', 'derive', 'profile-cases', 'model-files')";
+    let choices = "argument command: invalid choice: 'verdict' (choose from 'installed', 'identity', \
+                   'judge', 'pins', 'derive', 'profile-cases', 'model-files')";
     faulted(&["verdict", "--evidence", evidence(&fixture)], choices);
     let needs = "judge needs its arguments; see the usage";
     faulted(

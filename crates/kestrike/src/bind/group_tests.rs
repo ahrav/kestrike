@@ -52,6 +52,16 @@ impl Kernel for ChangingKernel {
         unreachable!("a guard runs no command")
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        _: &str,
+        _: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        unreachable!(
+            "Kernel::start_settled_listing: a guard runs no command, so it reads no listing"
+        )
+    }
+
     fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {
         unreachable!("a guard solicits nothing")
     }

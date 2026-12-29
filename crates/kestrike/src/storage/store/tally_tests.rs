@@ -1,12 +1,15 @@
 //! The store client's outcome tally and watermark alarm (MONITORS-OBSERVE): each tallied outcome counts once under
 //! its record class, and the alarm keeps the first cause that withdrew the client.
 
+use super::dynamo::{Dynamo, Exchange, Fault, text};
 use super::sim::{Arm, MemLog, Recorder, Shared};
 use super::{
-    Alarm, Client, Key, Read, RecordClass, Regression, Store, StoreError, Tallied, Tally, Tracked,
-    WatermarkLog,
+    Alarm, Client, Key, Read, RecordClass, Regression, Relost, Resends, Store, StoreError, Tallied,
+    Tally, Tracked, WatermarkLog,
 };
-use crate::failover::records::{CoveragePage, NamedCheckpoint, ShardRecord, VolumeId};
+use crate::failover::records::{
+    CoveragePage, NamedCheckpoint, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord,
+};
 use crate::storage::store_tests::{advance, client, other_namespace, seeded, shard, withdrawn};
 
 pub(crate) use super::client::tally_saturation_tests::totals;
@@ -488,12 +491,34 @@ fn a_failed_batch_log_write_counts_each_result_it_turned_into_log() {
     assert_eq!(owner.alarm(), Alarm::Log);
 }
 
-/// A batch whose caller's iterator unwinds after an earlier pair regressed keeps `Regression`, the first cause: the
-/// stale pair's double win commits past the version after its condition's, and the unwind that follows leaves the
-/// earlier cause in place.
+/// If the caller's iterator unwinds before the first batch request, the commit count stays unchanged and the client
+/// withdraws with `Log`. A client that an earlier regression withdrew keeps `Regression` through such an unwind.
 #[test]
-fn a_batch_that_unwinds_after_a_regression_keeps_the_first_cause() {
+fn a_batch_that_unwinds_issues_no_request_and_keeps_an_earlier_cause() {
     let store = seeded();
+    let unwinding = |owner: &mut Client<Shared, MemLog>, read: &Read<CoveragePage>| {
+        let next = read.value().clone();
+        let unwound =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner
+                    .replace_all([Some((read, next))].into_iter().chain([None]).map(|pair| {
+                        pair.unwrap_or_else(|| panic!("the caller's iterator unwinds"))
+                    }))
+                    .len()
+            }));
+        let payload = unwound.expect_err("the iterator unwound");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the caller's iterator unwinds")
+        );
+    };
+    let mut clean = client(&store);
+    let read = clean.read::<CoveragePage>(page(1)).unwrap();
+    let commits = store.0.borrow().commit_count(&page(1));
+    unwinding(&mut clean, &read);
+    assert_eq!(store.0.borrow().commit_count(&page(1)), commits);
+    assert_eq!(clean.alarm(), Alarm::Log);
+
     let mut owner = client(&store);
     let read = owner.read::<CoveragePage>(page(0)).unwrap();
     let next = CoveragePage {
@@ -502,21 +527,11 @@ fn a_batch_that_unwinds_after_a_regression_keeps_the_first_cause() {
     };
     advance(&store, page(0));
     store.schedule(Arm::DoubleWin);
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        owner
-            .replace_all(
-                [Some((&read, next))]
-                    .into_iter()
-                    .chain([None])
-                    .map(|pair| pair.unwrap_or_else(|| panic!("the caller's iterator unwinds"))),
-            )
-            .len()
-    }));
-    let payload = unwound.expect_err("the iterator unwound");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
-        Some(&"the caller's iterator unwinds")
+        owner.replace(&read, next).map(drop),
+        Err(StoreError::Regression(Regression::Value(page(0))))
     );
+    unwinding(&mut owner, &read);
     assert_eq!(owner.alarm(), Alarm::Regression);
     withdrawn(&mut owner);
 }
@@ -564,4 +579,350 @@ fn a_tally_since_a_baseline_counts_only_the_outcomes_after_it() {
             (RecordClass::Shard, Tallied::Unavailable, 1)
         ]
     );
+}
+
+/// A store that records the size of each [`Store::write_all`] call it receives.
+struct Calls(Shared, std::rc::Rc<std::cell::RefCell<Vec<usize>>>);
+
+impl Store for Calls {
+    fn read(&mut self, key: &Key) -> Result<Option<super::Item>, super::Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &super::Write) -> super::Outcome {
+        self.0.write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, super::Write)]) -> Vec<super::Outcome> {
+        self.1.borrow_mut().push(writes.len());
+        self.0.write_all(writes)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.0.namespace()
+    }
+}
+
+/// A batch of two page writes reaches the store as one `write_all` call of two writes. Page 0's write is stale and
+/// the store double commits it past the version after its condition's, which is a regression and withdraws the
+/// client. Page 1's write, issued in the same call, commits at the store; the client reports it `Unknown`, counts
+/// it once, and keeps page 1's mark at the version it read. A client that issues the pairs one `write` at a time
+/// fails the call count, and one that adopts a commit judged behind the withdrawal fails the result and the mark.
+#[test]
+fn a_batch_reaches_the_store_as_one_call_and_adopts_nothing_behind_a_withdrawal() {
+    let store = seeded();
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let counted = Calls(store.clone(), std::rc::Rc::clone(&calls));
+    let mut owner = Client::open(counted, MemLog::default()).unwrap();
+    let reads = [0, 1].map(|at| owner.read::<CoveragePage>(page(at)).unwrap());
+    let next = |read: &Read<CoveragePage>| CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    advance(&store, page(0));
+    store.schedule(Arm::DoubleWin);
+    let commits = store.0.borrow().commit_count(&page(1));
+    let results: Vec<Result<(), StoreError>> = owner
+        .replace_all(reads.iter().map(|read| (read, next(read))))
+        .into_iter()
+        .map(|result| result.map(drop))
+        .collect();
+    assert_eq!(*calls.borrow(), [2]);
+    assert_eq!(
+        results,
+        [
+            Err(StoreError::Regression(Regression::Value(page(0)))),
+            Err(StoreError::Unknown)
+        ]
+    );
+    assert_eq!(store.0.borrow().commit_count(&page(1)), commits + 1);
+    assert_eq!(owner.watermark().held(&page(1)), Some(reads[1].version()));
+    assert_eq!(owner.alarm(), Alarm::Regression);
+    assert_eq!(
+        nonzero(owner.outcomes()),
+        [(RecordClass::Page, Tallied::Unknown, 1)]
+    );
+}
+
+struct Short(Shared);
+
+impl Store for Short {
+    fn read(&mut self, key: &Key) -> Result<Option<super::Item>, super::Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &super::Write) -> super::Outcome {
+        self.0.write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, super::Write)]) -> Vec<super::Outcome> {
+        self.0.write_all(writes).split_off(1)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.0.namespace()
+    }
+}
+
+#[test]
+fn a_store_that_returns_fewer_outcomes_than_writes_leaves_every_write_of_the_call_unknown() {
+    let store = seeded();
+    let mut owner = Client::open(Short(store.clone()), MemLog::default()).unwrap();
+    let reads = [0, 1].map(|at| owner.read::<CoveragePage>(page(at)).unwrap());
+    let next = |read: &Read<CoveragePage>| CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    let results: Vec<Result<(), StoreError>> = owner
+        .replace_all(reads.iter().map(|read| (read, next(read))))
+        .into_iter()
+        .map(|result| result.map(drop))
+        .collect();
+    assert_eq!(
+        results,
+        [Err(StoreError::Unknown), Err(StoreError::Unknown)]
+    );
+    for (at, read) in reads.iter().enumerate() {
+        assert_eq!(
+            owner.watermark().held(&page(at as u16)),
+            Some(read.version())
+        );
+    }
+    assert_eq!(owner.alarm(), Alarm::Clear);
+}
+
+#[test]
+fn a_throttled_reply_is_throttled_to_a_batch_and_unknown_to_every_other_write() {
+    let store = seeded();
+    let mut owner = client(&store);
+    let read = owner.read::<CoveragePage>(page(0)).unwrap();
+    let next = || CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    store.schedule(Arm::Throttled { commit: false });
+    let batch: Vec<Result<(), StoreError>> = owner
+        .replace_all([(&read, next())])
+        .into_iter()
+        .map(|result| result.map(drop))
+        .collect();
+    assert_eq!(batch, [Err(StoreError::Throttled)]);
+    assert!(StoreError::Throttled.may_commit());
+    store.schedule(Arm::Throttled { commit: false });
+    assert_eq!(
+        owner.replace(&read, next()).map(drop),
+        Err(StoreError::Unknown)
+    );
+    let record = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    store.schedule(Arm::Throttled { commit: false });
+    assert_eq!(owner.bump(&record).map(drop), Err(StoreError::Unknown));
+    assert_eq!(
+        nonzero(owner.outcomes()),
+        [
+            (RecordClass::Shard, Tallied::Unknown, 1),
+            (RecordClass::Page, Tallied::Unknown, 2),
+        ]
+    );
+    assert_eq!(owner.alarm(), Alarm::Clear);
+}
+
+struct Replies {
+    replies: std::collections::VecDeque<Vec<Result<Option<super::Item>, Fault>>>,
+    calls: std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
+}
+
+impl Exchange for Replies {
+    fn get(&mut self, key: &str) -> Result<Option<super::Item>, Fault> {
+        let mut read = self.get_all(&[key.to_owned()]);
+        read.pop().unwrap_or(Err(Fault::Transport))
+    }
+
+    fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<super::Item>, Fault>> {
+        self.calls.borrow_mut().push(keys.to_vec());
+        self.replies.pop_front().unwrap_or_default()
+    }
+
+    fn write(&mut self, _: &str, _: &super::Write) -> Result<super::Version, Fault> {
+        Err(Fault::Unsent)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        super::sim::NAMESPACE
+    }
+}
+
+#[test]
+fn a_read_of_several_keys_sends_a_lost_key_once_more_and_a_refused_key_once() {
+    let volumes = ["vol-0a", "vol-0b", "vol-0c"].map(|name| VolumeId::new(name).unwrap());
+    let keys = volumes.map(Key::Volume);
+    let named = keys.map(|key| text(&key)).to_vec();
+    let throttled = "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException";
+    let first = vec![
+        Err(Fault::Transport),
+        Err(Fault::Error(throttled.to_owned())),
+        Ok(None),
+    ];
+    let lost = vec![Err(Fault::Unsent), Ok(None), Ok(None)];
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let replies = Replies {
+        replies: [first, vec![Ok(None)], lost].into(),
+        calls: std::rc::Rc::clone(&calls),
+    };
+    let mut client = Client::open(Dynamo(replies), MemLog::default()).unwrap();
+    let mut clock = || None;
+    let mut resends = Resends::timed(16, (0, 10_000_000), &mut clock);
+    let read = client.read_all_resent::<VolumeRecord>(&keys, VOLUME_MAX, &mut resends);
+    let read: Vec<Result<(), StoreError>> = read.into_iter().map(|read| read.map(drop)).collect();
+    assert_eq!(
+        read,
+        [
+            Err(StoreError::Absent),
+            Err(StoreError::Unavailable),
+            Err(StoreError::Absent)
+        ],
+        "the lost key answers at its second send, and the throttled key keeps its one refusal"
+    );
+    assert_eq!(resends.left(), 15);
+    assert_eq!(*calls.borrow(), [named.clone(), named[..1].to_vec()]);
+    assert_eq!(
+        nonzero(client.outcomes()),
+        [(RecordClass::Volume, Tallied::Unavailable, 2)],
+        "the lost first send and the refused read"
+    );
+    let read = client.read_all::<VolumeRecord>(&keys);
+    let failed = read
+        .iter()
+        .filter(|read| read.as_ref().err() == Some(&StoreError::Unavailable));
+    assert_eq!(
+        failed.count(),
+        1,
+        "a read with no second sends fails at its lost send"
+    );
+    assert_eq!(calls.borrow().len(), 3);
+}
+
+const TICK_US: u64 = 10_000_000;
+
+fn volume_keys() -> [Key; 2] {
+    ["vol-0a", "vol-0b"].map(|name| Key::Volume(VolumeId::new(name).unwrap()))
+}
+
+type ScriptedCalls = std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>;
+
+fn scripted(
+    replies: Vec<Vec<Result<Option<super::Item>, Fault>>>,
+) -> (Client<Dynamo<Replies>, MemLog>, ScriptedCalls) {
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let replies = Replies {
+        replies: replies.into(),
+        calls: std::rc::Rc::clone(&calls),
+    };
+    let client = Client::open(Dynamo(replies), MemLog::default()).unwrap();
+    (client, calls)
+}
+
+#[test]
+fn a_call_of_second_sends_passes_over_a_key_lost_in_the_tick_before_and_sends_the_other() {
+    let [free, held] = volume_keys();
+    let lost = || Err(Fault::Transport);
+    let (mut client, calls) = scripted(vec![
+        vec![lost()],
+        vec![lost()],
+        vec![lost(), lost()],
+        vec![Ok(None)],
+        vec![lost()],
+        vec![lost()],
+        vec![Ok(None)],
+    ]);
+    let mut relost = Relost::default();
+    let mut tick = |keys: &[Key], times: [u64; 3]| {
+        relost.turn();
+        let mut times = times.into_iter();
+        let mut clock = move || times.next();
+        let mut resends = Resends::timed(16, (0, TICK_US), &mut clock).over(&mut relost);
+        let read = client.read_all_resent::<VolumeRecord>(keys, VOLUME_MAX, &mut resends);
+        let read: Vec<Result<(), StoreError>> =
+            read.into_iter().map(|read| read.map(drop)).collect();
+        (read, resends.left())
+    };
+    let (unavailable, absent) = (Err(StoreError::Unavailable), Err(StoreError::Absent));
+    assert_eq!(
+        tick(&[held], [0, 1, 2]),
+        (vec![unavailable], 15),
+        "premise: the key is lost at both sends of the first tick"
+    );
+    assert_eq!(
+        tick(&[free, held], [8_500_000, 9_500_000, 9_600_000]),
+        (vec![absent, unavailable], 15),
+        "both keys are lost at 9.5 s of a tick of 10 s, 1 s behind the call's start: the second send carries the \
+         key that the tick before read"
+    );
+    assert_eq!(
+        tick(&[held], [8_500_000, 9_500_000, 9_600_000]),
+        (vec![unavailable], 16),
+        "a key passed over stays held for the tick behind it"
+    );
+    assert_eq!(
+        tick(&[held], [0, 1_000_000, 1_100_000]),
+        (vec![absent], 15),
+        "a second send that ends inside the tick is made"
+    );
+    let [free, held] = [free, held].map(|key| text(&key));
+    let sent = [
+        vec![held.clone()],
+        vec![held.clone()],
+        vec![free.clone(), held.clone()],
+        vec![free],
+        vec![held.clone()],
+        vec![held.clone()],
+        vec![held],
+    ];
+    assert_eq!(*calls.borrow(), sent);
+}
+
+#[test]
+fn a_single_read_lost_in_the_tick_before_is_sent_once_where_its_second_send_would_pass_the_tick() {
+    let [free, held] = volume_keys();
+    let lost = || Err(Fault::Transport);
+    let (mut client, calls) = scripted(vec![
+        vec![lost()],
+        vec![lost()],
+        vec![lost()],
+        vec![lost()],
+        vec![Ok(None)],
+    ]);
+    let mut relost = Relost::default();
+    let mut read = |key: Key, times: [u64; 3], relost: &mut Relost| {
+        let mut times = times.into_iter();
+        let mut clock = move || times.next();
+        let mut resends = Resends::timed(16, (0, TICK_US), &mut clock).over(relost);
+        let read = client.read_resent::<VolumeRecord>(key, &mut resends);
+        (read.map(drop), resends.left())
+    };
+    let late = [8_500_000, 9_500_000, 9_600_000];
+    assert_eq!(
+        read(held, [0, 1, 2], &mut relost),
+        (Err(StoreError::Unavailable), 15),
+        "premise: the key is lost at both sends of the first tick"
+    );
+    relost.turn();
+    assert_eq!(
+        read(held, late, &mut relost),
+        (Err(StoreError::Unavailable), 16),
+        "the held key takes no second send"
+    );
+    assert_eq!(
+        read(free, late, &mut relost),
+        (Err(StoreError::Absent), 15),
+        "a key that the tick before read answers at its second send"
+    );
+    let [free, held] = [free, held].map(|key| text(&key));
+    let sent = [
+        vec![held.clone()],
+        vec![held.clone()],
+        vec![held],
+        vec![free.clone()],
+        vec![free],
+    ];
+    assert_eq!(*calls.borrow(), sent);
 }

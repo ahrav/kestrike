@@ -279,6 +279,7 @@ fn a_handoff_inside_the_spacing_of_a_busy_owner_host_is_refused_busy_with_its_fa
     };
     assert_eq!(busy.details, [Some(unreleased)]);
     world.later(1);
+    resumed_in_place(&mut world, &first.admitted[0], operation(7));
     let abandon = Command::Abandon { id: operation(7) };
     let commands = vec![abandon, handoff(&world, 5, 9)];
     let spaced = tick(&mut gate, &mut world, commands);
@@ -287,13 +288,8 @@ fn a_handoff_inside_the_spacing_of_a_busy_owner_host_is_refused_busy_with_its_fa
     assert_eq!(spaced.details, [None, None]);
 }
 
-/// A detail stands beside a handoff that the admission checks refuse `Busy` and beside a handoff answered from its
-/// receipt, and beside no other decision. A handoff whose target stands under a move is refused `HostMove` ahead
-/// of those checks, a copy of the standing `HostMove` is answered `Accepted` by the lookup, a `HostMove` refused
-/// `Busy` for a transfer onto its host is another command, and an id the gate holds for another shard's handoff
-/// is refused `Unknown` by the lookup.
 #[test]
-fn only_a_busy_handoff_and_a_receipt_carry_a_detail() {
+fn a_busy_handoff_and_a_receipt_each_carry_their_detail() {
     let id = MoveId::new([0x4D; 16]);
     let moving = Command::HostMove { host: host(4), id };
     let mut world = ownerless();

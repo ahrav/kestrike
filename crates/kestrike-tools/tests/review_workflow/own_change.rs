@@ -253,7 +253,7 @@ impl Review {
 /// workflow and compares no line of the workflow with the frame. The contract cases hold the step's
 /// keys; these cases judge what the body does, so they reach their own assertions on a body that
 /// reads other variables than the frame's keys pass.
-fn committed_body(first: &str) -> String {
+pub fn committed_body(first: &str) -> String {
     let lines = Workflow::read().lines;
     let first = only(&lines, first);
     let behind = lines[first + 1..].iter();

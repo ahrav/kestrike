@@ -38,7 +38,7 @@ use super::config::StorageConfig;
 use super::device::sim::{Fault, Unwind};
 use super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation};
 use super::evict::Commit;
-use super::extent::{ExtentLocator, HOLD_LIMIT, HeldRun};
+use super::extent::{ExtentLocator, HOLD_LIMIT};
 use super::hit_tests::last_read;
 use super::ledger::EngineBudget;
 use super::lookup::LookupError;
@@ -831,6 +831,9 @@ pub(super) fn churn_storage(geometry: Geometry, collide: bool) -> &'static Stora
         low_units: geometry.low_units(),
         min_free_slots: MIN_FREE_SLOTS,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     let config = StorageConfig {
         body_cap: BODY_CAP,
@@ -1393,9 +1396,9 @@ impl Churn {
             let slots = tables.state.ledger;
             let extents = tables.extents();
             let (raw, free_set) = (extents.ledger(), extents.free_set());
-            let mut holds = ([HeldRun::default(); HOLD_LIMIT], 0);
+            let mut holds = ([(0, 0); HOLD_LIMIT], 0);
             for held in extents.holds() {
-                holds.0[holds.1] = *held;
+                holds.0[holds.1] = (held.start_unit(), u64::from(held.len_units()));
                 holds.1 += 1;
             }
             (slots, raw, free_set, holds)
@@ -1439,14 +1442,14 @@ impl Churn {
                 charged: tracked.units as u64,
             });
         }
-        for held in &holds.0[..holds.1] {
-            derived.waste += held.len as usize * IO_UNIT;
-            derived.held += held.len as usize;
+        for &(start, len) in &holds.0[..holds.1] {
+            derived.waste += len as usize * IO_UNIT;
+            derived.held += len as usize;
             self.census.extents.push(Extent {
                 slot: usize::MAX,
-                start: held.start,
-                len: held.len,
-                charged: held.len,
+                start,
+                len,
+                charged: len,
             });
         }
         let reported = Reported {
@@ -3200,7 +3203,7 @@ fn funded_recovery_hits_within_its_bound() {
         panic!("a violation");
     };
     assert_eq!(
-        (violation.obligation, violation.rule, violation.op),
+        (violation.obligation, violation.rule.text(), violation.op),
         (
             Obligation::Progress,
             "a qualified funded interval produced no exact hit",
@@ -3217,7 +3220,7 @@ fn always_miss_control_fails_progress_at_the_recovery_lookup() {
         panic!("a violation");
     };
     assert_eq!(
-        (violation.obligation, violation.rule, violation.op),
+        (violation.obligation, violation.rule.text(), violation.op),
         (
             Obligation::Progress,
             "a qualified funded interval produced no exact hit",

@@ -27,7 +27,7 @@ use crate::python;
 use crate::text::{TryPiece, text, try_format, try_text};
 use crate::tools::chaos_validate_contract::{fallible, reserve, short};
 
-use super::evidence::{Evidence, FRAMES, Frames};
+use super::evidence::{Evidence, FRAMES, Frames, entered};
 use super::interpreter;
 use super::read::{class_of, created_under, read_regular, removed_under, words_of};
 use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
@@ -849,6 +849,15 @@ fn judged(
             }
         },
     };
+    if directory != "--"
+        && let Err(error) = entered(Path::new(directory))
+        && error.kind() == io::ErrorKind::NotFound
+    {
+        let (head, named) = (": refused the evidence path: ", locale::argument(directory));
+        let words = words_of(&error, Some(&named));
+        warn(err, text!(row_id, head, class_of(&error), ": ", words));
+        return INVALID.exit();
+    }
     let mut parts = Parts::default();
     // The script's interpreter opens the ledger as its lowest free descriptor: 3, or 4 where the
     // receipt's directory holds 3, which it does at an even number of directories below
@@ -867,7 +876,8 @@ fn judged(
     );
     // The script files the receipt of a judge fault and reports its verdict. With a receipt
     // requested and `arming.is_some()`, the allocator holds a reserve through the stage and
-    // releases it at the first refused allocation; `short()` reports that refusal after
+    // releases it at the first refused allocation on a thread outside `unyielding`; `short()`
+    // reports that refusal after
     // `decided` returns. During this decision a reservation receives the retry's error
     // and can return a judge fault with the evidence already read.
     let reserving = arming.is_some() && folder.is_some();

@@ -265,7 +265,7 @@ pub(crate) fn incarnate<'s, 'm>(
         fresh.receive,
         Vec::from(owners),
         (config, &PRINCIPALS),
-        fixed(owner),
+        crate::entropy::fixed_draws(owner),
     );
     let Ok(owner) = started else {
         panic!("an incarnation's owner starts");
@@ -607,8 +607,8 @@ pub(crate) fn restart_scene_keyed(
             let clean = [Faults::default(); 2];
             let seed = 102 + 2 * n as u64;
             let (first, second) = (
-                network(64, 8384, seed, clean),
-                network(64, 8384, seed + 1, clean),
+                network(64, 8400, seed, clean),
+                network(64, 8400, seed + 1, clean),
             );
             let nonce = |actor: usize| boot_nonce(n, actor);
             Fresh {

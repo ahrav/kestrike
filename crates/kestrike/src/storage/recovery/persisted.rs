@@ -2,7 +2,7 @@
 //!
 //! EVIDENCE-ORDER: a [`Persisted`] exists only for a successful write terminal of a mapped metadata command whose recorded range lies in the metadata prefix and is admitted by the area: under the `Atomic` verdict the range qualifies under the attach-time persistence profile, and under the `Sealed` verdict it is one whole 4096-byte block or unit of the prefix; every later metadata write that depends on a block is submitted only after that block's `Persisted`.
 //! ONE-QUALIFIED-WRITE-PER-BLOCK: each metadata block is one `U`-byte write at a `U`-aligned device offset inside `[0, M * IO_UNIT)`, and attach admits only a layout whose every block qualifies whose two root blocks lie inside the root area of the first [`ROOT_UNITS`] units, and whose prefix holds the activation unit. The activation record, the checkpoint units and the delta blocks lie past the root area (`failover::records::Layout`), so no write of theirs reaches a root block.
-//! A checkpoint-unit run writes consecutive units of one stage's reserved slot in one command. [`Persisted::of`] requires a single-block range. Every unit a crash tears in the run lies inside that slot. Publish names the slot only after each unit's read-back matches its staged bytes after its last write (`VerifiedBeforePublish` in `storage::checkpoint`).
+//! A checkpoint-unit run writes consecutive units of one stage's reserved slot in one command. A clear command zeros consecutive units of the delta region ([`Area::span`]). [`Persisted::of`] requires a single-block range. Every unit a crash tears in the run lies inside that slot. Publish names the slot only after each unit's read-back matches its staged bytes after its last write (`VerifiedBeforePublish` in `storage::checkpoint`).
 //! Under the `Sealed` verdict `U` is [`UNIT_BYTES`], and each aligned `U`-byte range inside the prefix qualifies by its range alone. Such a write can tear in 512-byte sectors, so every sector of a root slot, checkpoint unit and delta block carries its block's write identity (SECTOR-IDENTITY in `sector`). Before decoding fields beyond the header's version and layout, each reader checks the block's crc and each sector's identity and follows its corruption row on a mismatch of either (`recovery` module).
 
 use super::super::device::{BlockWrite, DeviceRange, PersistenceProfile, Terminal};
@@ -124,6 +124,12 @@ impl Area {
         let start = block.checked_mul(u64::from(self.layout.unit))?;
         let range = DeviceRange::new(start, self.layout.unit).ok()?;
         (range.end() <= usable).then_some(range)
+    }
+
+    /// A valid span lies entirely within the metadata prefix and may cross block boundaries.
+    pub(crate) fn span(&self, start: u64, len: u32) -> Option<DeviceRange> {
+        let range = DeviceRange::new(start, len).ok()?;
+        (range.end() <= self.layout.metadata_units * UNIT_BYTES).then_some(range)
     }
 }
 

@@ -146,6 +146,36 @@ fn the_case_prints_one_result_the_cell_s_clock_and_the_report_s_line_or_nothing(
     assert_eq!(refused, "standard output: BrokenPipe");
 }
 
+#[test]
+fn the_case_passes_on_each_invalidated_line_of_the_cell_s_check_behind_its_clock() {
+    let (result, clock) = (cell(true, "Warm").to_string(), "{\"source\":\"none\"}");
+    let stated = [
+        "{\"answer\":\"miss\",\"key\":3,\"version\":1}",
+        "{\"answer\":\"stale\",\"key\":5,\"version\":1}",
+    ];
+    let mut whole = printed_by(&[&result], &[clock]);
+    for line in stated {
+        tagged(&mut whole, "INVALIDATED", line).unwrap();
+    }
+    let texted = result.replace("32772", "\"32772\"");
+    let relayed = format!(
+        "\nRESULT {texted}\n\nCLOCK {clock}\n\nINVALIDATED {}\n\nINVALIDATED {}\n",
+        stated[0], stated[1]
+    );
+    let lines = |read: Option<&Read>| {
+        let mut out = Vec::new();
+        printed(&whole, read, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert_eq!(lines(None), relayed);
+    let read = Read::Stands {
+        line: "{\"record\":\"cell-reading\"}\n".to_owned(),
+        fact: None,
+    };
+    let reported = format!("{relayed}\n{READING_TAG} {{\"record\":\"cell-reading\"}}\n");
+    assert_eq!(lines(Some(&read)), reported, "ahead of the reading's line");
+}
+
 /// A gated check reads no crash. Under the event arm, set or by default, it judges the reading of a cycle
 /// that holds a state of the write path, and a word of a crash's instant names none: the check exits 2 with
 /// the cell's check not run and nothing printed. Read as no instant, the word would leave the check with no
@@ -260,7 +290,7 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     for call in [
-        "commands::check_as(",
+        "super::covered::checked(",
         "&mut clock_us, printed)",
         "check_under(var, caller.0, cell, &mut Printed)",
     ] {
@@ -298,4 +328,25 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
         !read.contains("Reader("),
         "the judgment reads no word: {read}"
     );
+}
+
+#[test]
+fn a_check_of_the_reading_refuses_a_point_under_either_arm() {
+    let whole = printed_by(&[&cell(true, "Warm").to_string()], &["{}"]);
+    for arm in [None, Some("event"), Some("control")] {
+        let var = |name: &str| match name {
+            "KESTRIKE_CELL_POINT" => Some(OsString::from("segment-write")),
+            "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+            _ => None,
+        };
+        let runs = Cell::new(0);
+        let cell = |printed: &mut Vec<u8>, _: &Witness| {
+            runs.set(runs.get() + 1);
+            printed.extend_from_slice(&whole);
+            0
+        };
+        let mut out = Vec::new();
+        let ended = check_by(&var, own_euid(), cell, &mut out);
+        assert_eq!((ended, runs.get(), out.len()), (2, 0, 0), "{arm:?}");
+    }
 }

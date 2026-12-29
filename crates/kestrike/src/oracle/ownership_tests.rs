@@ -4,7 +4,7 @@ use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
 use super::ownership::{O1, O2, O3, Step, judge};
 use super::row::Field;
-use super::verdict::{Inconclusive, Verdict, Violation};
+use super::verdict::{Inconclusive, RuleText, Verdict, Violation};
 
 const CUT: CutId = CutId(9);
 const A: Tenure = Tenure { g: 3, a: 10 };
@@ -52,11 +52,13 @@ fn malformed_at(steps: &[Step]) -> OpId {
 
 #[test]
 fn every_ownership_rule_fails_its_minimal_history() {
-    let o1 = "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
-    let o2 = "a withdrawn tenure's device accepted a medium command";
-    let o3 = "a successor recovered from a cut other than the one its volume last made durable";
-    assert_eq!([o1, o2, o3], [O1, O2, O3]);
-    let cases: [(&str, Vec<Step>, Step, Step); 9] = [
+    let o1 =
+        rule!("a deposed tenure's medium command, accepted after its successor's fence, succeeded");
+    let o2 = rule!("a withdrawn tenure's device accepted a medium command");
+    let o3 =
+        rule!("a successor recovered from a cut other than the one its volume last made durable");
+    assert_eq!([o1, o2, o3].map(RuleText::text), [O1, O2, O3]);
+    let cases: [(RuleText, Vec<Step>, Step, Step); 9] = [
         (
             o1,
             vec![fenced(A), fenced(B)],
@@ -295,7 +297,7 @@ fn the_first_of_two_violations_is_the_verdict() {
     let first = Violation {
         obligation: Obligation::Restart,
         op: OpId(1),
-        rule: O3,
+        rule: rule!(O3),
     };
     assert_eq!(judge(&steps), Err(Verdict::Violation(first)));
 }

@@ -30,10 +30,14 @@
 //!
 //! At an owner, `KESTRIKE_OWNER_KEYS` sets the room of its storage: the
 //! limit of its index's visible keys, with one object slot more in the
-//! volume, which maintenance keeps free. A storage of room `N` holds `N`
+//! volume, which maintenance keeps free. `N` is the most visible keys the
+//! storage can hold, an upper bound: a storage of room `N` holds up to `N`
 //! objects that are each published once, the owner's four records among
 //! them, where the volume's 64 MiB of payload and its watermarks hold their
-//! bytes; the start refuses a word that is no count or is below four. At `N`
+//! bytes, and in a room above 28 a bucket chain of its index that is full
+//! through its one overflow bucket, at 14 keys a bucket, can refuse a new
+//! key below `N`; the start refuses a word that is no count or is below
+//! four. At `N`
 //! objects every further fill is refused, a put of a held key among them,
 //! and maintenance evicts nothing to admit one, so a run that puts a held
 //! key again counts that put as one more object. Without the word the
@@ -79,6 +83,7 @@
 //! drivers.
 
 mod hit_gate;
+mod lent;
 mod raw_wire;
 
 use std::cell::RefCell;
@@ -87,6 +92,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(crate) use self::lent::lent;
 use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
@@ -101,7 +107,7 @@ use super::link::{Faults, LinkEnd, Net, TxRelease, network};
 use super::observe::Cuts;
 use super::owner::{Bundle, Keys, Owner, Shutdown};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
+    MEASURED_OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
 };
 use super::packet::PacketPool;
 use super::requests::{RequestId, RequestTable};
@@ -118,8 +124,8 @@ use crate::oracle::{
     Owner as OracleOwner, Recorder, Verdict,
 };
 use crate::sim::round::{Act, Actor, round};
-use crate::storage::device::Spdk;
 use crate::storage::device::scripted_reserving;
+use crate::storage::device::{Native, Spdk};
 use crate::storage::owner_fixture::{
     HARDWARE_METADATA_UNITS, SimControl, TestPlatform, arena_on, device_shaped,
     hardware_storage_holding, hardware_storage_on, heap_storage_on, heap_storage_with_metadata_on,
@@ -128,6 +134,7 @@ use crate::storage::owner_fixture::{
 use crate::storage::{
     BufferArena, BufferConfig, Disk, EngineBudget, FillReserveError, HugepageSize, Maintained,
     NodeMask, PoolKind, QuiesceStatus, SpdkDisk, Storage, TickConfig, Volume, WorkBudget,
+    WritableFill,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -148,7 +155,7 @@ const RAW: usize = 64 << 20;
 const BODY_CAP: usize = 512 << 10;
 /// The engine budget of the volume attach in the owner's start.
 const ATTACH_BUDGET: usize = 1 << 24;
-/// The client's silence after its first round, during which the owner drains on transmit reclamation alone.
+/// The client's silence after its first round, during which the owner drains while no datagram is delivered to it and its payload pool takes descriptors back, by the device's reclamation or by the transport's own release of one the device did not take.
 const QUIET: Duration = Duration::from_secs(2);
 /// How long the client keeps fetching for the owner's close to meet GETs in flight.
 const TAIL: Duration = Duration::from_secs(900);
@@ -344,14 +351,30 @@ fn the_owner_s_room_is_absent_or_a_count_that_holds_its_records() {
 /// residents and one free slot, and a thirteenth key's reservation is
 /// refused by the index.
 ///
-/// Empty, a storage's free slots are its slot count: eight with no room, and
-/// nine at a room of eight, which is therefore not the storage of no room.
+/// Empty, a storage's free slots are its slot count, and its index's visible
+/// limit is its room's key count. The case reads both of the storage that
+/// `owner_storage` builds from the room that `room` returns for a word. No
+/// word gives the fixture's eight slots and eight keys. The word `8` gives
+/// nine slots and eight keys, so it is not the storage of no word. The word
+/// `256` gives 257 slots and 256 keys: a room above the twelve keys the case
+/// fills is read as its count and built with that count as the key limit.
 #[test]
 fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
     let slots =
         |storage: &Storage<TestPlatform>| storage.pool_report().unwrap().ledger.unwrap().slots;
-    assert_eq!(slots(&owner_storage(None)).free, 8);
-    assert_eq!(slots(&owner_storage(Some(8))).free, 9);
+    // The word as the environment holds it, the room it asks, and the empty storage's free slots and visible keys.
+    for (word, asked, free, visible) in [
+        (None, None, 8, 8),
+        (Some("8"), Some(8), 9, 8),
+        (Some("256"), Some(256), 257, 256),
+    ] {
+        let read = room(word.map(std::ffi::OsStr::new));
+        assert_eq!(read, asked, "the room of the word {word:?}");
+        let storage = owner_storage(read);
+        assert_eq!(slots(&storage).free, free, "the free slots of {word:?}");
+        let limit = storage.index_geometry().unwrap().shards()[0].visible;
+        assert_eq!(limit, visible, "the visible keys of {word:?}");
+    }
     let storage = owner_storage(Some(12));
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let capacity = RAW + HARDWARE_METADATA_UNITS as usize * crate::storage::IO_UNIT;
@@ -405,7 +428,10 @@ fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
 /// it publishes every record through the volume, writes the PUT a granted
 /// client sends to the volume, and serves them until its
 /// time passes, requiring, when it serves one client, that some request
-/// drained while no frame arrived, through transmit reclamation alone. It then closes once a request is
+/// drained while no datagram was delivered to the owner and a descriptor
+/// went back to the payload pool, by the device's reclamation or by the
+/// transport's own release of one the device did not take. It then closes
+/// once a request is
 /// live, meeting requests whose reads or device references are in flight,
 /// quiesces the controller to its stop, proves the
 /// controller's and the port's stops before undoing the registration,
@@ -461,8 +487,10 @@ fn the_owner_serves_the_volume() {
 }
 
 /// The owner's stage: the volume's controller beside the port on the one
-/// registration, attached with no authority record. The body takes the
-/// driver for its volume and gives it back once the owner shut down.
+/// registration, attached with no authority record. The body lends the
+/// driver to its volume ([`lent()`]), and the driver is the stage's again
+/// wherever the body leaves: once the owner shut down, and where a check of
+/// the body unwinds.
 struct Controller<'l> {
     lock: &'l OwnerLock,
     disk: Option<SpdkDisk<'l, Spdk>>,
@@ -473,7 +501,7 @@ struct Controller<'l> {
 /// patience bounds the polling, not one quiesce call. A quiesce that found
 /// nothing outstanding leaves the controller enabled; its stop proof needs
 /// the disable.
-fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
+fn disable<D: Disk>(disk: &mut D) -> Result<(), String> {
     let stopping = Instant::now();
     loop {
         match disk.quiesce() {
@@ -487,8 +515,34 @@ fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
     }
 }
 
+/// The stop of a stage that bears a controller, over `disk`, the driver in
+/// the stage's hands: its disable, within the patience, and then its stop
+/// proof. The owner's stage gives this stop, to a release and to a runner
+/// that asks behind an unwind alike.
+///
+/// # Errors
+///
+/// Where the stage holds no driver, where the disable fails or outlasts
+/// the patience, and where the disabled driver gives no proof, which an
+/// earlier stop took.
+pub(crate) fn stage_stop<N: Native>(
+    disk: Option<&mut SpdkDisk<'_, N>>,
+) -> Result<Option<DeviceStopped>, String> {
+    let disk = disk.ok_or("no controller is in its stage's hands")?;
+    disable(disk)?;
+    let proof = disk
+        .stop_proof()
+        .ok_or("the controller's stop is unproven")?;
+    Ok(Some(proof))
+}
+
 impl CallerStage<TestPlatform> for Controller<'_> {
     type Error = String;
+
+    /// The stage brings the volume's controller, so its start runs over an owner's inventory.
+    fn brings_device(&self) -> bool {
+        true
+    }
 
     /// A refused attach whose rollback ended its lease leaves the
     /// registration as it found it. One whose rollback detach the device
@@ -527,12 +581,7 @@ impl CallerStage<TestPlatform> for Controller<'_> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
-        let disk = self.disk.as_mut().ok_or("the body kept the controller")?;
-        disable(disk)?;
-        let proof = disk
-            .stop_proof()
-            .ok_or("the controller's stop is unproven")?;
-        Ok(Some(proof))
+        stage_stop(self.disk.as_mut())
     }
 
     /// A refused detach hands the driver back, and the stage keeps it:
@@ -550,6 +599,9 @@ impl CallerStage<TestPlatform> for Controller<'_> {
 /// with the driver `controller` attached: over `storage` it serves `clients`
 /// clients for `seconds`, closes, drains, shuts down and disables the
 /// controller, gives the driver back to `controller` and returns the port.
+/// The volume holds the driver as a lent one, so an exit ahead of the
+/// owner's shutdown, an unwind among them, gives the driver back as well,
+/// enabled as that exit left it.
 fn serve_the_volume<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     controller: &mut Controller<'_>,
@@ -564,7 +616,7 @@ fn serve_the_volume<'e>(
         pools,
         ..
     } = dataplane;
-    let disk = controller.disk.take().expect("the stage attached it");
+    let disk = lent(&mut controller.disk).expect("the stage attached it");
     let allowances = burst.port().allowances();
     let mut volume = Volume::attach(
         storage,
@@ -583,7 +635,7 @@ fn serve_the_volume<'e>(
     let cache = storage.issue_cache().unwrap();
     let cache_registration = cache.register().unwrap();
     let mut owner = Owner::start(
-        OWNER,
+        MEASURED_OWNER,
         Bundle {
             cache,
             registration: cache_registration,
@@ -605,24 +657,10 @@ fn serve_the_volume<'e>(
     for (n, &(body, metadata)) in RECORDS.iter().enumerate() {
         let bytes = record(n);
         let mut fill = reserve(storage, &key(n as u8 + 1), metadata, body).expect("a fill");
-        let mut taken = 0;
-        while !owner.fill_progress(&fill).is_ready() {
-            assert!(
-                !owner.fill_progress(&fill).failed,
-                "every write of record {n} succeeds"
-            );
-            if taken < bytes.len()
-                && let Ok(count) = owner.receive_fill(
-                    &mut fill,
-                    &bytes[taken..],
-                    &mut crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX),
-                )
-            {
-                taken += count;
-            }
+        fill_record(&mut owner, &mut fill, n, &bytes, |owner| {
             owner.poll(now_us(start));
             assert!(start.elapsed() < PATIENCE, "record {n}'s writes finished");
-        }
+        });
         drop(
             owner
                 .publish_fill(fill, u64::MAX, 4, &mut WorkBudget::new(1 << 16))
@@ -701,7 +739,8 @@ fn serve_the_volume<'e>(
     } = owner.shutdown().map_err(|_| "shut down").unwrap();
     drop((cache, cache_registration));
     // The disable stands ahead of the port's DMA stop, which follows this body. The stage's own disable then
-    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs.
+    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs, and for
+    // a body that unwinds ahead of this line, where the runner asks the stage's stop.
     disable(&mut disk).unwrap_or_else(|error| panic!("{error}"));
     let sent = burst.report();
     eprintln!("burst {sent:?}");
@@ -710,8 +749,47 @@ fn serve_the_volume<'e>(
         "allowances before {allowances:?} after {:?}",
         port.allowances()
     );
-    controller.disk = Some(disk);
+    drop(disk);
     port
+}
+
+/// Streams record `n`'s `bytes` into `fill` through `owner` until the fill
+/// reads ready, every unit of the record written. A pass hands the owner's
+/// receive the bytes not yet taken, which is an empty slice once every byte
+/// is taken, and then runs `turn`, which polls the owner, behind whatever its
+/// device needs to end commands, and bounds the fill.
+///
+/// A submit the volume refuses for want of a write slot leaves its segment
+/// staged, and the receive that takes the record's last byte returns `Ok` all
+/// the same. Only a later receive submits a staged segment: `fill_progress`
+/// observes, and `poll` applies the terminals of submitted commands. So the
+/// receive runs in every pass, with no input once every byte is taken.
+///
+/// # Panics
+///
+/// When a write of the record failed, and where `turn` panics.
+fn fill_record<'s, 'a, 'm, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'s, 'a, 'm, TestPlatform, D, T>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    n: usize,
+    bytes: &[u8],
+    mut turn: impl FnMut(&mut Owner<'s, 'a, 'm, TestPlatform, D, T>),
+) {
+    let mut taken = 0;
+    while !owner.fill_progress(fill).is_ready() {
+        assert!(
+            !owner.fill_progress(fill).failed,
+            "every write of record {n} succeeds"
+        );
+        if let Ok(count) = owner.receive_fill(
+            fill,
+            &bytes[taken..],
+            &mut WorkBudget::with_io(0, usize::MAX, usize::MAX),
+        ) {
+            taken += count;
+        }
+        turn(owner);
+    }
 }
 
 /// The burst logic over `port` from this host's `station` toward `stations`.
@@ -1017,7 +1095,7 @@ fn ends<'m, D: Datagrams<'m>>(
     );
 }
 
-/// Fetches record `n`, getting it again while the owner answers `RequestPressure`: the owner keeps a cancelled or timed-out GET active on its wire slot until its read drains and its terminal is sent, so a GET that reuses the slot sooner meets pressure until then.
+/// Fetches record `n`, getting it again while the owner answers `RequestPressure`: the CANCEL of a cancelled or timed-out GET frees its wire slot, and the GET's record keeps its table slot and its peer's share until its read drains, so a later GET can meet pressure until then.
 fn fetch_admitted<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     n: usize,
@@ -1532,12 +1610,19 @@ fn stopped(gone: &mut [bool; 2], served: &[u32; 2], at: usize, cycle: usize, why
 }
 
 /// Counts the owner's quiet drains: runs of polls that begin at a poll that
-/// received a frame and left requests live, receive no frame after, see a
-/// device return at one of their frameless polls, and end at the first poll
-/// that leaves no request live.
+/// received a frame and left requests live or, where no run stands, at a
+/// frameless poll that finds requests live, receive no frame after, read a
+/// return at one of their frameless polls, and end at the first poll
+/// that leaves no request live. A frame is a datagram the transport
+/// delivered to the owner at that poll, and a return is the flag the caller
+/// hands [`QuietDrains::observe`]. On the pair it is a rise of the payload
+/// pool's count of returns: a descriptor went back to the pool, by the
+/// device's reclamation or by the transport's own release of one the device
+/// did not take, a segment of a chain or the descriptor of a build that
+/// failed. In memory it is a fall of the references the link holds.
 #[derive(Default)]
 struct QuietDrains {
-    /// When the current run began, and whether a device returned a reference at one of its frameless polls.
+    /// When the current run began, and whether a return was read at one of its frameless polls.
     run: Option<(u64, bool)>,
     drains: u32,
 }
@@ -1725,6 +1810,72 @@ impl<'m> Pump<'m, LinkEnd<'m>> for Simulated<'_, '_, '_, '_, '_> {
     }
 }
 
+/// The fill of [`the_owner_serves_the_volume`] over the simulated owner, with
+/// its disk ending one write command a turn: [`fill_record`] streams the
+/// corpus's large record through a volume with fewer write slots than the
+/// record has write commands. The slots stay full while bytes remain, so the
+/// receive that takes the record's last byte returns with two of the record's
+/// writes unsubmitted for want of a slot. The fill reads ready all the same,
+/// every unit submitted and no write failed, inside its bound on turns: the
+/// receives with no input submit those writes, one for each slot a turn
+/// frees. A loop that receives only while bytes remain leaves the fill short
+/// of them, with no write failed, and ends at the bound.
+#[test]
+fn the_record_fill_submits_a_write_refused_at_its_last_byte() {
+    /// Units of 4,096 bytes the record occupies on the device.
+    const UNITS: u32 = 59;
+    /// Write slots the volume leaves the fill, and write commands the record takes: 7 < 15.
+    const WRITE_SLOTS: u64 = 7;
+    const WRITE_COMMANDS: u64 = 15;
+    const { assert!(WRITE_SLOTS < WRITE_COMMANDS) };
+    /// Receive-write buffers of the arena, at least the header's, one for each write slot and one for a write that waits, so the write slots are what stops the stream.
+    const BUFFERS: u32 = 16;
+    const { assert!(WRITE_SLOTS + 2 <= BUFFERS as u64) };
+    /// Turns the fill gets. The record needs 15 completions, and the disk gives one a turn.
+    const TURNS: u64 = 30;
+    // The corpus's large record: 241,011 bytes of body with 48 of metadata.
+    let n = 2;
+    let (body, metadata) = RECORDS[n];
+    let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
+    let buffers = arena_on(TestPlatform::heap(4096), 16, BUFFERS);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8400, SESSION, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    assert_eq!(
+        owner.volume_write_room() as u64,
+        WRITE_SLOTS,
+        "the write slots the volume leaves the fill"
+    );
+    let written = owner.volume_report().writes_submitted;
+    let bytes = record(n);
+    let mut fill = reserve(&storage, &key(n as u8 + 1), metadata, body).expect("a fill");
+    let mut turn = 0;
+    fill_record(&mut owner, &mut fill, n, &bytes, |owner| {
+        assert!(
+            turn < TURNS,
+            "record {n}'s fill is ready within {TURNS} turns: {} of its {WRITE_COMMANDS} write commands are submitted",
+            owner.volume_report().writes_submitted - written
+        );
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut || control.tick(1)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * TURN_US)),
+        ]);
+        turn += 1;
+    });
+    let (progress, report) = (owner.fill_progress(&fill), owner.volume_report());
+    assert_eq!(
+        (progress.submitted_units, progress.len_units),
+        (UNITS, UNITS),
+        "every unit of the record is submitted"
+    );
+    assert!(progress.is_ready(), "the fill reads ready");
+    assert_eq!(
+        (report.writes_submitted - written, report.writes_failed),
+        (WRITE_COMMANDS, 0),
+        "the record's write commands, none of them failed"
+    );
+}
+
 #[test]
 fn the_client_scenario_passes_over_the_simulated_owner() {
     let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
@@ -1737,7 +1888,7 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
         .enumerate()
         .map(|(n, bytes)| (key(n as u8 + 1), RECORDS[n].1, bytes.as_slice()))
         .collect();
-    let (client_end, owner_end, net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
     let corpus = Corpus::written(fills_written(&owner, &control));
     let mut pump = Simulated {
@@ -1819,8 +1970,8 @@ fn put_scenario_over_the_simulated_owner(
         Releases::new(4, &mut budget).unwrap(),
     ];
     let faults = [Faults::default(); 2];
-    let (reader_end, reader_owner, reader_net) = network(64, 8384, SESSION, faults);
-    let (writer_end, writer_owner, writer_net) = network(64, 8384, SESSION + 1, faults);
+    let (reader_end, reader_owner, reader_net) = network(64, 8400, SESSION, faults);
+    let (writer_end, writer_owner, writer_net) = network(64, 8400, SESSION + 1, faults);
     // The second link's peer holds PUT permission.
     let (mut owner, control) = start(
         &storage,

@@ -36,6 +36,13 @@ fn crash(reason: String) -> Fault {
     Fault::new("Crash", reason)
 }
 
+/// `no_room` is the crash of a parse of the tool's output that the allocator refused a
+/// reservation, a fault of [`Fault::no_room`].
+fn no_room(unfit: json::Unfit) -> Fault {
+    let room = format!("{SHOWN} printed an output whose read found no room: {unfit}");
+    Fault::no_room("Crash", room)
+}
+
 /// `admitted` is the catalog `classify-atomics` reads: each record [`check_shape`] passes, with
 /// its `id`, `job`, `tests` and the `test` of each of its controls.
 fn admitted(catalog: &Value, fuzz: &[Text]) -> Result<Value, Fault> {
@@ -105,7 +112,10 @@ fn staged(
 /// files, ignoring the removal's error, and ends the guard. A signal the guard recorded ends
 /// the start, and the guard hands the signal on after the removal attempt.
 /// `document` accepts a JSON object with `refusals` and `reported` arrays when exit 0
-/// accompanies an empty `refusals` array or exit 1 accompanies a nonempty one.
+/// accompanies an empty `refusals` array or exit 1 accompanies a nonempty one. A parse of the
+/// tool's output that finds no room is the crash `<the command> printed an output whose read
+/// found no room: <n> more bytes do not fit in memory`: such a read says nothing of what the
+/// tool printed, so it is no document of another form.
 fn document(
     starts: &Starts,
     root: &Path,
@@ -125,9 +135,10 @@ fn document(
     handed.map_err(|error| crash(format!("{SHOWN} cannot be followed: {error}")))?;
     let ended = ran?;
     let code = ended.code();
-    let parsed = std::str::from_utf8(ended.stdout())
-        .ok()
-        .and_then(|out| json::parse(out).ok());
+    let parsed = match std::str::from_utf8(ended.stdout()) {
+        Ok(out) => json::try_parse(out).map_err(no_room)?.ok(),
+        Err(_) => None,
+    };
     let errors = String::from_utf8_lossy(ended.stderr());
     let last = errors.lines().last().unwrap_or_default();
     match parsed {
@@ -159,7 +170,8 @@ pub(super) fn census_judgment(
 /// # Errors
 ///
 /// `judged` returns a `Crash` fault for each crash of [`Starts::run`], for a guard or a private
-/// directory that cannot be made, and for a tool that exits outside 0 or 1 or prints anything
+/// directory that cannot be made, for a parse of the tool's output that finds no room, and for
+/// a tool that exits outside 0 or 1 or prints anything
 /// but a JSON object whose `refusals` and `reported` are arrays, `refusals` nonempty exactly at
 /// exit 1. It returns the system's fault for an input file that cannot be written, and a
 /// `KeyError` fault for a refusal that lacks `surface`, `code` or `reason`.

@@ -2,8 +2,6 @@ use sha2::block_api::compress256;
 
 use crate::storage::seeded::SplitMix64;
 
-#[cfg(target_arch = "aarch64")]
-use super::sha_lanes::K;
 use super::sha_lanes::{BLOCK_LEN, Block, Lanes, State, lone};
 
 fn states(rng: &mut SplitMix64) -> State {
@@ -291,13 +289,13 @@ fn composed(
     expected(outer, &[block])
 }
 
-/// Per-chain draws for `start`, `middle` and `outer` help expose lane mix-ups in the comparison with [`composed`].
+/// Per-chain draws for `start`, `middle`, `last` and `outer` help expose lane mix-ups in the comparison with [`composed`].
 #[cfg(target_arch = "aarch64")]
 fn tails_match_the_composition<const G: usize>(lanes: Lanes, fused: bool) {
-    use super::sha_lanes::{FixedBlock, Tail};
+    use super::sha_lanes::Tail;
     let mut rng = SplitMix64::new(0x7A11 + G as u64);
     for count in [0, 1, 2, 5] {
-        let last = blocks(&mut rng, 1)[0];
+        let last: [Block; G] = std::array::from_fn(|_| blocks(&mut rng, 1)[0]);
         let pad: [u8; BLOCK_LEN / 2] = std::array::from_fn(|_| rng.next_u64() as u8);
         let middle: [Vec<Block>; G] = std::array::from_fn(|_| blocks(&mut rng, count));
         let start: [State; G] = std::array::from_fn(|_| states(&mut rng));
@@ -307,7 +305,7 @@ fn tails_match_the_composition<const G: usize>(lanes: Lanes, fused: bool) {
             &mut out,
             &Tail {
                 middle: middle.each_ref().map(Vec::as_slice),
-                last: &FixedBlock::new(last),
+                last: last.each_ref(),
                 outer: outer.each_ref(),
                 pad: &pad,
             },
@@ -320,14 +318,14 @@ fn tails_match_the_composition<const G: usize>(lanes: Lanes, fused: bool) {
         for g in 0..G {
             assert_eq!(
                 out[g],
-                composed(start[g], &middle[g], &last, outer[g], &pad),
+                composed(start[g], &middle[g], &last[g], outer[g], &pad),
                 "chain {g} of {G}, {count} middle blocks"
             );
         }
     }
 }
 
-/// On aarch64 with `sha2`, `Sha2Tail` counts one pass per group: 3 chain counts × 4 lengths = 12 passes. Each chain count's step counter includes the middle blocks plus one fixed block and one outer block per tail: 0 + 1 + 2 + 5 + 2 × 4 = 16 steps.
+/// On aarch64 with `sha2`, `Sha2Tail` counts one pass per group: 3 chain counts × 4 lengths = 12 passes. Each chain count's step counter includes the middle blocks plus one last block and one outer block per tail: 0 + 1 + 2 + 5 + 2 × 4 = 16 steps.
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_tail_kernel_runs_one_pass_per_group_and_matches_its_three_compressions() {
@@ -469,12 +467,13 @@ fn published_tail_in_every_position<const G: usize>(
     pad: &[u8; BLOCK_LEN / 2],
     mac: &[u8],
 ) {
-    use super::sha_lanes::{FixedBlock, Tail};
-    let fixed = FixedBlock::new(*last);
+    use super::sha_lanes::Tail;
     for at in 0..G {
-        let seeded: [Vec<Block>; G] = std::array::from_fn(|_| blocks(rng, middle.len()));
+        let seeded: [Vec<Block>; G] = std::array::from_fn(|_| blocks(rng, middle.len() + 1));
         let runs: [&[Block]; G] =
-            std::array::from_fn(|g| if g == at { middle } else { &seeded[g][..] });
+            std::array::from_fn(|g| if g == at { middle } else { &seeded[g][1..] });
+        let lasts: [&Block; G] =
+            std::array::from_fn(|g| if g == at { last } else { &seeded[g][0] });
         let start: [State; G] =
             std::array::from_fn(|g| if g == at { keyed[0] } else { states(rng) });
         let outer: [State; G] =
@@ -482,7 +481,7 @@ fn published_tail_in_every_position<const G: usize>(
         let mut out = start;
         let tail = Tail {
             middle: runs,
-            last: &fixed,
+            last: lasts,
             outer: outer.each_ref(),
             pad,
         };
@@ -503,96 +502,10 @@ fn published_tail_in_every_position<const G: usize>(
             } else {
                 assert_eq!(
                     out[g],
-                    composed(start[g], runs[g], last, outer[g], pad),
+                    composed(start[g], runs[g], lasts[g], outer[g], pad),
                     "chain {g} beside chain {at} of {G}"
                 );
             }
-        }
-    }
-}
-
-/// Each output lane holds the sum modulo 2^32 of a SHA-256 schedule word of `block` and its corresponding `K` constant.
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "sha2")]
-fn instruction_round_words(block: &Block) -> [[u32; 4]; 16] {
-    use std::arch::aarch64::{
-        vaddq_u32, vld1q_u8, vld1q_u32, vreinterpretq_u32_u8, vrev32q_u8, vsha256su0q_u32,
-        vsha256su1q_u32, vst1q_u32,
-    };
-    // SAFETY: `block` holds 64 readable bytes, so the 16 at `16 * q` for `q < 4` are in bounds, and `vld1q_u8` has no alignment requirement.
-    let mut w: [_; 4] = std::array::from_fn(|q| {
-        vreinterpretq_u32_u8(vrev32q_u8(unsafe { vld1q_u8(block.as_ptr().add(16 * q)) }))
-    });
-    let mut steps = [[0u32; 4]; 16];
-    for (step, out) in steps.iter_mut().enumerate() {
-        let q = step % 4;
-        if step >= 4 {
-            w[q] = vsha256su1q_u32(
-                vsha256su0q_u32(w[q], w[(q + 1) % 4]),
-                w[(q + 2) % 4],
-                w[(q + 3) % 4],
-            );
-        }
-        // SAFETY: `K` holds four words from `4 * step` for `step < 16`, `out` holds four writable words, and neither intrinsic has an alignment requirement.
-        unsafe {
-            vst1q_u32(
-                out.as_mut_ptr(),
-                vaddq_u32(w[q], vld1q_u32(K[4 * step..].as_ptr())),
-            )
-        };
-    }
-    steps
-}
-
-/// Big-endian packing gives padded `abc` the first word `0x61626380`. Words 1 to 3 are zero, so those lanes equal their `K` constants.
-#[cfg(target_arch = "aarch64")]
-#[test]
-fn compile_time_round_words_equal_the_schedule_expanded_at_run_time() {
-    use super::sha_lanes::round_words;
-    const ABC: Block = {
-        let mut block = [0u8; BLOCK_LEN];
-        (block[0], block[1], block[2], block[3]) = (b'a', b'b', b'c', 0x80);
-        block[BLOCK_LEN - 1] = 24;
-        block
-    };
-    const AT_COMPILE_TIME: [[u32; 4]; 16] = round_words(&ABC);
-    assert_eq!(
-        AT_COMPILE_TIME[0],
-        [
-            0x6162_6380 + 0x428a_2f98,
-            0x7137_4491,
-            0xb5c0_fbcf,
-            0xe9b5_dba5
-        ]
-    );
-    let recurrence = |block: &Block| -> [[u32; 4]; 16] {
-        let mut w = [0u32; 64];
-        for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
-            *word = u32::from_be_bytes(*bytes);
-        }
-        for t in 16..64 {
-            let s0 = w[t - 15].rotate_right(7) ^ w[t - 15].rotate_right(18) ^ (w[t - 15] >> 3);
-            let s1 = w[t - 2].rotate_right(17) ^ w[t - 2].rotate_right(19) ^ (w[t - 2] >> 10);
-            w[t] = s1
-                .wrapping_add(w[t - 7])
-                .wrapping_add(s0)
-                .wrapping_add(w[t - 16]);
-        }
-        std::array::from_fn(|step| {
-            std::array::from_fn(|at| w[4 * step + at].wrapping_add(K[4 * step + at]))
-        })
-    };
-    assert_eq!(AT_COMPILE_TIME, recurrence(&ABC));
-    let mut rng = SplitMix64::new(0x5C4E);
-    let mut seeded = blocks(&mut rng, 64);
-    seeded.push(ABC);
-    let sha2 = std::arch::is_aarch64_feature_detected!("sha2");
-    for block in &seeded {
-        let words = round_words(std::hint::black_box(block));
-        assert_eq!(words, recurrence(block));
-        if sha2 {
-            // SAFETY: the detection reported the `sha2` feature the function enables.
-            assert_eq!(words, unsafe { instruction_round_words(block) });
         }
     }
 }
@@ -601,7 +514,7 @@ fn compile_time_round_words_equal_the_schedule_expanded_at_run_time() {
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn a_tail_outside_two_to_four_equal_chains_changes_nothing() {
-    use super::sha_lanes::{FixedBlock, Tail};
+    use super::sha_lanes::Tail;
     use crate::isa_witness::{Kernel, runs};
     let kernels = [
         Kernel::Sha2Two,
@@ -610,7 +523,7 @@ fn a_tail_outside_two_to_four_equal_chains_changes_nothing() {
         Kernel::Sha2Tail,
     ];
     let mut rng = SplitMix64::new(0x7A13);
-    let fixed = FixedBlock::new(blocks(&mut rng, 1)[0]);
+    let last = blocks(&mut rng, 1)[0];
     let pad = [0x5C; BLOCK_LEN / 2];
     let start: [State; 5] = std::array::from_fn(|_| states(&mut rng));
     let outer: [State; 5] = std::array::from_fn(|_| states(&mut rng));
@@ -621,7 +534,7 @@ fn a_tail_outside_two_to_four_equal_chains_changes_nothing() {
         let mut one = [start[0]];
         let tail = Tail {
             middle: [&long[..]],
-            last: &fixed,
+            last: [&last],
             outer: [outer[0]],
             pad: &pad,
         };
@@ -630,7 +543,7 @@ fn a_tail_outside_two_to_four_equal_chains_changes_nothing() {
         let mut five = start;
         let tail = Tail {
             middle: [&long[..]; 5],
-            last: &fixed,
+            last: [&last; 5],
             outer,
             pad: &pad,
         };
@@ -640,7 +553,7 @@ fn a_tail_outside_two_to_four_equal_chains_changes_nothing() {
     let mut pair = [start[0], start[1]];
     let tail = Tail {
         middle: [&long[..], &short[..]],
-        last: &fixed,
+        last: [&last; 2],
         outer: [outer[0], outer[1]],
         pad: &pad,
     };

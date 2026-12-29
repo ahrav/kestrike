@@ -6,16 +6,22 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::binder::STAND_IN_TYPE;
+use super::binder::{BindError, BindRequest, STAND_IN_TYPE, mappings_path};
+use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed, untouched};
 use super::configfs_pin_tests::{in_a_copy, mount_code, own_user_namespace};
-use super::fixture::{euid, not_run, run_body, temp_base};
+use super::fixture::base_tests::private_home_base;
+use super::fixture::{
+    BDF, Fixture, ReplayScratch, StandInType, VOLUME, euid, not_run, owner_dir, run_body, temp_base,
+};
+use super::kind::DeviceRequest;
 use super::local_fs::{Magic, type_of};
+use super::mappings::MappingsError;
 use crate::bind::{prepare_state_dir, private_state_dir};
-use crate::scratch::{HOME_BASE, checked, own_dir, select};
+use crate::scratch::{checked, own_dir, select};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -27,19 +33,19 @@ const LOCAL_TWIN_REFUSED: i32 = 23;
 const SERVED_AS_FOREIGN: i32 = 24;
 const ROOT_READ: i32 = 25;
 const SERVER_UNKEPT: i32 = 26;
-const NO_NAMESPACE: i32 = 30;
-const NO_FUSE: i32 = 31;
+pub(super) const NO_NAMESPACE: i32 = 30;
+pub(super) const NO_FUSE: i32 = 31;
 const NO_TMPFS: i32 = 32;
 const NO_PROC: i32 = 33;
 const NO_CHROOT: i32 = 34;
 
-const LOOKUP: u32 = 1;
-const FORGET: u32 = 2;
-const GETATTR: u32 = 3;
-const STATFS: u32 = 17;
-const INTERRUPT: u32 = 36;
-const INIT: u32 = 26;
-const BATCH_FORGET: u32 = 42;
+pub(super) const LOOKUP: u32 = 1;
+pub(super) const FORGET: u32 = 2;
+pub(super) const GETATTR: u32 = 3;
+pub(super) const STATFS: u32 = 17;
+pub(super) const INTERRUPT: u32 = 36;
+pub(super) const INIT: u32 = 26;
+pub(super) const BATCH_FORGET: u32 = 42;
 const GETXATTR: u32 = 22;
 const LISTXATTR: u32 = 23;
 const ACCESS: u32 = 34;
@@ -67,13 +73,13 @@ const IN_HEADER: usize = 40;
 
 /// The server threads' handles. The forked copy ends with `_exit` while its server may still wait in a device
 /// read, so each handle stays here unjoined and undropped.
-static SERVERS: kept_threads::Kept<()> = kept_threads::Kept::new();
+pub(super) static SERVERS: kept_threads::Kept<()> = kept_threads::Kept::new();
 
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-fn long(bytes: &[u8], at: usize) -> u64 {
+pub(super) fn long(bytes: &[u8], at: usize) -> u64 {
     u64::from_ne_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
@@ -105,7 +111,7 @@ fn attr_out(node: u64) -> Vec<u8> {
     out
 }
 
-fn init_out() -> Vec<u8> {
+pub(super) fn init_out() -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
     for value in [7_u32, 31, 0, 0, 0, 4096, 1, 0, 0, 0] {
         out.extend_from_slice(&value.to_ne_bytes());
@@ -114,7 +120,7 @@ fn init_out() -> Vec<u8> {
     out
 }
 
-fn statfs_out() -> Vec<u8> {
+pub(super) fn statfs_out() -> Vec<u8> {
     let mut out = vec![0; 40];
     for value in [4096_u32, 255, 4096] {
         out.extend_from_slice(&value.to_ne_bytes());
@@ -143,7 +149,11 @@ fn answer(opcode: u32, node: u64, body: &[u8], unread_root: bool) -> Option<Resu
     }
 }
 
-fn serve(mut device: File, seen: &Mutex<Vec<u32>>, unread_root: bool) {
+pub(super) fn serve(
+    mut device: File,
+    seen: &Mutex<Vec<u32>>,
+    mut answer: impl FnMut(u32, u64, &[u8]) -> Option<Result<Vec<u8>, i32>>,
+) {
     let mut buffer = vec![0; 1 << 17];
     loop {
         let read = match device.read(&mut buffer) {
@@ -156,12 +166,7 @@ fn serve(mut device: File, seen: &Mutex<Vec<u32>>, unread_root: bool) {
         let request = &buffer[..read];
         let opcode = word(request, 4);
         seen.lock().unwrap().push(opcode);
-        let Some(answer) = answer(
-            opcode,
-            long(request, 16),
-            &request[IN_HEADER..],
-            unread_root,
-        ) else {
+        let Some(answer) = answer(opcode, long(request, 16), &request[IN_HEADER..]) else {
             continue;
         };
         let (error, payload) = match answer {
@@ -185,7 +190,7 @@ enum Case {
     StateDir,
 }
 
-fn mount_fuse(over: &Path, device: &File) -> bool {
+pub(super) fn mount_fuse(over: &Path, device: &File) -> bool {
     let data = format!(
         "fd={},rootmode=40000,user_id=0,group_id=0\0",
         device.as_raw_fd()
@@ -206,12 +211,12 @@ fn mount_fuse(over: &Path, device: &File) -> bool {
     result == 0
 }
 
-fn under_fuse(root: &Path, case: Case) -> i32 {
+fn mounted(root: &Path) -> Result<File, i32> {
     if own_user_namespace(libc::CLONE_NEWNS).is_err() {
-        return NO_NAMESPACE;
+        return Err(NO_NAMESPACE);
     }
     if mount_code(Path::new("none"), root, c"tmpfs", 0).is_err() {
-        return NO_TMPFS;
+        return Err(NO_TMPFS);
     }
     fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
     for (name, mode) in [
@@ -225,19 +230,25 @@ fn under_fuse(root: &Path, case: Case) -> i32 {
     }
     let flags = libc::MS_BIND | libc::MS_REC;
     if mount_code(Path::new("/proc"), &root.join("proc"), c"", flags).is_err() {
-        return NO_PROC;
+        return Err(NO_PROC);
     }
     let Ok(device) = OpenOptions::new().read(true).write(true).open("/dev/fuse") else {
-        return NO_FUSE;
+        return Err(NO_FUSE);
     };
     if !mount_fuse(&root.join("fuse"), &device) {
-        return NO_FUSE;
+        return Err(NO_FUSE);
     }
+    Ok(device)
+}
+
+fn served(device: File, root: &Path, case: Case) -> i32 {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let served = Arc::clone(&seen);
     let unread_root = matches!(case, Case::UnreadMount);
     SERVERS.keep([std::thread::spawn(move || {
-        serve(device, &served, unread_root)
+        serve(device, &served, |opcode, node, body| {
+            answer(opcode, node, body, unread_root)
+        })
     })]);
     let mut path = root.as_os_str().as_bytes().to_vec();
     path.push(0);
@@ -308,13 +319,10 @@ fn judged_in_root(case: Case) -> i32 {
     }
 }
 
-/// [`under_fuse`] returns these outcomes before it spawns its server.
-const UNSERVED: [i32; 4] = [NO_NAMESPACE, NO_TMPFS, NO_PROC, NO_FUSE];
-
-/// `kept` checks the copy after [`under_fuse`] has dropped its locals. After the server spawns,
+/// `kept` checks the copy after [`served`] has dropped its locals. After the server spawns,
 /// `SERVERS.keep([])` must report exactly one retained handle.
 fn kept(outcome: i32) -> i32 {
-    if !UNSERVED.contains(&outcome) && SERVERS.keep([]) != 1 {
+    if SERVERS.keep([]) != 1 {
         return SERVER_UNKEPT;
     }
     outcome
@@ -324,7 +332,10 @@ fn outcome_of(case: Case) -> i32 {
     let dir = own_dir(&temp_base(), "bind-fuse", 0o700);
     let root = dir.join("root");
     fs::create_dir(&root).unwrap();
-    let outcome = in_a_copy(|| kept(under_fuse(&root, case)));
+    let outcome = in_a_copy(|| match mounted(&root) {
+        Ok(device) => kept(served(device, &root, case)),
+        Err(unserved) => unserved,
+    });
     fs::remove_dir_all(&dir).unwrap();
     outcome
 }
@@ -422,10 +433,14 @@ fn held_link(path: &Path) -> File {
 
 #[test]
 fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
-    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
-    let base = home.join(HOME_BASE);
-    prepare_state_dir(&base, euid()).expect("premise: the home fallback is private");
-    let dir = own_dir(&base, "bind-served-state", 0o700);
+    let base = Some(temp_base())
+        .filter(|base| private_state_dir(base, euid()).is_ok())
+        .or_else(|| std::env::var_os("HOME").map(|_| private_home_base()));
+    let Some(base) = base else {
+        return not_run("the scratch base fails the state directory's rule, and HOME is unset");
+    };
+    let scratch = ReplayScratch::create(&base, "bind-served-state");
+    let dir = scratch.path().to_owned();
     let state = dir.join("state");
     fs::create_dir(&state).unwrap();
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
@@ -455,7 +470,7 @@ fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
     let prepared = prepare_state_dir(&made, euid());
     STAND_IN_TYPE.set(None);
     let made_exists = made.exists();
-    fs::remove_dir_all(&dir).unwrap();
+    drop(scratch);
     assert_eq!(
         premise,
         Ok(()),
@@ -481,4 +496,156 @@ fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
         "preparation under a served type is refused, and its message names the file system type"
     );
     assert!(!made_exists, "the refused preparation made nothing");
+}
+
+#[test]
+fn a_bind_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ahead_of_its_record()
+{
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let other = fixture.root.join("other-owner");
+    owner_dir(&other).unwrap();
+    fs::copy(mappings_path(&fixture.state_dir()), mappings_path(&other)).unwrap();
+    binder.release(&[]).unwrap();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let bind = || {
+        let bound = binder.bind(&BindRequest {
+            device: Some(DeviceRequest::ebs(VOLUME)),
+            eni: None,
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: std::slice::from_ref(&other),
+        });
+        match bound {
+            Err(BindError::Mappings(MappingsError::Io(error))) => {
+                Ok((error.kind(), error.to_string()))
+            }
+            Err(BindError::OtherOwner { state_dir, .. }) => Err(Some(state_dir)),
+            _ => Err(None),
+        }
+    };
+    let control = bind();
+    let reader = StandInType::set(stand_in_type);
+    SERVED_AT.set(Some(link_identity(&other)));
+    let served = bind();
+    SERVED_AT.set(None);
+    UNREAD_AT.set(Some(link_identity(&other)));
+    let unread = bind();
+    UNREAD_AT.set(None);
+    drop(reader);
+    assert_eq!(
+        control,
+        Err(Some(other.clone())),
+        "control: on the kernel's own type the consult reads the record that names the controller"
+    );
+    assert_eq!(
+        served,
+        Ok((
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                other.display()
+            )
+        )),
+        "a directory on a served type is refused in the state directory's words"
+    );
+    let unread_type = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        unread,
+        Ok((
+            unread_type.kind(),
+            format!("{}: {unread_type}", other.display())
+        )),
+        "a directory whose type read fails is refused with that read's error"
+    );
+    assert!(
+        !mappings_path(&fixture.state_dir()).exists(),
+        "no refused bind left a record"
+    );
+    assert_eq!(
+        observed(&fixture, BDF).0.as_deref(),
+        Some("nvme"),
+        "no refused bind moved the controller"
+    );
+}
+
+/// The other directory stands with no record, so it names no device of the release. Under the kernel's own
+/// type the release reads it and restores the controller. Under a served type, or a failed read of the type,
+/// the release stops before it reads the other directory's record, and preserves every driver file and its own
+/// record byte for byte.
+///
+/// A release that reads no type of `others` restores the controller in all three rows.
+#[test]
+fn a_release_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ahead_of_its_record()
+ {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let other = fixture.root.join("other-owner");
+    owner_dir(&other).unwrap();
+    let own = mappings_path(&fixture.state_dir());
+    let recorded = fs::read(&own).unwrap();
+    binder.kernel.writes.borrow_mut().clear();
+    let release = |served: bool, unread: bool| {
+        let at = Some(link_identity(&other));
+        SERVED_AT.set(at.filter(|_| served));
+        UNREAD_AT.set(at.filter(|_| unread));
+        let consulted = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = std::rc::Rc::clone(&consulted);
+        let ahead = super::replay_control::ahead_of("consultRead", move || seen.set(true));
+        let released = binder.release(std::slice::from_ref(&other));
+        drop(ahead);
+        let refusal = match released {
+            Ok(()) => None,
+            Err(BindError::Mappings(MappingsError::Io(error))) => {
+                Some((error.kind(), error.to_string()))
+            }
+            Err(error) => panic!("a release that ends with another refusal: {error}"),
+        };
+        let wrote = !untouched(&binder);
+        (refusal, consulted.get(), wrote, fs::read(&own).ok())
+    };
+    let reader = StandInType::set(stand_in_type);
+    let served = release(true, false);
+    let unread = release(false, true);
+    let control = release(false, false);
+    drop(reader);
+    let sentence = format!(
+        "{} must be root's or the owner's, writable by them alone, on a local file system type",
+        other.display()
+    );
+    assert_eq!(
+        served,
+        (
+            Some((io::ErrorKind::PermissionDenied, sentence)),
+            false,
+            false,
+            Some(recorded.clone())
+        ),
+        "(the refusal, whether the consult reached its read of the other record, whether a driver file was \
+         written, the release's own record) under a served type"
+    );
+    let unread_type = io::Error::from_raw_os_error(libc::EIO);
+    let sentence = format!("{}: {unread_type}", other.display());
+    assert_eq!(
+        unread,
+        (
+            Some((unread_type.kind(), sentence)),
+            false,
+            false,
+            Some(recorded)
+        ),
+        "the same four under a failed read of the type"
+    );
+    assert_eq!(
+        control,
+        (None, true, true, None),
+        "control: under the kernel's own type the release reads the other directory, writes and removes its record"
+    );
+    assert_eq!(
+        observed(&fixture, BDF).0.as_deref(),
+        Some("nvme"),
+        "the control restored the controller"
+    );
 }

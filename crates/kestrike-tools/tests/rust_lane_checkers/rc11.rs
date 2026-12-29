@@ -23,9 +23,9 @@ use kestrike_tools::json::{Object, Value};
 use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::restart::executable;
+use crate::rust_lane::Lane;
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::lock::LOCK_REASON;
-use crate::rust_lane::{Lane, led_by};
 
 /// `BUILT_WITHIN` bounds the launcher's build of the binary under `target/tools`.
 const BUILT_WITHIN: Duration = Duration::from_secs(1800);
@@ -114,16 +114,15 @@ fn each_recorded_rc11_command_is_the_command_herd7_received() {
             "printf '%s\\n' \"$0\" \"$@\" > \"$STUB_RECEIVED/$(basename \"${@: -1}\" .litmus).argv\"\n",
         ),
     );
-    let step = lane_run(
-        &lane,
-        top(),
-        &["rc11"],
-        &[
-            ("HERD_LIBDIR", library.as_os_str()),
-            ("STUB_RECEIVED", received.as_os_str()),
-        ],
-        Duration::from_secs(60),
-    );
+    // The lane starts the launcher once for each litmus test and for each step of its judge, and
+    // each start waits for Cargo's lock on `target/tools` beside the lanes of the other cases of
+    // this executable. The limit bounds the lane's own work on the clock of `run_at_work`, which
+    // stands still through a wait of up to five seconds with no new processor time.
+    let mut command = lane.lane(top(), Path::new(SCRIPT), &["rc11"]);
+    command
+        .env("HERD_LIBDIR", &library)
+        .env("STUB_RECEIVED", &received);
+    let step = lane.run_at_work(command, Duration::from_secs(120));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let mut ran = Vec::new();
     for (set, held, model) in [
@@ -191,7 +190,7 @@ fn checker_lane(lane: &Lane, resolve: &str) -> (Run, PathBuf) {
     written(&lock, "# tracked\n");
     let mut path = OsString::from(&stubs);
     path.push(":");
-    path.push(led_by(&lane.bin()));
+    path.push(lane.led_by(&lane.bin()));
     let mut command = lane.lane(&root, &checkout(SCRIPT), &["rc11"]);
     command
         .env("PATH", &path)
@@ -267,6 +266,7 @@ fn summarized(lane: &Lane, words: &[&str]) -> String {
 fn planted(lane: &Lane) -> PathBuf {
     let root = lane.path("root");
     made(&root);
+    crate::rust_lane::tool::evidenced(&root);
     written(&root.join("Cargo.lock"), "# tracked\n");
     made(&lane.path("evidence"));
     for name in JUDGED {
@@ -525,6 +525,16 @@ fn a_stop_ahead_of_the_rc11_lane_s_function_writes_143_through_no_entry_left_at_
 }
 
 #[test]
+fn a_stop_in_a_lane_that_started_without_noclobber_writes_143_through_no_entry_left_at_exit_txt() {
+    for kind in Left::ALL {
+        let lane = Lane::new();
+        let root = planted(&lane);
+        let command = lane.lane(&root, &checkout(SCRIPT), &["verus"]);
+        assert_stopped_in_the_lock_digest(&lane, &lane.path("evidence"), command, kind);
+    }
+}
+
+#[test]
 fn an_rc11_run_ends_with_one_sentence_at_a_set_directory_it_cannot_list() {
     let lane = Lane::new();
     built(&lane);
@@ -742,7 +752,7 @@ fn credited_top(lane: &Lane) -> (PathBuf, Vec<(&'static str, OsString)>) {
 }
 
 const HELD_GIT: &str = r#"#!/usr/bin/env bash
-if [ ! -e "$STUB_REACHED" ]; then
+if [[ "$*" == *'HEAD^{commit}' ]] && [ ! -e "$STUB_REACHED" ]; then
   : > "$STUB_REACHED"
   for ((look = 0; look < 6000; look++)); do
     [ ! -e "$STUB_SENT" ] || break
@@ -837,53 +847,67 @@ fn an_rc11_run_stopped_ahead_of_its_first_set_s_judgment_leaves_no_report_and_a_
 }
 
 const LOCK_GIT: &str = r#"#!/usr/bin/env bash
-if [ ! -e "$STUB_REACHED" ]; then
-  : > "$STUB_REACHED"
+if [[ "$*" == *'HEAD^{commit}' ]] && echo judging >> "$STUB_REACHED" \
+  && [ "$(wc -l < "$STUB_REACHED")" -eq "$STUB_AT" ]; then
   printf '# resolved\n' >> "$LOCK_FILE"
 fi
 PATH=${PATH#*:} exec git "$@"
 "#;
 
 #[test]
-fn an_rc11_run_whose_lock_changes_in_a_judgment_ends_ahead_of_its_first_set_s_judgment() {
-    let lane = Lane::new();
-    let (top, env) = credited_top(&lane);
-    let lock = top.join("Cargo.lock");
-    executable(&lane.bin().join("git"), LOCK_GIT);
-    let mut command = lane.lane(&top, &checkout(SCRIPT), &["rc11"]);
-    command
-        .envs(env.iter().map(|(name, value)| (name, value)))
-        .env("STUB_REACHED", lane.path("judgment-reached"))
-        .env("LOCK_FILE", &lock);
-    let step = lane.run_within(command, Duration::from_secs(120));
-    assert_eq!(step.code, Some(1), "{step:?}");
-    assert_eq!(read_file(&lock), "# tracked\n# resolved\n", "{step:?}");
-    assert_eq!(
-        member(
-            &parsed(&lane.path("evidence/aarch64/report.json")),
-            "credited"
-        ),
-        &Value::Bool(true),
-        "the lock changed ahead of the judgment of the set aarch64: {step:?}"
-    );
-    assert_eq!(
-        lane.read("evidence/failure.txt"),
-        format!("{LOCK_REASON}\n")
-    );
-    for record in ["evidence/report.json", "evidence/receipt.json"] {
-        assert!(
-            !exists(&lane.path(record)),
-            "{record} stands behind the changed lock: {step:?}"
+fn an_rc11_run_whose_lock_changes_in_a_judgment_ends_at_its_next_check_with_no_0() {
+    for (at, judged) in [("1", false), ("2", true)] {
+        let lane = Lane::new();
+        let (top, env) = credited_top(&lane);
+        let lock = top.join("Cargo.lock");
+        executable(&lane.bin().join("git"), LOCK_GIT);
+        let mut command = lane.lane(&top, &checkout(SCRIPT), &["rc11"]);
+        command
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .env("STUB_REACHED", lane.path("judgment-reached"))
+            .env("STUB_AT", at)
+            .env("LOCK_FILE", &lock);
+        let step = lane.run_within(command, Duration::from_secs(120));
+        assert_eq!(step.code, Some(1), "{step:?}");
+        assert_eq!(read_file(&lock), "# tracked\n# resolved\n", "{step:?}");
+        assert_eq!(
+            member(
+                &parsed(&lane.path("evidence/aarch64/report.json")),
+                "credited"
+            ),
+            &Value::Bool(true),
+            "the lock changed ahead of the judgment of the set aarch64: {step:?}"
         );
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!("{LOCK_REASON}\n")
+        );
+        for record in ["evidence/report.json", "evidence/receipt.json"] {
+            assert_eq!(
+                exists(&lane.path(record)),
+                judged,
+                "{at}: {record}: {step:?}"
+            );
+        }
+        assert!(!exists(&lane.path("evidence/exit.txt")), "{at}: {step:?}");
     }
 }
 
 #[test]
-fn an_rc11_or_a_verus_run_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kept() {
-    for name in ["rc11", "verus"] {
+fn a_checker_lane_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kept() {
+    for words in [
+        &["rc11"][..],
+        &["verus"],
+        &["kani-compare", "a_harness"],
+        &["tag-compare-x86-64"],
+        &["tag-compare-aarch64"],
+        &["barriers"],
+    ] {
+        let name = words[0];
         let lane = Lane::new();
         let (root, archive) = (lane.path("root"), lane.path("archive"));
         made(&root);
+        crate::rust_lane::tool::evidenced(&root);
         written(&root.join("Cargo.lock"), "# tracked\n");
         made(&archive);
         for record in JUDGED {
@@ -892,7 +916,7 @@ fn an_rc11_or_a_verus_run_ends_at_a_linked_or_stepped_evidence_path_with_its_rec
         let link = lane.path("linked");
         symlink(&archive, &link).expect("the link is made");
         for path in [link, lane.path("evidence/../archive")] {
-            let mut command = lane.lane(&root, &checkout(SCRIPT), &[name]);
+            let mut command = lane.lane(&root, &checkout(SCRIPT), words);
             command.env("EVIDENCE", &path);
             let step = lane.run_within(command, Duration::from_secs(120));
             for record in JUDGED {
@@ -1004,12 +1028,13 @@ fn a_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_run_its_sum
             let lane = Lane::new();
             let root = lane.path("root");
             made(&root);
+            crate::rust_lane::tool::evidenced(&root);
             written(&root.join("Cargo.lock"), "# tracked\n");
             let evidence = lane.path("evidence");
             made(&evidence);
             written(&evidence.join(record), text);
             if words.contains(&"join") {
-                made(&evidence.join("shards"));
+                made(&evidence.join("shards/one"));
             }
             let credited = format!("### {title}: {verdict}\n");
             let earlier = summarized(&lane, summary);

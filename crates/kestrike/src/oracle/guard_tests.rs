@@ -302,7 +302,7 @@ pub(crate) fn string_value(source: &str, token: &str) -> Option<String> {
     }
 }
 
-fn decoded(literal: &str) -> Option<String> {
+pub(crate) fn decoded(literal: &str) -> Option<String> {
     if let Some(raw) = literal.strip_prefix('r') {
         let hashes = raw.len() - raw.trim_start_matches('#').len();
         if hashes > RAW_HASHES {
@@ -563,9 +563,7 @@ pub(crate) fn use_tree_violations(
     }
 }
 
-/// The bound of one source's length in bytes. The walk below holds each
-/// file under a source root to it, and the rule scan's reader holds each
-/// file it reads outside that root to the same bound.
+/// [`sources`] limits each file under its root to `SOURCE_MAX` bytes.
 pub(crate) const SOURCE_MAX: u64 = 4 << 20;
 
 /// Appends every `.rs` file under `dir`, recursively, to `found` as its
@@ -678,6 +676,7 @@ pub(crate) fn workspace() -> &'static [(String, String)] {
 /// - If an entry of `crates`, or an entry named `src` in a directory of `crates`, is a symbolic link.
 /// - The scan requires a `src` directory in every `crates/*` directory containing a `Cargo.toml` entry and panics
 ///   if that requirement fails.
+/// - The scan panics when the `src` directory of such a `crates/*` directory holds no `.rs` file at any depth.
 /// - If a listing or the read of an entry's type fails.
 /// - If [`sources`] panics under a `src` directory.
 pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
@@ -695,6 +694,7 @@ pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
             continue;
         }
         let (mut manifest, mut scanned) = (false, false);
+        let held = found.len();
         for entry in fs::read_dir(member.path()).unwrap() {
             let entry = entry.unwrap();
             manifest |= entry.file_name() == "Cargo.toml";
@@ -708,6 +708,10 @@ pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
         assert!(
             scanned || !manifest,
             "{name}: a manifest and no src directory"
+        );
+        assert!(
+            found.len() > held || !manifest,
+            "{name}: a src directory with no Rust source"
         );
     }
     found.sort();

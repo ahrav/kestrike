@@ -13,7 +13,7 @@ use super::super::cell::ops::{Class, Op, Outcome};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::record::{Ended, RECORD};
-use super::super::cell::rules::{Composition, Event, Opening};
+use super::super::cell::rules::Event;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
@@ -1483,22 +1483,14 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
     };
     let pattern = Pattern::new(6, 1, vec![class], &[1]).unwrap();
     let header = Header::new("made-run-1", 1, pattern.seed, pattern.keys);
+    let own = resulted(&WHOLE, ("made-run-1", 1), "made").unwrap();
+    let _live = crate::bind::fixture::Live::enter();
     let mut book = Book::create(dir.path(), &header).unwrap();
     let ledger = Ledger {
         header,
         lines: Vec::new(),
     };
-    let open = Opening {
-        open: Opened::Refused,
-        reason_code: "made".to_owned(),
-        generation: None,
-        session: None,
-        owner_file: false,
-        run: "made-run-1".to_owned(),
-        cycle: 1,
-        format_version: crate::storage::recovery::BLOCK_VERSION,
-        composition: Composition::Fixture,
-    };
+    let open = super::cell_form::refused_open(("made-run-1", 1), "made");
     let scene = Scene {
         pattern: &pattern,
         open: &open,
@@ -1508,7 +1500,6 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         start_us: None,
     };
     let cell = check(&scene, (ledger, &mut book), None, &mut || None).unwrap();
-    let own = resulted(&WHOLE, ("made-run-1", 1), "made").unwrap();
     let names = |object: &Value| -> Vec<String> {
         let members = object.as_object().expect("an object");
         members.keys().cloned().collect()

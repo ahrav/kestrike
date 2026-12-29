@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 48] = [
+const MODELS: [(&str, &[&str]); 55] = [
     (
         "allowance.qnt",
         &[
@@ -22,6 +22,7 @@ const MODELS: [(&str, &[&str]); 48] = [
             "safety",
         ],
     ),
+    ("attempt.qnt", &[]),
     (
         "binder.qnt",
         &[
@@ -98,6 +99,7 @@ const MODELS: [(&str, &[&str]); 48] = [
     (
         "detect.qnt",
         &[
+            "BrakedDeclarationNeedsSecondClass",
             "DeclaredCountFollowsWindows",
             "DeclaredNeedsOnsetCount",
             "DeclaredReadingIsFresh",
@@ -107,13 +109,57 @@ const MODELS: [(&str, &[&str]); 48] = [
             "GrayNominationHasSecondClass",
             "GrayPreserved",
             "HealthyWindowNeverDeclares",
+            "NominationNeedsHearing",
+            "NominationNeedsQuorum",
+            "NominationNeedsTrustedClock",
             "UnhealthyWindowKeepsSilentExit",
             "declaredProgress",
             "progress",
             "safety",
         ],
     ),
-    ("endbind.qnt", &[]),
+    (
+        "displaced.qnt",
+        &[
+            "BarredStaysOut",
+            "HistoryStands",
+            "HitIsOwn",
+            "InvalidationHolds",
+            "LoadIsWhole",
+            "LoadKeepsRecords",
+            "LoadTakesItsOwn",
+            "LossIsTold",
+            "NamedSlotStands",
+            "PayloadStands",
+            "PlaceHasNoEarlierWrite",
+            "PublicationDropsEarlier",
+            "ResendHoldsTheSameBytes",
+            "SecondUseIsGated",
+            "checksHold",
+            "safety",
+            "writesEnd",
+        ],
+    ),
+    (
+        "endbind.qnt",
+        &[
+            "BindsInTheEndingWrite",
+            "BoundTakesNoSecond",
+            "EndBinds",
+            "EndBindsAFreeInstance",
+            "EndReturnsBehindItsWriteBack",
+            "EndedTakesNone",
+            "GoneNamesItsInstance",
+            "KindMovesForward",
+            "NoLiveAttachTakesNone",
+            "NoRowRefuses",
+            "OneEntryBindsAnInstance",
+            "RefusedWritesNothing",
+            "TakenRefuses",
+            "WitnessHolds",
+            "safety",
+        ],
+    ),
     (
         "episode.qnt",
         &[
@@ -298,7 +344,15 @@ const MODELS: [(&str, &[&str]); 48] = [
     ),
     (
         "overlap.qnt",
-        &["endBounded", "lockExcludes", "noH1", "noH2", "withinBound"],
+        &[
+            "endBounded",
+            "lockExcludes",
+            "noH1",
+            "noH2",
+            "noH3",
+            "noH4",
+            "withinBound",
+        ],
     ),
     (
         "parked.qnt",
@@ -308,6 +362,26 @@ const MODELS: [(&str, &[&str]); 48] = [
             "OnlyOwedVisited",
             "OwedIsParked",
             "WithinWake",
+            "safety",
+        ],
+    ),
+    (
+        "payload.qnt",
+        &[
+            "AckBehindBodyTag",
+            "AuthorityAtListing",
+            "AuthorityAtSubmit",
+            "EntryHoldsCheckedBytes",
+            "EntryIsNamed",
+            "FailedCheckEndsUpload",
+            "FirstPageInOrder",
+            "HitReturnsItsOwnBytes",
+            "ListedIsProven",
+            "MovedSessionEndsUpload",
+            "OneCommandAClaim",
+            "PacketWaitsForBothHands",
+            "PlaceWaitsForTerminals",
+            "UncheckedOverNoNamed",
             "safety",
         ],
     ),
@@ -387,6 +461,10 @@ const MODELS: [(&str, &[&str]); 48] = [
             "safety",
         ],
     ),
+    (
+        "reopen.qnt",
+        &["afterCustody", "mediumAfterCustody", "ownWindow", "safety"],
+    ),
     ("replay.qnt", &[]),
     (
         "report.qnt",
@@ -435,6 +513,18 @@ const MODELS: [(&str, &[&str]); 48] = [
             "safety",
         ],
     ),
+    (
+        "siblings.qnt",
+        &[
+            "disableWaitsForEvery",
+            "lossReachesEvery",
+            "noEndWithOpenCommand",
+            "resetEndsEveryTenure",
+            "safety",
+            "tenuresLandInOrder",
+            "writesStayInRange",
+        ],
+    ),
     ("standbys.qnt", &[]),
     (
         "starting.qnt",
@@ -446,15 +536,26 @@ const MODELS: [(&str, &[&str]); 48] = [
             "takenInOrder",
         ],
     ),
+    ("succession.qnt", &[]),
     (
         "suffix.qnt",
         &[
+            "AttemptsApart",
+            "ClosedEndExact",
+            "ClosedReleaseUnclaimed",
+            "ClosedReturnUngranted",
+            "ClosedReturnUntaken",
             "ColdOpenIsEmpty",
+            "DamageFromFault",
+            "DrainedEntryRetained",
             "DroppedNeverReturns",
             "HandoffCutIsExact",
             "HistoryNotReused",
             "InTenureCapacity",
+            "LandingsWithinRun",
+            "LostBlockReported",
             "NoConflict",
+            "NoLateReturn",
             "NoResurrection",
             "OneOwner",
             "RecoveredIntact",
@@ -463,12 +564,15 @@ const MODELS: [(&str, &[&str]); 48] = [
             "Retained",
             "TransferAtCertifiedHead",
             "TransferFollowsPublish",
+            "TransferNamesOwnCheckpoint",
             "UncertifiedBounded",
             "UnnamedHoldsNothing",
+            "closedSafety",
             "safety",
         ],
     ),
     ("tenure.qnt", &[]),
+    ("unfenced.qnt", &[]),
     (
         "visit.qnt",
         &[
@@ -509,11 +613,16 @@ const MODELS: [(&str, &[&str]); 48] = [
     (
         "window.qnt",
         &[
+            "AckNamesItsGet",
             "BoundManifest",
+            "ClosedOwesOneAck",
             "CompleteNeedsAll",
             "ExposedIsIncomplete",
             "InOrder",
             "InWindow",
+            "RecordEndsInBound",
+            "RecordEndsInLadder",
+            "SlotFreeAtOutcome",
             "safety",
         ],
     ),

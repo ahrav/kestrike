@@ -8,6 +8,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -356,6 +357,52 @@ pub(crate) fn metadata(credentials: Arc<Mutex<Credentials>>) -> Server {
     })
 }
 
+/// The answer of role `cache-role` to a request of `path`: the session
+/// token, the listing, or the document of key `AKIDSLOW`, which expires an
+/// hour after `origin()`.
+fn slow_answer(path: &str) -> Answer {
+    Answer::Reply(match path {
+        TOKEN_PATH => reply("200 OK", b"token"),
+        LISTING_PATH => reply("200 OK", b"cache-role"),
+        _ => reply(
+            "200 OK",
+            document("AKIDSLOW", origin() + Duration::from_secs(3600)).as_bytes(),
+        ),
+    })
+}
+
+pub(crate) fn slow_metadata(delays: [Duration; 3]) -> Server {
+    imds(move |path| {
+        thread::sleep(match path {
+            TOKEN_PATH => delays[0],
+            LISTING_PATH => delays[1],
+            _ => delays[2],
+        });
+        slow_answer(path)
+    })
+}
+
+/// The longest `held_metadata` holds an answer, so a case that releases
+/// none ends at its own assertion.
+const HOLD: Duration = Duration::from_secs(10);
+
+/// `held_metadata` answers as `slow_metadata` does with no delay, and
+/// holds its answer to each request of path `held` until the returned
+/// sender passes one message for it or drops. A case sends the message
+/// once the event has happened that the answer has to follow, so the
+/// case's own steps order the two.
+pub(crate) fn held_metadata(held: &'static str) -> (Server, Sender<()>) {
+    let (release, holds) = mpsc::channel();
+    let holds = Mutex::new(holds);
+    let server = imds(move |path| {
+        if path == held {
+            let _ = holds.lock().unwrap().recv_timeout(HOLD);
+        }
+        slow_answer(path)
+    });
+    (server, release)
+}
+
 pub(crate) fn document(key: &str, expiry: SystemTime) -> String {
     format!(
         r#"{{"Code":"Success","LastUpdated":"2026-01-01T00:00:00Z","Type":"AWS-HMAC","AccessKeyId":"{key}","SecretAccessKey":"secret-{key}","Token":"token-{key}","Expiration":"{}"}}"#,
@@ -453,10 +500,20 @@ pub(crate) fn client<W: Wire>(
     clock: Manual,
     deadline: Duration,
 ) -> Client<W, Manual> {
+    client_of(wire, host, Role::at(metadata), clock, deadline)
+}
+
+pub(crate) fn client_of<W: Wire>(
+    wire: W,
+    host: String,
+    role: Role,
+    clock: Manual,
+    deadline: Duration,
+) -> Client<W, Manual> {
     let config = Config::new(service(deadline), "us-east-1")
         .unwrap()
         .at(host);
-    Client::new(config, wire, Role::at(metadata), clock)
+    Client::new(config, wire, role, clock)
 }
 
 /// `warmed` returns a role that holds the credentials the metadata double

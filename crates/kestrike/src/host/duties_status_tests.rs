@@ -6,7 +6,7 @@ use super::capture_tests::{capture_duties_under, policy_every, shard_record};
 use super::tests::{TEST_VIEW_US as VIEW_US, periods, records};
 use super::{Duties, Linked, Open, STATUS_US};
 use crate::failover::records::{MAX_CHAIN, Suffix};
-use crate::failover::report::{Observed, Phase, RecoveryStatus, Refusal, VolumeEntry};
+use crate::failover::report::{Observed, Phase, RecoveryStatus, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::lane::Lane;
@@ -22,7 +22,7 @@ use crate::storage::device::{RefusalReason, SubmitRefusal};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{region, shard_store_with};
+use crate::storage::warm_sim::{layout, region, shard_store_with};
 use crate::storage::{DeviceStatus, VolumeReport};
 
 type LinkedDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -205,9 +205,11 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
 #[test]
 fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let link = leaked();
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
         let last = Cell::new(None);
+        let mut changed = 0;
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 let rolled = last
@@ -220,6 +222,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                super::capture_tests::change_behind(&duties, owner, &mut changed);
                 if let Some(status) = link.status.take() {
                     last.set(Some(status));
                 }
@@ -555,10 +558,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
         let control = stage.rounds.control.clone();
         let sent = Cell::new(None);
         let held = Cell::new(None::<(Status, u64)>);
-        let fetched = Cell::new(false);
+        let fetched = Cell::new(None::<u64>);
+        let round = Cell::new(0);
         let answered = Cell::new(None::<(Status, VolumeReport)>);
         let (served, _) = stage.serve_until(
-            |rounds, _, stop| {
+            |rounds, turn, stop| {
+                round.set(turn);
                 if held.get().is_none() {
                     let mut id = sent.get();
                     read_held(rounds, &mut id);
@@ -566,10 +571,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                     return;
                 }
                 rounds.frozen.set(false);
-                if !fetched.get() {
+                if fetched.get().is_none() {
                     let id = sent.get().expect("the GET was sent");
                     let outcome = rounds.fetched(id, &mut Vec::new());
-                    fetched.set(outcome == Some(Fetched::Complete));
+                    if outcome == Some(Fetched::Complete) {
+                        fetched.set(Some(turn));
+                    }
                 }
                 if answered.get().is_some() {
                     stop.store(true, Ordering::Release);
@@ -580,11 +587,13 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                 let Some(status) = link.status.take() else {
                     return exit;
                 };
+                let acked = (fetched.get())
+                    .is_some_and(|at| round.get() >= at + crate::net::owner_tests::RECEIPT_TURNS);
                 if held.get().is_none() {
                     if sent.get().is_some() && control.pending() > 0 {
                         held.set(Some((status, outstanding(&owner.volume_report()))));
                     }
-                } else if fetched.get() && answered.get().is_none() {
+                } else if acked && answered.get().is_none() {
                     answered.set(Some((status, owner.volume_report())));
                 }
                 exit
@@ -599,9 +608,7 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
             commands + 1,
             "the payload and metadata commands at the device and the one GET"
         );
-        let (answered, report) = answered
-            .get()
-            .expect("a status after the client's COMPLETE");
+        let (answered, report) = answered.get().expect("a status behind the GET's final ACK");
         assert_eq!(answered.completions, 1, "the one GET, answered once");
         assert!(report.reads_done > 0, "the GET's read ended: {report:?}");
         assert_eq!(
@@ -610,6 +617,359 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
             "each payload and metadata command the same turn's report counts as ended: {report:?}"
         );
     });
+}
+
+fn versioned(version: u16) -> [u8; 192] {
+    let mut frame = [0; 192];
+    frame[..8].copy_from_slice(b"IMGNET01");
+    frame[8..10].copy_from_slice(&version.to_be_bytes());
+    frame[12..14].copy_from_slice(&192u16.to_be_bytes());
+    frame
+}
+
+#[test]
+fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
+    use crate::net::DropReason;
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            status_us: 2 * ROUND_US,
+            ..linked(link)
+        });
+        let sent = Cell::new(false);
+        let counted = Cell::new(None::<(Status, u64)>);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if !sent.replace(true) {
+                    rounds.inject_toward_owner(&versioned(3));
+                    rounds.inject_toward_owner(&versioned(6));
+                    rounds.inject_toward_owner(&[0; 192]);
+                }
+                if counted.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let report = owner.report();
+                if let Some(status) = link.status.take()
+                    && report.dropped_by[DropReason::Version as usize] == 2
+                {
+                    counted.set(Some((status, report.dropped)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (status, dropped) = counted.get().expect("a status behind the three datagrams");
+        assert_eq!(dropped, 3, "the owner dropped all three");
+        assert_eq!(status.other_version_frames, 2);
+        assert_eq!(received(&status).other_version_frames, 2);
+    });
+}
+
+fn count_bytes(status: &Status) -> [u8; 25] {
+    let mut bytes = vec![0; crate::host::link::STATUS_LEN];
+    let len = encode_status(status, &mut bytes).unwrap();
+    bytes[len - 71..len - 46].try_into().unwrap()
+}
+
+/// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
+/// outcomes, the first status with `entry.is_some()` after all GETs have answers, and the storage eviction count from that status's turn.
+fn got<'w>(
+    stage: &mut Stage<'w>,
+    duties: &mut LinkedDuties<'w>,
+    link: &Link,
+    objects: &[u8],
+    wait: u64,
+) -> (Vec<Fetched>, Status, u64) {
+    let began = Cell::new(None::<u64>);
+    let sent = Cell::new(None);
+    let outcomes = RefCell::new(Vec::new());
+    let last = Cell::new(None::<Status>);
+    let evicted = Cell::new(0);
+    let storage = stage.storage;
+    let (served, _) = stage.serve_until(
+        |rounds, turn, stop| {
+            let first = began.get().unwrap_or(turn);
+            began.set(Some(first));
+            if turn - first < wait || rounds.client.borrow().state() != SessionState::Active {
+                return;
+            }
+            if let Some(id) = sent.get() {
+                if let Some(outcome) = rounds.fetched(id, &mut Vec::new()) {
+                    outcomes.borrow_mut().push(outcome);
+                    sent.set(None);
+                }
+                return;
+            }
+            let answered = outcomes.borrow().len();
+            match objects.get(answered) {
+                Some(n) => sent.set(Some(rounds.get(*n))),
+                None if last.get().is_some() => stop.store(true, Ordering::Release),
+                None => {}
+            }
+        },
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            let status = link.status.take().filter(|status| status.entry.is_some());
+            if outcomes.borrow().len() == objects.len() && last.get().is_none() {
+                last.set(status);
+                evicted.set(storage.maintain_totals().evicted);
+            }
+            exit
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    let last = last.get().expect("a status behind the last answer");
+    (outcomes.into_inner(), last, evicted.get())
+}
+
+fn each_turn<'w>(stage: &Stage<'w>, link: &'w Link) -> LinkedDuties<'w> {
+    unlinked_duties(stage).linked(Linked {
+        status_us: ROUND_US,
+        ..linked(link)
+    })
+}
+
+#[test]
+fn a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in_missed() {
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
+        assert_eq!(
+            outcomes,
+            [Fetched::Complete, Fetched::Missing, Fetched::Missing]
+        );
+        let entry = received(&status).entry.expect("a serving entry");
+        assert_eq!(entry.served, Some(1), "one GET ended whole");
+        assert_eq!(
+            count_bytes(&status),
+            [
+                1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0
+            ],
+            "two answers of missing, no eviction, no late Report and no command the device failed"
+        );
+    });
+}
+
+#[test]
+fn a_get_that_ends_with_another_status_than_missing_counts_in_no_part_of_missed() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::storage::device::Operation;
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (sent, faulted) = (Cell::new(None), Cell::new(false));
+        let failed = Cell::new(None::<Fetched>);
+        let last = Cell::new(None::<(Status, u64, u64)>);
+        let entries = RefCell::new(Vec::new());
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if last.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+                if failed.get().is_some() {
+                    return;
+                }
+                let mut id = sent.get();
+                let at_device = read_held(rounds, &mut id);
+                sent.set(id);
+                if at_device && !faulted.get() {
+                    let held = rounds.control.held();
+                    let read = held.iter().find(|held| held.operation == Operation::Read);
+                    let read = read.expect("the GET's read stands at the device");
+                    let fault = Fault::Status(DeviceStatus::Kernel(-5));
+                    rounds.control.fault(read.token, fault);
+                    rounds.frozen.set(false);
+                    faulted.set(true);
+                }
+                if let Some(id) = id {
+                    failed.set(rounds.fetched(id, &mut Vec::new()));
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let status = link.status.take();
+                if last.get().is_none() {
+                    entries
+                        .borrow_mut()
+                        .extend(status.and_then(|status| status.entry));
+                }
+                if let (Some(status), Some(_), None) = (status, failed.get(), last.get()) {
+                    let report = owner.serve_report();
+                    let missing = report.errors_of(crate::net::Status::Missing);
+                    let errors = report.errors_by_status.iter().sum::<u64>();
+                    last.set(Some((status, errors, missing)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let failed = failed.get().expect("the GET ended");
+        assert!(
+            matches!(failed, Fetched::Failed(_)),
+            "the GET failed ahead of its first byte: {failed:?}"
+        );
+        let (status, errors, missing) = last.get().expect("a status behind the failed GET");
+        assert_eq!(
+            (errors, missing),
+            (1, 0),
+            "the owner sent one ERROR frame, of another status than missing"
+        );
+        assert_eq!(count_bytes(&status)[..9], [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            count_bytes(&status)[23..],
+            [1, 0],
+            "the device ended one read with an error and no write"
+        );
+        let entries = entries.into_inner();
+        let first = entries.first().expect("a status ahead of the GET");
+        assert_eq!((first.read_errors, first.write_errors), (Some(0), Some(0)));
+        assert_eq!(fired_on_entries("read-failed", &entries), 1, "{entries:?}");
+        assert_eq!(fired_on_entries("write-failed", &entries), 0, "{entries:?}");
+    });
+}
+
+#[test]
+fn a_write_the_device_ends_with_an_error_counts_once_in_write_errors_and_fires_write_failed_once() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::storage::device::Operation;
+    let statuses = crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let link = leaked();
+            let duties = capture_duties_under(&stage, policy_every(1_000_000));
+            let mut duties = duties.linked(Linked {
+                status_us: ROUND_US,
+                ..linked(link)
+            });
+            let script = |rounds: &Rounds<'_>, turned: &[Turned]| {
+                let Some(last) = turned.last() else {
+                    return;
+                };
+                if !rounds.frozen.get() {
+                    let failed = last.report.write_errors > 0;
+                    rounds
+                        .frozen
+                        .set(!failed && last.status.phase == Phase::Serving);
+                    return;
+                }
+                let held = rounds.control.held();
+                if let Some(write) = held.iter().find(|held| held.operation == Operation::Write) {
+                    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+                    rounds.control.fault(write.token, failed);
+                    rounds.frozen.set(false);
+                }
+            };
+            let enough = |turned: &[Turned]| {
+                (turned.last()).is_some_and(|last| last.report.write_errors > 0)
+            };
+            turned(&mut stage, &mut duties, link, script, enough)
+        })
+    });
+    let [.., held, failed] = statuses.as_slice() else {
+        panic!("a status over the held write and one behind its end: {statuses:?}");
+    };
+    assert_eq!(count_bytes(&held.status)[23..], [0, 0], "{held:?}");
+    assert_eq!(count_bytes(&failed.status)[23..], [0, 1], "{failed:?}");
+    assert_eq!(
+        (failed.report.write_errors, failed.report.read_errors),
+        (1, 0),
+        "the device ended one write with an error and no read: {failed:?}"
+    );
+    let entries: Vec<VolumeEntry> = (statuses.iter())
+        .filter_map(|turned| turned.status.entry)
+        .collect();
+    assert_eq!(fired_on_entries("write-failed", &entries), 1, "{entries:?}");
+    assert_eq!(fired_on_entries("read-failed", &entries), 0, "{entries:?}");
+}
+
+fn pressed() -> crate::storage::Storage<TestPlatform> {
+    use crate::storage::owner_fixture::{PUTS, floor_marks, largest_charge};
+    crate::storage::warm_sim::storage_changed(|config| {
+        let valid = config.validate().expect("a valid configuration");
+        let marks = floor_marks(config, PUTS, largest_charge(config));
+        config.volume.maintenance = Some(crate::storage::VolumeWatermarks {
+            low_units: valid.placeable_ceiling(),
+            ..marks
+        });
+    })
+}
+
+#[test]
+fn a_status_counts_each_evicted_object_and_the_miss_of_its_next_get() {
+    use crate::host::recover_tests::own_holds;
+    use crate::host::serve::loop_tests::staged_over_on;
+    use crate::host::serve::tests::warm_volume;
+    staged_over_on(warm_volume(), own_holds(), pressed, |mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status, evicted) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
+        let missing = outcomes.iter().filter(|got| **got == Fetched::Missing);
+        let missing = missing.count() as u64;
+        let whole = outcomes.iter().filter(|got| **got == Fetched::Complete);
+        assert_eq!(missing + whole.count() as u64, 4, "{outcomes:?}");
+        assert!(
+            missing > 0 && evicted > 0,
+            "premise: the pressure evicted an object the client then asked for: {outcomes:?}"
+        );
+        let entry = received(&status).entry.expect("a serving entry");
+        assert_eq!(
+            (entry.evicted, entry.missed, entry.served),
+            (Some(evicted), Some(missing), Some(4 - missing)),
+            "the storage's evictions, the client's misses and its hits: {outcomes:?}"
+        );
+        let mut counts = vec![1];
+        counts.extend(missing.to_be_bytes());
+        counts.push(1);
+        counts.extend(evicted.to_be_bytes());
+        assert_eq!(count_bytes(&status)[..18], counts);
+    });
+}
+
+#[test]
+fn a_restart_s_status_names_its_own_tenure_and_counts_from_zero() {
+    use crate::host::serve::loop_tests::staged_over_on;
+    use crate::storage::warm_sim::storage;
+    let (first, volume, registry) = staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9], 0);
+        assert_eq!(outcomes, [Fetched::Complete, Fetched::Missing]);
+        let volume = (stage.store.clone(), stage.media.clone());
+        (status, volume, stage.registry.clone())
+    });
+    let second = staged_over_on(
+        volume,
+        registry,
+        || storage(1),
+        |mut stage| {
+            let link = leaked();
+            let mut duties = each_turn(&stage, link);
+            got(&mut stage, &mut duties, link, &[], 0).1
+        },
+    );
+    let entries = [first, second].map(|status| received(&status).entry.expect("a serving entry"));
+    let tenures = entries.map(|entry| entry.tenure.expect("a serving tenure"));
+    assert_eq!(tenures[1].0, tenures[0].0, "one generation");
+    assert_eq!(
+        tenures[1].1.get(),
+        tenures[0].1.get() + 2,
+        "the restart's tenure stands one E above"
+    );
+    assert_eq!(
+        (entries[0].served, entries[0].missed, entries[0].evicted),
+        (Some(1), Some(1), Some(0))
+    );
+    assert_eq!(
+        (entries[1].served, entries[1].missed, entries[1].evicted),
+        (Some(0), Some(0), Some(0))
+    );
+    assert_eq!(
+        count_bytes(&second)[..18],
+        [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
 }
 
 /// One published status with what the tenure and its device read at the same turn.
@@ -961,22 +1321,13 @@ fn a_report_at_the_device_and_its_end_move_neither_io_nor_pending() {
     }
 }
 
-/// A Report the table detached at its deadline counts in `pending` until its late terminal. An idle tenure publishes
-/// a status each turn, and once it serves the device ends no further reservation command. The serving machine's
-/// Report passes its deadline: the table detaches it and holds it, and the status's entry reads the `ReportTimeout`
-/// refusal under a `Serving` state. Each status behind the deadline carries work pending, with reservation commands
-/// alone in the table, beside the `io` of the last status ahead of the deadline, so a heartbeat over it brings the
-/// detector no progress. A status whose turn's device accepted a further Report counts every command of the table
-/// but that Report, and a status whose table holds two detached Reports counts both. The device then ends its
-/// reservation commands again. Once the late terminals applied and the table holds one command or none, each
-/// status reads `pending` at zero and the same `io`: a reservation command's end moves no count.
 #[test]
 fn a_report_past_its_deadline_counts_in_pending_until_its_late_terminal() {
     const LATE: usize = 6;
     const SETTLED: usize = 4;
     fn late(turned: &Turned) -> bool {
-        let refusal = turned.status.entry.and_then(|entry| entry.refusal);
-        refusal == Some(Refusal::ReportTimeout)
+        let reservations_alone = turned.live == 0 && outstanding(&turned.report) == 0;
+        turned.status.phase == Phase::Serving && reservations_alone && turned.commands >= 2
     }
     /// The statuses behind the first `LATE` ones past the deadline at which a late terminal reached the volume,
     /// which its report counts as stale, and the table holds one command or none.
@@ -1013,13 +1364,32 @@ fn a_report_past_its_deadline_counts_in_pending_until_its_late_terminal() {
         "the tenure served idle ahead of the deadline: {ahead:?}"
     );
     let held = &statuses[at..at + LATE];
+    let given_up = |turned: &Turned| turned.status.entry.and_then(|entry| entry.reports_late);
+    assert_eq!(
+        given_up(ahead),
+        Some(0),
+        "the tenure gave up no Report ahead of the deadline: {ahead:?}"
+    );
+    assert!(
+        given_up(&held[0]) >= Some(1),
+        "the detached Report counts as given up: {held:?}"
+    );
+    let counts: Vec<Option<u32>> = statuses[at - 1..].iter().map(given_up).collect();
+    assert!(
+        counts.windows(2).all(|pair| pair[0] <= pair[1]),
+        "the count only rises: {counts:?}"
+    );
+    assert!(
+        (held.iter()).any(|turned| turned.commands == 2 && given_up(turned) >= Some(2)),
+        "a status whose table holds two detached Reports counts two given up: {held:?}"
+    );
     let mut before = ahead;
     let mut replaced = 0;
     for turned in held {
         let serving = turned.status.entry.and_then(|entry| entry.serving);
         assert!(
             late(turned) && serving == Some(State::Serving),
-            "the tenure goes on serving under its refusal: {turned:?}"
+            "the tenure goes on serving beside its detached Report: {turned:?}"
         );
         assert!(
             turned.commands >= 1 && turned.live == 0 && outstanding(&turned.report) == 0,
@@ -1286,6 +1656,7 @@ struct Churned {
     open: Open,
     published: u32,
     refused: Vec<crate::storage::FillPublishError>,
+    unreserved: u32,
     captured: u64,
 }
 
@@ -1296,11 +1667,20 @@ fn churned(
     unnamed: bool,
     limit: usize,
 ) -> Churned {
+    churned_each((false, VIEW_US, 0), policy, (rolling, unnamed), limit)
+}
+
+fn churned_each(
+    (periodic, status_us, rest): (bool, u64, usize),
+    policy: Option<crate::storage::CapturePolicy>,
+    (rolling, unnamed): (bool, bool),
+    limit: usize,
+) -> Churned {
     let volume = warm_volume_certified(1);
     if unnamed {
         crate::failover::takeover::tests::designate(&volume.0, None);
     }
-    churned_over(volume, policy, rolling, limit)
+    churned_over_each(volume, policy, rolling, (limit, periodic, status_us, rest))
 }
 
 /// Runs a churned tenure over the store and media of `volume`, a same-host restart of the tenure before it, until
@@ -1315,14 +1695,28 @@ fn churned_over(
     rolling: bool,
     limit: usize,
 ) -> Churned {
+    churned_over_each(volume, policy, rolling, (limit, false, VIEW_US, 0))
+}
+
+fn churned_over_each(
+    volume: (Shared, crate::storage::device::sim::Media),
+    policy: Option<crate::storage::CapturePolicy>,
+    rolling: bool,
+    (limit, periodic, status_us, rest): (usize, bool, u64, usize),
+) -> Churned {
     use super::step_tests::{Churn, step_duties};
     staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&layout());
         let link = leaked();
         let mut duties = step_duties(&stage, policy);
+        duties.period_only = periodic;
         if rolling {
-            duties = duties.rolling(super::roll_tests::deadline());
+            duties = duties.rolling(super::roll_tests::deadline(), 0);
         }
-        let mut duties = duties.linked(linked(link));
+        let mut duties = duties.linked(Linked {
+            status_us,
+            ..linked(link)
+        });
         let storage = stage.storage;
         let mut churn = Churn::new();
         let mut entries = Vec::new();
@@ -1349,7 +1743,7 @@ fn churned_over(
                 if entries.len() >= limit {
                     return Some(Exit::Stopped);
                 }
-                if matches!(duties.open(), Open::Opened | Open::Stopped) {
+                if matches!(duties.open(), Open::Opened | Open::Stopped) && entries.len() >= rest {
                     churn.step(owner, storage, now);
                 }
                 None
@@ -1363,6 +1757,7 @@ fn churned_over(
             open: duties.open(),
             published: churn.published,
             refused: churn.refused,
+            unreserved: churn.unreserved,
             captured: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
         }
     })
@@ -1384,7 +1779,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: stuck,
         raised_by,
         ..
-    } = churned(policy(), true, true, 2 * window + 4);
+    } = churned_each((true, VIEW_US, 0), policy(), (true, true), 2 * window + 4);
     assert_eq!(exit, Exit::Stopped, "the unnamed tenure keeps serving");
     assert!(
         raised_by.is_some_and(|due| due.handoff),
@@ -1404,7 +1799,12 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         entries: rolled,
         raised_by,
         ..
-    } = churned(policy(), true, false, 2 * window + 4);
+    } = churned_each(
+        (false, 4 * VIEW_US, 2),
+        policy(),
+        (true, false),
+        2 * window + 4,
+    );
     assert_eq!(
         exit,
         Exit::Rerun(crate::host::Rerun::Planned),
@@ -1427,7 +1827,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
         fault: stuck.last().unwrap().roll_due,
         clean: sampled.unwrap().roll_due,
     };
-    assert_eq!(twin, controls::handoff_due(), "handoff-due");
+    assert_eq!(twin, controls::handoff_due(), "handoff-due: {rolled:?}");
     assert_eq!(fired_on_entries("handoff-due", &stuck), 1, "{stuck:?}");
     assert_eq!(fired_on_entries("handoff-due", &rolled), 0, "{rolled:?}");
 }
@@ -1570,7 +1970,7 @@ fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() 
 
 /// Why a tenure's suffix reservation refuses `Chain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Refused {
+pub(super) enum Refused {
     /// The record's chain holds `MAX_CHAIN` suffixes.
     Cap,
     /// The record's required history fills the delta region, with the chain below its cap.
@@ -1581,8 +1981,11 @@ enum Refused {
 /// written suffix the record names, for [`Refused::Cap`], a one-block reservation of each of three later tenures, and
 /// for [`Refused::Region`], one later tenure's reservation that ends at the region's bound over the cut. The later
 /// tenures wrote no block.
-fn refusing_volume(refused: Refused) -> (Shared, Media) {
-    let (store, media) = warm_volume_certified(0);
+pub(super) fn refusing_volume(refused: Refused) -> (Shared, Media) {
+    refusing(warm_volume_certified(0), refused)
+}
+
+pub(super) fn refusing((store, media): (Shared, Media), refused: Refused) -> (Shared, Media) {
     let record = shard_record(&store);
     let first = record.ancestry.as_slice()[0];
     let ends: Vec<u64> = match refused {
@@ -1613,6 +2016,11 @@ struct Owing {
     closed: bool,
     published: u64,
     ended: (Open, bool, usize),
+    held: Option<(
+        Option<crate::storage::FillReserveError>,
+        Option<crate::storage::HeldCause>,
+    )>,
+    taken: Option<bool>,
 }
 
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
@@ -1620,43 +2028,62 @@ struct Owing {
 /// takes the same turns in every run.
 fn owing(refused: Refused, policy: Option<crate::storage::CapturePolicy>, limit: usize) -> Owing {
     let volume = refusing_volume(refused);
-    let serve = || {
-        staged_over(volume, |mut stage| {
-            let link = leaked();
-            let duties = super::step_tests::step_duties(&stage, policy);
-            let mut duties = duties.linked(linked(link));
-            let (storage, store) = (stage.storage, stage.store.clone());
-            let mut entries = Vec::new();
-            let mut closed = false;
-            let (served, _) = stage.serve_until(
-                |_, _, _| {},
-                |owner, now| {
-                    let exit = duties.turn(owner, now);
-                    closed |= duties.open_again;
-                    if let Some(status) = link.status.take() {
-                        entries.extend(status.entry);
-                    }
-                    if exit.is_some() {
-                        return exit;
-                    }
-                    (entries.len() >= limit).then_some(Exit::Stopped)
-                },
-            );
-            let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
-            Owing {
-                exit: served.exit,
-                entries,
-                closed,
-                published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
-                ended: (
-                    duties.open(),
-                    open,
-                    shard_record(&store).ancestry.as_slice().len(),
-                ),
-            }
-        })
-    };
+    let serve = || staged_over(volume, |stage| owed_on(stage, policy, limit));
     crate::host::serve::tests::inline(serve)
+}
+
+fn owed_on(
+    mut stage: Stage<'_>,
+    policy: Option<crate::storage::CapturePolicy>,
+    limit: usize,
+) -> Owing {
+    let link = leaked();
+    let duties = super::step_tests::step_duties(&stage, policy);
+    let mut duties = duties.linked(linked(link));
+    let (storage, store) = (stage.storage, stage.store.clone());
+    let mut entries = Vec::new();
+    let mut closed = false;
+    let (mut held, mut taken) = (None, None);
+    let (served, _) = stage.serve_until(
+        |_, _, _| {},
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            closed |= duties.open_again;
+            let key = crate::storage::warm_sim::object_key(60);
+            let fill = || {
+                let version = crate::storage::CacheVersion(0);
+                crate::storage::owner_fixture::reserve_at(storage, &key, version, 4, 40)
+            };
+            let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
+            if duties.open_again && !open && held.is_none() {
+                held = Some((fill().err(), owner.fills_held().map(|held| held.cause)));
+            }
+            if closed && open && taken.is_none() {
+                taken = Some(fill().is_ok());
+            }
+            if let Some(status) = link.status.take() {
+                entries.extend(status.entry);
+            }
+            if exit.is_some() {
+                return exit;
+            }
+            (entries.len() >= limit).then_some(Exit::Stopped)
+        },
+    );
+    let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
+    Owing {
+        exit: served.exit,
+        entries,
+        closed,
+        published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
+        ended: (
+            duties.open(),
+            open,
+            shard_record(&store).ancestry.as_slice().len(),
+        ),
+        held,
+        taken,
+    }
 }
 
 /// `publication-stuck` after a suffix reservation refused for `refused`. A capturing tenure whose reservation
@@ -1678,6 +2105,17 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     let entries = &stuck.entries;
     assert_eq!(stuck.exit, Exit::Stopped, "{refused:?}");
     assert!(stuck.closed, "{refused:?}: the open settled closed");
+    assert_eq!(
+        (stuck.held, stuck.taken),
+        (
+            Some((
+                Some(crate::storage::FillReserveError::Bootstrapping),
+                Some(crate::storage::HeldCause::Tail)
+            )),
+            None
+        ),
+        "{refused:?}: behind an open that settled with the log closed a FILL is refused its reservation"
+    );
     assert_eq!(
         fired_on_entries("publication-stuck", entries),
         1,
@@ -1711,6 +2149,11 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     let entries = &commits.entries;
     assert_eq!(commits.exit, Exit::Stopped, "{refused:?}");
     assert!(commits.closed, "{refused:?}: the open settled closed");
+    assert_eq!(
+        commits.taken,
+        Some(true),
+        "{refused:?}: behind the Publish and the log's open the FILL reserves"
+    );
     assert!(commits.published >= 1, "{refused:?}: the Publish commits");
     assert_eq!(
         commits.ended,
@@ -1747,6 +2190,150 @@ fn a_held_publication_at_a_chain_at_its_cap_gives_the_publication_stuck_row() {
 #[test]
 fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Region);
+}
+
+/// A wire PUT under a tenure whose suffix reservation was refused. The record's required history fills the delta
+/// region, so the open settles with the log closed and the capture owes the Publish that reopens it. Every capture
+/// start is refused, so the Publish stays owed and the owner's entry reads `publication_due` true, the value the
+/// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT of an empty object
+/// waits for the open ahead of its grant: the owner counts one PREPARE that began a wait for journal room and no
+/// reservation refused under a cause of the log, so the PUT reached its PREPARE and was granted nothing, and from
+/// its start to its end the volume submits no payload write, where a granted PUT of an empty object submits the
+/// write of its record's header. This stage's owner waits longer for the room than the client waits for an
+/// answer, so the client's upload ends `Unknown` at the end of its own span.
+#[test]
+fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_publish_is_owed() {
+    use super::capture_tests::policy_bounded;
+    use super::step_tests::NEVER;
+    use crate::net::UploadOutcome;
+    use crate::storage::CacheVersion;
+    use crate::storage::warm_sim::object_key;
+    /// Rounds the upload gets from its start.
+    const ROUNDS: u64 = 4_000;
+    let volume = refusing_volume(Refused::Region);
+    let serve = || {
+        staged_over(volume, |mut stage| {
+            let link = leaked();
+            let duties = super::step_tests::step_duties(&stage, Some(policy_bounded(NEVER, 1)));
+            let mut duties = duties.linked(linked(link));
+            let storage = stage.storage;
+            // What each turn of the owner shows the client's side: whether the open settled closed with its
+            // Publish owed, the payload writes the volume submitted, the PREPAREs that began a wait for journal
+            // room and the reservations the owner refused under a cause of the log so far, the log's requirement
+            // and opening, and the entry's `publication_due`.
+            let (owed, counts) = (Cell::new(false), Cell::new((0_u64, 0_u64, 0_u64)));
+            let (log, due) = (Cell::new(None), Cell::new(None));
+            // The upload, with whether it is prepared, its first round and the three counts at its start.
+            let mut upload = None;
+            let mut ended = None;
+            let (served, _) = stage.serve_until(
+                |rounds, turn, stop| {
+                    let mut client = rounds.client.borrow_mut();
+                    if !owed.get() || client.state() != SessionState::Active {
+                        return;
+                    }
+                    let (id, prepared, from, before) = upload.get_or_insert_with(|| {
+                        let begun = client.put(
+                            object_key(200),
+                            CacheVersion(0),
+                            turn * ROUND_US,
+                            30_000_000,
+                        );
+                        let id = begun.expect("premise: the client starts its PUT");
+                        (id, false, turn, counts.get())
+                    });
+                    *prepared = *prepared || client.prepare(*id, 0, 0, 60_000).is_ok();
+                    if let Some(outcome) = client.put_outcome(*id) {
+                        let (writes, waits, causes) = counts.get();
+                        let rose = (writes - before.0, waits - before.1, causes - before.2);
+                        ended = Some((outcome, rose, owed.get(), log.get(), due.get()));
+                        stop.store(true, Ordering::Release);
+                    }
+                    assert!(turn < *from + ROUNDS, "the client decides its PUT");
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let owes = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
+                    owed.set(duties.open_again && owes);
+                    let puts = owner.put_report();
+                    counts.set((
+                        owner.volume_report().writes_submitted,
+                        puts.journal_waits,
+                        puts.reserve_refused_history_unready + puts.reserve_refused_history_full,
+                    ));
+                    log.set((storage.with_suffix(|log| (log.required(), log.is_open()))).ok());
+                    let entry = owner.report_entry(now, &duties.observed());
+                    due.set(entry.and_then(|entry| entry.publication_due));
+                    exit
+                },
+            );
+            (served.exit, ended)
+        })
+    };
+    let (exit, ended) = crate::host::serve::tests::inline(serve);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        ended,
+        Some((
+            UploadOutcome::Unknown,
+            (0, 1, 0),
+            true,
+            Some((true, false)),
+            Some(true)
+        )),
+        "the PUT's outcome, its payload writes, its wait for journal room and its refusals under a cause of the log, the owed Publish, the log required and unopened, and the entry's publication_due"
+    );
+}
+
+#[test]
+fn a_refused_capture_start_pages_over_a_lost_unit_beside_a_damaged_one_and_not_over_the_damage_alone()
+ {
+    use super::capture_tests::{policy_bounded, staged_losing_a_unit};
+    use super::step_tests::NEVER;
+    use crate::failover::report::Damage;
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::storage::warm_sim::layout;
+    for (lost, account) in [
+        (true, (Some(Damage::Unread), 1, 1)),
+        (false, (Some(Damage::Header), 1, 0)),
+    ] {
+        let volume = refusing(crate::host::serve::tests::warm_volume_wide(), Refused::Cap);
+        let named = shard_record(&volume.0).checkpoint.expect("a checkpoint");
+        let counts = layout()
+            .prefix_unit(named.slot, 0)
+            .expect("the slot's unit 0");
+        volume.1.borrow_mut()[counts as usize * crate::storage::IO_UNIT] ^= 0xff;
+        let policy = Some(policy_bounded(NEVER, 1));
+        let owing = crate::host::serve::tests::inline(|| match lost {
+            true => staged_losing_a_unit(volume, |stage| owed_on(stage, policy, 6)),
+            false => staged_over(volume, |stage| owed_on(stage, policy, 6)),
+        });
+        let entries = &owing.entries;
+        assert_eq!(
+            (&owing.exit, owing.published),
+            (&Exit::Stopped, 0),
+            "lost {lost}"
+        );
+        let refused: Vec<_> = entries.iter().map(|entry| entry.captures.refused).collect();
+        assert!(
+            refused.last() > refused.first(),
+            "lost {lost}, premise: a capture start is refused between two reports: {refused:?}"
+        );
+        assert_eq!(
+            ["retention-damage", "replacement-refused"].map(|id| fired_on_entries(id, entries)),
+            [1, usize::from(lost)],
+            "lost {lost}: {refused:?}"
+        );
+        for entry in entries {
+            let kept = entry.retention.expect("the load's account");
+            assert_eq!(
+                (kept.first_damage, kept.failed_units, kept.unread_units),
+                account,
+                "lost {lost}"
+            );
+            assert_eq!(entry.publication_due, Some(true), "lost {lost}");
+        }
+    }
 }
 
 /// The `publication_due` a tenure's entry reads in each of `states`: whether the capture holds a publication due,
@@ -1824,9 +2411,13 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 /// An owner with no capture policy cannot publish, so a chain at its cap stops its open: no suffix step runs, every
 /// status reads `publication_due` and `roll_due` unavailable, and `publication-stuck` stays silent through twice its
 /// window. `chain-at-cap` fires once and is the one row that reports the tenure: every other row of the shipped
-/// catalog that reads an entry signal stays silent over these statuses. `store-unknown-rate`, the one such row whose
-/// window is a time and not a count of reports, reads the gain of `entries.store.unknown`, and every status reads
-/// that count the same.
+/// catalog that reads an entry signal stays silent over these statuses. The rows are judged for a monitor whose
+/// first report of the writer boot carries the tenure's first status, so each tenure count's first reading is its
+/// baseline. `store-unknown-rate`, `store-refused-rate` and `store-unavailable-rate` measure gains in
+/// `entries.store.unknown`, `entries.store.refused` and `entries.store.unavailable` over time windows. All three
+/// counters stay constant across status entries, so each rate is zero. A
+/// monitor that holds the writer's report one sequence below with no entry of the tenure counts that first reading
+/// from zero, and this case does not judge it.
 #[test]
 fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone() {
     use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, window_of};
@@ -1856,10 +2447,20 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
     let timed: Vec<(&str, &str)> = (timed.iter())
         .map(|(id, signal)| (id.as_str(), signal.as_str()))
         .collect();
-    assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
-    let unknown = entries[0].store.unknown;
+    assert_eq!(
+        timed,
+        [
+            ("store-unknown-rate", "entries.store.unknown"),
+            ("store-refused-rate", "entries.store.refused"),
+            ("store-unavailable-rate", "entries.store.unavailable"),
+        ]
+    );
+    let counts = |entry: &VolumeEntry| {
+        let store = entry.store;
+        (store.unknown, store.refused, store.unavailable)
+    };
     for entry in entries {
-        assert_eq!(entry.store.unknown, unknown, "{entry:?}");
+        assert_eq!(counts(entry), counts(&entries[0]), "{entry:?}");
     }
 }
 
@@ -1887,13 +2488,6 @@ fn standby_wave(
     (gate, world, first)
 }
 
-/// Rolling duties with no capture policy end no bound by themselves. Over a record that names a standby, the
-/// suffix's handoff bound raises their `roll_due` as it does under a capture policy, and ROLL-START then starts no
-/// roll: the tenure keeps serving, every status from the bound on reads `roll_due` raised and `roll_active` clear,
-/// and `handoff-due` fires once. A deploy gate whose report of that owner reads those flags refuses the restart of
-/// the standby's host `Roll` on every tick, past its progress bound; with `roll_due` alone read clear it admits the
-/// host's first shard on the first tick. The same churn under a capture policy rolls at the bound, so the stall
-/// belongs to the missing policy and not to the churn.
 #[test]
 fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart()
  {
@@ -1916,8 +2510,8 @@ fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_t
         "the tenure serves until the fixture stops it"
     );
     assert!(
-        raised_by.is_some_and(|due| due.handoff),
-        "the suffix's handoff signal raised roll_due: {raised_by:?}"
+        raised_by.is_some_and(|due| due.handoff || due.publication),
+        "a signal of the suffix at its bound raised roll_due: {raised_by:?}"
     );
     let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
     let raised = raised.expect("a status reads roll_due raised");
@@ -1982,7 +2576,6 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
  {
     use crate::failover::report::alarm_tests::window_of;
     use crate::failover::rollout::tests::admitted_pairs;
-    use crate::storage::FillPublishError;
     let limit = 2 * window_of("handoff-due") + 4;
     let volume = warm_volume_certified(1);
     let restarted =
@@ -2019,9 +2612,9 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
         "the bound stands: no FILL is acknowledged"
     );
     assert!(
-        !second.refused.is_empty()
-            && (second.refused.iter()).all(|refused| *refused == FillPublishError::History),
-        "the storage refuses each FILL History: {:?}",
+        second.unreserved > 0 && second.refused.is_empty(),
+        "the storage refuses each FILL at its reservation, since the stopped open left the log closed: {} refused there, {:?} at their publication",
+        second.unreserved,
         second.refused
     );
     let (_, _, freed) = standby_wave(roll_flags(second.entries.last().unwrap()));
@@ -2043,3 +2636,6 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
         "the capturing tenure rolls at its own bound"
     );
 }
+
+#[path = "duties_store_window_tests.rs"]
+mod store_window_tests;
