@@ -349,9 +349,11 @@ fn lent_to(shape: &AttachShape, write_commands: u32, read_share: ReadShare) -> u
         .saturating_add(lent)
 }
 
-/// The microseconds of half a Report's deadline that [`report_bound`] leaves for the Report's own service. An
-/// idle `io2` volume served a Report in 4.8 ms at the most, in the 1,711 readings of one night on one volume.
-/// The figure is that measurement, and the provider guarantees no such time.
+/// The microseconds of half a Report's deadline that [`report_bound`] leaves for the Report's own service.
+/// The figure follows a reading on a volume of 1,000 operations a second: a Report on the idle volume took
+/// 3.8 ms, and each command ahead of it about 1.0 ms more. It stands over the greatest of 1,711 readings of a
+/// Report on an idle `io2` volume in one night, 4.8 ms. Both are measurements, and the provider guarantees no
+/// such time.
 pub const REPORT_SERVICE_US: u64 = 5_000;
 
 /// The most commands a table holds on a device whose Report returns inside `deadline_us` microseconds, where the
@@ -361,9 +363,9 @@ pub const REPORT_SERVICE_US: u64 = 5_000;
 /// commands it accepted earlier, at most the table's other slots. A volume that completes `rate` commands a
 /// second ends the table's commands in half the deadline less the Report's own service, so the Report returns
 /// inside that half. A Report past its deadline renews no serving window, so an owner whose Reports stay late
-/// serves to its window's end and nothing behind it, and writes nothing: the bound keeps a full table from
-/// causing that, and no safety property rests on it. The stated rate is taken as
-/// the rate the provider provisions. The bound assumes the volume sustains `rate` commands a second. Where the
+/// serves to its window's end and nothing behind it, and writes nothing: the bound sizes the table so that a
+/// full table is no cause of that, and no safety property rests on it. Half the deadline is the rule's target
+/// and no promise of a Report's time. The bound assumes the volume sustains `rate` commands a second. Where the
 /// volume sustains less than `rate`, a Report behind a full table can wait longer than half the deadline, so
 /// [`rate_need`] holds the table to the commands the volume needs to reach its rate.
 fn report_bound(deadline_us: u64, rate: u64) -> u32 {

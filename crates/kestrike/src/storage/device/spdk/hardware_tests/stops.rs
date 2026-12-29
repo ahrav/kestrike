@@ -2,10 +2,16 @@
 //!
 //! A round attaches a volume, opens it and holds the write commands of its fills at the device. It then uses a
 //! served owner's stop procedure: it arms the volume with the bring-up's bound and calls `Volume::close_for_terminals`
-//! until the volume quiesces. The round reads the commands its table holds at the stop, the terminals the close
-//! took inside the bound and the commands the table held ahead of the close that asked the driver's stop. The
-//! counts are the table's, each read ahead of a close: the round reads nothing of what the controller holds,
-//! and its stop's time ends at the table's quiesce, ahead of the controller's disable.
+//! until the volume quiesces. The round reads the commands its table holds at the stop, the terminals the table
+//! shows taken at a reading of the stop's clock under the bound, the reading that first showed the last
+//! terminal taken and the commands the table held ahead of the close that asked the driver's stop. The
+//! counts are the table's, each read ahead of a close, and once more behind the last close of a stop that every
+//! command returned to: the round reads nothing of what the controller holds, and its stop's time ends at the
+//! table's quiesce, ahead of the controller's disable.
+//!
+//! INSIDE-BY-READING: a terminal counts as taken inside the bound where a reading of the stop's clock under
+//! the bound shows it taken. The close at or past the bound still makes its one pick, and a terminal that pick
+//! takes stands outside the count: the reading that first shows it taken is the last terminal's time.
 //!
 //! The device case runs `KESTRIKE_FENCE_TRIALS` rounds on one attachment, 12 where the variable is unset, each
 //! with `KESTRIKE_FENCE_DEPTH` writes open. Each round attaches directly after the round before detached, and
@@ -48,8 +54,13 @@ const PER_FILL: u32 = 8;
 pub(super) struct Stopped {
     /// The data commands the table held at the stop's first close.
     pub(super) open: u32,
-    /// The terminals the close took inside the bound.
+    /// The terminals the table showed taken at a reading of the stop's clock under the bound
+    /// (INSIDE-BY-READING).
     pub(super) taken: u32,
+    /// The stop clock's first reading that showed the last terminal taken, in microseconds from the first
+    /// close; `None` where the stop took no terminal. A reading at or past the bound is a terminal that
+    /// `taken` leaves out.
+    pub(super) last_us: Option<u64>,
     /// The data commands the table held ahead of the close that asked the driver's stop; zero where no close
     /// asked it.
     pub(super) left: u32,
@@ -172,19 +183,37 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
     volume.take_terminals_at_close(STOP_WAIT_US);
     let first = now_us();
     // The data commands the table held ahead of the close that asked the driver's stop: the first close at or
-    // past the bound, or an earlier one whose answer shows the device stopped.
+    // past the bound that left a command open behind its pick, or an earlier one whose answer shows the device
+    // stopped. A close whose pick empties the table answers `AllReturned` and asks no stop.
     let mut left = None;
+    // INSIDE-BY-READING: the commands the last reading showed in the table, the terminals shown taken at a
+    // reading under the bound and the first reading that showed the last terminal taken.
+    let (mut shown, mut taken, mut last_us) = (open, 0, None);
+    let mut read = |waited: u64, held: u32| {
+        if held < shown {
+            shown = held;
+            last_us = Some(waited);
+            if waited < STOP_WAIT_US {
+                taken = open - held;
+            }
+        }
+    };
     let (proof, waited_us) = loop {
         let now = now_us();
         let waited = now.saturating_sub(first);
         let held = data_commands(&mut volume);
-        if left.is_none() && waited >= STOP_WAIT_US {
-            left = Some(held);
+        // Behind the ask of the driver's stop the table hands out the terminals of the stop itself.
+        if left.is_none() {
+            read(waited, held);
         }
         storage.platform.ticks(&[Some(now.saturating_mul(1_000))]);
         let progress = volume.close_for_terminals();
+        let returned = QuiesceProgress::Quiesced(Quiesced::AllReturned);
         let stopped = QuiesceProgress::Quiesced(Quiesced::DeviceStopped);
-        if matches!(progress, QuiesceProgress::Delivering { .. }) || progress == stopped {
+        let asked = waited >= STOP_WAIT_US
+            || matches!(progress, QuiesceProgress::Delivering { .. })
+            || progress == stopped;
+        if asked && progress != returned {
             left.get_or_insert(held);
         }
         if let QuiesceProgress::Quiesced(proof) = progress {
@@ -196,18 +225,20 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
         step();
     };
     drop(fills);
-    // A stop that every command returned to asked the driver's stop with none open.
-    let left = match proof {
-        Quiesced::AllReturned => 0,
-        Quiesced::DeviceStopped => left.unwrap_or(open),
-    };
+    // The last close's own pick can take a terminal. Where every command returned, a reading behind that close
+    // shows the table empty.
+    if proof == Quiesced::AllReturned {
+        read(now_us().saturating_sub(first), 0);
+    }
+    let left = left.unwrap_or(0);
     let (_, disk) = volume
         .release_driver()
         .map_err(|_| "quiesced")
         .expect("a quiesced volume hands its driver back");
     let stopped = Stopped {
         open,
-        taken: open - left,
+        taken,
+        last_us,
         left,
         waited_us,
         proof,
@@ -218,7 +249,8 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
 /// The stops of an owner's volume on the bound volume. Each round attaches under the soak store's next session,
 /// holds `KESTRIKE_FENCE_DEPTH` write commands at the device, stops as a served owner's stop does, disables
 /// the controller and detaches, and the next round attaches directly behind that detach. Each round prints
-/// one line: the commands in the table at the stop, the terminals taken inside the bound, the commands in the
+/// one line: the commands in the table at the stop, the terminals a reading under the bound showed taken
+/// (INSIDE-BY-READING), the reading that first showed the last terminal taken, the commands in the
 /// table ahead of the close that asked the driver's stop, the time to the table's quiesce and the time its
 /// attach took. The case fails at the first attach that takes
 /// [`PATIENCE`] or longer. A run needs a volume whose head is zeroed: over a volume that holds an earlier
@@ -260,10 +292,14 @@ pub(super) fn stops() {
             0 => "ahead of every stop",
             _ => "behind a stop",
         };
+        let last = match stopped.last_us {
+            Some(last) => format!("the last terminal shown taken at {last} us"),
+            None => "no terminal taken".to_owned(),
+        };
         eprintln!(
-            "observe: round {round}: commands in the table at the stop {}, terminals taken {}, commands in \
-             the table ahead of the close that asked the driver's stop {}, the table quiesced in {} us \
-             ({:?}), the attach {behind} took {} us",
+            "observe: round {round}: commands in the table at the stop {}, terminals shown taken under the \
+             bound of {STOP_WAIT_US} us {}, {last}, commands in the table ahead of the close that asked the \
+             driver's stop {}, the table quiesced in {} us ({:?}), the attach {behind} took {} us",
             stopped.open,
             stopped.taken,
             stopped.left,

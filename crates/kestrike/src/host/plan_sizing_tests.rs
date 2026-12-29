@@ -742,11 +742,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (rated.limits.report_timeout() / 2 - REPORT_SERVICE_US) / 1_000,
         bound.depth()
     ));
-    // The reading of a device behind the constant, as the campaign's record of that night states it.
+    // The two readings of a device behind the constant, as the campaign's records state them: the one the
+    // rule was derived from, and the one the constant stands over.
     assert_eq!(REPORT_SERVICE_US, 5_000);
     page.states(
-        "The 5 ms stand above the most an idle `io2` volume took for a Report in one night, 4.8 ms of 1,711 \
-         readings; that is a measurement of one volume kind, and the provider guarantees no such time.",
+        "The 5 ms follow a reading on a volume of 1,000 operations a second: a Report on the idle volume took \
+         3.8 ms, and each command ahead of it about 1.0 ms more. They stand over the greatest of 1,711 \
+         readings of a Report on an idle `io2` volume in one night, 4.8 ms. Both are measurements, and the \
+         provider guarantees no such time.",
     );
     let stating = |operations: u64, bytes: u64| {
         let config = Config {
@@ -900,7 +903,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let pair = Plan::of(&crowd(2), CpuSet::empty(), None).expect("two clients plan");
     let gets = |plan: &Plan| plan.owner.peer_requests - plan.owner.peer_put_reserve;
     page.states(&format!(
-        "the plan gives an owner a table of {} request slots and each of two clients a share of {}, and no key",
+                "the plan gives an owner with no stated rate a table of {} request slots and each of two clients a \
+         share of {}. No key of an owner's configuration states either",
         pair.owner.request_slots, pair.owner.peer_requests
     ));
     page.states(&format!(
@@ -940,7 +944,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "A put whose object finds no free run of units waits for one, at most {} ms, and keeps its place \
-         through the wait. The plan gives each put a waiting place, {} on `ebs`",
+         through the wait. The plan gives each put a waiting place, {} on `ebs` with no stated rate",
         put.run_wait_us / 1_000,
         put.run_waiters
     ));
@@ -1020,7 +1024,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((nvme.0, nvme.1, nvme.2), ((23, 11), (16, 16, 32), 4_349));
     assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050));
     page.states(&format!(
-        "The counts are those of an owner on the device kind `ebs`, which holds {} puts in all.",
+                "The counts are those of an owner on the device kind `ebs` with no stated rate, which holds {} puts \
+         in all.",
         ebs.0.0
     ));
     let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);

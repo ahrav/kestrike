@@ -1,5 +1,6 @@
 //! These tests run a C probe that attaches SPDK's NVMe driver to a scripted controller whose
-//! initialization or I/O queue pair creation fails, or that the driver finds enabled.
+//! initialization or I/O queue pair creation fails, or that the driver finds ready: enabled, or with
+//! `CC.EN` at 0 behind a disable that is still under way.
 
 use std::process::Command;
 use std::string::String;
@@ -30,7 +31,8 @@ enum script {
 	EARLY,
 	WITHHELD,
 	READY,
-	FOUND
+	FOUND,
+	DISABLING
 };
 
 #define RESET_FAILS (script == REFAILED || script == REFAILED_SYNC)
@@ -38,7 +40,10 @@ enum script {
 
 #define EARLIER 0x5a5a5000
 
-/* The rounds for which the FOUND script keeps CSTS.RDY at 1 behind the write of CC.EN = 0. */
+/* The scripts whose controller the driver finds with CSTS.RDY at 1: enabled, or with CC.EN at 0 already. */
+#define FOUND_READY (script == FOUND || script == DISABLING)
+
+/* The rounds for which those scripts keep CSTS.RDY at 1 behind the first read of CC.EN = 0. */
 #define HOLD 100
 
 static enum script script;
@@ -142,13 +147,14 @@ static void step(void)
 	const struct spdk_nvme_cmd *cmd;
 
 	now++;
-	if (script == FOUND && disabled == 0) {
+	if (FOUND_READY && disabled == 0) {
 		/* Until CSTS.RDY reads 0 the driver owes the controller no queue address, no enable and no
-		 * command. */
+		 * command. The DISABLING script's controller has CC.EN at 0 from its start, so each 1 read
+		 * here is an enable ahead of that 0. */
 		ahead_addresses |= regs->asq != EARLIER || regs->acq != EARLIER;
 		ahead_commands |= regs->doorbell[0].sq_tdbl != 0;
 		if (cc.bits.en) {
-			ahead_enables |= stopped != 0;
+			ahead_enables |= stopped != 0 || script == DISABLING;
 			return;
 		}
 		if (stopped == 0) {
@@ -350,9 +356,10 @@ static void found(void)
 	if (attached == NULL || stopped == 0 || disabled - stopped != HOLD) {
 		stop("the attach, or the disable of the controller found enabled");
 	}
-	printf("controller found enabled: CSTS.RDY read 1 for %d rounds behind CC.EN = 0; ahead of its 0: "
+	printf("controller found %s: CSTS.RDY read 1 for %d rounds behind CC.EN = 0; ahead of its 0: "
 	       "%d queue addresses, %d enables, %d commands; behind it: ASQ %s, CC.EN %d, %s\n",
-	       HOLD, ahead_addresses, ahead_enables, ahead_commands,
+	       script == FOUND ? "enabled" : "with CC.EN at 0", HOLD, ahead_addresses, ahead_enables,
+	       ahead_commands,
 	       regs->asq == EARLIER ? "unwritten" : "written", (int)regs->cc.bits.en,
 	       sent > 0 ? "commands answered" : "no command");
 }
@@ -362,7 +369,7 @@ int main(int argc, char **argv)
 	static const char *const NAMES[] = {"silent", "unstopped", "disabled", "late",
 					    "unready", "ahead", "queue", "refailed",
 					    "refailed-sync", "direct", "reset", "early",
-					    "withheld", "ready", "found"};
+					    "withheld", "ready", "found", "disabling"};
 	struct spdk_env_opts env = {.opts_size = sizeof(env)};
 	struct spdk_nvme_transport_id trid = {};
 	struct spdk_nvme_ctrlr_opts opts;
@@ -373,9 +380,9 @@ int main(int argc, char **argv)
 	union spdk_nvme_vs_register vs = {.raw = 0};
 	int rc = -EAGAIN, round;
 
-	for (round = 0; round < 15 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
+	for (round = 0; round < 16 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
 	}
-	if (round == 15) {
+	if (round == 16) {
 		stop("its argument");
 	}
 	script = round;
@@ -397,8 +404,8 @@ int main(int argc, char **argv)
 	vs.bits.mnr = 4;
 	regs->vs.raw = vs.raw;
 	phase = 1;
-	if (script == AHEAD || script == FOUND) {
-		cc.bits.en = 1;
+	if (script == AHEAD || FOUND_READY) {
+		cc.bits.en = script != DISABLING;
 		csts.bits.rdy = 1;
 		regs->cc.raw = cc.raw;
 		regs->csts.raw = csts.raw;
@@ -432,7 +439,7 @@ int main(int argc, char **argv)
 	if (rc != 0) {
 		stop("the connect's end");
 	}
-	if (script == FOUND) {
+	if (FOUND_READY) {
 		found();
 		return 0;
 	}
@@ -541,6 +548,23 @@ fn a_controller_found_enabled_takes_no_address_no_enable_and_no_command_until_cs
         ran("found"),
         "controller found enabled: CSTS.RDY read 1 for 100 rounds behind CC.EN = 0; ahead of its 0: \
          0 queue addresses, 0 enables, 0 commands; behind it: ASQ written, CC.EN 1, commands \
+         answered\n"
+    );
+}
+
+/// The driver finds the controller with CC.EN at 0 and CSTS.RDY at 1, with the admin queue addresses
+/// of an earlier host: a disable that another connect wrote is still under way. The controller keeps
+/// CSTS.RDY at 1 for 100 rounds. In those rounds the driver writes no queue address, sets CC.EN at
+/// no time and sends no command; once CSTS.RDY reads 0 it writes its own addresses, enables the
+/// controller and sends its commands. A connect that read CC.EN = 0 and enabled the controller at
+/// once would count an enable and its addresses ahead of the 0.
+#[test]
+fn a_controller_found_with_cc_en_0_and_csts_rdy_1_takes_no_address_no_enable_and_no_command_until_csts_rdy_reads_0()
+ {
+    assert_eq!(
+        ran("disabling"),
+        "controller found with CC.EN at 0: CSTS.RDY read 1 for 100 rounds behind CC.EN = 0; ahead of \
+         its 0: 0 queue addresses, 0 enables, 0 commands; behind it: ASQ written, CC.EN 1, commands \
          answered\n"
     );
 }

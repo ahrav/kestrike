@@ -568,8 +568,8 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
                   values of volume_iops, volume_bytes_per_sec, report_deadline_us are refused: the rate stated of \
                   the volume ends 4 commands in half the Report deadline of 100000 microseconds less the 5000 of a \
                   Report's own service, under the 16 commands of the kind's table: a Report behind a full table \
-                  would pass its deadline, so the plan raises the table to no such rate; state the rate the \
-                  volume is provisioned for, or state none and plan the kind's table\n";
+                  would pass half its deadline, the rule's target, so the plan raises the table to no such \
+                  rate; state the rate the volume is provisioned for, or state none and plan the kind's table\n";
     let refused = kept(dirs, &line(&slow, "1", "none"));
     assert_eq!(refused, (2, stated.to_owned()));
     let rates = "port=4000\nvolume_iops=16000\nvolume_bytes_per_sec=4194304000\n";
