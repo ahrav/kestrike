@@ -1,6 +1,7 @@
 //! The count of a span's time with no pass in flight: against duties that the case runs itself, and over views worked by
 //! hand.
 
+use super::client_tests::{mixed, now_us, watched};
 use super::gaps::{Idle, Views};
 
 const MS: u64 = 1_000;
@@ -131,7 +132,8 @@ impl Duties<'_> {
 }
 
 /// Runs the duties of `starts` until a span of `length_us` has closed and a capture was named behind it, and returns what
-/// the span counted, with its true time with no pass in flight and the Publishes adopted inside it. The span opens behind the third naming, `later` turns on.
+/// the span counted, with its true time with no pass in flight and the Publishes adopted inside it. The span opens behind
+/// the third naming, `later` turns on.
 fn ran(
     draw: &mut dyn FnMut(u64) -> u64,
     (starts, job_us, pass_us, turn_us): (Starts, u64, (u64, u64), u64),
@@ -252,16 +254,15 @@ fn a_span_counts_at_least_the_time_with_no_pass_in_flight_and_no_pass_beside_it(
 ///   which the named pass had started. The span holds 80 of it.
 /// - The gap at 1,500 runs from the view at 1,450 to the one at 1,550.
 /// - The gap at 2,000 begins at the view at 1,950, and the span holds 30 of it. The view behind the close tells that.
-/// - Where the store holds the view at 1,550 back to 1,730, its gap is 180 longer.
+/// - Where a store call holds the view at 1,550 back to 1,730, its gap is 180 longer.
+/// - Where the view at 1,550 fails, no reading shows it, and its gap goes on to the view at 1,600.
 #[test]
 fn a_gap_is_counted_from_the_view_ahead_of_its_naming_to_the_view_behind_it() {
-    let counted = |held: bool| {
+    let counted = |next: u64| {
         let mut views = Views::default();
         let mut sent = 0;
         for ms in (50..=2_000).step_by(10) {
-            let viewed = ms % 50 == 0 && !(held && (1_550..1_750).contains(&ms) && ms != 1_730);
-            let viewed = viewed || (held && ms == 1_730);
-            if viewed {
+            if ms == next || (ms % 50 == 0 && !(1_501..next).contains(&ms)) {
                 sent = ms - 5;
             }
             let naming = [1_000, 1_050, 1_500, 2_000].contains(&ms);
@@ -281,6 +282,36 @@ fn a_gap_is_counted_from_the_view_ahead_of_its_naming_to_the_view_behind_it() {
         longest_us: longest * MS,
         adopted: 1,
     };
-    assert_eq!(counted(false), idle(80 + 100 + 30, 100));
-    assert_eq!(counted(true), idle(80 + 280 + 30, 280));
+    assert_eq!(counted(1_550), idle(80 + 100 + 30, 100));
+    assert_eq!(counted(1_730), idle(80 + 280 + 30, 280));
+    assert_eq!(counted(1_600), idle(80 + 150 + 30, 150));
+}
+
+/// Over a tenure of the simulated rig the last view's age falls in each turn whose report names another capture, and it
+/// rises at every other reading but for one fall a view period: between two falls lie 45 ms or more. The case reads it
+/// behind the duties' turn until the report has named eight captures.
+#[test]
+fn a_view_s_age_falls_in_the_turn_that_adopts_the_view_and_in_no_other() {
+    let (mut named, mut namings) = (None, 0);
+    let (mut last, mut falls): (Option<u64>, Vec<u64>) = (None, Vec::new());
+    watched(&mixed(24), &mut |turn| {
+        if !turn.behind {
+            return false;
+        }
+        let fell = (turn.view_age_us.zip(last)).is_some_and(|(age_us, last_us)| age_us < last_us);
+        last = turn.view_age_us;
+        if fell {
+            falls.push(now_us());
+        }
+        let checkpoint = turn.checkpoint();
+        if checkpoint != std::mem::replace(&mut named, checkpoint) {
+            namings += 1;
+            assert!(fell, "naming {namings}: an age of {last:?} us");
+            // This tree's duties start no pass over a tenure that changed nothing unless one is owed.
+            turn.owed.set(true);
+        }
+        namings == 8
+    });
+    let least = falls.windows(2).map(|pair| pair[1] - pair[0]).min();
+    assert!(least >= Some(45 * MS), "{falls:?}");
 }

@@ -179,6 +179,9 @@ pub(super) struct Turn<'t, 'l> {
     pub(super) client: &'t RefCell<TapeClient<'l>>,
     /// The tenure's storage, for what both trees let a borrower read of it. A watch changes nothing of it.
     pub(super) storage: &'t Storage<TestPlatform>,
+    /// The time since the last record view that read the tenure's record was sent, on the owner's serving clock. It falls in
+    /// the turn that adopts such a view, and rises in every other.
+    pub(super) view_age_us: Option<u64>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
 }
 
@@ -739,6 +742,7 @@ where
                             owed: &owed,
                             client: &wire,
                             storage: &storage,
+                            view_age_us: owner.authority_report().freshness_age_us,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                         });
                         if behind && owed.get() {
