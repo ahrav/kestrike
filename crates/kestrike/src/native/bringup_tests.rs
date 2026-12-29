@@ -659,9 +659,12 @@ impl Stages<TestPlatform> for Scripted {
                 made.library.take(page, LIBRARY_PAGE);
             }
             made.started();
-            // As the environment's own initialization does behind its native step: a page hold the pin refused names the failure.
-            if let Some(refused) = pin::refused() {
-                return Err(EnvError::Pin(refused));
+            // As the environment's own initialization does at its native step's return: a page hold the pin refused names the failure, and behind a step that returned 0 the environment goes back live and not ready.
+            if let Some(unheld) = pin::refused() {
+                return match refused {
+                    true => Err(EnvError::Pin(unheld)),
+                    false => Ok(Environment::unready(unheld)),
+                };
             }
         }
         if refused {
@@ -1121,10 +1124,10 @@ impl Stages<TestPlatform> for Scripted {
         released
     }
 
-    fn pin(&mut self, arena: &BufferArena<TestPlatform>) -> Result<(), PinError> {
+    fn pin(&mut self, arena: &BufferArena<TestPlatform>) -> Result<bool, PinError> {
         let made = self.script.made.borrow();
         let Some(made) = made.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let journal = made.journal.clone();
         self.fake.pins(PinScript {
@@ -1136,11 +1139,11 @@ impl Stages<TestPlatform> for Scripted {
         made.begin(backing.base().as_ptr().addr(), backing.extent())
     }
 
-    fn unpin(&mut self, arena: &BufferArena<TestPlatform>, quiet: bool) {
+    fn unpin(&mut self, arena: &BufferArena<TestPlatform>, ring: bool) {
         if self.script.made.borrow().is_none() {
             return;
         }
-        if quiet {
+        if ring {
             return pin::end();
         }
         let backing = arena.backing();

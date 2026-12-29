@@ -212,7 +212,7 @@ impl Made {
     }
 
     /// Begins the process's pin over this kernel and library, as [`pin::begin`] does over the host's.
-    pub(crate) fn begin(&self, base: usize, extent: usize) -> Result<(), PinError> {
+    pub(crate) fn begin(&self, base: usize, extent: usize) -> Result<bool, PinError> {
         if self.late
             && self
                 .deferred
@@ -221,18 +221,30 @@ impl Made {
                 .replace((base, extent))
                 .is_none()
         {
-            return Ok(());
+            return Ok(true);
         }
-        let ring = || match self.ringless {
+        pin::begin_with(|| self.ring(), self.setter(), base, extent)
+    }
+
+    /// Makes the process's ring over this kernel and library, as [`pin::install`] does over the host's.
+    pub(crate) fn install(&self) -> Result<bool, PinError> {
+        pin::install_with(|| self.ring(), self.setter())
+    }
+
+    fn ring(&self) -> Result<Box<dyn Ring + Send>, PinError> {
+        match self.ringless {
             Some(refused) => Err(refused),
             None => {
                 let mut ring = MadeRing::new(&self.journal);
                 ring.refuse = self.refuse;
                 Ok(Box::new(ring) as Box<dyn Ring + Send>)
             }
-        };
+        }
+    }
+
+    fn setter(&self) -> impl Fn(Option<Hold>, Option<Release>) -> c_int + Send + 'static {
         let (setter, hooks) = (self.setter, Arc::clone(&self.library.hooks));
-        let library = move |hold: Option<Hold>, release: Option<Release>| -> c_int {
+        move |hold: Option<Hold>, release: Option<Release>| -> c_int {
             match setter {
                 Setter::Keeps => {
                     *hooks.lock().unwrap() = hold.zip(release);
@@ -241,8 +253,7 @@ impl Made {
                 Setter::Lacks => -libc::ENOSYS,
                 Setter::Drops => 0,
             }
-        };
-        pin::begin_with(ring, library, base, extent)
+        }
     }
 }
 
@@ -822,67 +833,28 @@ fn a_refused_second_registration_leaves_the_pin_the_first_one_made() {
     assert!(matches!(arena.release(), Ok(Released::Complete)));
 }
 
-const POSTURE: &str = concat!(
+const MAKER: &str = concat!(
     "native::pin_tests::",
-    "the_environment_s_pin_refuses_an_unread_posture_and_makes_a_ring_on_one_that_gives_frames_alone",
+    "the_call_that_made_the_ring_is_told_so_and_a_call_that_met_one_is_told_it_made_none",
 );
 
-/// The environment's pin over each posture. One that lacks a reading that
-/// would decide is refused at `Posture`, with no ring made and the library
-/// not asked: the class unread beside VFIO in its no-IOMMU mode, both
-/// unread, and VFIO unread beside no guest IOMMU unit. One that gives a
-/// device no frame passes with no ring, so an arena finds no table. One
-/// that gives frames makes the ring and gives the library its hold.
+/// WHO LAID THE RING ENDS IT, at the pin's own calls. With no ring an arena
+/// finds no table. The first install makes the ring, gives the library its
+/// hold and answers that its call made it. A second install and a start's
+/// begin meet that ring and answer that they made none, and the begin pins
+/// its arena in it. The end takes the hold away and closes the ring.
 ///
-/// The case rejects a pin that takes an unread posture for one that gives
-/// no frames: it then passes, and the environment probes with no hold.
+/// The case rejects a call that answers for a ring it met: its caller would
+/// then end a ring whose maker still holds devices on it.
 #[test]
-fn the_environment_s_pin_refuses_an_unread_posture_and_makes_a_ring_on_one_that_gives_frames_alone()
-{
-    use super::dma::DmaObserved;
-
-    exact_child::run(POSTURE, CHILD, || {
-        let posture = |guest_iommu, vfio_no_iommu| DmaObserved {
-            guest_iommu,
-            vfio_no_iommu,
-            movable: None,
-        };
-        let over = |observed: DmaObserved| {
-            let made = Made::new();
-            let (journal, library) = (made.journal.clone(), made.library.clone());
-            let ring = move || Ok(Box::new(MadeRing::new(&journal)) as Box<dyn Ring + Send>);
-            let hooks = Arc::clone(&library.hooks);
-            let set = move |hold: Option<Hold>, release: Option<Release>| -> c_int {
-                *hooks.lock().unwrap() = hold.zip(release);
-                0
-            };
-            (pin::install_over(observed, ring, set), made)
-        };
-        let unread = PinError {
-            step: PinStep::Posture,
-            code: 0,
-        };
-        for observed in [
-            posture(None, Some(true)),
-            posture(None, None),
-            posture(Some(false), None),
-        ] {
-            let (installed, made) = over(observed);
-            assert_eq!(installed, Err(unread), "{observed:?}");
-            assert!(made.library.hooks().is_none(), "{observed:?}");
-            assert_eq!(pin::arena(PAGE, PAGE), Err(libc::ENXIO), "{observed:?}");
-        }
-        assert!(unread.to_string().contains("could not be read"));
-        for observed in [posture(Some(true), Some(true)), posture(None, Some(false))] {
-            let (installed, made) = over(observed);
-            assert_eq!(installed, Ok(()), "{observed:?}");
-            assert!(made.library.hooks().is_none(), "{observed:?}");
-            assert_eq!(pin::arena(PAGE, PAGE), Err(libc::ENXIO), "{observed:?}");
-        }
-        let (installed, made) = over(posture(Some(false), Some(true)));
-        assert_eq!(installed, Ok(()));
+fn the_call_that_made_the_ring_is_told_so_and_a_call_that_met_one_is_told_it_made_none() {
+    exact_child::run(MAKER, CHILD, || {
+        let made = Made::new();
+        assert_eq!(pin::arena(PAGE, PAGE), Err(libc::ENXIO));
+        assert_eq!(made.install(), Ok(true));
         assert!(made.library.hooks().is_some());
-        assert_eq!(pin::arena(PAGE, PAGE), Ok(true));
+        assert_eq!(made.install(), Ok(false));
+        assert_eq!(made.begin(PAGE, PAGE), Ok(false));
         assert_eq!(pin::arena(PAGE, PAGE), Ok(false));
         pin::end();
         assert!(
@@ -890,6 +862,8 @@ fn the_environment_s_pin_refuses_an_unread_posture_and_makes_a_ring_on_one_that_
             "the end takes the hold away"
         );
         assert_eq!(made.journal.events(), [Event::Pin(PAGE, PAGE), Event::End]);
+        assert_eq!(made.begin(PAGE, PAGE), Ok(true), "a ring behind the end");
+        pin::end();
     });
 }
 
@@ -912,7 +886,7 @@ fn the_first_page_hold_the_table_refuses_is_kept_with_its_error_number() {
         let mut made = Made::new();
         made.refuse = Some((2, libc::ENOMEM));
         let page = |index: usize| (64 + index) * PAGE;
-        assert_eq!(made.begin(page(0), PAGE), Ok(()));
+        assert_eq!(made.begin(page(0), PAGE), Ok(true));
         assert_eq!(pin::refused(), None);
         assert!(!made.library.take(page(1), PAGE), "the refused page");
         let first = PinError {

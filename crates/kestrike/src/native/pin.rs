@@ -12,20 +12,22 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - A frame reaches a device only behind its page's pin. On a posture in
-//!   which a registration gives a device frames, the environment calls
-//!   [`install`] ahead of its initialization, which makes the ring and
-//!   installs the linked EAL's page hold, so the EAL calls [`hold`] before
-//!   reading a mapped page's frame address, at its start and whenever its
-//!   heap grows, and calls [`released`] for a page it unmaps. A posture
-//!   that cannot be read is refused there. The registration pins the
+//! - A frame reaches a device only behind its page's pin. The environment
+//!   reads the posture ([`posture`]) ahead of its latch and refuses one it
+//!   cannot read where it is allowed a device. On a posture in which a
+//!   registration gives a device frames it calls [`install`] ahead of its
+//!   initialization, which makes the ring and installs the linked EAL's
+//!   page hold, so the EAL calls [`hold`] before reading a mapped page's
+//!   frame address, at its start and whenever its heap grows, and calls
+//!   [`released`] for a page it unmaps. The registration pins the
 //!   arena's range through [`arena`] ahead of its read of the arena's
 //!   frames, and ends that pin only where its own call made it. A start
 //!   makes both ahead of its environment through [`begin`], so a pin that
 //!   fails ends it before its devices are probed. The first hold the table
 //!   refuses is kept ([`refused`]): the EAL fails that page's allocation
-//!   and may go on with another, so the environment refuses by the kept
-//!   name once its initialization returns. The EAL decides when it frees a
+//!   and may go on with another, so the environment reads the kept name at
+//!   its initialization's return and refuses by it ahead of every later
+//!   step. The EAL decides when it frees a
 //!   page: it unmaps the page and then calls [`released`], which takes the
 //!   page out of the table. An unmap by itself ends no pin, so the pages of
 //!   an EAL that was finalized stay pinned until [`end`].
@@ -38,6 +40,11 @@
 //!   hold away, unregisters the table and closes the ring, and [`release`]
 //!   takes one range out of the table. The EAL holds the two functions
 //!   exactly while the ring stands.
+//! - Who laid the ring ends it. [`install`] and [`begin`] tell their caller
+//!   whether the call made the ring. The caller whose call made it calls
+//!   [`end`], behind its devices' proven stop: an environment at its
+//!   finish, a start ahead of its arena's release. A caller that met a
+//!   standing ring leaves it to its maker.
 
 use std::collections::BTreeMap;
 use std::ffi::{c_int, c_uint, c_void};
@@ -458,47 +465,38 @@ fn linked_eal(hold: Option<Hold>, release: Option<Release>) -> c_int {
     unsafe { sys::spdk_sys_page_hold_set(hold, release) }
 }
 
-/// The environment's step ahead of its initialization. On a posture in
-/// which a registration gives a device frames ([`DmaObserved::frames`]) it
+/// The environment's step ahead of its initialization, on a posture in
+/// which a registration gives a device frames ([`DmaObserved::frames`]): it
 /// makes the ring and installs the EAL's page hold, where no ring stands,
 /// so the EAL pins each page it maps under every caller of the
-/// environment. On a posture that gives none it does nothing.
+/// environment. `Ok(true)` tells that this call made the ring, and that
+/// caller ends it ([`end`]) behind its devices' proven stop. `Ok(false)`
+/// tells that a ring stood, which the caller that made it ends.
 ///
 /// # Errors
 ///
-/// [`PinStep::Posture`] where the posture cannot be read, and the failed
-/// step with its error number, with no ring left.
-pub(crate) fn install() -> Result<(), PinError> {
-    install_over(DmaObserved::read(&NativeDma), kernel_ring, linked_eal)
+/// The failed step with its error number, with no ring left.
+pub(crate) fn install() -> Result<bool, PinError> {
+    install_with(kernel_ring, linked_eal)
 }
 
-/// [`install`] for the posture `observed`, over the ring `ring` makes and
-/// the setter `library`.
-pub(crate) fn install_over(
-    observed: DmaObserved,
-    ring: impl FnOnce() -> Result<Box<dyn Ring + Send>, PinError>,
-    library: impl Fn(Option<Hold>, Option<Release>) -> c_int + Send + 'static,
-) -> Result<(), PinError> {
-    match observed.frames() {
-        Some(false) => Ok(()),
-        Some(true) => install_with(ring, library),
-        None => Err(PinError {
-            step: PinStep::Posture,
-            code: 0,
-        }),
-    }
+/// Whether a registration on this host gives a device frames, by the
+/// kernel's own files: `None` where a reading that would decide is missing.
+pub(crate) fn posture() -> Option<bool> {
+    DmaObserved::read(&NativeDma).frames()
 }
 
 /// Makes the ring through `ring` and gives the library its two functions
-/// through `library`. A ring that stands is kept as it is: the library
-/// holds the functions since that ring was made.
-fn install_with(
+/// through `library`, and answers `true`. A ring that stands is kept as it
+/// is, with the answer `false`: the library holds the functions since that
+/// ring was made.
+pub(crate) fn install_with(
     ring: impl FnOnce() -> Result<Box<dyn Ring + Send>, PinError>,
     library: impl Fn(Option<Hold>, Option<Release>) -> c_int + Send + 'static,
-) -> Result<(), PinError> {
+) -> Result<bool, PinError> {
     let mut process = pins();
     if process.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let made = Pins::new(ring()?);
     match library(Some(hold), Some(released)) {
@@ -508,7 +506,7 @@ fn install_with(
                 library: Box::new(library),
                 refused: None,
             });
-            Ok(())
+            Ok(true)
         }
         code => Err(PinError {
             step: PinStep::Library,
@@ -520,13 +518,14 @@ fn install_with(
 /// Begins the process's pin over the host's kernel and the linked EAL, for a
 /// start on a posture that gives a device frames, ahead of its environment:
 /// makes the ring, installs the EAL's page hold and pins the arena's range
-/// `base..base + extent`.
+/// `base..base + extent`. The answer is [`install`]'s: whether this call
+/// made the ring, which its caller then ends.
 ///
 /// # Errors
 ///
 /// The failed step with its error number. Nothing stays pinned behind a
 /// failure, and a ring this call made is ended.
-pub(crate) fn begin(base: usize, extent: usize) -> Result<(), PinError> {
+pub(crate) fn begin(base: usize, extent: usize) -> Result<bool, PinError> {
     begin_with(kernel_ring, linked_eal, base, extent)
 }
 
@@ -536,9 +535,8 @@ pub(crate) fn begin_with(
     library: impl Fn(Option<Hold>, Option<Release>) -> c_int + Send + 'static,
     base: usize,
     extent: usize,
-) -> Result<(), PinError> {
-    let made = pins().is_none();
-    install_with(ring, library)?;
+) -> Result<bool, PinError> {
+    let made = install_with(ring, library)?;
     let pinned = arena(base, extent).map_err(|code| PinError {
         step: PinStep::Arena,
         code,
@@ -546,7 +544,7 @@ pub(crate) fn begin_with(
     if pinned.is_err() && made {
         end();
     }
-    pinned.map(|_| ())
+    pinned.map(|_| made)
 }
 
 /// Pins `va..va + len` in the process's table, where the table does not

@@ -283,8 +283,8 @@ fn proven<E>(release: &Release<E>) -> bool {
 /// Every error of the bring-up is named, with no arm for the rest, so a new end of a start does not compile until it is classed here:
 ///
 /// - A refusal that belongs to no stage or to the arena's stands ahead of the environment's stage, whose native initialization probes the function and turns its bus mastering on: nothing was probed, and nothing is asked.
-/// - A refusal of the environment's stage came ahead of that initialization's call or not, by [`EnvError::probed`](super::super::env::EnvError::probed), which counts an initialization that does not say whether its probe ran. Behind that call the release made no stop, and `stop` is asked.
-/// - A refused registration, caller's attach or port's attach attached no port, and the release asked the claim's stop itself, at its port's stop stage, ahead of everything it gives back. [`ReleaseStage::PortStop`] among the stages that ran is that stop shown, wherever the release then held. A release held at that stage is that stop not shown, and the answer is `true` with no second ask. A release held ahead of that stage, at the caller's stop, asked nothing, and `stop` is asked.
+/// - A refusal of the environment's stage came ahead of that initialization's call or not, by [`EnvError::probed`](super::super::env::EnvError::probed), which counts an initialization that does not say whether its probe ran. Behind that call the release of an environment that returned none made no stop, and `stop` is asked.
+/// - A refused registration, caller's attach or port's attach attached no port, and neither did an environment that a refused page hold left live and not ready. The release asked the claim's stop itself, at its port's stop stage, ahead of everything it gives back. [`ReleaseStage::PortStop`] among the stages that ran is that stop shown, wherever the release then held. A release held at that stage is that stop not shown, and the answer is `true` with no second ask. A release held ahead of that stage, at the caller's stop, asked nothing, and `stop` is asked.
 /// - Every later refusal, and a start that reached its body, stands behind an attached port: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back, and `stop` is asked where none is proven.
 ///
 /// The answer is `true` only where the function was probed and is not shown stopped, because the stop failed, in the release or here: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, a function no port of the start holds whose register reads bus mastering on or does not read, and, behind bus mastering shown off on either arm, a function whose Transactions Pending stays set through the stop's wait or cannot be read.
@@ -310,14 +310,17 @@ pub(crate) fn in_reach<E>(
             | Refused::Arena(_)
             | Refused::Pin(_),
         ) => false,
-        Some(Refused::Environment(refused)) => refused.probed(),
-        Some(Refused::Registration(_) | Refused::CallerAttach(_) | Refused::PortAttach(_)) => {
-            match release {
-                Ok(report) => !report.stages.contains(&ReleaseStage::PortStop),
-                Err(held) if held.stage == ReleaseStage::PortStop => return true,
-                Err(held) => !held.ran.contains(&ReleaseStage::PortStop),
-            }
-        }
+        Some(Refused::Environment(refused)) if !refused.probed() => false,
+        Some(
+            Refused::Environment(_)
+            | Refused::Registration(_)
+            | Refused::CallerAttach(_)
+            | Refused::PortAttach(_),
+        ) => match release {
+            Ok(report) => !report.stages.contains(&ReleaseStage::PortStop),
+            Err(held) if held.stage == ReleaseStage::PortStop => return true,
+            Err(held) => !held.ran.contains(&ReleaseStage::PortStop),
+        },
         Some(
             Refused::Map(_)
             | Refused::Verify(_)
