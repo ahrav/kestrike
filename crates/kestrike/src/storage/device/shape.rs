@@ -1034,6 +1034,16 @@ impl AttachShape {
         }
     }
 
+    /// [`pass_share`](Self::pass_share) of a volume that states `bytes` bytes a second: on `ebs` a pressed pass takes
+    /// an eighth of them where that is more than the kind's own figure.
+    pub(crate) const fn pass_share_stated(kind: DeviceKind, bytes: Option<u64>) -> (u64, u64) {
+        let (paced, pressed) = Self::pass_share(kind);
+        match (kind, bytes) {
+            (DeviceKind::Ebs, Some(bytes)) if bytes / 8 > pressed => (paced, bytes / 8),
+            _ => (paced, pressed),
+        }
+    }
+
     /// The units and the object slots that removals on a device of `kind` hold until the store acknowledges a
     /// certified end above them, over a payload of `units` units and `slots` slots: what the kind's greatest rate of
     /// removals retires in [`Rest::WAIT_MS`] milliseconds, and at most one part in [`Rest::SHARE`] of each count.
@@ -1478,6 +1488,43 @@ mod tests {
             assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
         }
         assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 268_435_456));
+    }
+
+    #[test]
+    fn a_pressed_pass_takes_an_eighth_of_the_stated_bytes_on_ebs_and_no_less_than_256_mib() {
+        let row = (67_108_864, 268_435_456);
+        let rows = [
+            (DeviceKind::Ebs, None, row),
+            (DeviceKind::Ebs, Some(1_000_000_000), row),
+            (DeviceKind::Ebs, Some(2_147_483_655), row),
+            (
+                DeviceKind::Ebs,
+                Some(2_147_483_656),
+                (67_108_864, 268_435_457),
+            ),
+            (
+                DeviceKind::Ebs,
+                Some(4_194_304_000),
+                (67_108_864, 524_288_000),
+            ),
+            (
+                DeviceKind::Nvme,
+                Some(4_194_304_000),
+                (200_000_000, 400_000_000),
+            ),
+            (
+                DeviceKind::Hdd,
+                Some(4_194_304_000),
+                (67_108_864, 67_108_864),
+            ),
+        ];
+        for (kind, bytes, share) in rows {
+            assert_eq!(
+                AttachShape::pass_share_stated(kind, bytes),
+                share,
+                "{kind} {bytes:?}"
+            );
+        }
     }
 
     #[test]
