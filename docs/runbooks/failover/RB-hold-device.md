@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 89 |
+| Revision | 90 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -384,9 +384,12 @@ apart: it reads `SpdkAttachError::HostIdUnconfirmed failure=Timeout` for a comma
 `SpdkAttachError::HostIdMismatch` for an identifier that differs. A mismatch is refused when the identifier
 is read back, with no wait of 30 s, and the readings of this section are of the timeout alone.
 
-What was measured, on one `io2` volume on 2026-12-28 and on no other kind: the wait of that Set Features
-doubles behind each disable of the volume's controller that found 16 or more writes open, and 8 open writes
-showed no doubling in ten rounds. A served owner's own stop first takes the terminals of its open commands,
+What was measured first, on one `io2` volume on 2026-12-28 and on no other kind: the wait of that Set Features
+doubles behind a disable of the volume's controller that found writes open. Each disable that found 16 or more
+writes open doubled it, and 8 open writes showed no doubling in ten rounds. No count of open writes bounds the
+doubling: a second reading, of kills with the owner's next start at once on one `io2` volume of 16,000
+operations a second on 2026-12-29, doubled the wait with 7 to 13 writes open. A served owner's own stop first
+takes the terminals of its open commands,
 for at most 500 ms from its volume's first close, and then disables the controller, which holds no command
 where every terminal came inside the 500 ms
 (`Volume::close_for_terminals`, STOP-TAKES-TERMINALS of `host/serve.rs`): a clean stop, and the stop behind a
@@ -404,10 +407,15 @@ cases: a command is still out at the 500 ms, whether or not others ended in the 
 loss; the clock gives no sample; and the stop of a deposed owner whose withdrawal named a successor, which
 does not wait. A killed owner and a crash make no disable at their own end, and neither does a panic that ends
 the process; a panic of the owner's turn that the serving loop contains goes through the teardown and its
-disable. The start behind a kill
-with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. A kill whose writes are still open at the next
+disable. A kill whose writes are still open at the next
 start's connect still makes such a disable: that connect disables the controller with the dead owner's
-commands open. A restart behind a kill rests on that disable. The kill runs that show such a restart safe
+commands open. So a kill doubles the wait as well, by the start behind it. In the second reading, with 7 to 13
+writes open at each kill, about one kill in three doubled it. The starts behind the kills waited 88, 181 and
+373 ms, then 60 to 71 ms five times, 777 ms and 1.6 s, 51 to 71 ms fourteen times, and 3.2, 6.2, 12.0 and
+23.8 s. The start behind the 29th kill was refused, and the start behind that refusal came through about one
+second later. With 32 writes open each of the first nine kills doubled the wait, and the tenth start was
+refused. An earlier reading had shown no such wait: the start behind a kill with 188 writes open waited 106 to
+127 ms in 17 of 17 rounds. A restart behind a kill rests on that disable. The kill runs that show such a restart safe
 behind it, 331 kills, had one host attached to the volume each, and a restart beside a second attached host is
 read by other trials. In rounds of a small program on two `io2` volumes of one
 host such a connect took its usual time, and the first read behind it then waited above 1 s in 43 kills, up to
@@ -417,16 +425,31 @@ device goes on with the commands it holds, and the owner's device memory stands 
 ([below](#what-an-ended-owner-leaves-in-the-pool)). The wait read 103 ms behind the first stop that disabled the
 controller with 16 or more writes open
 and passed 30 s behind the tenth. Four readings say what follows a refusal. The owner's starts were refused
-for some five minutes and then came through with no act: in six runs, the supervisor starting again behind
-each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. Six refused starts
-in a row, and 216 s from a refusal to the start that passed, are the most seen in one series on one volume, and
-neither is a bound. That series and the six runs are two readings, and the 216 s and the 288 s stand apart.
+for minutes and then came through with no act: in six runs, the supervisor starting again behind
+each refusal, the start passed 179 to 288 s behind the first refusal. In the second reading, with 32 writes
+open, the runs that followed held 2, 4, 6, at least 7 and 6 refused starts, and a start came through 73, 144,
+216, 251 to 399 and 216 s behind the kill that opened its run. The longest run of refused starts that was read
+so ended at most 399 s behind its kill. The six runs and those five are two readings, and neither gives a
+bound.
 A detach and an attach of the volume to the same host, with the owner stopped, cleared the wait at once: the three waits
 behind one read 92, 195 and 321 ms. A second host attached the same volume 65 times, each in 96 to 127 ms,
 while the first host's starts were refused: the second host's attach met no wait. Those readings are of an
 attach alone, and no takeover ran in them. And the volume keeps what
 the stops left: a minute between two rounds did not lessen the next round's wait, and a volume that had been
 refused once was refused again at its first stop with 16 or more writes open 6, 13, 40 and 80 minutes later.
+
+No alarm and no entry of a report shows the climb ahead of the first refusal. No row of `alarms.json` reads the
+time a start's connect took, and no member of an owner's entry holds it: the five times of `entries.times`
+count from the first tick of the volume's attach, which stands behind the connect, and the row `first-hit-slow`
+reads `entries.times.first_hit_us` above 30 s from that same tick. A wait that climbs from 90 ms to 24 s so
+passes with no alarm and with entries that read as every start's do, and the first sign in a report is the
+refusal itself, the entry with check `host-id`. What an operator reads instead is the start as a whole, on the
+owner's host: the owner binary's word `status` prints the newest start with its `at_us`, a reading of that
+boot's clock, and the phase of its last status, and the journal of the owner's unit holds each line that a run
+wrote to standard error ([step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) reads both).
+Neither states the connect's wait. A start that reads a phase ahead of its service for seconds longer than the
+starts ahead of it did, behind a kill or a stop of the same volume's owner, is the one sign, and it names no
+cause. The access of both reads on the owner's host: `TBD - BLOCKS EXECUTION`.
 
 The detach is a reading of the wait alone: no start was read to serve behind it, and no step of this section
 orders one. On the cache's own driver the detach of a volume's last attachment was read, in one run of a forced
@@ -436,7 +459,7 @@ volume's last one wherever no other host is attached, as on a shard with no stan
 detach passes its host ID step, reads nobody holding at its first Report and parks with check `unheld`. The
 service has no exit from that park, and its operator exit reads `TBD - BLOCKS EXECUTION`
 ([a restart that finds nobody holding](RB-blocker.md#a-restart-that-finds-nobody-holding)). A detach
-can so turn a hold that ended by itself in six runs of six into a shard that no start serves.
+can so turn a hold that ended by itself in every run that was read into a shard that no start serves.
 
 ### Step H1: Watch the starts for the longest run that was read
 
@@ -444,11 +467,11 @@ can so turn a hold that ended by itself in six runs of six into a shard that no 
 - **Precondition:** [step D1](#step-d1-read-the-hold) read the owner's entry with check `host-id` and next `hold`.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume, as step D1 read them.
-- **Action:** read the owner's entry on each report for 288 s behind the first refusal. The supervisor starts
+- **Action:** read the owner's entry on each report for 399 s behind the first refusal. The supervisor starts
   each rerun by itself, 1 to 8 s behind the refusal, and a rerun whose Host Identifier command passes the limit
   again refuses 30 s or more behind its start; one that reads back another identifier refuses without that
   wait. An entry that reads `serving` shows a start that came through with no act, and the hold is over.
-  An entry that still reads `host-id` past the 288 s goes to
+  An entry that still reads `host-id` past the 399 s goes to
   [step H2](#step-h2-escalate-with-the-owners-unit-running). Where the record names a standby on another host, the
   host's health bit reads false from the rerun's `Starting` status, and the standby's takeover ends the hold
   with no act of this procedure
@@ -456,7 +479,8 @@ can so turn a hold that ended by itself in six runs of six into a shard that no 
   wait in the readings above, and no takeover was read in that state.
 - **Expected invariant:** the volume stays active and retained, and `E` stands, since the refusal comes ahead
   of the bump.
-- **Timeout:** 288 s behind the first refusal, the longest of the six runs that were read.
+- **Timeout:** 399 s behind the first refusal. The longest run of refused starts that was read ended at most
+  399 s behind its kill, which stands ahead of its first refusal.
 - **Deviation:** the entry reads another check on a rerun: route that check by step D1's table. The shard
   record names another owner at a later `E`: a takeover ended the hold; record the successor and stop.
 - **Retry or reconcile:** the reads may repeat.
@@ -466,7 +490,7 @@ can so turn a hold that ended by itself in six runs of six into a shard that no 
 ### Step H2: Escalate with the owner's unit running
 
 - **Effect:** READ-ONLY
-- **Precondition:** step H1 read `host-id` past 288 s behind the first refusal, and no standby took over.
+- **Precondition:** step H1 read `host-id` past 399 s behind the first refusal, and no standby took over.
 - **Target proof:** the shard record, read again at this step: it names that host owner of that active volume
   at the generation and the `E` that step H1 read.
 - **Action:** escalate to `{escalation_owner}` with the entries of step H1, and keep the owner's unit running:
