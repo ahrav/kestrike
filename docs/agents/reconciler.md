@@ -3175,8 +3175,13 @@ stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in
 `crates/kestrike/src/host/agent.rs`). A third host in a partition ends that,
 whatever the count of partitions: three lost peers reach the threshold, each
 survivor that watches them suspects itself, and the shards of that partition
-wait for a person. So a zone that has to recover the loss of a partition by
-itself grows by a partition of two hosts and keeps two hosts in each. Past
+wait for a person. That holds where three of the lost hosts own a shard: the
+loop names another standby in place of a lost one, and a lost host that no
+record names counts for nobody. So a zone that has to recover the loss of a
+partition by itself grows by a partition of two hosts and keeps two hosts in
+each. Such a zone recovers one partition and no host beside it: while a
+further host is down that a shard's record still names, the loss of a
+partition makes three lost peers, and its shards wait for a person. Past
 that loss the zone host hold
 applies as in any zone: while more hosts read lost or unknown than the
 largest partition holds, and more than `host_hold` of the active hosts, the
