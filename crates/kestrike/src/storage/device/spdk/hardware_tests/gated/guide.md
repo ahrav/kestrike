@@ -395,7 +395,7 @@ A run counts as one through the shipped reader with the daemon at work only wher
 
 | Variable | Value |
 | --- | --- |
-| `KESTRIKE_CELL_CEILING` | unset: the tenure's capture policy has the time ceiling of 1 ms, or at the point `checkpoint-write` or `checkpoint-landed` the one that [The point of a crash exercise's kill](#the-point-of-a-crash-exercises-kill) states. `plan`: it has the ceiling that the product's plan gives an owner's start, 60 seconds. Another value, an empty one included, exits 2 at the `start` and at the owner, ahead of the launch and of every write, and so does `plan` beside either of those two points. |
+| `KESTRIKE_CELL_CEILING` | unset: the tenure's capture policy has the time ceiling of 1 ms, or at the point `checkpoint-write` or `checkpoint-landed` the one that [The point of a crash exercise's kill](#the-point-of-a-crash-exercises-kill) states. `plan`: it has the ceiling that the product's plan gives an owner's start, 60 seconds. Another value, an empty one included, exits 2 at the `start` and at the owner, ahead of the launch and of every write, and so does `plan` for a tenure that arms its hold at either of those two points. The cycle's later start names the same point, arms nothing and takes the word. |
 
 Each start reads the word for its own tenure and hands it to its owner's unit; the unit of every other start
 unsets the name. An order can set it on the start whose tenure is interrupted alone, or on both starts of a
@@ -403,39 +403,57 @@ cycle. `returned_start` and `returned_owner` read no such word and keep 1 ms. Th
 time trigger alone: a pass that the journal's bound asks for still starts ahead of it.
 
 Under 1 ms a tenure captures between the acts of a `fill`, so its last checkpoint can hold most of them and the
-restart replays the few behind it. Under `plan` the tenure's one capture ahead of 60 seconds is the one at its
-open, which holds no act, and a restart behind its kill takes each act from the journal's replay.
+restart replays the few behind it. Under `plan` the time trigger asks for no capture between the one at the
+tenure's open, which holds no act, and 60 seconds behind it: where the journal's bound asked for none either, a
+restart behind a kill inside that time takes each act it recovers from the journal's replay.
 
 **What a start waits for.** The owner opens its channel, and the ready record stands, behind its tenure's first
-committed Publish. A tenure that opens cold owes that Publish from its open, under either ceiling. A restart that
-opens warm owes none. Its first pass starts at its open where its predecessor's journal, from the named
-checkpoint's cut to its reserved end, is longer than 32 blocks, since that history takes room from the bound of
-the restart's own journal. A gated tenure reserves 64 blocks when it opens its journal and keeps more than 32
-reserved ahead of its last block, so a restart behind it listens about two view periods, 50 ms each, behind its
-open under either ceiling. Behind a tenure that was ended ahead of its journal's opening, or ahead of the store
-write that extends its reserve, a restart under `plan` waits 60 seconds before it listens.
-`KESTRIKE_CELL_LIMIT_S` has to hold that wait beside the open.
+committed Publish and the write of its open record. A tenure that opens cold owes that Publish from its open,
+under either ceiling; where the pass that served it wrote a unit of its checkpoint and ended with no committed
+Publish, the retry starts one ceiling behind that pass's start. A restart that opens warm owes none. Its first
+pass starts at its open where the journal that the store records behind the named checkpoint's cut, whichever
+tenure reserved it, is longer than the margin of the restart's bounds, 32 blocks, or 128 under the record
+`cell-cut`, since that history takes room from the bound of the restart's own journal. A tenure reserves one step,
+64 blocks, or 256 under `cell-cut`, when it opens its journal, so as a rule a restart behind it starts its first
+pass at its open under either ceiling. On the simulated rig the first Publish of such a restart stood about two
+view periods, 50 ms each, behind its start. Where the recorded journal is the margin or shorter, a restart under
+`plan` waits 60 seconds for its first pass: behind a first tenure that was ended ahead of its journal's opening,
+for one, or behind one that was ended between a Publish near its reserved end and the store write that extends
+its reserve. This wait is read from the code, and no case runs it. `KESTRIKE_CELL_LIMIT_S` has to hold it beside
+the open.
 
-**What the start's record states.** `ceiling_ns` is the ceiling the tenure ran under, in nanoseconds: 1000000 with
-the word unset, 60000000000 under `plan`. `recovery` is null ahead of the first Publish, beside a cold or refused
-open and on a start that is no restart of its own host's owner, a successor's takeover among them. Behind a
-restart's warm open it is an object of three counts:
+**What the start's record states.** `ceiling_ns` is the ceiling the tenure ran under, in nanoseconds: 60000000000
+under `plan`, a sixteenth of `KESTRIKE_CELL_LIMIT_S` for a tenure that arms its hold at `checkpoint-write` or
+`checkpoint-landed`, and 1000000 for every other. The `cause` of `first_publish` follows `checkpoint_named` and
+names no trigger, so a restart whose first pass started at its open states `time-ceiling` as well. `recovery` is
+null ahead of the first Publish, beside a cold open or one refused ahead of its warm load, and on a start that is
+no restart of its own host's owner, a successor's takeover among them. Behind a restart's warm load it is an
+object of three counts, which an open that is refused behind that load can keep:
 
 - `installed`, the entries that the warm load installed;
-- `omitted`, the entries that its conversion left out, as the cache's recovery report counts them: those with no
-  stored deadline, and those that an acknowledged invalidation in the store's coverage page covers;
-- `replayed`, the records of the predecessor's journal that the recovery replayed: each fill, refill, removal and
-  eviction behind the named checkpoint's cut whose record decodes whole ahead of its journal's first hole.
+- `omitted`, the entries that its conversion left out for want of a stored deadline or for the coverage that the
+  store holds, as the cache's recovery report counts them. A coverage page can land ahead of the INVALIDATED, so
+  an entry can count whose invalidation no client was told of. An entry left out for its permanent expiry alone
+  is not in the count;
+- `replayed`, the records that the recovery had to replay: each fill, refill, removal and eviction in the journal
+  behind the named checkpoint's cut whose record decodes whole ahead of its suffix's first hole.
 
-`replayed` at or above the count of the interrupted tenure's acts says that the journal carried them, and a small
-count beside that many acts says that the checkpoint did. The owner counts `replayed` itself, from the journal
-blocks that the recovery's own reads returned, since the cache's report holds no such count; it adds no read and
-no command.
+The owner counts `replayed` itself, from the journal blocks that the recovery's own reads returned, since the
+cache's report holds no such count; it adds no read and no command. A warm restart that it cannot count ends with
+the fault `replayed records`. The count takes nothing from the replay, so it does not show that the replay applied
+a record: `installed` and `omitted` are the load's results. It is a total over every suffix and names no act.
+Where the store still names the checkpoint of the interrupted tenure's first Publish, every act was owed ahead of
+the kill and the journal holds no other record, a count equal to the acts says that the journal carried them. A
+smaller count says that a later checkpoint held the rest, or that their records were lost with the journal's
+unflushed tail.
 
-A `check` that passes does not show that the replay applied a removal. An invalidation is acknowledged behind the
-store's write of its coverage entry, so an entry whose removal the replay dropped is left out at the conversion
-and answers a miss. `omitted` shows it: with every fill's deadline stored it is 0 where the replay applied each
-removal, and counts each entry that only the coverage page kept out.
+Under the scripted clock, and under `segment` with an untrusted reading, a `check` that passes does not show that
+the replay applied a removal. An invalidation is acknowledged behind the store's write of its coverage entry, so
+an entry that stays live for a dropped removal is left out at the conversion and answers a miss. `omitted` shows
+it for a key whose last act is its invalidation: with every fill's deadline stored and each such removal in the
+journal, it is 0 where the replay applied them. A removal ahead of a refill of its key does not show, since the
+refill supersedes the entry. Under `segment` with a trusted reading the `check` gives no `RESULT` where `omitted`
+is above 0 ([The clock's word](#the-clocks-word)).
 
 ## The writes record
 
@@ -1656,7 +1674,7 @@ kill; where they do not, the hold comes under an act there too.
 
 | Variable | Value |
 | --- | --- |
-| `KESTRIKE_CELL_POINT` | unset or empty, or one of `segment-write`, `segment-landed`, `header-write`, `header-landed`, `suffix-write`, `suffix-landed`, `checkpoint-write`, `checkpoint-landed`, `invalidation-write` and `invalidation-landed`. Another word exits 2 with the variable's name and the ten words, and so does a word beside a crash's instant or a state of `KESTRIKE_CELL_INSTANT`. The check of `gated::commands` exits 2 for a set point under either arm. |
+| `KESTRIKE_CELL_POINT` | unset or empty, or one of `segment-write`, `segment-landed`, `header-write`, `header-landed`, `suffix-write`, `suffix-landed`, `checkpoint-write`, `checkpoint-landed`, `invalidation-write` and `invalidation-landed`. Another word exits 2 with the variable's name and the ten words, and so does a word beside a crash's instant or a state of `KESTRIKE_CELL_INSTANT`, and `checkpoint-write` or `checkpoint-landed` beside [`KESTRIKE_CELL_CEILING`](#the-capture-ceilings-word) in the cycle's first tenure. The check of `gated::commands` exits 2 for a set point under either arm. |
 
 A root slot is no point. The cache writes a root slot at a cold open's RESET or format alone, ahead of the
 tenure's first payload write, so no kill behind a publication meets one. `root-slot-write` and
@@ -1704,14 +1722,14 @@ a class, and a later segment where it is longer. `header-*` holds only at a fill
 command, so the pattern needs a key of a longer class behind the first publication: under
 `verification/measurement/targets/workload-ebs.json` one class of four is longer.
 
-**The checkpoint's ceiling.** The gated owner captures on a time ceiling of 1 ms into three slots, and a slot
-takes one capture a tenure, so the three captures of a tenure stand ahead of its first fill. Under
-`checkpoint-write` and `checkpoint-landed` the cycle's first tenure captures on a ceiling of one sixteenth
-of `KESTRIKE_CELL_LIMIT_S`, 10 s at a limit of 160. Its open then takes one ceiling. The second capture
-starts one ceiling behind the first and the third one ceiling behind the second, so the hold stands where
-the fill's first publication lands inside two ceilings behind the open. The first capture is whole and
-named ahead of the open: the owner writes its open record only once the store names a checkpoint of its
-session, and a warm attach reads the slot the store names. The held write goes to another slot.
+**The checkpoint's ceiling.** With `KESTRIKE_CELL_CEILING` unset the gated owner captures on a time ceiling of
+1 ms into three slots. A slot that no record can still name takes another capture, so captures go on between the
+acts of a `fill`. Under `checkpoint-write` and `checkpoint-landed` the cycle's first tenure captures on a ceiling
+of one sixteenth of `KESTRIKE_CELL_LIMIT_S`, 10 s at a limit of 160. Its first capture starts at its open,
+whatever the ceiling. A ceiling that comes due while the journal holds nothing behind the named cut starts over
+with no capture, so the hold stands at the capture that comes due next behind the fill's first publication. The
+first capture is whole and named ahead of the open: the owner writes its open record only once the store names a
+checkpoint of its session, and a warm attach reads the slot the store names. The held write goes to another slot.
 
 **The acknowledgments.** A fill is acknowledged once the owner published it, which does not wait for the
 suffix block of its insert. An INVALIDATE is acknowledged once the store acknowledged the write of the
