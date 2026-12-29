@@ -347,7 +347,7 @@
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub fn lend<D: Disk>(", "digest": "375d0d7059c340b9aff1542e47a16ff79892476a100a13682b18fb583dbede94"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub fn lend_offer<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(", "digest": "6a8ea9c6d679e087e4c253291317d9b000b93d1ffaf028e33849da6e11affaf8"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn lend_piece<D: Disk>(", "digest": "6eb71377396c3c3cd365928b02c32ace9c7ccb0d25223d360d06a60905b34ea8"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn lend_between<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(", "digest": "3b708ba33371019f52a11028d93608f7e9ee520d03b0c0b45d155859914581c4"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn lend_between<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(", "digest": "5a2935af9125edcf5afb9df6b7967047f672b857bfd7aedc0f2adb04e105fd15"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<Listing<'_, 'a>>", "digest": "fa8e07aeba9f12085561af2aaa481a591f9fca2e231966d5e1429c27ad70ae20"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn lend_rest<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(", "digest": "7b3696b37ee30d40994cd25139620f535835b7a4509243b440cfabed34de90e7"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn send_later<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(", "digest": "00ef5c933c614341f3966aac56b364d470f0e402b1db803e67e5f324d862b6d7"}

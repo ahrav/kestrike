@@ -1090,7 +1090,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 return Err((taken, piece, refusal));
             }
             taken += 1;
-            next = self.lend_between(volume, pieces, &mut taken);
+            next = match pieces.next() {
+                Some(piece) => self.lend_between(volume, piece, pieces, &mut taken),
+                None => None,
+            };
         }
         Ok(taken)
     }
@@ -1288,6 +1291,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     fn lend_between<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
+        mut pulled: (NicHold<'a>, u32),
         pieces: &mut I,
         taken: &mut usize,
     ) -> Option<(NicHold<'a>, u32)> {
@@ -1296,7 +1300,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let owed = self.admitted && self.stated != self.checked;
         let (closed, state) = (self.storage.closed(), &self.record.state);
         let Some(staging) = self.staging.as_mut().filter(|_| owed) else {
-            return pieces.next();
+            return Some(pulled);
         };
         let start = self.received - self.extent.offset;
         let header = layout.header_bytes() as u64;
@@ -1306,10 +1310,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let at = header + start - cut.start(index);
         let reaches = run.len > 0 && u64::from(run.at + run.len) == at;
         let First::Filling(first) = &mut staging.first else {
-            return pieces.next();
+            return Some(pulled);
         };
         let Some(mut lent) = volume.lent_run(staging.set, kind).filter(|_| reaches) else {
-            return pieces.next();
+            return Some(pulled);
         };
         let sums = first.bytes_mut();
         let (full, payload) = (u64::from(layout.chunk_len()), layout.payload_len());
@@ -1317,9 +1321,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let mut bytes = 0;
         // The loop relies on the last full admission check for volume loss, closure, and serving authority.
         let next = loop {
-            let Some((piece, checksum)) = pieces.next() else {
-                break None;
-            };
+            let (piece, checksum) = pulled;
             let span = piece.span().1;
             let between = header + chunk_end < end
                 && u64::from(span) == chunk_end - received
@@ -1339,6 +1341,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 layout.chunk(chunk).map_or(received, |range| range.end)
             );
             bytes += span;
+            let Some(behind) = pieces.next() else {
+                break None;
+            };
+            pulled = behind;
         };
         let count = (chunk - staging.chunk) as usize;
         (staging.chunk, staging.chunk_end) = (chunk, chunk_end);
