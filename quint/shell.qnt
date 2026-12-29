@@ -83,18 +83,21 @@ module shell {
     st.reqs.get(st.holds).term == NONE,
     st' = {...st, drives: st.holds, ev: event("start", "Driven")}
   }
-  /// The polling side publishes the result of the request it drives and owes nothing more for it.
+  /// The polling side publishes the result of the request it drives and owes nothing more for it in the
+  /// model. The code's polling side still owes the entry's retirement behind the terminal.
   action publish = all {tick, st.poll == "Running", st.drives != NO,
     st' = {...ended(st, st.drives, "Complete"), drives: NO,
       ev: event("publish", if (st.reqs.get(st.drives).term == NONE) "Complete" else "Dropped")}
   }
   /// The polling side stalls in a call that does not return, as a recovery of the port in place or a step
-  /// of the release can, and takes no further step. A watchdog bounds the call, and its expiry is a
-  /// `contain`.
+  /// of the release can, and takes no further step. A watchdog bounds a recovery and the release's watched
+  /// steps, from the registration's undo to the environment's finish, and its expiry is a `contain`. The
+  /// release's stop of the port and its pools' release stand ahead of that watchdog: a stall there has
+  /// none, and each waiting caller returns at its own deadline.
   action stall = all {tick, st.poll == "Running", not(st.contained),
     st' = {...st, poll: "Parked", ev: event("stall", "Parked")}
   }
-  /// The polling side ends behind the close of admission: its loop returns and its release runs to its end.
+  /// The polling side's thread ends behind the close of admission, whatever its release returned.
   action leave = all {tick, st.poll == "Running", st.closed,
     st' = {...st, poll: "Ended", ev: event("leave", "Ended")}
   }
@@ -124,7 +127,9 @@ module shell {
   /// Once the stop's section or a containment's has run, no caller waits on a request that has no terminal.
   val noWaiterAfterStop = st.ended implies CALLERS.forall(c => not(pending(st, c)))
   /// The deadline step of a caller that waits on a request with no terminal is enabled, and stays enabled
-  /// under each state of the polling side.
+  /// under each state of the polling side. `due` is `pending`, which reads nothing of the polling side, so
+  /// this holds by the definition of `due` in every state. The evidence that the deadline is the caller's
+  /// is `witnessExpiredParked` and `witnessExpiredEnded`.
   val deadlineEnabled = CALLERS.forall(c => pending(st, c) implies POLLS.forall(p => due({...st, poll: p}, c)))
   val safety = oneTerminal and noWaiterAfterStop and deadlineEnabled
   /// Whether the last action was `act` and left the request a caller waits on with the terminal `outcome`.

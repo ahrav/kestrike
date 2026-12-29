@@ -24,7 +24,7 @@ fn model() -> String {
 }
 
 #[test]
-fn the_tool_typechecks_the_tracked_model_and_records_the_bound_of_24_steps() {
+fn the_typecheck_passes_its_command_over_the_copied_model_and_records_the_family_s_constant() {
     let (run, argv) = run(SILENT, "shell-typecheck");
     assert_eq!(run.code, Some(0), "{run:?}");
     assert_eq!(
@@ -92,6 +92,13 @@ fn the_mutant_checks_one_changed_line_of_the_model_under_its_invariant_and_recip
     let (safety, argv) = self::run(SILENT, "shell-safety");
     assert_eq!(argv, Some(verify("shell-safety", "safety", &[])));
     assert_eq!(safety.files["out/shell-safety/shell.qnt"], tracked);
+    // The search covers every schedule to its end only at the family's bound: under a smaller one it ends
+    // at the bound, at the depth the judge takes for the longest schedule's.
+    let instance = &safety.files["out/shell-safety/case.qnt"];
+    assert!(
+        instance.contains("import shell(BOUND = 24).*"),
+        "{instance}"
+    );
 }
 
 /// An `unreached` violation confirms that the case's witness is reachable.

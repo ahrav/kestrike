@@ -13337,11 +13337,17 @@ Abstractions:
 
 - A request stands for a get, an invalidate or a put, and a submit for the
   call that queues it. The model holds no loan, no cancel and no take that
-  does not wait, and the stop's `NotStarted` for a put that no turn started
-  reads `Stopped`.
+  does not wait. The stop's `NotStarted` for a put that no turn started
+  reads `Stopped`, and such a put reads `NotStarted` at its caller's
+  deadline too, where the model writes `Expired`.
 - A caller waits from its taken submit to its take, so with one entry at
   most one caller waits, and the request that has no terminal is the one
   the entry holds. A refused submit is not tried again.
+- Behind `publish` the model's polling side owes nothing more, and `take`
+  frees the entry. The code's polling side still owes the entry's
+  retirement behind the terminal, and a taken completion holds its entry
+  until its release, so the code can answer a submit `Busy` behind a take
+  where the model answers `Taken`.
 - A wake is no step: a terminal's write enables its waiter's `take`. The
   deadline is the caller's `expire` alone; the polling side's own expiry of
   a queued request and every instant are outside the model.
@@ -13350,8 +13356,17 @@ Abstractions:
   both the polling side takes no further step. A stall that ends is a
   polling side that took no step for a while, which the free scheduler
   covers.
-- The model checks no liveness. That a stalled polling side is contained is
-  the watchdog's deadline, which the model leaves out.
+- `leave` is the end of the polling side's thread, whatever its release
+  returned. A stop whose polling thread unwound outside a turn runs neither
+  section and resumes the thread's panic: the model has that end as a
+  schedule with no `settle` behind `leave`, in which a caller that waits
+  returns at its own deadline.
+- The model checks no liveness. That a polling side stalled in a recovery of
+  the port or in a watched step of the release, from the registration's undo
+  to the environment's finish, is contained is that watchdog's deadline,
+  which the model leaves out. The release's stop of the port and its pools'
+  release stand ahead of the teardown watchdog: a stall there has no
+  watchdog, and each waiting caller returns at its own deadline.
 - `writes`, `answered` and `ended` are history the invariants read, and `ev`
   records the last action with its outcome; production keeps none of them.
 
@@ -13359,7 +13374,7 @@ Abstractions:
 |---|---|
 | `oneTerminal` | No request gets a second terminal, so a written terminal stands as written, and each request whose caller's wait returned has its terminal. |
 | `noWaiterAfterStop` | Once the stop's section or a containment's has run, no caller waits on a request that has no terminal. |
-| `deadlineEnabled` | The deadline step of a caller that waits on a request with no terminal is enabled, and stays enabled under each state of the polling side: running, parked or ended. |
+| `deadlineEnabled` | The deadline step of a caller that waits on a request with no terminal is enabled, and stays enabled under each state of the polling side: running, parked or ended. The step's guard `due` is `pending`, which reads the caller's wait and its request's terminal and nothing of the polling side, so this holds by construction and records the guard's form rather than evidence that the deadline is the caller's. That evidence is the two witnesses `witnessExpiredParked` and `witnessExpiredEnded`. |
 
 The shell cases, which
 [the shell family](../crates/kestrike-tools/src/quint_check/shell.rs)
@@ -13380,8 +13395,10 @@ states: a containment over a stalled polling side
 polling side takes no step (`witnessAnsweredContained`), a published
 terminal read behind a containment (`witnessReadBehindContainment`) and all
 four requests answered `Complete` (`witnessAllComplete`). One mutation
-breaks `noWaiterAfterStop`: sections that end the entry's request only
-where no caller waits on it (`shell-mutant-stop-skips-the-waiters`), on the
-recipe of a proven stop with one caller waiting. `oneTerminal` and
-`deadlineEnabled` have no mutant among the cases. These are finite checks
-at the stated bound.
+breaks `noWaiterAfterStop`: sections that end no request
+(`shell-mutant-stop-skips-the-waiters`), on the recipe of a proven stop
+with one caller waiting. The mutant's condition asks for a held request
+that no caller waits on, and with one entry a held request always has its
+waiter, so the condition is never true in this instance. `oneTerminal` has
+no mutant among the cases, and `deadlineEnabled`, which holds by
+construction, can have none. These are finite checks at the stated bound.
