@@ -57,7 +57,7 @@ use crate::net::{
     Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
     Status, UploadOutcome,
 };
-use crate::storage::checkpoint::{Checkpoint, SlotReader, SuffixBounds, encode};
+use crate::storage::checkpoint::{Checkpoint, Cut, SlotReader, SuffixBounds, encode};
 use crate::storage::device::identify_fixture::{
     Fields, HDD_8061, HDD_CD02, NVME_CD01, facts_sized,
 };
@@ -2026,6 +2026,73 @@ thread_local! {
     static MAINTAIN_TIMES: Cell<usize> = const { Cell::new(1) };
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PassWrites {
+    passes: u32,
+    running: bool,
+    removed: u64,
+    saved: usize,
+    reserved: usize,
+    faults: i64,
+}
+
+thread_local! {
+    static PASS_WRITES: Cell<Option<PassWrites>> = const { Cell::new(None) };
+}
+
+fn minor_faults() -> i64 {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `usage` is writable, aligned storage for one `rusage`, and a zero return means `getrusage` filled it.
+    let usage = unsafe {
+        assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr()), 0);
+        usage.assume_init()
+    };
+    usage.ru_minflt
+}
+
+fn counted_turn<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>>(
+    mut writes: PassWrites,
+    duties: &mut Duties<'_, S, L, TestPlatform>,
+    owner: &mut Owner<'_, 'a, '_, TestPlatform, D, T>,
+    now: u64,
+) -> (PassWrites, Option<Exit>) {
+    use crate::host::duties::capture_tests::walks;
+    use crate::instrument::allocated_bytes;
+    let ahead = !duties.passing() || walks(duties);
+    let (bytes, faults) = (allocated_bytes(), minor_faults());
+    let exit = duties.turn(owner, now);
+    let (bytes, faults) = (allocated_bytes() - bytes, minor_faults() - faults);
+    let running = duties.passing();
+    writes.passes += u32::from(running && !writes.running);
+    writes.running = running;
+    if running && ahead {
+        writes.reserved += bytes;
+        writes.faults += faults;
+    }
+    let storage = owner.storage();
+    let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
+    if !running && open && writes.passes < 3 {
+        duties.owe_publication();
+    }
+    if open && walks(duties) {
+        let held = |storage: &Storage<TestPlatform>| {
+            (storage.capture_side_len(writes.passes)).expect("the walk's pass is in flight")
+        };
+        let mut work = crate::storage::WorkBudget::new(1 << 20);
+        let (saved, faults) = (held(storage), minor_faults());
+        for _ in 0..REMOVED_A_TURN {
+            let removed = storage.invalidate(&numbered(writes.removed), 4, &mut work);
+            assert!(removed.is_ok(), "object {} leaves", writes.removed);
+            writes.removed += 1;
+        }
+        writes.faults += minor_faults() - faults;
+        writes.saved += held(storage) - saved;
+    }
+    (writes, exit)
+}
+
+const REMOVED_A_TURN: u64 = 16;
+
 fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>>(
     duties: &mut Duties<'_, S, L, TestPlatform>,
     owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
@@ -2670,7 +2737,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 let policy = policy.in_runs(run_units).expect("the plan's run");
                 let policy = policy.walking(walk_slots).expect("the plan's walk");
                 let policy = policy.deferring(defer_blocks);
-                (duties.set_capturing(policy, headroom))
+                let spare = Cut::provided(storage.most_members(config.n_max), &headroom);
+                (duties.set_capturing(policy, headroom, spare))
                     .expect("the duties take the plan's policy");
             }
             if let Some((cap, least_us)) = roll {
@@ -2744,6 +2812,11 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 |owner, now| {
                     PUTS.set(Some(owner.put_report()));
                     let duties = duties.as_mut()?;
+                    if let Some(writes) = PASS_WRITES.get() {
+                        let (writes, exit) = counted_turn(writes, duties, owner, now);
+                        PASS_WRITES.set(Some(writes));
+                        return exit;
+                    }
                     if store_us == 0 {
                         answered(now);
                         REQUESTS.with_borrow_mut(|requests| {
@@ -10672,6 +10745,60 @@ fn two_clients_with_two_fills_each_at_the_cap_publish_every_fill_over_a_pool_of_
              wrong form holds two waiting places for four PUTs and refuses the third fill that finds no run"
         );
     }
+}
+
+#[test]
+fn a_pass_over_a_full_table_writes_no_page_first_on_the_owner_s_thread() {
+    const CASE: &str =
+        "host::plan::tests::a_pass_over_a_full_table_writes_no_page_first_on_the_owner_s_thread";
+    crate::exact_child::run(CASE, Duration::from_secs(300), full_table_passes);
+}
+
+fn full_table_passes() {
+    use crate::storage::WorkBudget;
+    const KEYS: u64 = 20_000;
+    const CHUNK: usize = 65_536;
+    let config = Config {
+        keys_max: KEYS,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let mut laid = 0;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let work = || WorkBudget::new(1 << 16);
+        while laid < KEYS {
+            let reserved = round.storage.reserve(Some(4), Some(4_096), &mut work());
+            let completed =
+                reserved
+                    .expect("a free slot")
+                    .complete(numbered(laid), u64::MAX, &mut work());
+            let Ok(completed) = completed else {
+                panic!("object {laid} binds");
+            };
+            assert!(completed.publish(4, &mut work()).is_ok());
+            laid += 1;
+        }
+        let writes = PASS_WRITES.get().expect("set below");
+        if writes.passes == 3 && !writes.running {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    PASS_WRITES.set(Some(PassWrites::default()));
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    let writes = PASS_WRITES.take().expect("set above");
+    assert_eq!(exit, Exit::Stopped);
+    let packed = 11 * size_of::<u64>();
+    let pages = (KEYS as usize + writes.saved) * packed / 4096;
+    assert!(
+        writes.saved * packed >= 32 * 4096,
+        "premise: the saved removals fill pages of a side list: {writes:?}"
+    );
+    assert!(
+        writes.reserved < CHUNK && writes.faults * 8 < pages as i64,
+        "three passes reserve less than one chunk of a copy and first write fewer than one in eight of the {pages} pages their copy and side lists fill: {writes:?}"
+    );
 }
 
 #[test]

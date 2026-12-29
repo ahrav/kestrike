@@ -725,7 +725,8 @@ fn side_list_overflow_abandons() {
     assert_eq!(c.visit(1, None), Err(CaptureError::Abandoned));
     assert_eq!(c.take_saved(), Err(CaptureError::Abandoned));
     assert_eq!(c.submission_allowed(), Err(CaptureError::Abandoned));
-    assert_eq!(c.finish(), vec![entry(1, 1, 1)]);
+    c.finish();
+    assert_eq!(*c.side_kept(), vec![entry(1, 1, 1)].into());
     assert_eq!(c.submission_allowed(), Err(CaptureError::Idle));
 }
 /// `side_overflowed` distinguishes overflow from explicit abandonment. A removal that would exceed either side-list bound sets the flag until `finish`. If `abandon` runs first, later removals preserve the saved entries and the clear flag.
@@ -746,7 +747,8 @@ fn the_side_list_mark_is_set_at_the_overflow_alone() {
         (Err(CaptureError::Abandoned), Ok(true)),
         "the second removal finds the side list at its one entry"
     );
-    assert_eq!(c.finish(), vec![entry(1, 1, 1)]);
+    c.finish();
+    assert_eq!(*c.side_kept(), vec![entry(1, 1, 1)].into());
     assert_eq!(c.side_overflowed(), Err(CaptureError::Idle));
     let words = SideCap {
         entries: 4,
@@ -761,7 +763,7 @@ fn the_side_list_mark_is_set_at_the_overflow_alone() {
         (Err(CaptureError::Abandoned), Ok(true)),
         "the second removal's one extent word passes the word bound of one"
     );
-    let _ = c.finish();
+    c.finish();
     start(&mut c, side(1));
     c.abandon();
     assert_eq!(
@@ -772,7 +774,8 @@ fn the_side_list_mark_is_set_at_the_overflow_alone() {
     c.removed(2, entry(1, 1, 1));
     c.removed(3, entry(2, 1, 2));
     assert_eq!(c.side_overflowed(), Ok(false));
-    assert_eq!(c.finish(), Vec::new());
+    c.finish();
+    assert!(c.side_kept().is_empty());
 }
 /// `capture_side_overflowed` returns `Ok(true)` when a removal abandons the named pass by exceeding either side-list bound. It returns `Ok(false)` while the pass accepts removals or if `submit_capture_unit` panics and abandons the pass. A mismatched counter yields `Superseded`; a matching counter yields `Idle` after `finish`.
 #[test]
@@ -1002,13 +1005,13 @@ fn checkpoint_counter_refuses_at_limit() {
         Ok(u32::MAX - 1),
         "{source_record}"
     );
-    drop(c.finish());
+    c.finish();
     assert_eq!(
         c.start((0, CaptureEpoch::default()), 4, 0, 4, true, side(1)),
         Ok(u32::MAX),
         "{source_record}"
     );
-    drop(c.finish());
+    c.finish();
     assert_eq!(
         c.start((0, CaptureEpoch::default()), 4, 0, 4, true, side(1)),
         Err(CaptureError::CounterExhausted),
@@ -1027,6 +1030,9 @@ fn checkpoint_counter_refuses_at_limit() {
 }
 fn engine() -> super::super::ledger::EngineBudget {
     super::super::ledger::EngineBudget::unlimited()
+}
+pub(crate) fn side_room(s: &Storage<TestPlatform>) -> usize {
+    s.pool().capture_lock().unwrap().side_kept().capacity()
 }
 pub(crate) fn finish(s: &Storage<TestPlatform>, counter: u32) -> Result<(), CaptureError> {
     let mut policy = CapturePolicy::new(config(), 0, &mut engine()).unwrap();
@@ -2762,7 +2768,7 @@ fn a_snapshot_member_leaving_makes_the_cut_unpublishable() {
     );
     capture.left(5, false);
     assert_eq!(proof(&capture), Err(CaptureError::Released));
-    let _ = capture.finish();
+    capture.finish();
     assert_eq!(proof(&capture), Err(CaptureError::Idle));
     capture
         .start((7, CaptureEpoch::default()), 4, 2, 4, true, cap)
@@ -2773,7 +2779,7 @@ fn a_snapshot_member_leaving_makes_the_cut_unpublishable() {
         Err(CaptureError::Released),
         "a released pass reports Released before its walk completes"
     );
-    let _ = capture.finish();
+    capture.finish();
     capture
         .start((9, CaptureEpoch::default()), 4, 2, 4, true, cap)
         .unwrap();

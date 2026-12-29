@@ -181,7 +181,7 @@ use crate::failover::restart::{self, LocalSource};
 use crate::failover::single_reach::{self, HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::net::{Blockers, Datagrams, Owner, Shutdown};
-use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::checkpoint::{Cut, SuffixBounds};
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
@@ -1261,7 +1261,7 @@ fn dutied<'l, S, L, P>(
     records: Records<'l>,
     serving: Serving,
     (link, run, recovery, ended): (&'l Link, Run, RecoveryStatus, Option<Label>),
-    (budget, now_us): (&mut EngineBudget, u64),
+    (budget, spare, now_us): (&mut EngineBudget, Cut, u64),
 ) -> Result<(), Exit>
 where
     S: Store,
@@ -1290,7 +1290,9 @@ where
             .and_then(|policy| policy.walking(walk_slots))
             .map(|policy| policy.deferring(defer_blocks))
             .map_err(uncaptured)?;
-        duties.set_capturing(policy, headroom).map_err(uncaptured)?;
+        duties
+            .set_capturing(policy, headroom, spare)
+            .map_err(uncaptured)?;
         *budget = charged;
     }
     if let Some((deadline, least_us)) = roll {
@@ -1817,6 +1819,9 @@ where
                 parking: None,
             };
         }
+        let spare = (serving.capture.as_ref()).map_or_else(Cut::new, |(config, headroom, _)| {
+            Cut::provided(attachment.storage.most_members(config.n_max), headroom)
+        });
         let sources = Sources {
             client: &mut client,
             local,
@@ -2056,7 +2061,7 @@ where
                     Err((fault, Kept::Lane(Box::new(lane))))
                 }
                 Ok(at) => {
-                    let charged = (&mut *budget, at);
+                    let charged = (&mut *budget, spare, at);
                     let gates = (gate, standby);
                     let (mut started, mut duties) = (Some(lane), None);
                     let building = (&mut started, &mut duties);

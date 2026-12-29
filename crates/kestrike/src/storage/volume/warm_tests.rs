@@ -5082,7 +5082,7 @@ fn a_capture_pass_started_before_the_attach_is_abandoned_by_the_install() {
         storage.capture_next(counter).err(),
         Some(super::super::super::recovery::CaptureError::Abandoned)
     );
-    let _ = storage.pool().capture_lock().unwrap().finish();
+    storage.pool().capture_lock().unwrap().finish();
     storage.start_capture(1024, true, 1024).unwrap();
     assert_eq!(drain(&storage).len(), entries.len());
 }
@@ -5106,7 +5106,7 @@ fn a_proof_minted_before_the_warm_commit_refuses_at_publish_and_one_after_publis
     (storage.set_block_write(super::super::super::device::BlockWrite::Atomic))
         .expect("premise: words stored by hand, so that a proof leaves ahead of the attach");
     let early = storage.cut_intact(tenure, before).unwrap();
-    let _ = storage.pool().capture_lock().unwrap().finish();
+    storage.pool().capture_lock().unwrap().finish();
     let spanning = storage.start_capture(1024, true, 1024).unwrap();
     assert_eq!(drain(&storage), Vec::new());
     let buffers = arena_with(4, 9);
@@ -5128,7 +5128,7 @@ fn a_proof_minted_before_the_warm_commit_refuses_at_publish_and_one_after_publis
         (Err(WriteRefused::Replaced), None),
         "a proof of the pre-attach membership publishes nothing"
     );
-    let _ = storage.pool().capture_lock().unwrap().finish();
+    storage.pool().capture_lock().unwrap().finish();
     let after = storage.start_capture(1024, true, 1024).unwrap();
     let captured = drain(&storage);
     assert_eq!(captured.len(), entries.len());

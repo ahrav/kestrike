@@ -898,7 +898,7 @@ impl Replay {
             Step::StartPass => self.start(world),
             Step::PublishPass => {
                 if matches!(self.driver, Driver::PassAtPublish) {
-                    drop(world.capture.finish());
+                    world.capture.finish();
                     self.start(world)?;
                 }
                 self.publish(world)
@@ -939,7 +939,7 @@ impl Replay {
         capture.advance(end)?;
         entries.extend(capture.take_saved()?);
         let proof = capture.intact(tenure, CaptureEpoch::default())?;
-        drop(capture.finish());
+        capture.finish();
         Ok((proof, entries))
     }
 

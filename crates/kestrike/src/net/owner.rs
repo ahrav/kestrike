@@ -38,7 +38,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::index::Key;
 use crate::storage::CacheVersion;
-use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
+use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint, Units};
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Withdraw, page_of,
 };
@@ -54,7 +54,7 @@ use crate::storage::{
     InvalidateError, Invalidation, Maintained, Quiesced, ReadShape, ReceiveError, WritableFill,
     WriteProgress,
 };
-use crate::storage::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused, contain};
+use crate::storage::{Encode, Encoded, Panicked, UnitDone, UnitRefused, contain};
 
 use super::auth::{
     AuthError, Authenticated, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from,
@@ -5232,7 +5232,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Returns `true` if the volume's capture pool accepts the job of freeing `leftovers` off the owner thread.
-    pub(crate) fn discard(&mut self, leftovers: Leftovers) -> bool {
+    pub(crate) fn discard(&mut self, leftovers: Units) -> bool {
         self.volume.discard(leftovers)
     }
 

@@ -66,6 +66,7 @@ use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{Mux, collect, keyed_client};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 use crate::net::{KEY_LEN, Keys, Outcome as Fetched, Owner, Releases, SessionState};
+use crate::storage::checkpoint::Cut;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{
@@ -3299,7 +3300,8 @@ fn build_under<R>(
     let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT, None);
     let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
     let building = (&mut started, &mut built);
-    dutied(gates, building, records, serving, linking, (budget, now_us))?;
+    let charged = (budget, Cut::new(), now_us);
+    dutied(gates, building, records, serving, linking, charged)?;
     Ok(read(built.as_ref().expect("the build left its duties")))
 }
 

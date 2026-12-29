@@ -70,7 +70,7 @@ mod capture;
 pub(crate) use capture::NO_SIDE_CAP;
 pub use capture::{
     Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, CutIntact, SideCap,
-    SideList, SideMark, Unvisited,
+    SideMark, Unvisited,
 };
 mod capture_policy;
 pub use capture_policy::{CaptureConfig, CapturePolicy};
@@ -94,6 +94,7 @@ mod capture_unrecorded_leave_tests;
 #[cfg(test)]
 mod cause_tests;
 pub mod checkpoint;
+pub use checkpoint::SideList;
 #[cfg(test)]
 pub(crate) mod checkpoint_tests;
 #[cfg(test)]

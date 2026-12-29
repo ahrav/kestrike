@@ -13,7 +13,7 @@ fn refused(error: CaptureError) -> Result<usize, Unvisited> {
 }
 
 fn finish(s: &super::owner::Storage<super::test_platform::TestPlatform>) {
-    drop(s.pool().capture_lock().unwrap().finish());
+    s.pool().capture_lock().unwrap().finish();
 }
 
 /// A capture start that reads the epoch before a wholesale replacement and the readiness word after it refuses

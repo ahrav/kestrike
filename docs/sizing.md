@@ -257,6 +257,18 @@ charge.
 28 owners of 1,000,000 keys ask 9,567,685,904 bytes more for their starts
 than under that charge, and 219 such owners 74,832,971,892.
 
+An owner's process allocates a pass's memory and writes each page of it ahead
+of its read of its role, and a tenure keeps it from pass to pass: the copy in
+chunks of 65,536 bytes, which hold 744 entries each and take 24 bytes of a
+list, and 88 bytes an entry for the side list. The headroom and the allowance
+charge these bytes already, so no budget and no largest `keys_max` moves with
+them. What moves is the memory in use, which stands at its most from the
+start, on a waiting standby as well: 226,864 bytes at 1,024 keys,
+176,183,832 at 1,000,000 and 320,184,128 at 1,817,612, of which the copy
+takes 160,228,640. An owner of an earlier build allocated the copy as
+its residents grew, and the side list at each pass for the residents of that
+pass.
+
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is

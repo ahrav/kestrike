@@ -1087,6 +1087,15 @@ impl<P: Platform> Storage<P> {
         self.live_pool()
             .map_or(0, |pool| pool.eligible.load(Ordering::Relaxed))
     }
+    pub(crate) fn most_members(&self, n_max: usize) -> usize {
+        self.live_pool()
+            .map_or(0, |pool| pool.records().len().min(n_max))
+    }
+    pub(crate) fn keep_side_list(&self, side: &mut SideList) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        pool.capture_lock_counted()?.keep_side(side);
+        Ok(())
+    }
     /// Ends pass `counter`, abandoned or complete, then calls `policy.finished()` so its triggers can start the next pass.
     ///
     /// # Errors
@@ -1100,9 +1109,8 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
-        let saved = capture.finish();
+        capture.finish();
         drop(capture);
-        drop(saved);
         policy.finished();
         Ok(())
     }

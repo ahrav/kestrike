@@ -17,12 +17,14 @@ use crate::failover::zone_loop::tests::spread::Spread;
 use crate::host::config::{CLIENTS_MAX, Client, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
 use crate::host::lane::Plane;
 use crate::net::ownership::Shard;
+use crate::storage::checkpoint::Cut;
 use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits, page_len};
 use crate::storage::store::dynamo::text;
 use crate::storage::store::{ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, StorageCharges, delta_room,
+    CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, ReservationLimits,
+    StorageCharges, delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -417,6 +419,37 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "{} bytes an entry for its copy of the cut, {} bytes for each unit of the checkpoint slot",
         super::super::CUT_AN_ENTRY,
         grouped(crate::storage::checkpoint::PER_UNIT as u64)
+    ));
+    let pass = |entries: usize| (entries.div_ceil(744) * (65_536 + 24), 88 * entries);
+    let mut given = Cut::provided(4_160, &EngineBudget::unlimited());
+    let room = given.side_list().capacity() * size_of::<u64>();
+    assert_eq!((given.bytes(), room), pass(4_160));
+    let taken = [
+        (64 * GIB, 1_024, ENGINE_BYTES),
+        (64 * GIB, 1_000_000, ENGINE_BYTES),
+        (64 * GIB, most_keys(64 * GIB, 1_024), ENGINE_BYTES),
+        (128 * GIB, 20_000_000, 4 * GIB),
+    ];
+    let taken = taken.map(|(volume, keys, engine)| {
+        let plan = planned(&configured(volume, keys, 1024, engine).unwrap());
+        let layout = plan.layout();
+        let (copy, side) = pass(layout.entries as usize);
+        let stage = layout.slot_units as usize * crate::storage::checkpoint::PER_UNIT;
+        assert!(copy + stage <= plan.headroom(), "{keys} keys");
+        let mut charged = EngineBudget::unlimited();
+        CapturePolicy::new(plan.capture, 0, &mut charged).expect("the plan's side list");
+        assert!(side <= charged.used(), "{keys} keys");
+        (copy, copy + side)
+    });
+    let printed = taken.map(|(_, both)| grouped(both as u64));
+    page.states("chunks of 65,536 bytes, which hold 744 entries each and take 24 bytes of a list");
+    page.states(&format!(
+        "{} bytes at 1,024 keys, {} at 1,000,000 and {} at {}, of which the copy takes {}.",
+        printed[0],
+        printed[1],
+        printed[2],
+        grouped(most_keys(64 * GIB, 1_024)),
+        grouped(taken[2].0 as u64)
     ));
     let (many, raised) = (20_000_000_u64, 4 * GIB);
     let refused = Sizing::of(128 * GIB, many, 1024, ENGINE_BYTES).unwrap_err();

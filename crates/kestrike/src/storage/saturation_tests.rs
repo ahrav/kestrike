@@ -663,7 +663,7 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         &mut stage,
     )
     .unwrap();
-    drop(s.pool().capture_lock().unwrap().finish());
+    s.pool().capture_lock().unwrap().finish();
     // The proof made the tenure's history required, so the log opens and the clock reads before the removals below
     // record in it.
     s.platform.ticks(&[Some(1)]);
@@ -709,8 +709,14 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
         Err(CaptureError::Abandoned),
         "an abandoned pass mints no proof, so no Publish names its cut"
     );
-    let saved = s.pool().capture_lock().unwrap().finish();
-    assert_eq!(saved.len(), 1, "the side list never passed its cap");
+    let mut capture = s.pool().capture_lock().unwrap();
+    capture.finish();
+    assert_eq!(
+        capture.side_kept().len(),
+        1,
+        "the side list never passed its cap"
+    );
+    drop(capture);
     assert_eq!(possible.slots(), [named.slot]);
     assert!(possible.quarantined().is_empty());
     assert!(possible.free_slot().is_some(), "no stage took a slot");

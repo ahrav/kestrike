@@ -31,7 +31,7 @@ use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::PARK_RECOVERY;
 use crate::storage::WorkBudget;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, UNIT_LEN, WriteRefused,
+    Checkpoint, Cut, PossiblyNamed, StagedCheckpoint, UNIT_LEN, WriteRefused,
 };
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::Control;
@@ -66,7 +66,7 @@ use crate::storage::{
     AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
     EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
     LoadCause, LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex,
-    SlotState, Storage,
+    SlotState, Storage, capture_side_room,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -361,6 +361,10 @@ fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
         Pass::Publishing { .. } => (6, None),
         Pass::Finishing { .. } => (7, None),
     }
+}
+
+pub(crate) fn walks<S, L>(duties: &Duties<'_, S, L, TestPlatform>) -> bool {
+    (duties.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Walking { .. }))
 }
 
 /// Whether a turn may move the pass from `from` to `to`: no move, or one edge of the pass or of its unit commands.
@@ -4927,7 +4931,6 @@ fn a_proved_pass_waits_for_the_adoption_of_a_page_job() {
 
 #[test]
 fn a_budget_below_the_copys_first_reservation_is_refused_before_the_tenure_serves() {
-    use crate::storage::checkpoint::Cut;
     staged_over(warm_volume_certified(0), |stage| {
         let first = Cut::new().turn_reserve();
         let under = |budget: usize| {
@@ -5100,7 +5103,8 @@ fn pass_under(budget: EngineBudget) -> Result<(usize, usize), (u64, u64)> {
         )
         .capturing(policy(), EngineBudget::unlimited())
         .unwrap();
-        duties.capture.as_mut().unwrap().budget = budget;
+        let capture = duties.capture.as_mut().unwrap();
+        (capture.budget, capture.spare) = (budget, Cut::new());
         let mut input = None;
         let result = Cell::new(None);
         let (served, _) = stage.serve_until(
@@ -5386,7 +5390,7 @@ fn a_pass_writes_into_the_units_the_last_pass_kept_and_a_withdrawal_frees_them()
 #[test]
 fn a_walk_counts_the_kept_units_against_the_capture_budget() {
     use super::capture::{Walked, turn_budget, walk_turn};
-    use crate::storage::checkpoint::{Cut, PER_UNIT};
+    use crate::storage::checkpoint::PER_UNIT;
     staged_over(warm_volume_certified(0), |stage| {
         let storage = stage.storage;
         // Walks the storage's membership from an empty copy under `budget` with `kept` bytes of unit buffers held,
@@ -5446,7 +5450,6 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
 #[test]
 fn a_walk_takes_the_storage_s_slots_over_its_batch_in_turns_and_copies_the_same_members() {
     use super::capture::{Walked, walk_turn};
-    use crate::storage::checkpoint::Cut;
     staged_over(warm_volume_certified(0), |stage| {
         let storage = stage.storage;
         let walk = |slots: usize| {
@@ -5476,8 +5479,83 @@ fn a_walk_takes_the_storage_s_slots_over_its_batch_in_turns_and_copies_the_same_
 }
 
 #[test]
+fn a_pass_that_ends_ahead_of_its_encode_leaves_its_memory_with_the_tenure() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Way {
+        Dropped,
+        Abandoned,
+        Unreserved,
+        Undispatched,
+    }
+    for (way, ends) in [
+        (Way::Dropped, (0, 1)),
+        (Way::Abandoned, (0, 1)),
+        (Way::Unreserved, (1, 0)),
+        (Way::Undispatched, (1, 0)),
+    ] {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let mut duties = capture_duties(&stage);
+            let storage = stage.storage;
+            let spare = &mut duties.capture.as_mut().unwrap().spare;
+            let given = (spare.bytes(), spare.side_list().capacity());
+            assert!(given.0 > 0 && given.1 > 0, "premise: {given:?}");
+            let (mut turned, mut left) = (false, None);
+            let ended = Cell::new(false);
+            stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    if left.is_some() {
+                        return None;
+                    }
+                    let capture = duties.capture.as_mut().unwrap();
+                    match (way, &capture.pass) {
+                        _ if turned => {}
+                        (Way::Dropped, Pass::Walked { .. }) => {
+                            (capture.dropped, turned) = (true, true);
+                        }
+                        (Way::Abandoned, Pass::Walking { counter, .. }) => {
+                            let cut = std::panic::AssertUnwindSafe(|| {
+                                storage.submit_capture_unit(*counter, || panic!("submission cut"))
+                            });
+                            turned = std::panic::catch_unwind(cut).is_err();
+                        }
+                        (Way::Unreserved, Pass::Walked { .. }) => {
+                            let other = (shard(), owner.tenure().get() + 1);
+                            duties.returned(PossiblyNamed::new(other, layout(), None));
+                            turned = true;
+                        }
+                        (Way::Undispatched, Pass::Walked { .. }) => {
+                            storage.withdraw();
+                            turned = true;
+                        }
+                        _ => {}
+                    }
+                    let exit = duties.turn(owner, now);
+                    let capture = duties.capture.as_mut().unwrap();
+                    if turned && matches!(capture.pass, Pass::Idle) {
+                        let kept = capture.spare.side_list().capacity();
+                        let room = kept.max(capture_side_room(storage));
+                        left = Some((
+                            (capture.refused, capture.abandoned),
+                            (capture.spare.bytes(), room),
+                        ));
+                        ended.set(true);
+                    }
+                    exit
+                },
+            );
+            assert_eq!(left, Some((ends, given)), "{way:?}");
+        });
+    }
+}
+
+#[test]
 fn a_walk_that_takes_the_kept_units_bytes_waits_for_their_discard_to_land() {
-    use crate::storage::checkpoint::{Cut, PER_UNIT};
+    use crate::storage::checkpoint::PER_UNIT;
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         PARK_RECOVERY.with(|park| park.set(true));
@@ -6692,7 +6770,8 @@ fn a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_
             };
             let mut duties = capture_duties_under(&stage, admitted);
             if !bound {
-                duties.capture.as_mut().unwrap().budget = EngineBudget::new(0);
+                let capture = duties.capture.as_mut().unwrap();
+                (capture.budget, capture.spare) = (EngineBudget::new(0), Cut::new());
             }
             let (mut refusals, mut published) = (Vec::new(), None);
             let ended = Cell::new(false);
