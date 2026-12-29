@@ -6855,3 +6855,201 @@ fn a_roll_that_falls_due_between_the_units_of_a_spaced_pass_takes_the_standing_c
     );
     assert_eq!(met.passes, (1, 1), "{met:?}");
 }
+
+/// What [`a_restart_sent_again`] showed.
+#[derive(Debug)]
+struct Again {
+    exit: Exit,
+    /// The passes the tenure published and abandoned.
+    passes: (u64, u64),
+    /// At the second request: the log's head, the record's cut and half the delta region.
+    met: Option<(u64, u64, u64)>,
+    /// The record the store holds after the tenure.
+    record: ShardRecord,
+    /// The session of the tenure.
+    session: Option<u64>,
+}
+
+/// Runs the tenure of [`an_exit_that_meets`] with `above` blocks appended behind its first publication, so its
+/// log's head stands that far above the record's cut, and with the capture's `lets` held at `lets`. A restart
+/// whose own deadline is 1 ms reaches the tenure in the wait between the second pass's two unit writes and resumes
+/// `deadline`. A second restart is delivered on the first turn behind that resume on which the pass stands at
+/// `meets`, with the end of the resume's 60 seconds moved `aged_us` back.
+fn a_restart_sent_again(above: u64, lets: u64, meets: Meets, aged_us: u64) -> Again {
+    use super::capture::{Pass, Unit};
+    use crate::failover::report::Resume;
+    const QUIET: u64 = 3;
+    let met = Rc::new(Cell::new(None::<(u64, u64, u64)>));
+    let passes = Rc::new(Cell::new((0_u64, 0_u64)));
+    let session = Rc::new(Cell::new(None::<u64>));
+    let probe = (met.clone(), passes.clone(), session.clone());
+    let (mut records, mut asked, mut phase) = (0_u64, 0_u64, 0_u8);
+    let left = probed(
+        move |turn| {
+            let Turn {
+                owner, duties, now, ..
+            } = turn;
+            let (met, counts, session) = &probe;
+            let storage = owner.storage();
+            session.set(Some(owner.tenure().get()));
+            let opened = duties.open() == super::Open::Opened;
+            let cut = duties.own_cut(owner);
+            let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
+            let ends = storage.with_suffix(|log| (log.head(), log.exit_reach()));
+            let over = cut
+                .zip(ends.ok())
+                .map(|(cut, (head, half))| (head, cut, half));
+            let read = duties.read.as_ref().map(|read| *read.value());
+            let resumed = super::roll_tests::resumed_reason() == Some(Resume::Deadline);
+            let capture = duties.capture.as_mut().unwrap();
+            capture.lets = lets;
+            counts.set((capture.published, capture.abandoned));
+            let ended = capture.published + capture.abandoned;
+            let resting = matches!(capture.pass, Pass::Idle);
+            let between = matches!(
+                capture.pass,
+                Pass::Writing {
+                    unit: Unit::Write(1),
+                    ..
+                }
+            );
+            let stands = match meets {
+                Meets::Published => matches!(capture.pass, Pass::Publishing { .. }),
+                _ => between,
+            };
+            let append = || {
+                let appended = storage.probe_append(now * 1_000);
+                assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+            };
+            let quiet = opened && resting && idle;
+            match phase {
+                0 if opened && records < QUIET => {
+                    append();
+                    records += 1;
+                }
+                0 if quiet && asked == 0 => {
+                    capture.policy.changed_bytes(u64::MAX);
+                    asked = 1;
+                }
+                0 if ended == 1 && cut.is_some() => phase = 1,
+                1 if quiet && over.is_some_and(|(head, cut, _)| head - cut >= above) => {
+                    capture.policy.changed_bytes(u64::MAX);
+                    phase = 2;
+                }
+                1 if quiet => append(),
+                2 if between => {
+                    let record = read.expect("the tenure holds its record");
+                    duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 1_000));
+                    duties.view_at = 0;
+                    phase = 3;
+                }
+                3 if resumed && stands => {
+                    let record = read.expect("the tenure holds its record");
+                    met.set(over);
+                    let roll = duties.rolling.as_mut().unwrap();
+                    roll.again_until = roll.again_until.map(|until| until.saturating_sub(aged_us));
+                    duties.deliver(&request_at(&record, Kind::Restart, 3, 3, u32::MAX));
+                    duties.view_at = 0;
+                    phase = 4;
+                }
+                _ => {}
+            }
+        },
+        || {
+            with_cell(&SERVES_ON, true, || {
+                requested_with(
+                    (warm(), transfer_request, never),
+                    Answer::Commit,
+                    Built::BOTH,
+                    super::roll_tests::deadline(),
+                    |slot| {
+                        let spaced = super::capture_tests::policy_paced(
+                            super::step_tests::NEVER,
+                            (1 << 12, 1 << 12),
+                            1 << 12,
+                            SPACED_US * 1_000,
+                        );
+                        slot.as_mut().unwrap().capture.as_mut().unwrap().policy = spaced;
+                    },
+                    |_| {},
+                )
+            })
+        },
+    );
+    Again {
+        exit: left.exit,
+        passes: passes.get(),
+        met: met.get(),
+        record: left.record,
+        session: session.get(),
+    }
+}
+
+/// The blocks [`a_restart_sent_again`] holds above the cut: one more than half the delta region.
+fn past_half() -> u64 {
+    crate::storage::warm_sim::region() / 2 + 1
+}
+
+/// A restart sent again behind a `resumed-deadline` meets a pass between its unit writes, over a checkpoint of
+/// the tenure whose cut lies more than half the delta region under the log's head and inside the region less
+/// what a pass lets in. It drops that pass and restarts over the standing checkpoint: the tenure ends planned
+/// with one pass published and one abandoned, the record keeps the cut the request met, and the tenure's suffix
+/// is certified to the head the request met or past it, so a start replays every block of the tenure.
+#[test]
+fn a_restart_sent_again_drops_the_pass_within_the_region_less_what_a_pass_lets_in() {
+    let margin = super::step_tests::wide().margin;
+    let again = a_restart_sent_again(past_half(), margin, Meets::Between, 0);
+    let (head, cut, half) = again.met.expect("the second request was delivered");
+    assert!(
+        head - cut > half && head - cut <= 2 * half - margin,
+        "the premise: {again:?}"
+    );
+    assert_eq!(
+        again.exit,
+        Exit::Rerun(crate::host::Rerun::Planned),
+        "{again:?}"
+    );
+    assert_eq!(again.passes, (1, 1), "the second pass ended unpublished");
+    assert_eq!(again.record.cut, cut, "the standing checkpoint: {again:?}");
+    let own = |suffix: &&crate::failover::records::Suffix| Some(suffix.session) == again.session;
+    let certified = (again.record.ancestry.as_slice().iter()).find(own);
+    assert!(
+        certified.is_some_and(|suffix| suffix.certified >= head),
+        "every block the request met is certified: {again:?}"
+    );
+}
+
+/// The same request past that reach, where a pass lets in the whole region, and one whose resume lies 60 seconds
+/// back, wait for the pass as a first request does: both passes publish and the restart takes the second's
+/// checkpoint.
+#[test]
+fn a_restart_sent_again_past_the_reach_or_a_minute_later_waits_for_the_pass() {
+    let margin = super::step_tests::wide().margin;
+    let region = crate::storage::warm_sim::region();
+    for (lets, aged_us) in [(region, 0), (margin, 60_000_000)] {
+        let again = a_restart_sent_again(past_half(), lets, Meets::Between, aged_us);
+        let (head, cut, half) = again.met.expect("the second request was delivered");
+        assert!(head - cut > half, "the premise: {again:?}");
+        assert_eq!(
+            again.exit,
+            Exit::Rerun(crate::host::Rerun::Planned),
+            "{again:?}"
+        );
+        assert_eq!(again.passes, (2, 0), "lets {lets}, aged {aged_us}");
+        assert!(again.record.cut > cut, "the second pass's cut: {again:?}");
+    }
+}
+
+/// The request sent again while the pass's Publish is on the lane waits for that Publish, inside the reach too.
+#[test]
+fn a_restart_sent_again_at_the_pass_s_publish_waits_for_the_publish() {
+    let margin = super::step_tests::wide().margin;
+    let again = a_restart_sent_again(past_half(), margin, Meets::Published, 0);
+    assert!(again.met.is_some(), "the second request was delivered");
+    assert_eq!(
+        again.exit,
+        Exit::Rerun(crate::host::Rerun::Planned),
+        "{again:?}"
+    );
+    assert_eq!(again.passes, (2, 0), "{again:?}");
+}

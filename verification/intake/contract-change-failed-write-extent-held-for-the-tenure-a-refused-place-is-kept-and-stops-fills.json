@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-failed-write-extent-held-for-the-tenure-a-refused-place-is-kept-and-stops-fills",
+  "kind": "contract-change",
+  "changed": "A place whose write ended with an error that the device posted is not used again while the volume stays attached. Before this change an extent that the hold set refused, at its entry cap, past its unit cap or below a floor, returned to the free set, and an error of ExtentAllocator::hold ended in a panic under the pool gate. Now try_hold of crates/kestrike/src/storage/reserve.rs keeps the extent's units taken beside the set, counts them in Pool::kept_units and stops fills: every later claim, promise and placement is refused WritesFailed until the volume attaches again. The invariant of failed-write-extent-held-for-the-tenure states the kept place, the stop, what goes on in that state and the roll that a tenure an hour old asks for. The invariant of conservation-holds-after-every-turn takes the kept units out of the free runs by their exact count. The invariant of fills-write-every-extent-and-publish-only-complete-objects leaves the failed command's extent taken where the set refuses it. The invariant of held-write-extent-refuses-reservation states its six cases, whose extent holds a failed sibling write past the unit cap, with the extent kept and the fill behind it refused in place of the refill; the refill of an extent that no failed write covers stands in the record stale-attempt-on-a-reused-extent-serves-no-byte, whose scenario now writes both payload commands whole. The invariant of failed-write-mark-precedes-the-release-of-the-write-right gains the kernel with a full hold set, a return and a claim under one mutex. An extent whose reads failed twice still returns to the free set where the set refuses it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "failed-write-extent-held-for-the-tenure"
+  }
+}
