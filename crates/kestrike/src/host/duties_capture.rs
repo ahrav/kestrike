@@ -819,6 +819,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             members: storage.members() as u64,
             run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
             unit_ns: capture.policy.paced_unit_ns(),
+            graded: capture.policy.graded(),
             timed: capture.timed,
             pass: match capture.measured {
                 Some((run_us, beside_us)) => PassTime::Measured {
@@ -1841,6 +1842,7 @@ struct Asked {
     members: u64,
     run: u64,
     unit_ns: u64,
+    graded: bool,
     pass: PassTime,
     timed: bool,
 }
@@ -1863,6 +1865,7 @@ impl Asked {
             members,
             run,
             unit_ns,
+            graded,
             pass,
             timed,
         } = *self;
@@ -1910,6 +1913,9 @@ impl Asked {
         }
         if named() {
             last.unit_ns = unit_ns;
+        }
+        if named() {
+            last.graded = graded;
         }
         if named() {
             last.pass = pass;
@@ -1963,9 +1969,11 @@ impl Asked {
                 (pass_us, false)
             }
         };
-        let lets = blocks_let_in(pass_us, self.seen).saturating_add(self.margin);
         let (seen, moving) = (self.seen, self.moving);
-        let half = moving && (!self.timed || outgrown);
+        let blocks_in = blocks_let_in(pass_us, seen);
+        let lets = blocks_in.saturating_add(self.margin);
+        let whole = self.graded && blocks_in >= self.log.reach.saturating_mul(2);
+        let half = moving && (!self.timed || outgrown || whole);
         let due = publish_ahead_due(
             &self.log,
             self.record,

@@ -2437,12 +2437,15 @@ struct SlotRun {
     /// proof leaves the exit decision to `duties.turn`.
     each: bool,
     passes: u32,
+    running: bool,
 }
 
 thread_local! {
     /// The test sets the stage units for the tenure's first pass. The tenure records the pass's [`SlotRun`] here
     /// and stops at the pass's proof.
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
+    static BEGUN: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
+    static STORE_US: Cell<Option<u64>> = const { Cell::new(None) };
     /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
     static PUTS: Cell<Option<crate::net::PutReport>> = const { Cell::new(None) };
     static LENDS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
@@ -2535,6 +2538,12 @@ fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>
     use crate::host::duties::capture_tests::{SlotPass, slot_pass};
     let (units, mut run) = WHOLE_SLOT.get()?;
     let give = run.given.is_none().then_some(units);
+    let running = std::mem::replace(&mut run.running, duties.passing());
+    if run.running && !running {
+        let left = owner.storage().with_suffix(|log| log.headroom());
+        let left = left.ok().flatten().map_or(0, |(left, _)| left);
+        BEGUN.with_borrow_mut(|begun| begun.push((now, left)));
+    }
     match slot_pass(duties, owner, give, run.each) {
         SlotPass::Idle if run.each && run.given.is_some() => {
             (run.given, run.passes) = (None, run.passes + 1);
@@ -2621,6 +2630,7 @@ struct Stepping {
     /// the load, counted from one, and commits that write when `commit` is true.
     lost: Option<(u64, bool)>,
     pass_run: Option<u32>,
+    walk_slots: Option<u32>,
     /// `Some(bounds)` overrides the plan's suffix bounds for the tenure's duties.
     bounds: Option<SuffixBounds>,
     /// For rolling duties, `close: false` requests spacing via `Duties::set_spaced`.
@@ -2636,6 +2646,7 @@ const LAB: Stepping = Stepping {
     load_after: 0,
     lost: None,
     pass_run: None,
+    walk_slots: None,
     bounds: None,
     close: false,
 };
@@ -3188,6 +3199,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 let policy = policy.expect("the start's budget holds the policy's side list");
                 let run_units = stepping.pass_run.unwrap_or(run_units);
                 let policy = policy.in_runs(run_units).expect("the plan's run");
+                let walk_slots = stepping.walk_slots.unwrap_or(walk_slots);
                 let policy = policy.walking(walk_slots).expect("the plan's walk");
                 let policy = policy.deferring(defer_blocks);
                 let spare = Cut::provided(storage.most_members(config.n_max), &headroom);
@@ -3299,6 +3311,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         return slot_run(duties, owner, now).or(exit);
                     }
                     let stopped = STORE_STOPPED.get();
+                    let store_us = STORE_US.get().unwrap_or(store_us);
                     if landing.is_some_and(|at| now >= at) && !stopped {
                         duties.inline_lane().release();
                         (landing, free_at) = (None, now);
