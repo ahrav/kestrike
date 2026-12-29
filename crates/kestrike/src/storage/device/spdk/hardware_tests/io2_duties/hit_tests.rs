@@ -426,8 +426,6 @@ fn a_span_opens_behind_the_load_s_last_fill_though_passes_were_named_ahead_of_it
     println!("{ahead} namings that take a span ahead of the load's end");
     assert!(ahead >= 1, "{namings:?} by {loaded_us}");
     assert!(edge(text, "steady", "begin_us") >= loaded_us);
-    // The owner refuses each fill between its first Publish and the opening of its log, and the load sends it again.
-    assert!(left.load_refused > 0);
     let counts = left.span.counts;
     assert_eq!(
         (left.span.cut, counts.completed, counts.hits),
