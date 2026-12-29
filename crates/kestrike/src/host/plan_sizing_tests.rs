@@ -759,6 +759,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "In the two rows where the window ran out the owner served again 127.8 ms behind the stretch's end, under \
          the same tenure, and no cell lost a key.",
     );
+    page.states(
+        "So each failed view costs one view period of reads, 50 ms at a `view_us` of 50,000, and an outage of the \
+         table costs its own length and up to a view period more.",
+    );
+    page.states(
+        "Through 60 s in which one view in ten failed, the window closed in 109 stretches of 50.00 ms and the owner \
+         completed 194,805 of 214,285 GETs, 9 in 100 fewer; at one view in a hundred, 212,320. In an outage of 5 s \
+         whose calls failed at once it completed 48 of 17,857 GETs, published 3 of the 72 changes it was offered, \
+         and gave its first hit 29 ms behind the outage's end.",
+    );
 
     let rated = Config {
         clients: (2..4).map(client).collect(),
