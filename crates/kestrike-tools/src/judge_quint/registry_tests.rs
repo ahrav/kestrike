@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 152] = [
+const CITED: [(&str, &str, &str); 158] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1218,6 +1218,16 @@ const CITED: [(&str, &str, &str); 152] = [
     ),
     (
         "displaced-owner-late-write-model",
+        "displaced-mutant-slot-past-the-bad-end-of-a-block",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-slot-published-behind-a-bad-end",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
         "displaced-mutant-slot-with-a-child-open",
         "violation SecondUseIsGated",
     ),
@@ -1228,12 +1238,17 @@ const CITED: [(&str, &str, &str); 152] = [
     ),
     (
         "displaced-owner-late-write-model",
-        "displaced-mutant-block-past-a-bad-end",
+        "displaced-mutant-block-past-the-bad-end-of-another",
         "violation SecondUseIsGated",
     ),
     (
         "displaced-owner-late-write-model",
         "displaced-mutant-resend-clears-the-bad-end",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-room-over-a-block-still-out",
         "violation SecondUseIsGated",
     ),
     (
@@ -1254,6 +1269,11 @@ const CITED: [(&str, &str, &str); 152] = [
     (
         "displaced-owner-late-write-model",
         "displaced-mutant-payload-over-a-live-entry",
+        "violation SecondUseIsGated",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-payload-beside-an-open-command",
         "violation SecondUseIsGated",
     ),
     (
@@ -1329,6 +1349,16 @@ const CITED: [(&str, &str, &str); 152] = [
     (
         "displaced-owner-late-write-model",
         "displaced-mutant-certified-end-unread",
+        "violation LossIsTold",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-suffix-dropped-at-a-missed-tail",
+        "violation LossIsTold",
+    ),
+    (
+        "displaced-owner-late-write-model",
+        "displaced-mutant-journal-unread-beside-a-bad-unit",
         "violation LossIsTold",
     ),
     (
