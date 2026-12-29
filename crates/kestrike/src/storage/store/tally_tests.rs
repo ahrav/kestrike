@@ -807,12 +807,11 @@ fn volume_keys() -> [Key; 2] {
     ["vol-0a", "vol-0b"].map(|name| Key::Volume(VolumeId::new(name).unwrap()))
 }
 
+type Sent = std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>;
+
 fn scripted(
     replies: Vec<Vec<Result<Option<super::Item>, Fault>>>,
-) -> (
-    Client<Dynamo<Replies>, MemLog>,
-    std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
-) {
+) -> (Client<Dynamo<Replies>, MemLog>, Sent) {
     let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let replies = Replies {
         replies: replies.into(),
@@ -849,12 +848,12 @@ fn a_call_of_second_sends_passes_over_a_key_lost_in_the_tick_before_and_sends_th
     let (unavailable, absent) = (Err(StoreError::Unavailable), Err(StoreError::Absent));
     assert_eq!(
         tick(&[held], [0, 1, 2]),
-        (vec![unavailable.clone()], 15),
+        (vec![unavailable], 15),
         "premise: the key is lost at both sends of the first tick"
     );
     assert_eq!(
         tick(&[free, held], [8_500_000, 9_500_000, 9_600_000]),
-        (vec![absent.clone(), unavailable.clone()], 15),
+        (vec![absent, unavailable], 15),
         "both keys are lost at 9.5 s of a tick of 10 s, 1 s behind the call's start: the second send carries the \
          key that the tick before read"
     );
