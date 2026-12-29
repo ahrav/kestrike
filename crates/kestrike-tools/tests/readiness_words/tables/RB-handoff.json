@@ -1479,7 +1479,7 @@
    "in": ["peers: (config.clients.iter())",
           "peers: &self.peers,"]},
   {"case": "a_committed_handoff_reads_the_clients_needs_ahead_of_the_transfer_write",
-   "document": "crates/kestrike/src/native/bringup.rs",
+   "document": "crates/kestrike/src/native/bringup/port.rs",
    "region": [],
    "in": ["stages.stations(mappings, config.port, config.peers)"]},
   {"case": "a_committed_handoff_reads_the_clients_needs_ahead_of_the_transfer_write",
