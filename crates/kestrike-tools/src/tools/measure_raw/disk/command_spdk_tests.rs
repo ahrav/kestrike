@@ -207,6 +207,17 @@ fn patient(cell: &Cell, word: Word, road: &str, line: &str) -> Result<(), String
     done(&cell.host, word, &asked, Instant::now())
 }
 
+const ALONE: &str = "KESTRIKE_TEST_MEASURE_RAW_ALONE";
+
+fn alone(name: &str) -> bool {
+    if started_again(ALONE).is_some() {
+        return true;
+    }
+    let program = std::process::Command::new(std::env::current_exe().expect("this program"));
+    crate::restart::rerun(program, module_path!(), name, ALONE);
+    false
+}
+
 fn ended_within(begun: Instant, least_s: u64, most_s: u64) {
     let took = begun.elapsed();
     let (least, most) = (Duration::from_secs(least_s), Duration::from_secs(most_s));
@@ -667,6 +678,9 @@ fn a_drive_that_another_program_opens_for_a_moment_is_bound_behind_it() {
 
 #[test]
 fn a_drive_that_stays_in_use_is_asked_for_no_longer_than_the_command_s_limit() {
+    if !alone("a_drive_that_stays_in_use_is_asked_for_no_longer_than_the_command_s_limit") {
+        return;
+    }
     let cell = seated("measure-raw-asks");
     let busy = "echo 'kestrike-bind: identity: in-use device=drive0' >&2; exit 1\n";
     cell.write("binder-behavior", busy);
@@ -848,6 +862,9 @@ fn a_returned_drive_of_another_size_or_write_cache_is_not_held_again() {
 
 #[test]
 fn a_limit_that_passes_in_the_last_release_fails_the_command_and_keeps_its_rung() {
+    if !alone("a_limit_that_passes_in_the_last_release_fails_the_command_and_keeps_its_rung") {
+        return;
+    }
     let cell = seated("measure-raw-release-limit");
     cell.write("binder-behavior", "[ \"$1\" = --release ] && sleep 24.5\n");
     let line = format!("{} --cpus 0 --limit-s 24 {POINT}", cell.drive(0));
@@ -963,6 +980,9 @@ impl Drop for Deaf {
 
 #[test]
 fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
+    if !alone("the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back") {
+        return;
+    }
     let cell = seated("measure-raw-obeys");
     cell.write("spdk-behavior", OBEYING);
     let line = format!("{} --cpus 0 --limit-s 24 {POINT}", cell.drive(0));
@@ -982,6 +1002,9 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
 
 #[test]
 fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
+    if !alone("an_fio_that_overstays_is_left_running_on_its_bound_drive") {
+        return;
+    }
     let cell = seated("measure-raw-overstays");
     cell.write("spdk-behavior", DEAF);
     let line = format!("{} --cpus 0 --limit-s 24 {POINT}", cell.drive(0));
@@ -989,7 +1012,6 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
     let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a run past the limit");
     let id = lines(&cell, "fio.pid")[0].parse::<i32>().expect("an id");
     let _deaf = Deaf(id);
-    ended_within(begun, 24, 40);
     let state = crate::process::leader_left_within(
         id.cast_unsigned(),
         Duration::from_millis(200),
@@ -1003,6 +1025,7 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
          {id} on its bound drives: reboot the host ahead of the next bind"
     );
     assert_eq!(refusal, expected);
+    ended_within(begun, 24, 40);
     assert_eq!(lines(&cell, "binds").len(), 1, "no release");
     let record = cell.record();
     assert_eq!(*of(&record, "exit"), Value::Integer(1));
@@ -1018,6 +1041,9 @@ const NEXT_BOOT: &str = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a\n";
 
 #[test]
 fn an_fio_with_no_seen_stop_keeps_later_commands_off_the_host_until_its_next_boot() {
+    if !alone("an_fio_with_no_seen_stop_keeps_later_commands_off_the_host_until_its_next_boot") {
+        return;
+    }
     for (behavior, limit) in [
         (DEAF, 24),
         ("kill -KILL $$\n", 600),
@@ -1383,6 +1409,9 @@ fn a_start_whose_standard_error_gets_no_room_is_refused() {
 
 #[test]
 fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
+    if !alone("an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound") {
+        return;
+    }
     let ended = |status: u8| format!("fio ended with exit status: {status}");
     let says = |line: &str, status| {
         (
@@ -1442,14 +1471,14 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         let asked = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let begun = Instant::now();
         let refusal = patient(&cell, Word::Point, "spdk", &asked).expect_err(&line);
-        if cut {
-            ended_within(begun, 24, 40);
-        }
         let expected = format!(
             "{cause}; its standard error reads {line:?}, so its drives stay bound: reboot the host \
              ahead of the next bind"
         );
         assert_eq!(refusal, expected);
+        if cut {
+            ended_within(begun, 24, 40);
+        }
         assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
         let record = cell.record();
         assert!(items(of(&record, "rungs")).is_empty());
@@ -1545,6 +1574,9 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
 
 #[test]
 fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
+    if !alone("an_fio_that_a_signal_ends_leaves_its_drive_bound") {
+        return;
+    }
     let within = "trap 'kill -KILL $$' INT\nsleep 60 & wait; wait\n";
     for (behavior, cause, limit) in [
         ("kill -KILL $$\n", "fio ended", 600),
@@ -1555,14 +1587,14 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let begun = Instant::now();
         let refusal = patient(&cell, Word::Point, "spdk", &line).expect_err("a killed fio");
-        if behavior == within {
-            ended_within(begun, 24, 40);
-        }
         let expected = format!(
             "{cause} with signal: 9 (SIGKILL), so its drives stay bound: reboot the host ahead of \
              the next bind"
         );
         assert!(refusal.starts_with(&expected), "{refusal}");
+        if behavior == within {
+            ended_within(begun, 24, 40);
+        }
         assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
         let record = cell.record();
         assert_eq!(*of(&record, "drives.0.spdk.stands"), text("bound"));
@@ -1574,6 +1606,11 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
 
 #[test]
 fn a_known_line_beside_a_kill_or_an_overstay_leaves_the_drive_bound_under_that_first_cause() {
+    if !alone(
+        "a_known_line_beside_a_kill_or_an_overstay_leaves_the_drive_bound_under_that_first_cause",
+    ) {
+        return;
+    }
     let line = "echo 'did not shutdown within 10000 milliseconds' >&2\n";
     for (behavior, cause, limit) in [
         ("kill -KILL $$\n", "spdk.fio_killed_by", 600),
@@ -1738,6 +1775,9 @@ fn a_binder_that_does_not_start_is_no_refusal_of_the_drive() {
 
 #[test]
 fn a_limit_that_leaves_a_run_of_fio_less_than_its_seconds_starts_none() {
+    if !alone("a_limit_that_leaves_a_run_of_fio_less_than_its_seconds_starts_none") {
+        return;
+    }
     let cell = seated("measure-raw-short-limit");
     let line = |limit: u32| format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
     let refusal = ran(&cell, Word::Point, "spdk", &line(12)).expect_err("under 12 s are left");
@@ -1750,6 +1790,9 @@ fn a_limit_that_leaves_a_run_of_fio_less_than_its_seconds_starts_none() {
 
 #[test]
 fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
+    if !alone("a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind") {
+        return;
+    }
     let cell = seated("measure-raw-bind-limit");
     cell.write("binder-behavior", "[ \"$1\" = --release ] || sleep 12.5\n");
     let drives = format!("{} {}", cell.drive(0), cell.drive(1));
