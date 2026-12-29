@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::super::gated::ops::{Deadlines, Limits, Retire, Stage, limits};
@@ -25,8 +26,9 @@ use crate::failover::records::{Reach, ShardRecord};
 use crate::failover::report::Ended;
 use crate::failover::restart::LocalSource;
 use crate::host::fencer::Kept;
-use crate::host::owners::{Ending, Holding, Over, Pulse, Start};
-use crate::native::DeviceStopped;
+use crate::host::owner_body::{self, End as Frame, Entry, Held, Kept as Left, Owner, Step, Tenure};
+use crate::host::owners::{Holding, Over, Start};
+use crate::native::{ArenaRegistration, DeviceStopped, Environment, Watchdog, registration_tests};
 use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::packet_arena;
 use crate::net::ownership::Shard;
@@ -43,7 +45,7 @@ use crate::storage::store::{Client as Stored, Key};
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
     AttachFacts, AttachShape, BootClock, BufferArena, CpuSet, EngineBudget, HeadSlots, QueueGrant,
-    SpdkAttachError, SpdkConfig, Turn,
+    SpdkAttachError, SpdkConfig, Storage, Turn,
 };
 
 const OWNERS: u8 = 2;
@@ -96,11 +98,14 @@ struct Counts {
 
 struct Range {
     setup: Mutex<Setup>,
+    state: PathBuf,
     name: String,
     store: Behind,
     marks: Marks,
     medium: Mutex<Option<Vec<u8>>>,
+    budget: Mutex<Option<EngineBudget>>,
     lives: Mutex<Vec<Report>>,
+    ends: Mutex<Vec<(Left, bool, bool, bool)>>,
     failed: Mutex<Option<String>>,
     counts: Arc<Counts>,
     began: AtomicU64,
@@ -146,13 +151,24 @@ fn ground() -> Ground {
         let record = LocalRecord::fresh(binding, issued.pair().key, || Some(exhid)).unwrap();
         std::fs::remove_file(setup.state.join("authority")).unwrap();
         setup.lock.persist_local(&record).unwrap();
+        let state = setup.state.clone();
+        let beside = state
+            .parent()
+            .expect("the state directory's parent")
+            .join("beside");
+        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&state).unwrap());
+        crate::bind::prepare_state_dir(&beside, uid).unwrap();
+        setup.lock = OwnerLock::acquire(&beside).unwrap();
         Range {
             setup: Mutex::new(setup),
+            state,
             name,
             store: store.clone(),
             marks: Marks::default(),
             medium: Mutex::default(),
+            budget: Mutex::default(),
             lives: Mutex::default(),
+            ends: Mutex::default(),
             failed: Mutex::default(),
             counts: Arc::default(),
             began: AtomicU64::new(0),
@@ -435,13 +451,134 @@ fn records<'l>(setup: &'l Setup, volume: &str) -> FreshRecords<'l> {
     records
 }
 
-fn one_life(
-    ground: &Ground,
-    owner: usize,
-    incarnation: u64,
-    seat: Seat,
-    pulse: &Pulse,
-) -> Result<Report, String> {
+fn planned(ground: &Ground, owner: usize) -> Result<Plan, String> {
+    let setup = ground.ranges[owner]
+        .setup
+        .lock()
+        .map_err(|_| "the state directory")?;
+    let local = owner_records(&setup);
+    let instance = InstanceId::new(&local.binding.instance).ok_or("the fixture's instance")?;
+    let seats = Seats {
+        recovery: crate::host::plan::recovery_cpus()?.0,
+        ..Seats::unplaced()
+    };
+    let placed = (setup.state.as_path(), instance);
+    let index = u8::try_from(owner).map_err(|_| "the owner's index")?;
+    Plan::of_owner(&SIZES, &ground.drive, placed, seats, 0, (OWNERS, index))
+}
+
+struct Shipped<'g> {
+    ground: &'g Ground,
+    serial: Mutex<()>,
+}
+
+impl Owner for Shipped<'_> {
+    type Platform = TestPlatform;
+    type Seat = Seat;
+    type Place = ();
+    type Env = Environment;
+    type Client = ();
+    type Returned<'l>
+        = ()
+    where
+        Self: 'l;
+    type Serial<'s>
+        = MutexGuard<'s, ()>
+    where
+        Self: 's;
+    type Refusal = String;
+
+    fn place(&self, _: usize, _: Left) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
+        OwnerLock::acquire(&self.ground.ranges[owner].state).map_err(|error| error.to_string())
+    }
+
+    fn storage(&self, owner: usize) -> Result<Storage<TestPlatform>, String> {
+        planned(self.ground, owner)?.storage(TestPlatform::heap(4096))
+    }
+
+    fn env(&self) -> Environment {
+        Environment::detached()
+    }
+
+    fn arena(&self, owner: usize) -> Result<BufferArena<TestPlatform>, String> {
+        let plan = planned(self.ground, owner)?;
+        let mut budget = plan.budget();
+        let arena = plan.arena(TestPlatform::heap(4096), &mut budget)?;
+        *self.ground.ranges[owner]
+            .budget
+            .lock()
+            .map_err(|_| "the budget")? = Some(budget);
+        Ok(arena)
+    }
+
+    fn serial(&self) -> MutexGuard<'_, ()> {
+        self.serial.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn register<'a>(
+        &self,
+        _: usize,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        Ok(registration_tests::ready(env, arena))
+    }
+
+    fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
+        let (ground, owner) = (self.ground, held.owner);
+        let range = &ground.ranges[owner];
+        let lived = one_life(ground, held);
+        let asked = range.asked.swap(false, Ordering::AcqRel);
+        let ended = match lived {
+            Ok(report) => {
+                let ended = ending(&report, asked, None::<()>);
+                range.lives.lock().unwrap().push(report);
+                (ended.label, ended.planned)
+            }
+            Err(why) => {
+                range.failed.lock().unwrap().get_or_insert(why);
+                ground.words.stop.store(true, Ordering::Release);
+                (Some(Ended::Fault), false)
+            }
+        };
+        Tenure {
+            label: ended.0,
+            planned: ended.1,
+            unpublished: None,
+            client: None,
+            returned: None,
+            proof: None,
+        }
+    }
+
+    fn watchdog(&self) -> Result<Watchdog, String> {
+        Ok(registration_tests::watchdog())
+    }
+
+    fn room(&self, (): &mut (), _: Left) -> bool {
+        true
+    }
+
+    fn refused(&self, owner: usize, step: Step, refusal: String) {
+        let range = &self.ground.ranges[owner];
+        let why = format!("{step:?}: {refusal}");
+        range.failed.lock().unwrap().get_or_insert(why);
+        self.ground.words.stop.store(true, Ordering::Release);
+    }
+
+    fn ended(&self, owner: usize, end: Frame) {
+        let stated = (end.kept, end.undo.is_some(), end.unproven, end.unwound);
+        self.ground.ranges[owner].ends.lock().unwrap().push(stated);
+    }
+}
+
+fn one_life(ground: &Ground, held: Held<'_, '_, '_, Shipped<'_>>) -> Result<Report, String> {
+    let (owner, incarnation, seat) = (held.owner, held.incarnation.get(), held.seat);
+    let (storage, arena, lock) = (held.storage, held.arena, held.lock);
     let (range, control) = (&ground.ranges[owner], &ground.words.owners[owner]);
     control.live.store(false, Ordering::Release);
     ground.ranges[owner]
@@ -454,21 +591,15 @@ fn one_life(
         .store(false, Ordering::Release);
     let lives = range.began.fetch_add(1, Ordering::AcqRel);
     let _supplied = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let plan = planned(ground, owner)?;
+    let mut budget =
+        (range.budget.lock().map_err(|_| "the budget")?.take()).ok_or("the arena's budget")?;
     let setup = range.setup.lock().map_err(|_| "the state directory")?;
-    let local = records(&setup, &range.name);
-    let instance = InstanceId::new(&local.binding.instance).ok_or("the fixture's instance")?;
-    let seats = Seats {
-        recovery: crate::host::plan::recovery_cpus()?.0,
-        ..Seats::unplaced()
+    let local = FreshRecords {
+        lock,
+        ..records(&setup, &range.name)
     };
-    let placed = (setup.state.as_path(), instance);
-    let index = u8::try_from(owner).map_err(|_| "the owner's index")?;
-    let plan = Plan::of_owner(&SIZES, &ground.drive, placed, seats, 0, (OWNERS, index))?;
-    let storage = plan.storage(TestPlatform::heap(4096))?;
-    let mut budget = plan.budget();
-    let arena = plan.arena(TestPlatform::heap(4096), &mut budget)?;
-    pulse.seated();
-    let view = plan.view(&arena)?;
+    let view = plan.view(arena)?;
     let fencing = BootClock::default();
     let mut spent = EngineBudget::new(1 << 26);
     let releases = Releases::new(SLOTS, &mut spent).map_err(|error| format!("{error:?}"))?;
@@ -492,8 +623,8 @@ fn one_life(
         .map_err(|error| format!("the peer's sources: {error:?}"))?;
     let routes = ShardRoutes::new(NonZeroU32::MIN.saturating_add(7), &mut spent)
         .map_err(|error| format!("the peer's routes: {error:?}"))?;
-    let wire = plan.wire(&storage)?;
-    let mut sim = Sim::new(&arena, SIZES.volume_bytes);
+    let wire = plan.wire(storage)?;
+    let mut sim = Sim::new(arena, SIZES.volume_bytes);
     sim.facts = Some(facts);
     sim.depth = plan.product().depth();
     if let Some(bytes) = range.medium.lock().map_err(|_| "the medium")?.take() {
@@ -502,7 +633,7 @@ fn one_life(
     let media = Rc::clone(&sim.media);
     let device = RefCell::new(Ranged {
         sim,
-        lock: &setup.lock,
+        lock,
         mapped: plan.mapped().clone(),
         config: plan.product().spdk(),
         platform: &storage.platform,
@@ -569,8 +700,8 @@ fn one_life(
     let mut clocks = || Ok(ScriptedClock::trusted());
     let lived = life(Parts {
         plan: &plan,
-        storage: &storage,
-        arena: &arena,
+        storage,
+        arena,
         view: &view,
         fencing: &fencing,
         budget: &mut budget,
@@ -593,16 +724,7 @@ fn one_life(
 
 fn part(ground: &Ground, owner: usize) -> Part {
     let range = &ground.ranges[owner];
-    let setup = range.setup.lock().unwrap();
-    let local = owner_records(&setup);
-    let instance = InstanceId::new(&local.binding.instance).unwrap();
-    let seats = Seats {
-        recovery: crate::host::plan::recovery_cpus().unwrap().0,
-        ..Seats::unplaced()
-    };
-    let placed = (setup.state.as_path(), instance);
-    let index = (OWNERS, owner as u8);
-    let plan = Plan::of_owner(&SIZES, &ground.drive, placed, seats, 0, index).unwrap();
+    let plan = planned(ground, owner).unwrap();
     let (product, shaped) = (plan.product(), plan.product().shaped());
     let storage = plan.storage(TestPlatform::heap(4096)).unwrap();
     let load = |count: &AtomicU64| count.load(Ordering::Acquire);
@@ -632,36 +754,11 @@ fn part(ground: &Ground, owner: usize) -> Part {
 fn two_shipped_owners_under_the_loop_serve_the_product_s_client_and_one_stops_and_opens_warm_beside_the_other()
  {
     let ground = ground();
-    let body = |start: Start<'_, Seat, ()>| {
-        let Start {
-            owner,
-            incarnation,
-            seat,
-            pulse,
-            ..
-        } = start;
-        let range = &ground.ranges[owner];
-        let lived = one_life(&ground, owner, incarnation.get(), seat, pulse);
-        let asked = range.asked.swap(false, Ordering::AcqRel);
-        match lived {
-            Ok(report) => {
-                let ended = ending(&report, asked, None);
-                range.lives.lock().unwrap().push(report);
-                ended
-            }
-            Err(why) => {
-                range.failed.lock().unwrap().get_or_insert(why);
-                Ending {
-                    label: Some(Ended::Fault),
-                    planned: false,
-                    unpublished: None,
-                    entry: None,
-                    last: true,
-                    held: false,
-                }
-            }
-        }
+    let shipped = Shipped {
+        ground: &ground,
+        serial: Mutex::new(()),
     };
+    let body = |start: Start<'_, Seat, Entry>| owner_body::body(&shipped, start);
     let hits = |owner: usize| ground.ranges[owner].counts.hits.load(Ordering::Acquire);
     let began = |owner: usize| ground.ranges[owner].began.load(Ordering::Acquire);
     let (clock, mut late) = (Instant::now(), false);
@@ -715,6 +812,15 @@ fn two_shipped_owners_under_the_loop_serve_the_product_s_client_and_one_stops_an
         .map(|range| range.failed.lock().unwrap().clone())
         .collect();
     assert_eq!(failed, [None, None], "a life that did not run");
+    let clean = (Left::default(), false, false, false);
+    let ends: Vec<_> = (ground.ranges.iter())
+        .map(|range| range.ends.lock().unwrap().clone())
+        .collect();
+    assert_eq!(
+        ends,
+        [vec![clean, clean], vec![clean]],
+        "each frame ends with nothing kept, its registration undone, and no unwind"
+    );
     assert!(
         !late,
         "the owners served within the bound: {told:?} {back:?}"
