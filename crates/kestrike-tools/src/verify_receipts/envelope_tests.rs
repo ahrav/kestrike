@@ -27,7 +27,7 @@ const INVENTORY: &str = r#"{
              "namespace_cases": [{"id": "ns::one", "deadline_seconds": 30}]}
 }"#;
 
-const ASAN: &str = r#"{
+pub(super) const ASAN: &str = r#"{
     "ci": {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "7"},
     "executed": ["shim_tests::control"],
     "bounds": {"targets": {"spdk_sys": {"witnesses": {"executed_modules": {"shim_tests": 1}}}}},
@@ -46,7 +46,7 @@ const ASAN: &str = r#"{
     }
 }"#;
 
-const QEMU: &str = r#"{
+pub(super) const QEMU: &str = r#"{
     "ci": {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "7"},
     "executed": ["bind::guest"],
     "qualified": {
@@ -128,7 +128,7 @@ fn planted(honest: &str, edits: &[(&str, &str)]) -> Value {
 
 /// `top` creates a checkout root whose `native` install record gives it the lineage identity
 /// `unrecorded`.
-fn top(name: &str) -> Scratch {
+pub(super) fn top(name: &str) -> Scratch {
     let scratch = Scratch::new(name);
     let installs = scratch.0.join(INSTALLS);
     fs::create_dir_all(&installs).unwrap();
@@ -1309,12 +1309,12 @@ fn a_guest_record_off_its_rules_leaves_the_qemu_receipt_unqualified() {
 const HEADER: &str = "     Running unittests src/lib.rs (guest/kestrike-0123456789abcdef)\n";
 const PASSED: &str = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; \
                       finished in 0.10s\n";
-const READY: &str = "kernel=6.12.0 modules=vfio-pci,nvme iommu=intel";
+pub(super) const READY: &str = "kernel=6.12.0 modules=vfio-pci,nvme iommu=intel";
 
 /// `console` is a guest run's log: the Cargo header line, the handshake of `ready`, the case's
 /// line followed by `reports` in order, `ok`, `summary`, and one `guest-binder: exit` line per
 /// entry in `exits`.
-fn console(ready: &str, reports: &[String], summary: &str, exits: &[&str]) -> String {
+pub(super) fn console(ready: &str, reports: &[String], summary: &str, exits: &[&str]) -> String {
     let mut log = format!("{HEADER}[    0.000000] Linux version 6.12.0\n");
     log.push_str(&format!(
         "guest-binder: ready {ready}\nrunning 1 test\ntest bind::guest ... "
@@ -1329,7 +1329,7 @@ fn console(ready: &str, reports: &[String], summary: &str, exits: &[&str]) -> St
     log
 }
 
-fn recorded_reports() -> Vec<String> {
+pub(super) fn recorded_reports() -> Vec<String> {
     let mut receipt = parsed(QEMU);
     let guest = object(&mut receipt)
         .get_mut("guest")

@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-suffix-model-holds-the-ring-of-a-tenure-of-single-reach",
+  "kind": "contract-change",
+  "changed": "quint/suffix.qnt: a tenure whose shard only its own host reaches takes a journal unit again inside the tenure, where every tenure wrote each unit once. The model gains the variable ring (once, turns, ended), the tenure's first LSN origin, the stray and the hidden attempts and an unanswered Publish, and the steps turnOn, abandon, landStray, hide, landHidden, sendPass, landAsked and settle under a scheduler of their own, ringStep. While the ring turns, a publication that landed moves start, the start of the tenure's suffix in the stored record, to its cut and raises the capacity to the cut plus J. A write that ends with a completion the driver made up ends the ring, and from then on no publication raises the capacity past the tenure's first J blocks. InTenureCapacity keeps its text and reads start as the record's start. AttemptsApart is new and joins safety. The free scheduler step and every recorded recipe leave the ring at once, so each earlier case states what it stated. A load and a fallback open a tenure whose ring has not turned, and a Publish that lands unanswered closes the end of the suffix before it as an answered one does.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/suffix.qnt",
+    "reference": "AttemptsApart",
+    "reason": "The case suffix-ring-safety checks safety, which holds the property, under ringStep for seven free steps behind a root two blocks short of the first second use, and four mutants, one for each gate of a second use, each break HistoryNotReused at a late landing."
+  }
+}

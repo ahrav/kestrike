@@ -190,8 +190,6 @@ mod fetch_lease_reserve_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
-mod fill_claim_tests;
-#[cfg(test)]
 mod former_core_lease_tests;
 mod frame;
 #[cfg(any(test, fuzzing))]
@@ -446,6 +444,8 @@ mod serving_sigterm_tests;
 mod serving_terminal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_words_tests;
 mod session;
 #[cfg(test)]
 mod session_bootstrap_floor_tests;

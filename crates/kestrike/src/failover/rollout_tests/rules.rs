@@ -1092,7 +1092,7 @@ fn a_build_that_differs_only_in_a_retained_file_format_or_a_lower_read_bound_is_
     );
     for family in [Family::Mappings, Family::ClockContract] {
         let mut rows = Family::ALL.map(|at| current.versions(at));
-        rows[family as usize] = Versions::one(rows[family as usize].writes.1 + 1);
+        rows[family as usize] = Versions::one(rows[family as usize].reads.1 + 1);
         let ahead = FormatSet::new(rows).unwrap();
         assert_eq!(
             compatible(&current, &ahead, false),
