@@ -333,9 +333,15 @@ fn text(value: &str) -> Value {
 
 /// The outputs the tool states in its own words for a recorded row, each under the mark of the
 /// head's `in_source` that gives the reason. A name `entry.<member>` is a member the tool's entry
-/// holds beside the recorded ones.
-const OWN: [(&str, &[&str], &str); 4] = [
+/// holds beside the recorded ones, and a name `entry.<member>.<inner>` a member that the object
+/// under `<member>` of the tool's entry holds beside the recorded ones.
+const OWN: [(&str, &[&str], &str); 5] = [
     ("evidence-closed", &["failure"], "evidence-closed"),
+    (
+        "mappings-bound",
+        &["entry.end.mappings_unchanged"],
+        "mappings-unchanged",
+    ),
     ("witnesses-number", &["failure"], "witnesses-number"),
     ("deadline-contained", &["entry.reaped"], "reaped"),
     ("kill-stopped", &["entry.reaped"], "reaped"),
@@ -624,6 +630,12 @@ fn a_path_input_that_the_role_s_env_alone_names_comes_under_the_lane_s_path_chec
     };
     assert_eq!(mappings.get("sha256"), Some(&digest));
     assert_eq!(ran.get("mappings_after"), digest);
+    // Both reads gave that digest, so the exit event holds it, and no word of a second one.
+    let Value::Object(end) = ran.get("end") else {
+        panic!("the entry records its exit event: {:?}", ran.entry)
+    };
+    let held = ["mappings_unchanged", "mappings_changed"].map(|member| end.get(member));
+    assert_eq!(held, [Some(&digest), None]);
 }
 
 #[test]
@@ -1626,11 +1638,12 @@ const FAMILIES: [Family; 1] = [Family {
 
 /// The marks of the head's `in_source`, one for each value this file holds in the place of a
 /// recorded one.
-const MARKS: [&str; 7] = [
+const MARKS: [&str; 8] = [
     "after-signal",
     "evidence-closed",
     "integer-bound",
     "listing-signal",
+    "mappings-unchanged",
     "outlived",
     "reaped",
     "witnesses-number",
@@ -1773,7 +1786,8 @@ fn leveled(value: &Value, root: &str, group: Option<&str>) -> Value {
 
 /// `agrees` compares what the tool left with each recorded output of `row` but those of `own`,
 /// which the tool states in its own words. A name `entry.<member>` of `own` is a member that the
-/// tool's entry holds and the comparison leaves out.
+/// tool's entry holds and the comparison leaves out, and `entry.<member>.<inner>` one that the
+/// object under `<member>` of that entry holds.
 fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
     let name = said(output(row, "name"));
     let asked = match ran.entry.get("containment") {
@@ -1793,7 +1807,14 @@ fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
         entry.insert("seconds", Value::Null);
     }
     for member in own.iter().filter_map(|own| own.strip_prefix("entry.")) {
-        assert!(entry.remove(member).is_some(), "{name}: {member}");
+        let removed = match member.split_once('.') {
+            None => entry.remove(member),
+            Some((holder, inner)) => match entry.get_mut(holder) {
+                Some(Value::Object(holder)) => holder.remove(inner),
+                _ => None,
+            },
+        };
+        assert!(removed.is_some(), "{name}: {member}");
     }
     let texts = |items: Vec<String>| Value::Array(items.iter().map(|item| text(item)).collect());
     let left = [

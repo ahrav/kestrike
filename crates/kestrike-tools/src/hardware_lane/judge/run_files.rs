@@ -59,7 +59,11 @@
 //! gives another digest than its read ahead of it, the lane writes that second digest into the
 //! exit event as `mappings_changed`, and a case whose exit event holds the member has a defect,
 //! whatever its entry records: a receipt whose `mappings_after` alone was set back to the first
-//! digest is refused so, and so is one whose `mappings.sha256` was set to the second. An event
+//! digest is refused so, and so is one whose `mappings.sha256` was set to the second. Where the
+//! two reads give one digest, the lane writes it into the exit event as `mappings_unchanged`,
+//! and a case whose entry records another digest ahead of the case or behind it than that
+//! member has a defect: a receipt whose two digests of a case were both set to another digest,
+//! as the digest of an earlier case of the role, is refused so. An event
 //! of a lane that wrote no such member holds none, so its absence there does not show that the
 //! two reads gave one digest; a writer who changes the log as well as the receipt is not
 //! refused; and the callers of the pass that read no file of a run take the entry's digests.
@@ -259,6 +263,10 @@ const DECLARED: &str = "is a release by its declared inputs";
 /// mappings file behind the case, where it is another digest than the one it read ahead of it.
 const MAPPINGS_CHANGED: &str = "mappings_changed";
 
+/// The member of a case's exit event in which the lane writes the one digest that its reads of
+/// the mappings file ahead of the case and behind it both gave.
+const MAPPINGS_UNCHANGED: &str = "mappings_unchanged";
+
 /// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
 /// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
 /// own, so another spelling of its path and a link to it name the same claim; a transcript's own
@@ -361,6 +369,9 @@ struct Events {
 ///    digest of that read into the event, as `mappings_changed`, where it is another than the
 ///    digest it read ahead of the case: an event that holds the member is a defect of the case,
 ///    whatever `mappings_after` the entry records, and the defect names the event's digest.
+///    Where both reads gave one digest, the lane writes it into the event as
+///    `mappings_unchanged`: the entry's `mappings.sha256` and its `mappings_after` must each
+///    equal an event's member of that name, and the defect names the event's digest.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
@@ -908,6 +919,18 @@ fn case_defect<'a>(
             " ended on another mappings digest than it started on: its exit event holds ",
             repr(changed)
         ));
+    }
+    // The lane writes this member where both of its reads gave one digest, so the entry's two
+    // digests, which are the receipt's own, must each be that digest.
+    if let Some(read) = event.and_then(|event| event.get(MAPPINGS_UNCHANGED)) {
+        let before = keyed(shape::object(keyed(entry, "mappings")).ok(), "sha256");
+        if !(equal(before, read) && equal(keyed(entry, "mappings_after"), read)) {
+            return Some(text!(
+                name,
+                " records another mappings digest than the lane read: its exit event holds ",
+                repr(read)
+            ));
+        }
     }
     let mut declared = held.declared.iter();
     let declared = declared.find(|case| equal(member(case, "id"), id));

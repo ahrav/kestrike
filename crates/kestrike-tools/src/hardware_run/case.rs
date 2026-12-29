@@ -21,8 +21,11 @@
 //! member where the entry holds none: the judge's reads of a run's files
 //! (`hardware_lane/judge/run_files.rs`) hold the entry's word to the event's. Where the read
 //! behind the case gives another digest than the read ahead of it, the lane fails nothing for it
-//! and the exit event holds that second digest as `mappings_changed`; an event of any other case
-//! holds no such member. The judge's reads refuse a case whose exit event holds it, so the
+//! and the exit event holds that second digest as `mappings_changed`; where both reads give one
+//! digest, the event holds it as `mappings_unchanged`; and the event of a case with no digest
+//! ahead of it or none behind it holds neither member. The judge's reads refuse a case whose
+//! exit event holds the first member, and one whose entry records another digest than the
+//! second, so the
 //! entry's two digests, which are the receipt's own, do not decide alone.
 //!
 //! The lane's memory does not follow the length of a file that a case's profile or its inputs
@@ -524,17 +527,21 @@ impl Execution<'_> {
         if let Some(word) = entry.get("mappings_unread") {
             fields.insert("mappings_unread", word.clone());
         }
-        // So does the digest of that read where it is another than the one ahead of the case: the
-        // entry's two digests are the receipt's own, and the judge's reads refuse on this member.
+        // So does the digest of that read: the entry's two digests are the receipt's own, so the
+        // event names the one digest both reads gave, or the second where it is another, and the
+        // judge's reads hold the entry to the first and refuse on the second.
         let before = match entry.get("mappings") {
             Some(Value::Object(facts)) => facts.get("sha256"),
             _ => None,
         };
         if let (Some(Value::String(before)), Some(Value::String(after))) =
             (before, entry.get("mappings_after"))
-            && before != after
         {
-            fields.insert("mappings_changed", Value::String(after.clone()));
+            let member = match before == after {
+                true => "mappings_unchanged",
+                false => "mappings_changed",
+            };
+            fields.insert(member, Value::String(after.clone()));
         }
         let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
         let delivered = Delivered::new();

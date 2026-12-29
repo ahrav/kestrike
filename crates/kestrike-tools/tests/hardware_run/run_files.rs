@@ -944,9 +944,12 @@ fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit
 /// `mappings_after` alone is then set back to the digest ahead of the case, the log and the
 /// transcripts standing as the run left them: the pass finds two equal digests and no word, the
 /// release's two observations stand in the log and in its transcripts, and the judge refuses by
-/// the exit event, which holds the second digest. A judge that takes the entry's two digests
-/// credits both edited receipts, and a lane that writes the member for a release alone, or for
-/// no case, leaves the reset role's credited.
+/// the exit event, which holds the second digest. So it does the receipt as the lane left it
+/// with its `mappings.sha256` alone set to the second digest, where the entry's two digests
+/// and the event's are one. A judge that takes the entry's two digests
+/// credits each edited receipt, one that compares the entry's `mappings_after` with the
+/// event's member credits the second edit of the reset role, and a lane that writes the member
+/// for a release alone, or for no case, leaves the reset role's credited.
 #[test]
 fn an_end_digest_set_back_in_the_receipt_alone_earns_no_credit_beside_the_exit_event_s_digest() {
     let (state, reset, root) = super::reset_role();
@@ -977,7 +980,8 @@ fn an_end_digest_set_back_in_the_receipt_alone_earns_no_credit_beside_the_exit_e
         );
         let log = log_of(&receipt);
         let events = fs::read_to_string(&log).expect("the observer's log reads");
-        let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+        let left = fs::read_to_string(&receipt).expect("the receipt reads");
+        let mut whole = parsed(&left);
         let entry = first_case(&mut whole);
         let Value::Object(mappings) = member(entry, "mappings") else {
             panic!("the case records the mappings file it started over: {entry:?}")
@@ -999,6 +1003,17 @@ fn an_end_digest_set_back_in_the_receipt_alone_earns_no_credit_beside_the_exit_e
             refused_by_its_files(profile, &reason),
             "{profile}: the end digest alone is set back"
         );
+        let mut whole = parsed(&left);
+        let Some(Value::Object(mappings)) = first_case(&mut whole).get_mut("mappings") else {
+            panic!("the case records the mappings file it started over")
+        };
+        mappings.insert("sha256", text(&second));
+        fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+        assert_eq!(
+            state.judge(profile, &[&receipt]),
+            refused_by_its_files(profile, &reason),
+            "{profile}: the digest ahead of the case alone is set to the second"
+        );
         assert_eq!(
             fs::read_to_string(&log).expect("the observer's log reads"),
             events,
@@ -1013,6 +1028,54 @@ fn an_end_digest_set_back_in_the_receipt_alone_earns_no_credit_beside_the_exit_e
             "{profile}: the exit event holds the second digest"
         );
     }
+}
+
+/// The lane writes the digest that both of its reads of a case's mappings file gave into the
+/// case's exit event, and the judge holds the entry's two digests to it. The reset role runs to
+/// a credited receipt, and its exit event in the log holds the digest of the mappings file's
+/// bytes as `mappings_unchanged`. With the entry's `mappings.sha256` and its `mappings_after`
+/// both set to another digest in the receipt alone, the log and the transcripts standing as
+/// the run left them, the pass finds two equal digests, and the judge refuses by the exit
+/// event. A judge that takes the entry's two digests credits the edited receipt, and so does
+/// the judge beside a lane that writes a digest only where its two reads differ.
+#[test]
+fn a_case_s_two_digests_changed_in_the_receipt_alone_earn_no_credit_beside_the_exit_event_s_digest()
+{
+    let (mut state, profile, case, receipt) = credited();
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let bytes = fs::read(state.at("mappings")).expect("the mappings file reads");
+    let digest = text(&hexdigest(&bytes));
+    let exits = events.lines().map(parsed);
+    let mut exits = exits.filter(|event| member(event, "kind") == text("exit"));
+    let exit = exits.next().expect("the log holds the case's exit event");
+    let held = ["mappings_unchanged", "mappings_changed"].map(|member| exit.get(member));
+    assert_eq!(held, [Some(&digest), None], "the exit event's digest");
+    let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    let entry = first_case(&mut whole);
+    let other = text(OTHER_SHA256);
+    assert_eq!(member(entry, "mappings_after"), digest, "the end digest");
+    entry.insert("mappings_after", other.clone());
+    let Some(Value::Object(mappings)) = entry.get_mut("mappings") else {
+        panic!("the case records the mappings file it started over")
+    };
+    assert_eq!(mappings.get("sha256"), Some(&digest), "the digest ahead");
+    mappings.insert("sha256", other);
+    fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+    let reason = format!(
+        "{case} records another mappings digest than the lane read: its exit event holds '{}'",
+        hexdigest(&bytes)
+    );
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        refused_by_its_files(profile, &reason),
+        "both digests changed in the receipt alone"
+    );
+    assert_eq!(
+        fs::read_to_string(&log).expect("the observer's log reads"),
+        events,
+        "the log stands as the run left it"
+    );
 }
 
 /// The judge's line for the owner's receipt of `profile` refused by `reason` over its run's files.

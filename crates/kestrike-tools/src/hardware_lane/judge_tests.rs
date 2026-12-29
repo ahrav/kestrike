@@ -4889,6 +4889,79 @@ fn a_recorded_start_event_behind_its_exit_event_in_the_log_earns_no_credit() {
     assert_eq!(judged(&given), behind, "the earlier run's exit events");
 }
 
+/// The exit event of a case whose two reads of its mappings file gave one digest holds that
+/// digest as `mappings_unchanged`, and the judge holds the entry's two digests to it. The
+/// stopped owner's file stood at its recorded digest through the first case and at another
+/// through the second, so each exit event holds its own case's digest. The receipt as such a
+/// lane leaves it, each entry with the digest of its case, is refused by the pass, whose two
+/// cases record two mappings files. With the second entry's `mappings.sha256` and its
+/// `mappings_after` set to the first digest in the receipt alone, the pass finds one file and
+/// two equal digests, and the judge refuses by the second case's exit event, which the log
+/// holds with the second digest. A judge that takes the entries' digests, or that refuses only
+/// an exit event with `mappings_changed`, credits that receipt. The receipt of a run whose file
+/// stood at the one digest through both cases credits, each exit event with that digest.
+#[test]
+fn a_case_s_two_digests_set_in_the_receipt_alone_earn_no_credit_beside_its_exit_event_s_digest() {
+    let recorded = ended(receipt("stopped-owner"));
+    let section = object(member(object(&recorded), "hardware"));
+    let cases = array(member(section, "cases"));
+    let first = object(member(object(&cases[0]), "mappings"));
+    let first = string(member(first, "sha256")).to_owned();
+    let last = string(member(object(&cases[1]), "id")).to_owned();
+    let second = "1".repeat(64);
+    let left = |entries: [&str; 2], events: [&str; 2]| {
+        let mut receipt = recorded.clone();
+        for (at, case) in cases_mut(&mut receipt).iter_mut().enumerate() {
+            let Value::Object(case) = case else {
+                panic!("a recorded case is an object")
+            };
+            let digest = Value::String(Text::from(entries[at]));
+            let Some(Value::Object(mappings)) = case.get_mut("mappings") else {
+                panic!("the case records its mappings file")
+            };
+            mappings.insert("sha256", digest.clone());
+            case.insert("mappings_after", digest);
+            let Some(Value::Object(end)) = case.get_mut("end") else {
+                panic!("the case records its exit event")
+            };
+            let held = Value::String(Text::from(events[at]));
+            end.insert("mappings_unchanged", held);
+        }
+        receipt
+    };
+    let judged = |args: &[OsString]| {
+        let judged = run_judge(args, |_: &Value| Ok(()), "", &Cell::new(0));
+        (judged.code, judged.out, judged.err)
+    };
+    let mut written = Written::new();
+    let events = [first.as_str(), second.as_str()];
+    let args = stopped_args(&mut written, &left(events, events));
+    let by_the_pass = "spdk-volume-stop: not credited: role owner uncredited by its evidence: the \
+                       role's cases record different values for ['mappings']\n";
+    assert_eq!(
+        judged(&args),
+        (1, by_the_pass.to_owned(), String::new()),
+        "the receipt as the lane left it"
+    );
+    let own = PathBuf::from(args.last().expect("the receipt's path"));
+    let set_back = left([&first, &first], events);
+    fs::write(&own, json::text(&set_back)).expect("the receipt is written");
+    let by_the_event = stopped_refused(&format!(
+        "{last} records another mappings digest than the lane read: its exit event holds \
+         '{second}'"
+    ));
+    assert_eq!(
+        judged(&args),
+        by_the_event,
+        "the second entry's two digests set to the first"
+    );
+    let mut written = Written::new();
+    let stable = [first.as_str(), first.as_str()];
+    let args = stopped_args(&mut written, &left(stable, stable));
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(judged(&args), credited, "one digest through both cases");
+}
+
 /// A receipt copied out of its run directory has no transcript beside it, and the judge refuses it
 /// by the first transcript of its first case. The log is found from each receipt's own place as
 /// well: with the pair under two artifacts directories, each receipt beside its transcripts and a

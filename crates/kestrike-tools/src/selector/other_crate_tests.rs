@@ -531,6 +531,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_run::ways_out::a_release_s_end_digest_set_to_the_recorded_one_beside_the_lane_s_word_earns_no_credit",
     "hardware_run::run_files::a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit",
     "hardware_run::run_files::an_end_digest_set_back_in_the_receipt_alone_earns_no_credit_beside_the_exit_event_s_digest",
+    "hardware_run::run_files::a_case_s_two_digests_changed_in_the_receipt_alone_earn_no_credit_beside_the_exit_event_s_digest",
     "hardware_lane::defects::tests::a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file",
     "hardware_host::launch::tests::the_reader_tells_a_path_with_no_entry_from_a_read_that_fails",
     "hardware_lane::defects::tests::a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect",
