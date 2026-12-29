@@ -1034,7 +1034,12 @@ owner k holds the k-th of each n in their sorted order
 (`share` in `crates/kestrike/src/bind/owner_budgets.rs`), and a start whose
 share holds fewer than five free ones is refused by the owner's index. Each
 owner's `volume_bytes` lies inside its
-range. The recovery share is n times the kind's over the n owners. The
+range. The recovery share is n times the kind's over the n owners. Behind a
+kill that left the mark of the boot in the drive's directory, start with the
+old count of owners first, until a start's line ends
+`the next start goes on`, and change the count then: a start with the count
+lowered to one asks the host's table ahead of its lift, and on a host short of
+memory the ended owners' files refuse it there each time. The
 plan's 8 is a bound: the count that a drive carries is read on a drive, pair
 by pair. A program that plans one owner over the whole drive refuses a file
 that states more.

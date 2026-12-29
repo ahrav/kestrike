@@ -11,7 +11,7 @@ use super::binder::{
 use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, SECONDARY_BDF, new_binder, observed, put_back, with_secondary,
 };
-use super::boot_mark::BOOT_MARK_NAME;
+use super::boot_mark::{BOOT_MARK_NAME, BootMarkRefusal};
 use super::fake_links::{Address, Link, address_listing, addressed};
 use super::fixture::{
     BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, neighbor_entry, owner_dir,
@@ -389,10 +389,16 @@ fn a_mark_in_the_drive_s_directory_bars_each_bind_and_release_below_it_and_leave
             root.requested((None, Some(1)), &above, over).err(),
             root.release(root.owner(0), &above).err(),
         ];
-        let marked = |refusal: &Option<BindError>| matches!(refusal, Some(BindError::Marked(_)));
+        let marked = |refusal: &Option<BindError>| {
+            let Some(BindError::Marked(BootMarkRefusal::Above(above, _))) = refusal else {
+                return false;
+            };
+            *above == root.drive()
+        };
         assert!(
             refusals.iter().all(marked),
-            "{standing} refuses a bind, a bind over an earlier boot's record and a release: {refusals:?}"
+            "{standing} refuses a bind, a bind over an earlier boot's record and a release, and each refusal \
+             names the drive's directory: {refusals:?}"
         );
         assert_eq!(
             (fs::read(&served).unwrap(), root.driver(ENI_BDF)),
@@ -410,6 +416,10 @@ fn a_mark_in_the_drive_s_directory_bars_each_bind_and_release_below_it_and_leave
     };
     fs::write(&mark, BOOT).unwrap();
     barred("a mark of the running boot");
+    let (drive, gone) = (mappings_path(&root.drive()), root.drive().join("gone"));
+    fs::rename(&drive, &gone).unwrap();
+    barred("a mark of the running boot beside no record of the drive");
+    fs::rename(&gone, &drive).unwrap();
     fs::write(&mark, "no boot's id").unwrap();
     barred("a mark that holds no boot's id");
     fs::remove_file(&mark).unwrap();

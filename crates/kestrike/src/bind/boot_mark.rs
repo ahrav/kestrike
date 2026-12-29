@@ -88,6 +88,7 @@ use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::PathBuf;
 
 use super::binder::formed_boot_id;
 use super::canonical_number;
@@ -160,6 +161,9 @@ pub enum BootMarkRefusal {
     /// `Malformed`, `Unbooted` or `Step`, and no other refusal; a `Step` can stand ahead of the entry's
     /// bytes and then says nothing of the boot the entry holds.
     Aside(OsString, Box<BootMarkRefusal>),
+    /// The refusal of a mark in the directory given, which stands above the bound `owner.<k>`. Its line is the
+    /// one of the refusal beside the directory.
+    Above(PathBuf, Box<BootMarkRefusal>),
 }
 
 impl fmt::Display for BootMarkRefusal {
@@ -175,6 +179,7 @@ impl BootMarkRefusal {
         let reboot = "reboot the host before the next start";
         match self {
             Self::Aside(aside, refusal) => refusal.told(&aside.display(), f),
+            Self::Above(_, refusal) => refusal.told(entry, f),
             Self::Current => write!(
                 f,
                 "{entry} holds this boot's id: a process may have taken this state directory's device in \
