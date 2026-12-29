@@ -12,9 +12,9 @@
 //!   the last is seen in flight, and no other time is. A start gives its pass a new counter, a pass that ended or was
 //!   abandoned never flies again, and so a capture is in flight in one stretch. The storage ends a pass at the owner's
 //!   turn behind the adoption of its Publish, so the last answer can stand behind the pass, and the one ahead of it
-//!   cannot. That end is one try of the capture mutex. Where the lane holds the mutex the try is lost to the next turn,
-//!   and a second turn in a row that loses it while its question finds the mutex free is seen in flight behind the pass.
-//!   No read that both trees hold shows the adoption, so that rest stays.
+//!   cannot. That end is one try of the capture mutex in each owner's turn until one takes it. A try that the lane's hold
+//!   costs, in a turn whose question finds the mutex free, adds up to one turn to the time seen. No read that both trees
+//!   hold shows the adoption, so that rest stays.
 //! - NO-GUESS: the question is one try of the capture mutex. A try that finds the mutex held shows nothing, and it ends
 //!   the run of answers, since the pass can have ended there. It is counted apart, and what it costs shows in the time
 //!   seen.

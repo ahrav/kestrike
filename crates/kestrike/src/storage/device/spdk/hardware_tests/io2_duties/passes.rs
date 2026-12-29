@@ -34,11 +34,11 @@
 //! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes
 //!   nothing runs one pass behind the other. A pass owed ahead of the last one's end would be held a view period.
 //! - WITNESSED: the bound rests on the lane's deadline, so the storage's own word stands beside it ([`Witness`]). The time
-//!   seen in flight and the bound are lower bounds of one time, so a hit span stands where the time seen reads the share or
-//!   more, whatever its bound reads. Where a turn of the span, or a stretch with no pass seen, is longer than [`GAP_US`],
-//!   the bound's premise did not hold on it, and the bound can stand above the truth by an amount that no read shows. Such
-//!   a span states no bound. A span of fills has no witness and no proof of its gaps, so it states no bound and does not
-//!   stand.
+//!   seen in flight, but for the rest that the witness's ONE-STRETCH names, and the bound are lower bounds of one time. So
+//!   a hit span stands where the time seen reads the share or more, whatever its bound reads. Where a turn of the span, or
+//!   a stretch with no pass seen, is longer than [`GAP_US`], the bound's premise did not hold on it, and the bound can
+//!   stand above the truth by an amount that no read shows. Such a span states no bound. A span of fills has no witness
+//!   and no proof of its gaps, so it states no bound and does not stand.
 
 use super::super::io2::tenure::SHARE_PERCENT;
 use super::sizing::TIME_CEILING_NS;
@@ -260,7 +260,10 @@ impl Passes {
     /// The text says why no span opens at this reading ([`opens`](Self::opens)). The span before stays.
     pub(super) fn open(&mut self, requests: Requests) -> Result<u64, String> {
         if !self.opens()? {
-            return Err(format!("no span of {requests:?} opens at this reading"));
+            let (naming, chained) = (self.naming, self.chained);
+            return Err(format!(
+                "no span of {requests:?} opens at this reading: a naming {naming}, {chained} in a row"
+            ));
         }
         self.span = Some(Open {
             begin_us: self.at_us,

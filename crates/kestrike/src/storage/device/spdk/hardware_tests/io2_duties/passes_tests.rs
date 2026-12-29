@@ -334,7 +334,8 @@ fn a_late_turn_s_excess_is_taken_off_the_share() {
     let flight = passes.flight().unwrap();
     assert_eq!(flight.late_us, TURN_US);
     assert!(flight.shown.is_some());
-    assert!(passes.open(Requests::Fills).is_err());
+    let refused = "no span of Fills opens at this reading: a naming false, 4 in a row";
+    assert_eq!(passes.open(Requests::Fills), Err(refused.to_owned()));
     assert_eq!(
         passes.flight(),
         Ok(flight),
