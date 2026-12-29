@@ -1002,6 +1002,7 @@ fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
         "ls-files".as_ref(),
         "-z".as_ref(),
     ];
+    let environ = crate::tools::record_places::top::bounded(top, &environ).map_err(fault)?;
     let output = crate::git::output(&environ, &args)
         .map_err(|error| fault(format!("git ls-files: {error}")))?;
     if !output.status.success() {
@@ -5137,9 +5138,18 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
 /// behind the word `--doc`, and the path of a counted entry of the lane's list of such cases. The
 /// reader follows no expansion, so a path that a later line cuts out of an entry's text is not
-/// read. It reads the lane script through [`read`] and ends a line at a line feed alone, as Bash
-/// does: a carriage return is a character of its line, so it closes no quote and a `#` behind it
-/// starts no comment.
+/// read. It reads the lane script through [`read`] and ends a line at a line feed. In a script
+/// whose every line feed has a carriage return directly ahead of it, as a checkout that converts
+/// line endings writes it, that carriage return is part of the line's end, and the line's
+/// readers get the line without it. There the reader parts from Bash, which keeps that carriage
+/// return in the line. Glued behind a list's closing `)` or in a command's last word, it leaves
+/// Bash no list and another word, where the reader takes the list and the word without it;
+/// behind a backslash it is the text that the backslash takes for Bash, where the reader takes
+/// the backslash as left open. The reader does not tell a script that a checkout converted from
+/// one that its commit holds with CR LF at every line, and reads both so. Every other carriage
+/// return is a character of its line, where it closes no quote and a `#` behind it starts no
+/// comment: one inside a line, a second one ahead of the line feed, one at the script's end with
+/// no line feed behind it, and each one of a script in which a line feed has none ahead of it.
 ///
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
@@ -5151,7 +5161,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
     let mut names = Vec::new();
     let mut open = None;
-    for line in read(&top.join(LANE_SCRIPT))?.split('\n') {
+    let script = read(&top.join(LANE_SCRIPT))?;
+    let crlf = script
+        .match_indices('\n')
+        .all(|(at, _)| script[..at].ends_with('\r'));
+    for line in script.split(if crlf { "\r\n" } else { "\n" }) {
         let code = shell_code(line);
         let words = shell_words(code);
         let row = declared(code, &words, &mut open);

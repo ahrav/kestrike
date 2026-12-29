@@ -208,6 +208,10 @@ copy `soak-store` with `cp -a` behind each run, and restore only the last
 copy, whole, into an absent `soak-store`. Make and restore a copy with no
 run, bind or owner at work on the state directory.
 
+The store's lock (`bind.lock`) holds only programs that take it: a program that
+ignores the lock, or one that replaces the file, can write the store beside a
+run, and no check of the soak shows it.
+
 A first soak formats the volume and so destroys what the volume holds, and
 `kestrike-bind` checks a volume's use and not its contents. Identify the
 namespace and read it under the kernel's `nvme` driver ahead of the bind

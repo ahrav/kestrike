@@ -11,7 +11,7 @@ use super::super::super::checkpoint::{
     PLANT, Plant, PossiblyNamed, StagedCheckpoint, SuffixLimits,
 };
 use super::super::super::device::Operation;
-use super::super::super::device::sim::{Media, SimControl, media, sim_attached};
+use super::super::super::device::sim::{Media, SimControl, SimDisk, media, sim_attached};
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
@@ -169,6 +169,10 @@ pub(crate) fn storage_sampled(sample: u64) -> Storage<TestPlatform> {
     let storage = storage(1);
     storage.platform.ticks(&[Some(sample)]);
     storage
+}
+
+pub(crate) fn log_of(storage: &Storage<TestPlatform>) -> super::super::super::test_platform::Log {
+    storage.platform.log()
 }
 
 pub(crate) fn insertion_steps_left(storage: &Storage<TestPlatform>, left: u64) {
@@ -716,6 +720,71 @@ pub(crate) fn tenure_replacing(
     )
 }
 
+pub(super) fn checkpointed(
+    storage: &Storage<TestPlatform>,
+    volume: &mut super::super::super::volume_fixture::TestVolume<'_, '_>,
+    control: &SimControl,
+    shard: crate::net::ownership::Shard,
+    known: Option<NamedCheckpoint>,
+) -> (u32, Vec<CaptureEntry>, NamedCheckpoint) {
+    let pass = storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(storage);
+    let session = volume.authority.session().get();
+    let mut possible = PossiblyNamed::new((shard, session), layout(), known);
+    let checkpoint = Checkpoint {
+        shard,
+        session,
+        capture: 9,
+    };
+    let mut cut = super::super::super::checkpoint::Cut::new();
+    for entry in &entries {
+        cut.push(entry, &EngineBudget::unlimited()).unwrap();
+    }
+    cut.save(Vec::new().into());
+    if STATES_PAIR.get() {
+        cut.key(storage.index_key_pair().expect("an indexed storage"));
+    }
+    let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
+    let encode = super::super::checkpoint::Encode {
+        reservation,
+        cut,
+        input: 0,
+        budget: EngineBudget::unlimited(),
+        kept: Vec::new(),
+    };
+    let encoded = inline(|| {
+        volume.encode(encode).expect("the volume admits the encode");
+        (0..1000)
+            .find_map(|_| volume.take_encoded())
+            .expect("the encode lands")
+    });
+    let mut stage = encoded
+        .expect("the encode runs")
+        .staged
+        .expect("the stage encodes");
+    for unit in 0..stage.units().len() as u32 {
+        volume
+            .stage_unit_write(&possible, &mut stage, unit)
+            .unwrap();
+        let mut out = Vec::with_capacity(16);
+        let done = (0..1000)
+            .find_map(|_| {
+                super::super::super::volume_fixture::step(volume, control, &mut out);
+                volume.take_unit()
+            })
+            .expect("the unit write ends");
+        assert_eq!(
+            done,
+            super::super::checkpoint::UnitDone::Written {
+                slot: stage.slot(),
+                unit,
+                count: 1
+            }
+        );
+    }
+    (pass, entries, stage.named())
+}
+
 /// The tenure reads a scripted provider whose reading is the fixture's trusted one. With `untrusted`, that object
 /// is published behind the others, a millisecond of the monotonic clock later and under one queued untrusted
 /// reading, which the tenure's later publications share. With an object's number beside `replaced`, the tenure
@@ -766,66 +835,9 @@ fn tenure_on(
         readings.queue(&[Reading::untrusted(Untrusted::Stale)]);
         publish_object(&storage, &mut dev, n, &content(n));
     }
-    let pass = storage.start_capture(1024, true, 1024).unwrap();
-    let entries = drain(&storage);
+    let (pass, entries, named) = checkpointed(&storage, &mut dev.volume, &dev.control, shard, None);
     assert_eq!(entries.len(), usize::from(count));
-    let session = dev.volume.authority.session().get();
-    assert_eq!(session, wrote);
-    let mut possible = PossiblyNamed::new((shard, session), layout(), None);
-    let checkpoint = Checkpoint {
-        shard,
-        session,
-        capture: 9,
-    };
-    let mut cut = super::super::super::checkpoint::Cut::new();
-    for entry in &entries {
-        cut.push(entry, &EngineBudget::unlimited()).unwrap();
-    }
-    cut.save(Vec::new().into());
-    if STATES_PAIR.get() {
-        cut.key(storage.index_key_pair().expect("an indexed storage"));
-    }
-    let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
-    let encode = super::super::checkpoint::Encode {
-        reservation,
-        cut,
-        input: 0,
-        budget: EngineBudget::unlimited(),
-        kept: Vec::new(),
-    };
-    let encoded = inline(|| {
-        dev.volume
-            .encode(encode)
-            .expect("the volume admits the encode");
-        (0..1000)
-            .find_map(|_| dev.volume.take_encoded())
-            .expect("the encode lands")
-    });
-    let mut stage = encoded
-        .expect("the encode runs")
-        .staged
-        .expect("the stage encodes");
-    for unit in 0..stage.units().len() as u32 {
-        dev.volume
-            .stage_unit_write(&possible, &mut stage, unit)
-            .unwrap();
-        let mut out = Vec::with_capacity(16);
-        let done = (0..1000)
-            .find_map(|_| {
-                super::super::super::volume_fixture::step(&mut dev.volume, &dev.control, &mut out);
-                dev.volume.take_unit()
-            })
-            .expect("the unit write ends");
-        assert_eq!(
-            done,
-            super::super::checkpoint::UnitDone::Written {
-                slot: stage.slot(),
-                unit,
-                count: 1
-            }
-        );
-    }
-    let named = stage.named();
+    assert_eq!(dev.volume.authority.session().get(), wrote);
     let writer = units(&storage);
     let record = replaced.map(|(n, payload, beside)| {
         use super::super::super::recovery::delta::{Cause, Record, identity_of};
@@ -1560,14 +1572,18 @@ pub(crate) fn takeover_with<R>(
     let (authority, fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
     assert!(fencing.coverage().is_some(), "every page is fenced");
+    let room = crate::storage::volume_fixture::RECOVERY_ROOM.get();
+    let maintenance_len = crate::storage::volume_fixture::MAINTENANCE_LEN.get();
     let storage = storage_shaped(commands, None, None, (65, [61, 61]), |config| {
         config.volume.read_commands -= commands - 1;
+        config.volume.recovery.input_bytes *= room;
+        config.volume.recovery.output_bytes *= room;
     });
     let buffers = crate::storage::volume_fixture::pools_maintained(
         TestPlatform::heap(4096),
         (4, crate::storage::volume_fixture::BUFFER),
         (9, crate::storage::volume_fixture::BUFFER),
-        (commands, 4096),
+        (commands, maintenance_len.max(4096)),
         2,
     );
     let clock = (ScriptedClock::trusted(), tick);
@@ -1612,7 +1628,24 @@ pub(crate) fn attach_successor_with<'s, 'a>(
     SimControl,
     super::super::gate_fixture::Control,
 ) {
-    let (disk, control) = sim_attached(config_for(7), Rc::clone(store), facts(BUFFER));
+    let device = sim_attached(config_for(7), Rc::clone(store), facts(BUFFER));
+    attach_successor_over(storage, buffers, device, (authority, own), (clock, tick))
+}
+
+pub(super) fn attach_successor_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+    (disk, control): (SimDisk, SimControl),
+    (authority, own): (
+        crate::storage::ServingAuthority,
+        crate::failover::evidence::Pair,
+    ),
+    (clock, tick): (Box<dyn PhysicalClock>, super::super::TickConfig),
+) -> (
+    Successor<'s, 'a>,
+    SimControl,
+    super::super::gate_fixture::Control,
+) {
     let registry = gate_fixture::registry();
     let disk = gate_fixture::reserving_as(disk, &registry, own, 2);
     {
@@ -2256,7 +2289,7 @@ pub(crate) fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalCl
 /// checkpoint unit, and the unit is the simulated device's, where a unit never written reads as zero bytes. A warm
 /// load from the record therefore reports one failed unit, which fails its header's magic, and restores from the
 /// suffix alone.
-fn named() -> NamedCheckpoint {
+pub(super) fn named() -> NamedCheckpoint {
     NamedCheckpoint {
         slot: 0,
         session: predecessor_session().get(),
@@ -2282,7 +2315,7 @@ pub(crate) fn refused_unrecorded(filled: &Result<(), FillRefused>) -> bool {
 }
 
 /// A fill of `k` with `body` and the deadline `expires`, driven to its publication; `Err` names the refusal.
-fn fill<'s, 'a, D: crate::storage::device::Disk>(
+pub(super) fn fill<'s, 'a, D: crate::storage::device::Disk>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut crate::storage::Volume<'s, 'a, TestPlatform, D>,
     control: &SimControl,
@@ -2448,6 +2481,16 @@ pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
 fn restarted<R>(
     records: &Shared,
     store: &Media,
+    clock: (Box<dyn PhysicalClock>, u64),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> Result<R, MetadataOutcome> {
+    let device = sim_attached(config_for(7), Rc::clone(store), facts(BUFFER));
+    restarted_over(records, device, clock, body)
+}
+
+pub(super) fn restarted_over<R>(
+    records: &Shared,
+    device: (SimDisk, SimControl),
     (clock, mono): (Box<dyn PhysicalClock>, u64),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> Result<R, MetadataOutcome> {
@@ -2465,7 +2508,7 @@ fn restarted<R>(
     storage.platform.ticks(&[Some(mono)]);
     let buffers = gate_fixture::arena_with(4, 9);
     let (mut volume, control, _) =
-        attach_successor_with(&storage, &buffers, store, (authority, own), (clock, TICK));
+        attach_successor_over(&storage, &buffers, device, (authority, own), (clock, TICK));
     crate::storage::volume::helpers::PARK.with(|park| park.set(true));
     load(&mut volume, &control);
     let result = match volume.metadata_outcome() {
