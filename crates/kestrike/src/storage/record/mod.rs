@@ -14,70 +14,70 @@ mod arithmetic;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_fuzz_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod claim_session_tests;
+test_module! { mod claim_session_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod context_crc_cover_tests;
+test_module! { mod context_crc_cover_tests; }
 mod crc32c;
 #[cfg(test)]
-mod crc32c_arms_tests;
+test_module! { mod crc32c_arms_tests; }
 #[cfg(test)]
 mod crc32c_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod crc_reference_tests;
 #[cfg(test)]
-mod division_rule_tests;
+test_module! { mod division_rule_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod fuzz_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod geometry_fuzz_tests;
 mod header;
 #[cfg(test)]
-mod header_check_order_tests;
+test_module! { mod header_check_order_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod header_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod inspect;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod inspect_chunk_len_tests;
+test_module! { mod inspect_chunk_len_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod inspect_offset_tests;
+test_module! { mod inspect_offset_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod inspect_read_error_tests;
+test_module! { mod inspect_read_error_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod inspect_tests;
+test_module! { mod inspect_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod inspect_unit_advance_tests;
+test_module! { mod inspect_unit_advance_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod inspect_verified_tests;
+test_module! { mod inspect_verified_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod inspect_window_end_tests;
+test_module! { mod inspect_window_end_tests; }
 #[cfg(test)]
 mod key_bits_tests;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
-mod layout_total_tests;
+test_module! { mod layout_total_tests; }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod opened;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod opened_tests;
+test_module! { mod opened_tests; }
 mod predicate;
 #[cfg(test)]
 mod predicate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scan_fuzz_tests;
 #[cfg(test)]
-mod sealed_header_tests;
+test_module! { mod sealed_header_tests; }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod stream;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod stream_tests;
+test_module! { mod stream_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod vector_tests;
 mod window;
 #[cfg(test)]
-mod window_tests;
+test_module! { mod window_tests; }
 
 #[cfg(test)]
 pub(crate) use crc32c::take_zero_run_builds;

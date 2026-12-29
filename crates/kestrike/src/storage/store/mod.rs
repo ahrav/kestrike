@@ -18,7 +18,7 @@ mod watermark;
 #[cfg(test)]
 mod watermark_presence_tests;
 #[cfg(test)]
-mod watermark_tests;
+test_module! { mod watermark_tests; }
 
 pub(crate) use client::Naming;
 #[cfg(test)]
