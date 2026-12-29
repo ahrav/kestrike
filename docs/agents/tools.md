@@ -4962,9 +4962,10 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks. Under `sustained` the starts of the last five runs of overwrites span five minutes or
   more, and `window_s` states how many seconds. Those overwrites run 1,800 s at the least for a
-  point or a condition and 2,550 s for a sweep, which overwrites again for five runs ahead of each
-  of its two loads that write. A `--limit-s` under that is refused ahead of the first write, and
-  so is a command that has fewer seconds left once it holds its drives' locks.
+  point or a condition, 2,550 s for a sweep on one road and 3,300 s on both: a sweep overwrites again
+  for five runs ahead of each road's climbs of each of its two loads that write. A `--limit-s` under
+  that is refused ahead of the first write, and so is a command that has fewer seconds left once it
+  holds its drives' locks.
 - On the kernel's road the command refuses a drive that another program used while fio ran or
   between two of its runs. The check sees the kernel's counts of completed requests and flushes, and
   the requests in flight at its end. fio's own count holds what it read and wrote on every disk, so

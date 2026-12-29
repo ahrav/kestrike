@@ -162,8 +162,12 @@ fn runs(jobs: u64) -> Result<(), String> {
 
 fn least_s(host: &Host, word: Word, asked: &Asked) -> Option<u64> {
     let again = Load::CLIMBED.iter().filter(|load| **load != Load::Read);
+    let roads = match &asked.spdk {
+        Some(spdk) if !spdk.alone => 2,
+        _ => 1,
+    };
     let runs = match word {
-        Word::Sweep => host.overwrites.runs_least + again.count() * WINDOW_RUNS,
+        Word::Sweep => host.overwrites.runs_least + roads * again.count() * WINDOW_RUNS,
         Word::Point | Word::Condition => host.overwrites.runs_least,
     };
     let least = (runs as u64).saturating_mul(OVERWRITE_S);

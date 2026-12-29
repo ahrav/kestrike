@@ -1762,6 +1762,28 @@ fn a_sweep_on_both_roads_makes_preconditioned_ahead_of_each_road_s_writes() {
 }
 
 #[test]
+fn a_sustained_sweep_on_both_roads_is_held_to_the_overwrites_ahead_of_each_road_s_writes() {
+    let cell = seated("measure-raw-least-both");
+    let line = |limit: u64| {
+        let drive = cell.drive(0);
+        format!("{drive} --condition sustained --span 4194304 --cpus 0-1 --limit-s {limit}")
+    };
+    let refusal = ran(&cell, Word::Sweep, "both", &line(1_949)).expect_err("a second short");
+    assert_eq!(
+        refusal,
+        "--limit-s 1949 ends the command ahead of the 1950 s that the overwrites of sustained run \
+         at the least"
+    );
+    assert!(cell.starts() == 0 && !cell.at("record").exists());
+    ran(&cell, Word::Sweep, "both", &line(3_600)).expect("the sweep ends");
+    let record = cell.record();
+    let steps = items(of(&record, "condition.steps")).iter();
+    let over = steps.filter(|step| *of(step, "step") == text("overwrite"));
+    let runs: Vec<Value> = over.map(|step| of(step, "runs").clone()).collect();
+    assert_eq!(runs, [6, 5, 5, 5, 5].map(Value::Integer), "1,950 s of 75");
+}
+
+#[test]
 fn a_drive_that_the_binder_refused_is_passed_over_no_further_time() {
     let cell = seated("measure-raw-passes-refused");
     let refusing = "[ \"$1\" = --release ] || \

@@ -486,10 +486,11 @@ does not fit ahead of the end of a queue's part, so a part too short to keep suc
                   rate that still falls by 2 percent a run passes.
                   The record holds the rate of each run. A drive that has not settled 5,400 s behind
                   the first start ends the command with exit 1. The overwrites run 1,800 s at the
-                  least for a point or a condition and 2,550 s for a sweep, which overwrites again
-                  for five runs ahead of each of its two loads that write. A --limit-s under that
-                  is refused ahead of the first write, and so is a command that has fewer seconds
-                  left once it holds its drives' locks.
+                  least for a point or a condition and 2,550 s for a sweep on one road and
+                  3,300 s on both: a sweep overwrites again for five runs ahead of each road's
+                  climbs of each of its two loads that write. A --limit-s under that is refused
+                  ahead of the first write, and so is a command that has fewer seconds left once it
+                  holds its drives' locks.
 Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the
 overwrites run again until five runs settle. The condition is the drive's state ahead of the first
 climb of a load; each later climb finds what the climbs before it wrote. Each rung writes in order
