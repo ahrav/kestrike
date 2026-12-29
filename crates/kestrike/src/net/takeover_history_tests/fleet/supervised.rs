@@ -816,8 +816,11 @@ impl Fleet<'_> {
     /// cell filled and no marker of a hand-over, this take leaves the second slot's status for the next turn.
     /// With the marker set the turn takes two, [`Fleet::handed_over`] the first slot's status as the
     /// hand-over's and this take the second slot's, which the merge of [`Fleet::statuses`] hands on ahead of
-    /// the first at equal incarnations, the reverse of the product's order. No flow of the fleet fills both
-    /// slots of a cell.
+    /// the first at equal incarnations, the reverse of the product's order. In no case of the fleet's module and
+    /// in no fleet row of the long-run lane does a take find both slots of a cell filled. A composition of the
+    /// fleet's operations that fills both is not excluded: a kill of a cell's process under
+    /// [`Plant::EarlyStart`] and then a stall of its volume, ahead of the agent's next turn, is one that a
+    /// reading of the code leaves open and that no case runs.
     pub(super) fn announced(&self, member: usize, built: &[Status]) -> Vec<Status> {
         let supervisors = self.supervisors.borrow();
         let own = supervisors.iter().filter(|((of, _), _)| *of == member);
