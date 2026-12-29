@@ -905,14 +905,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // A submitted step shares one lane job with the turn's page requests.
         let steps = !stepped && self.open == Open::Opened && !self.roll_sealed();
         let beside = steps && !pages.is_empty() && now >= self.step_at;
-        if beside || (steps && (self.asked(now) || self.suffix_moved(now))) {
+        if beside || (steps && (self.asked(now) || self.suffix_moved(now) || self.overdue(now))) {
             self.step(owner, now, &mut pages);
         }
         if !pages.is_empty() {
             self.page(pages);
         }
-        // The pass takes the set before the step of the period on a turn both need it, so a step period at or below
-        // a lane round trip still leaves the pass its turns. A pass that ends the tenure ends the turn.
+        // On a turn that both ask for it the pass takes the set before a step of the period that the log does not
+        // need, so a step period at or below a lane round trip still leaves the pass its turns. A pass that ends the tenure ends the turn.
         if let Some(exit) = self.capture(owner, now) {
             self.publish(owner, now, true);
             return Some(exit);
@@ -2021,6 +2021,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.view_at = 0;
             }
         }
+    }
+
+    /// Whether a step whose period has passed has work that the log needs. It goes ahead of the pass, whose Publish
+    /// would hold the lane for its store call.
+    fn overdue(&mut self, now: u64) -> bool {
+        #[cfg(test)]
+        if self.period_only {
+            return false;
+        }
+        now >= self.step_at && self.lane.outstanding() == 0 && self.needed()
     }
 
     /// Returns `true` when a suffix step can give the appender room by extending the reserved end or certifying the
