@@ -1256,7 +1256,7 @@ where
     T: Datagrams<'a>,
 {
     let mut recorded = false;
-    let mut held = false;
+    let mut held = owner.holds_fills();
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {
