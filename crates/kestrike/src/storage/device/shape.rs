@@ -603,6 +603,18 @@ impl AttachShape {
         DeviceKind::parse(kind).map(Self::facts)
     }
 
+    #[cfg(not(test))]
+    const NVME_RING_EACH: bool = true;
+    /// A test build under `KESTRIKE_MEASURE_BELL=poll` keeps the delayed doorbell on `nvme`.
+    #[cfg(test)]
+    const NVME_RING_EACH: bool = match option_env!("KESTRIKE_MEASURE_BELL") {
+        None => true,
+        Some(value) => match value.as_bytes() {
+            b"poll" => false,
+            _ => panic!("KESTRIKE_MEASURE_BELL takes one value, poll"),
+        },
+    };
+
     pub(crate) const fn facts(kind: DeviceKind) -> KindFacts {
         match kind {
             DeviceKind::Ebs => KindFacts {
@@ -632,7 +644,7 @@ impl AttachShape {
                 best_fit: false,
                 hold_full: false,
                 write_join: 0,
-                ring_each: true,
+                ring_each: Self::NVME_RING_EACH,
                 whole_unit: true,
                 classes: false,
                 one_copy: true,
