@@ -99,7 +99,6 @@ pub struct SuffixReport {
 }
 
 impl SuffixReport {
-    /// The replay entries qualify for installation when `unread`, `damage`, and `other` are all empty.
     /// The warm install also refuses a load that withheld a slot or suffix entry. An unread
     /// unit may yield its records on a later read. Under a damage hole the entries are a partial history of the
     /// hole's suffix: they lack the inserts the hole lost and every insert behind it, and may keep an entry whose
