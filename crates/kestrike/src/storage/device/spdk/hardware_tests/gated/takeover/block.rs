@@ -11,6 +11,14 @@ pub(super) fn extents(bound: u64) -> Option<[u64; EXTENTS]> {
     Some(std::array::from_fn(|at| first + (at * UNIT) as u64))
 }
 
+/// The named extents as `[start, end)` in bytes of the device, in their order.
+pub(super) type Ranges = [[u64; 2]; EXTENTS];
+
+/// The ranges of [`extents`] below `bound`.
+pub(super) fn ranges(bound: u64) -> Option<Ranges> {
+    extents(bound).map(|starts| starts.map(|start| [start, start + UNIT as u64]))
+}
+
 /// What a block written to a named extent is for: a write of the stream, or the bytes an overwrite verifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -96,8 +104,8 @@ impl Block {
 }
 
 /// Where a named extent differs from its verified block: the first differing byte, and the tag, the session and the
-/// sequence number of the word that holds it, which name one write of the cycle. All three are null where that word
-/// starts with no tag of [`Tag`].
+/// sequence number that the word that holds it reads as. A whole word of a block names one write of the cycle, and the
+/// fields do not show that the word is whole. All three are null where it starts with no tag of [`Tag`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Differs {
     pub(super) offset: u64,

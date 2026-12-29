@@ -5,7 +5,6 @@
 //! disk writes blocks of its own to the named extents and records those.
 
 use std::any::Any;
-use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 use super::super::super::cell::cap::Capped;
@@ -131,7 +130,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner> {
         let capped = self.inner.wrap(capped, pair);
         let bytes = capped.geometry().capacity;
-        let (desk, kept) = (Rc::clone(&self.desk), Rc::clone(&self.kept));
+        let (desk, kept) = (Rc::clone(&self.desk), self.kept.clone());
         let recorder = Recorder::new(capped, pair, desk, self.arena, kept);
         recapped(recorder, bytes)
     }
@@ -188,7 +187,7 @@ where
         arena: rig.arena(),
         desk: Rc::clone(&desk),
         ends,
-        kept: Rc::clone(&kept),
+        kept: kept.clone(),
     };
     let (mut tenured, latched) = std::thread::scope(|threads| {
         let turning = turning(&desk);
@@ -222,9 +221,9 @@ where
         fails(UNCONFIRMED, "its disk could not confirm a record");
     }
     if let Stopped::Clean | Stopped::Unfinished(_) = tenured.stopped {
-        for buffer in kept.borrow_mut().drain(..) {
-            drop(ManuallyDrop::into_inner(buffer));
-        }
+        // SAFETY: The rig proved the stop of the one driver that this tenure wrapped: `Stopped::Unproven` is the word
+        // for a stop that it did not prove.
+        unsafe { kept.release() };
     }
     (tenured, latched)
 }

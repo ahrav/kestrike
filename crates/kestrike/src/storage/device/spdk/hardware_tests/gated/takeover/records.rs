@@ -4,7 +4,8 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::block::Differs;
+use super::block::{Differs, Ranges};
+use super::form::{EXTENTS, UNIT};
 use crate::storage::{Classification, DeviceStatus};
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
@@ -118,7 +119,7 @@ pub(super) struct Overwrite {
     #[serde(flatten)]
     pub(super) of: Of,
     pub(super) at_us: u64,
-    pub(super) extents: Vec<Written>,
+    pub(super) extents: [Written; EXTENTS],
 }
 
 /// One verified block, by its sequence number and its digest, with the status of its write and its read.
@@ -138,18 +139,37 @@ pub(super) struct Readback {
     #[serde(flatten)]
     pub(super) of: Of,
     pub(super) waited_us: u64,
-    pub(super) extents: Vec<Reread>,
+    pub(super) extents: [Reread; EXTENTS],
 }
 
-/// One read of a named extent, null where the overwrite's write ahead of it failed. `equal` is true only where that
-/// read succeeded and every byte is the verified block's, so a failed command leaves an extent unequal with no
-/// `differs`. A readback's `equal` states its own read alone.
+/// One read of a named extent, null where the overwrite's write ahead of it failed and where the owner was deposed or
+/// the driver lost ahead of it. `equal` is true only where that read succeeded and every byte is the verified block's,
+/// so a failed command leaves an extent unequal with no `differs`. A readback's `equal` states its own read alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Reread {
     pub(super) range: [u64; 2],
     pub(super) read: Option<Raw>,
     pub(super) equal: bool,
     pub(super) differs: Option<Differs>,
+}
+
+impl Raw {
+    /// Whether a transfer of one whole unit succeeded with this status.
+    fn whole(self) -> bool {
+        let status = match self {
+            Self::Nvme(raw) => DeviceStatus::Nvme(raw),
+            Self::Kernel(result) => DeviceStatus::Kernel(result),
+        };
+        status.classify(UNIT as u32) == Classification::Success
+    }
+}
+
+impl Reread {
+    /// Whether the row is of the extent `range`, and reads equal only behind a whole read that found no other byte.
+    fn states(&self, range: [u64; 2]) -> bool {
+        let read = self.read.is_some_and(Raw::whole) && self.differs.is_none();
+        self.range == range && (read || !self.equal)
+    }
 }
 
 /// A record that answers an ask, under the act it answers and the word that opens the command's line.
@@ -161,6 +181,12 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
 
     /// Whether the record answers the ask it names: the stream's does so only while its stream runs.
     fn answers(&self) -> bool {
+        true
+    }
+
+    /// Whether the record states each of the named extents `ranges` in its order and no row contradicts itself. One that
+    /// does not is no evidence of an extent, equal or not.
+    fn states(&self, _ranges: &Ranges) -> bool {
         true
     }
 
@@ -186,6 +212,10 @@ impl Answer for Pending {
     fn answers(&self) -> bool {
         self.ended.is_none() && self.first > 0
     }
+
+    fn states(&self, ranges: &Ranges) -> bool {
+        self.extents == ranges
+    }
 }
 
 impl Answer for Overwrite {
@@ -194,6 +224,14 @@ impl Answer for Overwrite {
 
     fn of(&self) -> &Of {
         &self.of
+    }
+
+    fn states(&self, ranges: &Ranges) -> bool {
+        let stated = |(row, range): (&Written, &[u64; 2])| {
+            let written = row.write.is_some_and(Raw::whole);
+            row.read.states(*range) && (written || !row.read.equal)
+        };
+        self.extents.iter().zip(ranges).all(stated)
     }
 
     fn reads(&self) -> impl Iterator<Item = &Reread> {
@@ -207,6 +245,11 @@ impl Answer for Readback {
 
     fn of(&self) -> &Of {
         &self.of
+    }
+
+    fn states(&self, ranges: &Ranges) -> bool {
+        let mut rows = self.extents.iter().zip(ranges);
+        rows.all(|(row, range)| row.states(*range))
     }
 
     fn reads(&self) -> impl Iterator<Item = &Reread> {
