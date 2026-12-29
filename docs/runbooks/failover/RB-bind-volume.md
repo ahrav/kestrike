@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 164 |
+| Revision | 166 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -1793,7 +1793,8 @@ What the read does not see:
        holds: the bind does not stand, since the function that it moved left that
        address and another stands there. Under item 3's two prerequisites and its hold, run item 3's command:
        the release writes nothing at that address, prints for it the skip's line, which ends
-       `and whose address another PCI function holds, and removed the record`, and exits 0; then begin this
+       `and whose address another PCI function holds, and removed the record`, beside a skip's line for
+       the record's other address where its function left as well, and exits 0; then begin this
        step again at step 1. Any other end of that release: make no further release, start no bind in that
        directory, and escalate. Exit 0 with a last line
        `record: names address <address>, not <the address given>: no read of a device`, where step 1 of
@@ -1844,6 +1845,14 @@ What the read does not see:
        `--other-state-dir` values, with `--earlier-boot` and with the record's devices. Where it is not
        to be bound, and behind every other end, make no further release, start no bind in that directory,
        and escalate.
+
+    A release of this list with no confirmed return within `{bind_wait}` of its start, on the operator's
+    clock, has no end to read: leave its process as it is, signal nothing, run no second release, start no
+    bind in that directory and keep item 2's hold. Take this step's Timeout read from a second root shell,
+    and escalate to `{escalation_owner}` with the command as run, its start time, the time waited and that
+    read's output. Give a result that comes later, with its output and exit status, to
+    `{escalation_owner}`, who rules on it: it takes no answer of this list, `released`, the skip's line and
+    `cleared the record of the earlier boot <boot>` at exit 0 among them, and opens no bind.
 
     The entry is from a bind that ended with a line where that bind's kept output, in this step's Evidence,
     holds its `bound` line: the tool writes `bound` behind its last device write alone
@@ -2160,7 +2169,7 @@ What the read does not see:
     record stays, and the next bind in
     the directory without `--earlier-boot` refuses with `AlreadyBound`; where the removal
     failed behind the unlink the record is gone. Entry 1 of the item on `AlreadyBound` holds behind that
-    line, with no bind ahead of it: its read tells the two, and its one release ends a record that stays. This item does not hold for a
+    line, with no bind ahead of it: its read tells the two, and its one release ends a record that stays. Where the record is gone, start no bind of a device that the removed record named, from any state directory of `{bind_host}`, until a release of `{bind_state_dir}` with no `--volume` has exited 0: that release finds no record and syncs the directory, as this step's Rollback states behind `mappings failed` of a release. This item does not hold for a
     bind with `--earlier-boot`, which the unit of The bind at boot runs: What each end means there rules that
     run, by the `; device now` that its line holds. Where `<error>` reads
     `its holder kept it past the wait's bound of 180s`, the lock was held through the tool's one wait of 180
@@ -2297,6 +2306,13 @@ What the read does not see:
       `kestrike-bind: Mappings(Format("state directory"))`, with the cause that one names an entry that is no
       directory or was replaced during the check: give each `--other-state-dir` as the operator file names
       `{other_state_dir}`.
+    - `kestrike-bind: Mappings(Io(...))` whose error is of kind `Other`, with the words
+      `no record stands in <directory> and that directory's sync failed`, at a bind and at a release: an
+      `--other-state-dir` holds no mappings record, and the tool's sync of that directory failed. The tool asks
+      that sync ahead of its own record, so that a record removed there with no sync behind it cannot come back
+      behind a power cut beside the record of this run. A bind that prints the line wrote no driver file, no
+      network state and no record; a release that prints it restored no device and kept its record. Run the same
+      command once more, and where it prints the line again escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: Mappings(OtherVersion { record: <n>, build: <m> })`, at a release and, for the record of
       an `--other-state-dir`, at a bind: a record holds no `format=` line of a format this build reads and one
       `format=` line whose value is the number `<n>`, from 1 to 4294967295 in digits alone with a nonzero

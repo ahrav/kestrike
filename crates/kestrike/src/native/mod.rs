@@ -285,11 +285,11 @@ pub(crate) use dataplane::{StopFailure, watched};
 pub(crate) use device_file::{DeviceFile, Unopened};
 pub(crate) use dma::NativeDma;
 pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, OpenRoads};
-#[cfg(test)]
-pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
+#[cfg(test)]
+pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};

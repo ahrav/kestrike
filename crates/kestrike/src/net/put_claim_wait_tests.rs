@@ -1279,6 +1279,19 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
             (vec![], 1),
             "premise: the PUT waits for a slot"
         );
+        let (waiting, since) = (scene.owner.fills_waiting()).expect("an upload waits for room");
+        assert!(
+            waiting == 1 && (began..=scene.turn * 100).contains(&since),
+            "{waiting} uploads wait since {since} us, and the PUT began at {began} us"
+        );
+        let wait = crate::host::serve::fills_wait(&scene.owner).expect("what the fills wait for");
+        assert_eq!(
+            wait.to_string(),
+            format!(
+                "fills: 1 uploads wait for room behind a removal that waits for the certified end, the first \
+                 since {since} us"
+            )
+        );
         take_progress_visits();
         assert_eq!(
             scene.fetch(1).len(),
@@ -1313,6 +1326,14 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
         assert!(
             scene.turn * 100 <= began + SPAN_US + 400,
             "the wait ended inside its span"
+        );
+        assert_eq!(
+            (
+                scene.owner.fills_waiting(),
+                crate::host::serve::fills_wait(&scene.owner)
+            ),
+            (None, None),
+            "no upload waits behind the PUT's end"
         );
         drop(pins);
     });
