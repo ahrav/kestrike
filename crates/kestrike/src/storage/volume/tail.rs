@@ -16,8 +16,7 @@ pub(super) struct Page {
     place: TailPlace,
     start: u64,
     rows: OpenPage,
-    own: u32,
-    waited: bool,
+    since_us: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +31,8 @@ pub(super) struct Tails {
     live: usize,
     settles: Vec<Settle>,
     refused: bool,
+    now_us: u64,
+    leaves: bool,
 }
 
 impl Tails {
@@ -41,6 +42,8 @@ impl Tails {
             live: 0,
             settles: Vec::with_capacity(runs),
             refused: false,
+            now_us: 0,
+            leaves: false,
         }
     }
 
@@ -89,7 +92,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             unreachable!("the set was read above")
         };
-        page.own += record.progress.outstanding_commands;
         if record.progress.outstanding_commands == 0 {
             // SAFETY: `begin_fill` asserted the set's slot is below this storage's `O`.
             let slot_word = unsafe { self.storage.pool().slot_word(id.slot().0) };
@@ -183,8 +185,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             place,
             start: range.start(),
             rows: OpenPage::default(),
-            own: 0,
-            waited: false,
+            since_us: self.tails.now_us,
         });
         self.tails.newest = Some(index);
         Ok(index)
@@ -239,16 +240,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         page.rows.seal(self.crc, &self.record, &identity, bytes);
     }
 
-    pub(super) fn held_page(&mut self, turn_ends: bool) -> Option<u32> {
-        let index = *self.open_runs.back()?;
-        let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
-        let run = &mut self.runs[index as usize];
-        let page = run.page.as_mut().filter(|_| run.state == RunState::Open)?;
-        if at_device <= page.own || (turn_ends && page.waited) {
-            return None;
-        }
-        page.waited |= turn_ends;
-        Some(index)
+    pub(super) fn held_page(&self) -> Option<u32> {
+        let index = self.tails.newest.filter(|_| !self.tails.leaves)?;
+        let run = &self.runs[index as usize];
+        let page = run.page.as_ref().filter(|_| run.state == RunState::Open)?;
+        let due = page.since_us.saturating_add(self.page_wait_us);
+        let waits = self.tails.now_us < due && !page.rows.is_full(&self.record);
+        (waits && self.open_runs.back() == Some(&index)).then_some(index)
+    }
+
+    pub(super) fn tails_at(&mut self, now_us: u64) {
+        self.tails.now_us = now_us;
+    }
+
+    pub(crate) fn end_page_waits(&mut self) {
+        self.tails.leaves = true;
     }
 
     pub(super) fn turn_of_tails(&mut self) {

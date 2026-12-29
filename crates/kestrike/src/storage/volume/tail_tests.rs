@@ -16,8 +16,8 @@ use super::super::recovery::session_at;
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
-    BUFFER, Device, OneBlock, ample_io, arena_classed, arena_with, attach_shaped, device_byte,
-    pools_on, receive_all, record_bytes, settle as drive,
+    BUFFER, Device, OfKind, OneBlock, ample_io, arena_classed, arena_with, attach_shaped,
+    device_byte, pools_on, receive_all, record_bytes, settle as drive,
 };
 use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_from};
 use super::super::{FillPublishError, FillReserveError, ReceiveError, Storage, WritableFill};
@@ -26,6 +26,7 @@ use super::warm_sim::{
     SUFFIX_LIMITS, TenureA, layout, storage_changed, storage_with_fills, tenure, tenure_a_with,
     warm_device,
 };
+use crate::bind::DeviceKind;
 use crate::failover::records::{Ancestry, ShardRecord, Suffix};
 use crate::index::ShardIndex;
 use crate::storage::MetadataOutcome;
@@ -315,72 +316,43 @@ fn a_page_that_ends_badly_fails_each_member_and_keeps_its_unit_and_their_first_p
     }
 }
 
-/// The model's `PageWaitsOneTurnAtMost`: `turnEnds` with an idle and with a busy device.
+/// The wait runs by the owner's clock from the page's first row, on a local drive alone.
 #[test]
-fn a_page_leaves_at_once_from_an_idle_drive_and_behind_one_turn_from_a_busy_one() {
+fn a_page_leaves_a_local_drive_250_us_behind_its_first_row_with_no_later_fill() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let (storage, arena) = (sharing(0), buffers());
     let mut dev = tenure(&storage, &arena, 8);
-    let sent_by = |dev: &Device<'_, '_>| writes(&dev.control).len();
-    let turn = |dev: &mut Device<'_, '_>| {
+    let turn = |dev: &mut Device<'_, '_>, now: u64| {
+        let mut out = Vec::with_capacity(8);
         dev.volume.begin_write_turn(8);
-        dev.volume.poll_terminals(0, &Vec::with_capacity(8));
+        dev.volume.poll_terminals(now, &out);
+        let _ = dev.volume.poll_storage_prepared(now, &mut out);
+        writes(&dev.control).len()
     };
     dev.control.clear_capture();
-    turn(&mut dev);
-    let lone = sent(&storage, &mut dev, 1);
+    turn(&mut dev, 1_000);
+    let one = sent(&storage, &mut dev, 1);
+    dev.volume.flush_writes();
+    assert_eq!(turn(&mut dev, 1_100), 1, "the first page alone");
+    let two = sent(&storage, &mut dev, 2);
+    assert_eq!(place(&storage, &one), place(&storage, &two));
     dev.volume.flush_writes();
     assert_eq!(
-        sent_by(&dev),
+        turn(&mut dev, 1_249),
         2,
-        "a lone fill's page leaves in the fill's own turn"
+        "a later row starts no wait of its own"
     );
+    assert_eq!(turn(&mut dev, 1_250), 3, "the page");
 
-    turn(&mut dev);
-    let second = sent(&storage, &mut dev, 2);
+    let three = sent(&storage, &mut dev, 3);
     dev.volume.flush_writes();
-    assert_eq!(
-        sent_by(&dev),
-        3,
-        "the page waits behind the first fill's commands"
-    );
-    turn(&mut dev);
-    assert_eq!(sent_by(&dev), 3, "the start of a turn ends no wait");
-    let third = sent(&storage, &mut dev, 3);
-    assert_eq!(place(&storage, &second), place(&storage, &third));
-    dev.volume.flush_writes();
-    assert_eq!(
-        sent_by(&dev),
-        5,
-        "the page leaves at the end of the second turn"
-    );
+    assert_eq!(turn(&mut dev, 1_260), 4, "the next page waits");
+    dev.volume.end_page_waits();
+    assert_eq!(turn(&mut dev, 1_261), 5, "a stop ends the wait");
     drive(&mut dev.volume, &dev.control);
-
-    for fill in [lone, second, third] {
+    for fill in [one, two, three] {
         assert_eq!(publish(&mut dev, fill), Ok(()));
     }
-}
-
-/// A fill that no other follows takes as many device rounds and polls with a page as without one.
-#[test]
-fn a_lone_fill_is_ready_after_as_many_rounds_as_a_fill_of_two_units() {
-    let rounds = |shares: bool| {
-        let storage = storage_changed(|config| {
-            config.body_cap = 5 * IO_UNIT;
-            config.volume.shared_tails = shares;
-        });
-        let arena = buffers();
-        let mut dev = tenure(&storage, &arena, 8);
-        let fill = sent(&storage, &mut dev, 1);
-        dev.volume.flush_writes();
-        let ready = (0..8).find(|_| {
-            dev.control.tick(8);
-            poll(&mut dev);
-            fill.is_ready(&dev.volume)
-        });
-        assert_eq!(publish(&mut dev, fill), Ok(()), "shares: {shares}");
-        ready
-    };
-    assert_eq!((rounds(true), rounds(false)), (Some(0), Some(0)));
 }
 
 /// The model's `UnitWaitsForItsWrites` at `end`, `giveBack` and `drop`, and at an expiry behind the terminals.
@@ -846,6 +818,13 @@ fn a_run_carries_its_members_and_their_page_in_one_command() {
 /// 40 rows of 10 and 88 bytes fit the 3,978 bytes behind a page's header of 116 and its count.
 #[test]
 fn a_full_page_leaves_and_the_next_member_opens_another() {
+    for waits in [false, true] {
+        full_page(waits);
+    }
+}
+
+fn full_page(waits: bool) {
+    let _kind = waits.then(|| OfKind::hold(|facts| facts.kind = DeviceKind::Nvme));
     const FILLS: usize = 42;
     const ROWS: usize = (UNIT - 116 - 2) / (10 + TAIL);
     assert_eq!(ROWS, 40);
@@ -858,6 +837,7 @@ fn a_full_page_leaves_and_the_next_member_opens_another() {
     let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
     let mut dev = Device { volume, control };
     let whole = free(&storage);
+    dev.control.clear_capture();
     let keys = 1..=FILLS as u8;
     let fills: Vec<_> = (keys.clone())
         .map(|n| sent(&storage, &mut dev, n))
@@ -865,7 +845,11 @@ fn a_full_page_leaves_and_the_next_member_opens_another() {
     let pages: Vec<_> = fills.iter().map(|fill| place(&storage, fill)).collect();
     assert!(pages[..ROWS].iter().all(|page| *page == pages[0]));
     assert!(pages[ROWS] != pages[0] && pages[ROWS] == pages[ROWS + 1]);
+    assert_eq!(writes(&dev.control).len(), FILLS, "each first page is sent");
     dev.volume.flush_writes();
+    let left = if waits { 1 } else { 2 };
+    assert_eq!(writes(&dev.control).len(), FILLS + left, "waits: {waits}");
+    dev.volume.end_page_waits();
     drive(&mut dev.volume, &dev.control);
     let session = dev.volume.session();
     for (n, fill) in keys.clone().zip(fills) {

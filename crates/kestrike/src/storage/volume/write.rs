@@ -1216,15 +1216,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.open_runs.is_empty() {
             return (0, false);
         }
-        let held = self.held(self.turn_writes.is_none());
+        let held = self.held();
         self.flush_open_runs(held)
     }
 
-    fn held(&mut self, turn_ends: bool) -> Option<u32> {
-        match self.write_join {
-            0 => self.held_page(turn_ends),
-            _ => self.held_run(),
-        }
+    fn held(&self) -> Option<u32> {
+        let run = || (self.write_join > 0).then(|| self.held_run()).flatten();
+        self.held_page().or_else(run)
     }
 
     /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
@@ -1408,7 +1406,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.observe_unwound();
         self.armed.set(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let held = self.held(true);
+        let held = self.held();
         self.flush_open_runs(held);
         withdrawal.returned();
         self.armed.set(false);

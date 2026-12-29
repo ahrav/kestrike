@@ -585,6 +585,12 @@ impl OpenPage {
         self.rows
     }
 
+    pub(crate) fn is_full(&self, record: &ValidRecordConfig) -> bool {
+        let row = usize::from(self.filled) / usize::from(self.rows.max(1));
+        let end = self.layout(record).record_len() as usize;
+        self.rows == TAIL_ROWS || (self.rows > 0 && end + row > IO_UNIT)
+    }
+
     fn layout(self, record: &ValidRecordConfig) -> RecordLayout {
         record.layout(0, (COUNT + usize::from(self.filled)) as u32)
     }
