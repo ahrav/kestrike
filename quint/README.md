@@ -14602,13 +14602,15 @@ that is being filled out of the model.
 The three searches of one road each take a journal unit again, and no slot and
 no payload unit.
 
-Four larger instances were searched outside the cases, each to its end:
+Five larger instances were searched outside the cases, each to its end:
 
 - `safety` over the bounds of `granted-room-over-an-earlier-tenure-s-place`,
   with one bad end and one resend: 62,923,565 states.
 - `safety` over three tenures, three blocks, two PUTs and two stages, with an
   INVALIDATE, one bad end, one resend and a cut offered below an inherited end:
   3,217,262 states.
+- `safety` over three tenures, two blocks, two PUTs and three stages, with one bad
+  end, one resend and one unseen attempt: 43,740,411 states.
 - `safety` over three tenures, one block, one PUT and four stages, with one
   unseen attempt: 421,183 states. `checksHold` over the same bounds with no
   switch on: 9,070,849. A displaced owner's slot write can stay open there while
