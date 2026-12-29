@@ -9,10 +9,10 @@
 //! ([`posture_admitted`]). Where the registration's rule admits neither address mode for what the host shows under
 //! the policy, the mode ends there with an error that names the policy and the reading and gives the cause and the
 //! remedy in the words of the registration's mode refusal. The same check holds
-//! FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
-//! huge page ends there on the registration's own line for it. A mode that ends at the check has built no arena,
-//! and the environment is not initialized with the volume's address. The registration keeps its own check of the
-//! address mode the environment chose.
+//! FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host that shows no IOMMU and
+//! whose kernel may move a huge page ends there on the registration's own line for it. A mode that ends at the
+//! check has built no arena, and the environment is not initialized with the volume's address. The registration
+//! keeps its own check of the address mode the environment chose.
 
 use std::fmt::Display;
 use std::os::fd::AsFd;

@@ -190,7 +190,7 @@ pub struct DmaObserved {
     /// open, other than as absent, or gives no byte. No mount is looked for
     /// over the parameter.
     pub vfio_no_iommu: Option<bool>,
-    /// The roads that [`frames_held`] refuses this host for under the two
+    /// The roads that FRAME-HELD refuses this host for under the two
     /// observations above; `None` where the rule holds.
     pub movable: Option<OpenRoads>,
 }
