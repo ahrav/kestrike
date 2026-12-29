@@ -1213,47 +1213,38 @@ fn get(scene: &mut Scene<'_, '_>, peer: usize, request: u64, name: u8) -> Item {
     Item::Get(peer, frame(scene, peer, &get))
 }
 
-/// A peer whose share is full is refused `RequestPressure` for its next GET however the frames are cut into
-/// datagrams. One place of the peer's share of four is held by a draining record, a GET the peer cancelled while the
-/// device holds its read: of four hits behind it, the fourth is refused and three reads start. Admission charged
-/// once for a datagram would admit the fourth hit when it shares a datagram with an admitted one.
+/// A peer whose GET places are full is refused `RequestPressure` for its next GET however the frames are cut into
+/// datagrams. The PUT reserve keeps one place of the peer's share of four from its GETs: of four hits, the fourth is
+/// refused and three reads start. Admission charged once for a datagram would admit the fourth hit when it shares a
+/// datagram with an admitted one.
 #[test]
 fn a_get_past_its_peers_share_is_refused_in_every_partition() {
-    let share = config(8);
+    let share = OwnerConfig {
+        peer_put_reserve: 1,
+        ..config(8)
+    };
     let (lone, count) = equal_in_every_partition(share, &|scene| {
-        let held = scene.get(0, request(0, 1), 1);
-        scene.inject(0, &held);
-        scene.polls(2);
-        let cancel = cancel_frame(scene, 0, request(0, 1));
-        scene.inject(0, &cancel);
-        scene.polls(2);
-        let census = scene.owner.census();
-        assert_eq!(
-            (census.active, census.draining),
-            (0, 1),
-            "premise: the cancelled GET drains while the device holds its read"
-        );
         (0..4)
-            .map(|slot| get(scene, 0, request(slot, 2), 1))
+            .map(|slot| get(scene, 0, request(slot, 1), 1))
             .collect()
     });
     assert_eq!(count, 8);
     assert_eq!(
         refusals(&lone, 0),
-        [(request(3, 2), Status::RequestPressure)]
+        [(request(3, 1), Status::RequestPressure)]
     );
     assert_eq!(lone.serve.refused_pressure.peer, 1);
     assert_eq!((lone.get_frames, lone.lookups, lone.reads), (4, 3, 3));
     assert_eq!(
         (lone.census.active, lone.census.draining),
-        (share.peer_requests - 1, 1)
+        (share.peer_requests - share.peer_put_reserve, 0)
     );
 }
 
 /// A full request table refuses the next GET `RequestPressure` in every partition. The table of eight slots holds
-/// three retired slots and four reads of peer 1, its whole share. Peer 0 sends three hits under generation 4, above
-/// every generation its client's three earlier requests gave those wire slots: the first takes the table's last slot
-/// and reads, and the second and the third are refused at the full table.
+/// three retired slots and four reads of peer 1, its whole share. Each retired slot spent its last generation on a
+/// GET that peer 0 cancelled. Peer 0 sends three hits under generation 2, above the generation of the cancelled
+/// GETs: the first takes the table's last slot and reads, and the second and the third are refused at the full table.
 #[test]
 fn a_get_past_a_full_table_is_refused_in_every_partition() {
     let table = config(8);
@@ -1263,11 +1254,18 @@ fn a_get_past_a_full_table_is_refused_in_every_partition() {
                 .owner
                 .start_request_slot_at(slot, super::requests::GENERATION_LIMIT);
         }
-        for _ in 0..3 {
-            assert_eq!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
+        for slot in 0..3 {
+            let ended = scene.get(0, request(slot, 1), 1);
+            scene.inject(0, &ended);
         }
-        assert_eq!(scene.owner.census().retired, 3);
-        scene.refresh(0);
+        scene.polls(2);
+        for slot in 0..3 {
+            let cancel = cancel_frame(scene, 0, request(slot, 1));
+            scene.inject(0, &cancel);
+        }
+        scene.turns(40);
+        let census = scene.owner.census();
+        assert_eq!((census.live(), census.retired), (0, 3));
         for slot in 0..4 {
             let held = scene.get(1, request(slot, 1), 1);
             scene.inject(1, &held);
@@ -1275,15 +1273,15 @@ fn a_get_past_a_full_table_is_refused_in_every_partition() {
         scene.polls(1);
         assert_eq!(scene.owner.census().live(), 4);
         (1..4)
-            .map(|slot| get(scene, 0, request(slot, 4), 1))
+            .map(|slot| get(scene, 0, request(slot, 2), 1))
             .collect()
     });
     assert_eq!(count, 4);
     assert_eq!(
         refusals(&lone, 0),
         [
-            (request(2, 4), Status::RequestPressure),
-            (request(3, 4), Status::RequestPressure)
+            (request(2, 2), Status::RequestPressure),
+            (request(3, 2), Status::RequestPressure)
         ]
     );
     assert_eq!(lone.serve.refused_pressure.table, 2);
