@@ -11,7 +11,7 @@ use crate::storage::{Head, HeadSlots, Labeled, Platform, Storage};
 
 fn other_layouts(plan: &Plan, volume: &str) -> Vec<String> {
     let ranges = |drive: &str, skip: Option<u8>| -> Vec<String> {
-        (2..=4u8)
+        (2..=Split::MOST)
             .filter(|count| Some(*count) != skip)
             .flat_map(|count| (0..count).filter_map(move |index| Split::new(count, index)))
             .filter_map(|split| split.name(drive))

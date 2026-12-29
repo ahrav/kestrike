@@ -350,7 +350,7 @@ fn a_state_directory_inside_another_record_s_directory_is_refused() {
     let root = Root::bound(1);
     for (state_dir, above) in [
         (root.drive().join("spare"), root.drive()),
-        (root.drive().join("owner.4"), root.drive()),
+        (root.drive().join("owner.8"), root.drive()),
         (root.drive().join("owner.01"), root.drive()),
         (root.owner(0).join("owner.0"), root.owner(0)),
     ] {
