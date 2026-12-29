@@ -329,7 +329,9 @@ of a queue's 512 request objects for each part and one more. One that finds too 
 whose clock starts again, so the latency leaves that wait out: with parts of 128 KiB from depth 57 on
 for 1 MiB. A drive takes as many queues as the kernel holds for it. The record holds both counts, and
 queue_ids names the queues of each rung. Each run asks for free 2 MiB pages: its queues times depth
-times largest request over every drive, and 512 MiB more.
+times largest request over every drive, and 512 MiB more. The command reserves 1,048,577 bytes for
+the standard error of fio and of each kestrike-bind ahead of their start. It refuses a soft limit on
+a file's size below that figure ahead of its first write.
 "
         )
     };
