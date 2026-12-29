@@ -109,11 +109,11 @@ const REPORT_PERIOD_US: u64 = 100_000;
 /// second. That is a sustained rate and no bound of one second: a step that is due behind a certificate, or that leaves
 /// the reserved end where it stands, admits fewer, and room left from before admits more. Fills that share a block count
 /// once.
-const VIEW_US: u64 = 50_000;
+pub(super) const VIEW_US: u64 = 50_000;
 /// The duties list no attachments here; the period and its deadline fill `Periods`.
 const LISTING_US: u64 = 1_000_000;
 const LISTING_DEADLINE_US: u64 = 5_000;
-const STORE_DEADLINE_US: u64 = 5_000;
+pub(super) const STORE_DEADLINE_US: u64 = 5_000;
 /// The bound of the open, from the recovery's start behind the seed to a `Live` owner, and the bound of the teardown's
 /// drain. Each is held at a reading of the turn clock: the fencer's, one ahead of each poll of the bring-up, and the
 /// tenure's own behind it. It interrupts no connect, no store request and no poll, which can each pass it.

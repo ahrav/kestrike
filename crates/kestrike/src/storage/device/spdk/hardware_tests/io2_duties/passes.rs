@@ -1,0 +1,234 @@
+//! The share of a span for which a pass of the duties stood in flight, bounded from below by what the span's watch reads
+//! behind each serving turn. A pass stands in flight from its start to the adoption of its Publish.
+//!
+//! The reads are three, and both trees that the module is built in hold them: the turn at which the owner's report first
+//! names a checkpoint of the tenure, its *naming*; the duties' counts of refused and abandoned captures; and the
+//! ceiling of the capture policy, which the module sets. A report moves at the record view behind a Publish's
+//! adoption, so a naming stands behind the end of its pass, and no read shows a pass's start.
+//!
+//! Invariants:
+//!
+//! - LOWER-BOUND: a span's bound is its length less [`GAP_US`] for each gap between two passes that can reach into it,
+//!   and less what its turns took past [`TURN_US`]. Let the report name capture `c` when the span opens, `c + 1` to
+//!   `c + n` inside it and `c + n + 1` behind its close, with the counts unmoved. Each named capture's pass ran from its
+//!   start to its adoption ahead of its naming, and none ran between two of them, since the captures follow one another
+//!   and each start that ended otherwise moves a count. So the span holds time with no pass only between the adoption of
+//!   one of these `n + 2` captures and the next start, and behind the last one at most up to its naming.
+//! - GAP-BOUNDED: no such gap outlasts [`GAP_US`] while each store call of the lane ends inside its deadline and each turn
+//!   inside [`TURN_US`]. The adoption of a Publish finds the lane idle, and sends it a record view that is due by then or a
+//!   suffix step. Two routes end the gap:
+//!   - The policy's ceiling, at the start commit: it counts from the start of the pass that ended, so ahead of the gap, and
+//!     a start that it makes due waits for that step alone.
+//!   - A publication that the watch owes, in this tree, where the ceiling starts no pass over a tenure that changed
+//!     nothing. The view ahead of the Publish left the lane before the Publish took it, so the next one is due inside a
+//!     view period of the adoption, and it names the capture. The watch owes the next pass at that turn. The pass starts at
+//!     the turn behind it, or behind one more step where the turn sent one.
+//!
+//!   A view makes two store calls and a step at most two. The gap holds the view period, or the first step where that is
+//!   longer, then the view, the second step and five turns: the adoption of each of the three jobs, the turn that sends the
+//!   view and the start's own. The file store enforces no deadline, and no read shows a store call that outlasts it: on
+//!   that store the bound rests on the deadline as the duties' periods state it.
+//! - BEHIND-A-PASS: a span opens at a naming that follows another by one capture with the counts unmoved. So the gap it can
+//!   open in is no gap behind the tenure's first Publish, which the log's opening lengthens, and each capture named
+//!   inside the span was adopted inside it.
+//! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes nothing
+//!   runs one pass behind the other. A pass owed at another turn could be held a view period behind the last one's end.
+
+use super::super::io2::tenure::SHARE_PERCENT;
+use super::sizing::TIME_CEILING_NS;
+use super::tenure::{STORE_DEADLINE_US, Turn, VIEW_US};
+
+/// A serving turn's allowance in [`GAP_US`]. What a turn takes past it counts as time with no pass in flight.
+pub(super) const TURN_US: u64 = 5_000;
+/// The longest gap between two passes.
+pub(super) const GAP_US: u64 = {
+    let ceiling = TIME_CEILING_NS / 1_000;
+    let owed = VIEW_US + 4 * STORE_DEADLINE_US + 5 * TURN_US;
+    if ceiling > owed { ceiling } else { owed }
+};
+
+/// What a span's reads show of the duties' passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Flight {
+    /// The span's microseconds on the watch's clock.
+    pub(super) length_us: u64,
+    /// The captures named inside the span, each by a Publish that was adopted inside it.
+    pub(super) adopted: u64,
+    /// The time that the span's turns took past [`TURN_US`] each.
+    pub(super) late_us: u64,
+    /// The duties' counts at the span's end, of the whole tenure. Neither moved while the span stood open.
+    pub(super) refused: u64,
+    pub(super) abandoned: u64,
+}
+
+impl Flight {
+    /// The gaps between two passes that can reach into the span.
+    pub(super) fn gaps(&self) -> u64 {
+        self.adopted + 2
+    }
+
+    /// The least time of the span for which a pass stood in flight.
+    pub(super) fn in_flight_us(&self) -> u64 {
+        let idle = (self.gaps().saturating_mul(GAP_US)).saturating_add(self.late_us);
+        self.length_us.saturating_sub(idle)
+    }
+
+    /// Whether a pass stood in flight for [`SHARE_PERCENT`] of the span or more.
+    pub(super) fn held(&self) -> bool {
+        let share = u128::from(self.in_flight_us()) * 100;
+        self.length_us > 0 && share >= u128::from(self.length_us) * u128::from(SHARE_PERCENT)
+    }
+
+    /// The bound in percent of the span, rounded down to two decimals.
+    pub(super) fn percent(&self) -> String {
+        let share = u128::from(self.in_flight_us()) * 10_000 / u128::from(self.length_us.max(1));
+        format!("{}.{:02}", share / 100, share % 100)
+    }
+}
+
+struct Open {
+    begin_us: u64,
+    end_us: Option<u64>,
+    adopted: u64,
+    late_us: u64,
+    /// Whether a naming stands behind the close.
+    named: bool,
+    /// The first reading that no bound holds over.
+    broken: Option<String>,
+}
+
+/// The reads of one watch, a turn at a time, with one span at most.
+#[derive(Default)]
+pub(super) struct Passes {
+    at_us: u64,
+    /// The counts of refused and abandoned captures at the last reading, and none under no capture policy.
+    counts: Option<(u64, u64)>,
+    /// The capture that the report named last.
+    named: Option<u32>,
+    /// The namings that ended at the last one, each by the capture behind the one before it with the counts unmoved.
+    chained: u32,
+    /// Whether the last reading was a naming.
+    naming: bool,
+    span: Option<Open>,
+}
+
+impl Passes {
+    /// Reads `turn` at `at_us`, a reading of one clock that never goes back, and owes the duties a pass where OWED asks
+    /// it. A watch calls it once at each serving turn.
+    pub(super) fn turn(&mut self, at_us: u64, turn: &Turn<'_, '_>) {
+        let own = (turn.checkpoint()).filter(|named| named.session == turn.session);
+        let counts = turn.captures.refused.zip(turn.captures.abandoned);
+        if self.read(at_us, own.map(|named| named.capture), counts) {
+            turn.owed.set(true);
+        }
+    }
+
+    /// One reading: the capture that the report names, of the tenure's own session, and the duties' counts. Returns
+    /// whether the watch owes the duties a pass.
+    pub(super) fn read(
+        &mut self,
+        at_us: u64,
+        named: Option<u32>,
+        counts: Option<(u64, u64)>,
+    ) -> bool {
+        let turn_us = at_us.saturating_sub(self.at_us);
+        let moved = self.counts.is_some() && counts != self.counts;
+        let last = self.named;
+        self.naming = named.is_some() && named != last;
+        let follows = last.and_then(|last| last.checked_add(1)) == named;
+        (self.at_us, self.counts) = (at_us, counts);
+        if moved {
+            self.chained = 0;
+        }
+        if self.naming {
+            self.named = named;
+            self.chained = match follows {
+                true => self.chained + 1,
+                false => 1,
+            };
+        }
+        if let Some(span) = self.span.as_mut().filter(|span| !span.named) {
+            span.late_us += turn_us.saturating_sub(TURN_US);
+            if moved {
+                let why = format!("the duties' counts moved to {counts:?}");
+                span.broken.get_or_insert(why);
+            }
+            if self.naming && !follows {
+                let why = format!("the report named capture {named:?} behind {last:?}");
+                span.broken.get_or_insert(why);
+            }
+            if self.naming {
+                match span.end_us {
+                    None => span.adopted += 1,
+                    Some(_) => span.named = true,
+                }
+            }
+        }
+        self.naming || moved
+    }
+
+    /// Whether a span can open at the last reading, as BEHIND-A-PASS asks.
+    ///
+    /// # Errors
+    ///
+    /// The text says that the duties hold no capture policy, under which no reading names a capture.
+    pub(super) fn opens(&self) -> Result<bool, String> {
+        match self.counts {
+            None => Err("the duties hold no capture policy".to_owned()),
+            Some(_) => Ok(self.naming && self.chained > 1),
+        }
+    }
+
+    /// Opens the span at the last reading, and returns that instant. The caller asks [`opens`](Self::opens) first.
+    pub(super) fn open(&mut self) -> u64 {
+        self.span = Some(Open {
+            begin_us: self.at_us,
+            end_us: None,
+            adopted: 0,
+            late_us: 0,
+            named: false,
+            broken: None,
+        });
+        self.at_us
+    }
+
+    /// Closes the span at the last reading, and returns that instant. The bound stands once a later reading names the
+    /// next capture ([`whole`](Self::whole)).
+    pub(super) fn close(&mut self) -> u64 {
+        if let Some(span) = &mut self.span {
+            span.end_us.get_or_insert(self.at_us);
+        }
+        self.at_us
+    }
+
+    /// Whether the span needs no further reading: a naming stands behind its close, or no bound holds over it.
+    pub(super) fn whole(&self) -> bool {
+        (self.span.as_ref()).is_some_and(|span| span.named || span.broken.is_some())
+    }
+
+    /// The span's share.
+    ///
+    /// # Errors
+    ///
+    /// The text says why the reads bound no share: no span opened or closed, a count moved, a capture was not named, or
+    /// none was named behind the close.
+    pub(super) fn flight(&self) -> Result<Flight, String> {
+        self.opens()?;
+        let span = (self.span.as_ref()).ok_or("no span opened behind a named pass")?;
+        if let Some(why) = &span.broken {
+            return Err(why.clone());
+        }
+        let end_us = span.end_us.ok_or("the span did not close")?;
+        let (refused, abandoned) = self.counts.unwrap_or_default();
+        match span.named {
+            false => Err("no capture was named behind the span's close".to_owned()),
+            true => Ok(Flight {
+                length_us: end_us.saturating_sub(span.begin_us),
+                adopted: span.adopted,
+                late_us: span.late_us,
+                refused,
+                abandoned,
+            }),
+        }
+    }
+}
