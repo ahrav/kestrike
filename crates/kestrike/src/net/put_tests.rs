@@ -7917,7 +7917,7 @@ struct Bound {
 }
 
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
-/// Write commands are checked twice: the PUT report's count the turn's budget charged, and the volume's submitted writes, which count each write command the table accepted. Maintenance steps are the steps the call's budget counted by kind, and one maintenance call at most runs per poll, counted from the owner's report. Copy bytes are the per-turn copy budget's own count, which the PUT core's payload copies and resend comparisons charge; the check is of that accounting, which caps each copy at the budget's remaining bytes before the copy and debits each comparison before it runs.
+/// Write commands are checked twice: the PUT report's count the turn's budget charged, and the volume's submitted writes, which count each write command the table accepted. Maintenance steps are the steps the call's budget counted by kind, held to `limits.maintain` and, in a turn whose call follows a report that read the storage's headroom pressed, to `PRESSED_WORK` times it; one maintenance call at most runs per poll, counted from the owner's report. Copy bytes are the per-turn copy budget's own count, which the PUT core's payload copies and resend comparisons charge; the check is of that accounting, which caps each copy at the budget's remaining bytes before the copy and debits each comparison before it runs.
 fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
     let writes = scene.owner.put_report().write_commands;
     let submitted = scene.owner.volume_report().writes_submitted;
@@ -7925,6 +7925,10 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     let verified = scene.owner.volume_report().validated_bytes;
     let maintain_calls = scene.owner.report().maintained + scene.owner.report().maintenance_refused;
     let parked = scene.owner.parked_count() as usize;
+    let funded = match scene.owner.maintain_pressed() {
+        true => limits.maintain * super::PRESSED_WORK,
+        false => limits.maintain,
+    };
     let turn = scene.turn;
     scene.turns(1);
     let commands = (scene.owner.put_report().write_commands - writes) as usize;
@@ -7941,7 +7945,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
         ("write commands", commands, limits.commands),
         ("submitted writes", submits, limits.commands),
         ("copy bytes", copied, limits.copy_bytes),
-        ("maintenance steps", maintained, limits.maintain),
+        ("maintenance steps", maintained, funded),
         ("verified bytes", validated, limits.validate_bytes),
         ("maintenance calls", calls as usize, 1),
     ] {

@@ -303,6 +303,8 @@ mod owner_maintain_rest_tests;
 #[cfg(test)]
 mod owner_peer_queue_pressure_tests;
 #[cfg(test)]
+mod owner_pressed_work_tests;
+#[cfg(test)]
 mod owner_start_maintenance_tests;
 #[cfg(test)]
 mod owner_start_refusal_budget_tests;
@@ -586,6 +588,8 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
+#[cfg(test)]
+pub(crate) use owner::PRESSED_WORK;
 pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,

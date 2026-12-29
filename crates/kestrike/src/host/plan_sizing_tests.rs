@@ -854,6 +854,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         work(DeviceKind::Nvme)
     ));
     page.states(&format!(
+        "A turn behind a call that read the storage's headroom pressed takes {} times that work: the reading \
+         is pressed while fewer than half of the floor's slots are free, while the free units are under half \
+         of the low-unit mark, or while no free run is as long as the free run the owner keeps.",
+        crate::net::PRESSED_WORK
+    ));
+    page.states(&format!(
         "On a simulated device, a full owner of 1,000,000 objects of 4,096 bytes that took 27,500 puts a \
          second while its gets read each object soon after its put met such a run each time the hand came \
          round. At the least work a turn it made no room for 178 ms at a turn of 20 microseconds, past the \

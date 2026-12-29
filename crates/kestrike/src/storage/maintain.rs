@@ -411,7 +411,9 @@ impl DomainReport {
         self.members > 0 && (self.units_short() || self.slots_short())
     }
 
-    pub(super) fn pressed(&self) -> bool {
+    /// The headroom is pressed: the longest free run is shorter than the kept run, the free slots are fewer than
+    /// half of `min_free_slots`, or the free units less the escrow are fewer than half of `low_units`.
+    pub fn pressed(&self) -> bool {
         self.longest_run < self.kept_run
             || 2 * self.free_slots < self.min_free_slots
             || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units

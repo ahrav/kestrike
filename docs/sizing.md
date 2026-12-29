@@ -119,7 +119,11 @@ writes of the evicted objects come on top.
 
 Maintenance runs once in each turn of the owner, and a turn's call takes at
 most 4 times the storage's least work on `nvme` and the least on `ebs` and
-`hdd`. A call with nothing to do spends nothing. The figure matters where
+`hdd`. A turn behind a call that read the storage's headroom pressed takes 4
+times that work: the reading is pressed while fewer than half of the floor's
+slots are free, while the free units are under half of the low-unit mark, or
+while no free run is as long as the free run the owner keeps. A call with
+nothing to do spends nothing. The figure matters where
 readers come back to most of what is stored. A get marks the object it
 reads. The eviction hand clears a mark and passes on, so an object that was
 read since the hand's last round stays for one more round, and the hand
