@@ -1909,3 +1909,65 @@ fn a_call_to_a_host_with_no_address_is_not_sent() {
     };
     assert_eq!(sent, vec![Err(unfound); 3]);
 }
+
+#[test]
+fn a_led_call_ends_its_last_request_at_the_lead_and_holds_each_other_to_the_deadline() {
+    let late = Duration::from_millis(400);
+    let server = serve(move |head| match crate::loopback::header(head, "x-nth") {
+        Some("1") => silent(Duration::from_secs(2)),
+        _ => Answer::Apart(
+            vec![
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n".to_vec(),
+                b"0".to_vec(),
+            ],
+            late,
+        ),
+    });
+    let host = server.host();
+    let headers = numbered(&host, 2);
+    let requests = requests(&host, &headers);
+    let start = Instant::now();
+    let lead = Duration::from_millis(250);
+    let sent = Https::plain().send_led(&requests, start + Duration::from_secs(1), start + lead);
+    let elapsed = start.elapsed();
+    let silent = Lost {
+        at: LostAt::Exchange,
+        step: None,
+        kind: io::ErrorKind::TimedOut,
+    };
+    let answered = Reply {
+        status: 200,
+        body: b"0".to_vec(),
+    };
+    assert_eq!(sent, [Ok(answered), Err(silent)]);
+    assert!(
+        elapsed >= late && elapsed < Duration::from_millis(900),
+        "the call returned at {elapsed:?}: behind the reply of 400 ms, ahead of the deadline of 1 s"
+    );
+    assert_eq!(server.served.await_requests(2), 2);
+}
+
+struct Limits(Mutex<Vec<Instant>>);
+
+impl Wire for Limits {
+    fn send(&self, _: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        self.0.lock().unwrap().push(deadline);
+        Ok(Reply {
+            status: 200,
+            body: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn a_wire_with_no_led_call_of_its_own_gives_the_lead_to_its_last_request_alone() {
+    let wire = Limits(Mutex::new(Vec::new()));
+    let host = "plain.invalid:80";
+    let headers = numbered(host, 3);
+    let requests = requests(host, &headers);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let lead = deadline - Duration::from_millis(750);
+    assert_eq!(wire.send_led(&requests, deadline, lead).len(), 3);
+    assert_eq!(*wire.0.lock().unwrap(), [deadline, deadline, lead]);
+    assert!(wire.send_led(&[], deadline, lead).is_empty());
+}
