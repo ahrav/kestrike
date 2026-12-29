@@ -5543,6 +5543,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             }
         }
+        walks.forget_behind();
     }
 
     /// `send_replies` counts the `spent` ownership replies against both send limits and returns what the round left the batch. A reply whose send takes no frame and reports no error stays in its slot and costs its visit as a sent one does, and one refused as recovery due stays in its slot and ends the batch.

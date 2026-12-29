@@ -519,6 +519,14 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
         out
     }
 
+    pub(super) fn is_back(&self, hits: &HitChecks) -> bool {
+        let ticket = self.ticket.take();
+        let job = ticket.as_ref();
+        let back = job.and_then(|job| hits.lanes[usize::from(job.lane)].back(job));
+        self.ticket.set(ticket);
+        back == Some(true)
+    }
+
     pub(super) fn hand(
         &self,
         hits: &mut HitChecks,
