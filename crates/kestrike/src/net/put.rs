@@ -3520,6 +3520,16 @@ impl<'m> PutCore<'m> {
             let Some(Stage::Ready(_)) = &put.stage else {
                 return;
             };
+            let at = (put.consumed % window) as usize;
+            let lane = usize::from(put.lane);
+            let ahead = put.lends()
+                && self.lanes[lane].ring[at]
+                    .as_ref()
+                    .is_some_and(|held| raw_index(held.bytes()) == put.consumed);
+            // No fragment stands to take, and no segment waits for its command.
+            if put.consumed >= put.base && !ahead && !put.staged && put.consumed != put.count() {
+                break;
+            }
             let peer = put.peer;
             let (put, commands) = match self.commands_counted(peer, volume) {
                 Some(commands) => (put, commands),
@@ -3534,12 +3544,6 @@ impl<'m> PutCore<'m> {
             let Some(Stage::Ready(fill)) = &put.stage else {
                 return;
             };
-            let at = (put.consumed % window) as usize;
-            let lane = usize::from(put.lane);
-            let ahead = put.lends()
-                && self.lanes[lane].ring[at]
-                    .as_ref()
-                    .is_some_and(|held| raw_index(held.bytes()) == put.consumed);
             if commands == 0 {
                 let held = put.consumed < put.base || ahead;
                 if held {
