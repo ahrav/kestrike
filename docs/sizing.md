@@ -788,7 +788,7 @@ every reach:
   units return that much later. A block that is full is sealed at once,
   and a pass's cut, a planned exit, a roll, a handoff and the drain of a
   teardown seal the open block with no wait. While a PUT waits for a free
-  run on an EBS volume, the open block that holds a removal's record is
+  run on an EBS volume, the open block that holds the record of a removal made for that run is
   sealed at the journal writer's next look, so the removed object's units
   return one journal write later. While no block fills, an
   owner on an EBS volume writes 500 blocks a second at the most, so the

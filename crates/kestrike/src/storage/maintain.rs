@@ -246,6 +246,7 @@ pub(super) struct MaintainCursor {
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
+    pub(super) run_tail: AtomicU64,
     window: std::sync::Mutex<Window>,
 }
 
@@ -268,6 +269,7 @@ impl MaintainCursor {
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
+            run_tail: AtomicU64::new(0),
             window: std::sync::Mutex::new(Window::idle()),
         }
     }
@@ -1391,6 +1393,8 @@ impl<P: Platform> Storage<P> {
             Some(Commit::Evicted { .. }) => {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
                 saturating_add(&self.maintain.by_place, 1);
+                let tail = self.pool.suffix_tail.load(Ordering::Relaxed);
+                self.maintain.run_tail.store(tail, Ordering::Relaxed);
             }
             Some(Commit::Poisoned | Commit::Corrupt) => self.maintain.window().refuse(),
             _ => {}

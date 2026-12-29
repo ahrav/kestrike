@@ -938,10 +938,7 @@ impl<P: Platform> Storage<P> {
     }
 
     pub(crate) fn hasten_returns(&self) {
-        let Some(pool) = self.live_pool() else {
-            return;
-        };
-        let tail = pool.suffix_tail.load(Ordering::Relaxed);
+        let tail = self.maintain.run_tail.load(Ordering::Relaxed);
         let _ = self.with_suffix_counted(|log| log.hasten(tail));
     }
 

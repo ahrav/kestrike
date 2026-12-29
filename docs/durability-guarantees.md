@@ -537,7 +537,7 @@ On an EBS volume the suffix gathers its records: the log seals an open block two
 record (`suffix_flush_ns` in `crates/kestrike/src/storage/device/shape.rs`), where an NVMe device waits 250
 microseconds and a rotating disk one nanosecond. A block that is full is sealed at once, a later record leaves
 the block's time as it stands, and a pass's cut, a planned exit, a roll, a handoff and a teardown seal the open
-block with no wait. While a PUT waits for a free run, an open block that holds a removal's record is sealed at
+block with no wait. While a PUT waits for a free run, an open block that holds the record of a removal made for that run is sealed at
 the journal writer's next look that finds no sealed block ahead of it (`SuffixLog::hasten` in
 `crates/kestrike/src/storage/recovery/suffix.rs`); that seal shortens no time this section states. Behind a crash on an EBS volume a PUT acknowledged inside the last two milliseconds and up
 to two device writes can be gone. Where the owner's capture pass is counted longer than 12.2 s at 4,096 keys or
