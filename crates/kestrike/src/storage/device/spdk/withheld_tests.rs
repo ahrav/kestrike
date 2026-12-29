@@ -372,7 +372,7 @@ fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance()
 fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refuses_another() {
     use super::attach_tests::script_controller;
     use crate::storage::IdentityPart;
-    let bdf = "0000:b9:06.0";
+    let bdf = "0000:b9:0c.0";
     let rig = unmarked(bdf);
     let written = rig.setup.lock.mappings().unwrap();
     assert_eq!(written.marks.nvme, None);
@@ -400,7 +400,7 @@ fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refu
 #[test]
 fn the_withheld_attach_refuses_a_locked_record_that_states_no_mark_under_a_claim_that_states_one() {
     use crate::storage::IdentityPart;
-    let bdf = "0000:b9:08.0";
+    let bdf = "0000:b9:0a.0";
     let rig = unmarked(bdf);
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let mut inventory = rig.setup.lock.mappings().unwrap();
@@ -2210,7 +2210,7 @@ fn a_fresh_sequence_whose_bump_is_refused_never_installs_and_leaves_the_handle_f
         ("0000:b7:18.0", Arm::Unsent, 0, Check::Bump(unsent), 0),
         ("0000:b8:01.0", landed, 0, Check::Restart, 1),
         (
-            "0000:b9:08.0",
+            "0000:b9:0b.0",
             landed,
             SETTLE_ROUNDS,
             Check::Bump(StoreError::Unknown),
