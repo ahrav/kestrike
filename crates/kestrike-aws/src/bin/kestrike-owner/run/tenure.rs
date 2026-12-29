@@ -101,7 +101,7 @@ use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::{STATUS_US, StrayedRoll};
+use kestrike::host::duties::{STATUS_US, StoppedFills, StrayedRoll};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
@@ -558,6 +558,7 @@ where
     let mut checked = 0_u64;
     let mut held = None::<(&'static str, Option<String>)>;
     let mut rolling = None::<StrayedRoll>;
+    let mut stopped = None::<StoppedFills>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -613,6 +614,13 @@ where
                     rolling = strayed;
                     if let Some(roll) = strayed {
                         said(err, format_args!("{roll}"));
+                    }
+                }
+                let fills = duties.stopped_fills(owner);
+                if fills != stopped {
+                    stopped = fills;
+                    if let Some(fills) = fills {
+                        said(err, format_args!("{fills}"));
                     }
                 }
                 if duties.start_changed(&mut held)

@@ -104,6 +104,8 @@ pub struct PoolReport {
     pub capture_lost: usize,
     /// The pool counts refused holds on failed-write extents.
     pub holds_refused: u64,
+    /// Each refused hold of a failed write's extent adds its units, one at least. A nonzero count stops pool fills.
+    pub kept_units: u64,
     /// Dropped owners whose ledger transition still awaits the gate.
     pub pending_marks: usize,
     /// The escrow `U`: units promised to builders and not yet placed, a
@@ -168,10 +170,24 @@ pub(super) struct Pool {
     pub(super) warm_hold: AtomicBool,
     pub(super) failed_writes: super::failed_writes::FailedWrites,
     pub(super) holds_refused: AtomicU64,
+    /// A nonzero count stops fills in the pool.
+    pub(super) kept_units: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
 
 impl Pool {
+    /// The first refused hold of a failed write's extent stops fills in the pool.
+    pub(super) fn stop_fills(&self, units: u32) {
+        let kept = self.kept_units.load(Ordering::Relaxed);
+        let kept = kept.saturating_add(u64::from(units.max(1)));
+        self.kept_units.store(kept, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    pub(super) fn fills_stopped(&self) -> bool {
+        self.kept_units.load(Ordering::Relaxed) != 0
+    }
+
     /// Publishes the gate-held deadline bound for the expiry step's check
     /// outside the gate. Called by the holder that changed it.
     #[inline(always)]
@@ -589,6 +605,7 @@ impl<P: Platform> Storage<P> {
             failed_tries: pool.failed_tries(),
             capture_lost: pool.capture_lost.load(Ordering::Relaxed),
             holds_refused: pool.holds_refused.load(Ordering::Relaxed),
+            kept_units: pool.kept_units.load(Ordering::Relaxed),
             pending_marks: pool
                 .telemetry()
                 .pending_marks

@@ -184,6 +184,46 @@ fn an_object_whose_command_fails_twice_on_a_one_copy_kind_leaves_and_its_units_a
     }
 }
 
+#[test]
+fn a_place_whose_reads_failed_twice_is_free_again_behind_a_full_hold_set_and_stops_no_fill() {
+    use super::extent::HOLD_LIMIT;
+    use super::owner_fixture::fill_holds;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let free = storage
+        .domain_report()
+        .expect("a watched storage")
+        .free_units;
+    let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+    let extent = held_units(&storage, lease.id());
+    fill_holds(&storage, HOLD_LIMIT);
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let ends = run(&mut dev, from, |at| {
+        (at < 2).then_some(Fault::Status(UNRECOVERED))
+    });
+    assert_eq!(ends, [ReadStatus::DeviceError], "premise");
+    drop(lease);
+    for _ in 0..8 {
+        maintain(&storage);
+        settle(&mut dev.volume, &dev.control);
+    }
+    assert!(missing(&storage, 1), "premise: the object left");
+    let report = storage.pool_report().expect("a live storage");
+    assert_eq!((report.holds_refused, report.kept_units), (0, 0));
+    let read = storage.domain_report().expect("a watched storage");
+    assert_eq!(read.free_units, free, "the place is free again");
+    let next = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+    assert_eq!(
+        held_units(&storage, next.id()),
+        extent,
+        "the next fill takes the place"
+    );
+    assert_eq!(dev.read(&next), bytes(PAYLOAD, 2));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wrong {
     Chunk,

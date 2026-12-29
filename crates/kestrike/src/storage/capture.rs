@@ -850,6 +850,11 @@ impl<P: Platform> Storage<P> {
             .is_none_or(|pool| pool.journal_words().strayed())
     }
 
+    pub(crate) fn kept_units(&self) -> u64 {
+        self.live_pool()
+            .map_or(0, |pool| pool.kept_units.load(Ordering::Relaxed))
+    }
+
     /// A storage with no live pool reads `false`, where [`Storage::strayed`] reads `true`.
     pub(crate) fn write_failed(&self) -> bool {
         self.live_pool()

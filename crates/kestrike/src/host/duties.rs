@@ -568,6 +568,9 @@ pub struct Duties<'l, S, L, P: Platform> {
     roll_due: bool,
     /// A suffix step sampled the signals.
     sampled: bool,
+    /// `kept_roll_at` stays `None` until storage stops fills, then holds the scheduled time for the tenure's roll
+    /// request.
+    kept_roll_at: Option<u64>,
     linking: Option<status::Linking<'l>>,
     /// The `(g, owner, E)` of the last shard record the tenure read.
     target: Option<Target>,
@@ -704,6 +707,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             step_refusal: None,
             roll_due: false,
             sampled: false,
+            kept_roll_at: None,
             settling: None,
             linking: None,
             target: None,
@@ -847,6 +851,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if self.open == Open::Opened && now >= self.step_at && !self.roll_sealed() {
             self.step(owner, now, &mut Vec::new());
+        }
+        if owner.storage().kept_units() != 0 {
+            self.kept_place_roll(owner, now);
         }
         let exit = self.roll(owner, now);
         self.publish(owner, now, exit.is_some());
@@ -2275,7 +2282,7 @@ pub(super) mod read_fault_tests;
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
 mod roll;
-pub use roll::{Composes, Filed, StrayedRoll};
+pub use roll::{Composes, Filed, StoppedFills, StrayedRoll};
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;

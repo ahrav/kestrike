@@ -164,6 +164,55 @@ impl std::fmt::Display for StrayedRoll {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoppedFills {
+    pub kept_units: u64,
+    /// Whether the tenure asks for its own roll.
+    pub rolls: bool,
+}
+
+impl StoppedFills {
+    pub const CAUSE: &'static str = "payload-write-failed";
+}
+
+impl std::fmt::Display for StoppedFills {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (cause, units) = (Self::CAUSE, self.kept_units);
+        write!(
+            f,
+            "fills are stopped until the volume attaches again: the device ended payload writes with an error or \
+             short of their length ({cause}), and {units} units stay out of use beside the hold set; "
+        )?;
+        match self.rolls {
+            true => write!(
+                f,
+                "the tenure serves its hits and asks for its roll within {} s",
+                ASSUMED_KEPT_SPREAD_US / 1_000_000
+            ),
+            false => write!(
+                f,
+                "the tenure serves its hits until a person or another roll ends it"
+            ),
+        }
+    }
+}
+
+/// A tenure with a roll deadline qualifies for a stopped-fill roll if it is at least one hour old when it first
+/// observes stopped fills.
+const KEPT_LEAST_US: u64 = 3_600_000_000;
+
+/// Owners whose storages stop fills together stagger their roll requests over ten minutes.
+const ASSUMED_KEPT_SPREAD_US: u64 = 600_000_000;
+
+pub(super) fn kept_wait_us(shard: u32, session: u64) -> u64 {
+    let mixed = [session, u64::from(shard)]
+        .iter()
+        .fold(0_u64, |mixed, word| {
+            (mixed.rotate_left(5) ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        });
+    ((u128::from(mixed) * u128::from(ASSUMED_KEPT_SPREAD_US)) >> 64) as u64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Admission {
     Admitted,
     Awaited,
@@ -335,6 +384,33 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             false => StrayedRoll::Aged {
                 least_us: roll.least_us,
             },
+        })
+    }
+
+    pub(super) fn kept_place_roll<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) {
+        let aged = (self.open_from).is_some_and(|from| now >= from.saturating_add(KEPT_LEAST_US));
+        let capped = (self.rolling.as_ref()).is_some_and(|roll| roll.roll_deadline.is_some());
+        let tenure = owner.tenure();
+        let at = *self
+            .kept_roll_at
+            .get_or_insert_with(|| match aged && capped {
+                true => now.saturating_add(kept_wait_us(tenure.shard().get(), tenure.get())),
+                false => u64::MAX,
+            });
+        self.roll_due |= now >= at;
+    }
+
+    pub fn stopped_fills<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<StoppedFills> {
+        self.kept_roll_at.map(|at| StoppedFills {
+            kept_units: owner.storage().kept_units(),
+            rolls: at != u64::MAX,
         })
     }
 

@@ -138,6 +138,7 @@ impl From<FillReserveError> for FillPublishError {
             | FillReserveError::PayloadFull
             | FillReserveError::CleanReserve
             | FillReserveError::RetiredPressure
+            | FillReserveError::WritesFailed
             | FillReserveError::LeaseLimit
             | FillReserveError::Superseded => Self::Superseded,
         }

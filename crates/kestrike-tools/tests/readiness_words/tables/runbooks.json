@@ -1736,6 +1736,7 @@
    "region": [{"cells": "handoff-due", "cell": 2}],
    "in": ["a due handoff or, for duties with no capture policy, a due publication (`stepped` in `host/duties.rs`)",
           "a capture start with no free checkpoint slot or a stage refused for placement (`bound_refused` in `host/duties_capture.rs`)",
+          "a tenure at least an hour old whose storage stopped its fills behind failed payload writes (`kept_place_roll` in `host/duties_roll.rs`",
           "The flag reports the bound and not a roll to come",
           "only duties built through both `Duties::capturing` and `Duties::rolling` start that restart by themselves (ROLL-START in `host/duties_roll.rs`)",
           "no turn of a tenure lowers the flag"]},

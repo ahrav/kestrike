@@ -1330,6 +1330,50 @@ pub(crate) fn fill_holds(storage: &Storage<TestPlatform>, count: usize) {
     access.release();
 }
 
+/// Returns every kept unit of a pool of one-extent objects to the free set and clears the stop of fills, as the free
+/// set that the next attach builds holds them.
+pub(crate) fn attach_again(storage: &Storage<TestPlatform>) {
+    use std::sync::atomic::Ordering;
+    let pool = storage.live_pool().expect("a live storage");
+    let kept = pool.kept_units.load(Ordering::Relaxed);
+    if kept == 0 {
+        return;
+    }
+    let mut access = pool.lock().expect("the pool gate");
+    let mut placed: Vec<(u64, u64)> = (pool.records().iter())
+        .filter(|record| {
+            let state = super::word::state(record.ident.load(Ordering::Relaxed));
+            !matches!(state, SlotState::Free | SlotState::Quarantined)
+        })
+        .map(|record| record.locator())
+        .map(|locator| (locator.start_unit(), u64::from(locator.len_units())))
+        .collect();
+    let mut tables = access.tables();
+    let mut extents = tables.extents();
+    placed.extend(
+        (extents.holds().iter()).map(|held| (held.start_unit(), u64::from(held.len_units()))),
+    );
+    placed.extend(extents.free_set());
+    placed.push((extents.payload_units(), 0));
+    placed.sort_unstable();
+    let (mut next, mut returned) = (0, 0);
+    for (start, len) in placed {
+        if start > next {
+            let run =
+                super::extent::ExtentLocator::new(next, (start - next) as u32).expect("a kept run");
+            super::tables::release_extent(&mut extents, run, super::extent::HeldPhase::Retired, 0);
+            returned += start - next;
+        }
+        next = start + len;
+    }
+    assert_eq!(
+        returned, kept,
+        "the kept units are the ones that nothing records"
+    );
+    pool.kept_units.store(0, Ordering::Relaxed);
+    access.release();
+}
+
 /// The units the one-extent member `id` holds: its extent's first unit and its unit count, read under one pool hold.
 pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (u64, u32) {
     let pool = storage.live_pool().expect("a live storage");

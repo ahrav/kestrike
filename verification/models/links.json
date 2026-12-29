@@ -988,9 +988,9 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Reuse => \"reuse\","},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn hold(&mut self)", "digest": "7728d0217de7d06265ebc8665321ccfaa9a765206b981f6c19061253e69e8439"},
-        {"path": "crates/kestrike/src/storage/reserve.rs", "quote": "fn claim(", "digest": "207bba649c764e5230719d7a6af78ff7ce5d0f9eef3245a8293e0c528228b9d7"}
+        {"path": "crates/kestrike/src/storage/reserve.rs", "quote": "fn claim(", "digest": "021aeacc3c04864e46b91f1ce1822fa35a68baadd86c6273465ed03c06b6ec7f"}
       ],
-      "note": "`hold` rebuilds the allocator with the restored extents held and, beside them, the runs of the omitted entries' units that no restored extent covers, which the storage keeps until the tenure's first committed or confirmed Publish; every other unit is free, and a later fill's `claim` reserves an extent once `Word::fill_refusal` admits it, behind the suffix log's open or, behind a failed or lost data unit, behind that Publish. The model's `Free` reads the old process's queue; the code rests on the stop proof the restart takes before the fencing boundary."
+      "note": "`hold` rebuilds the allocator with the restored extents held and, beside them, the runs of the omitted entries' units that no restored extent covers, which the storage keeps until the tenure's first committed or confirmed Publish; every other unit is free, and a later fill's `claim` reserves an extent once `Word::fill_refusal` admits it, behind the suffix log's open or, behind a failed or lost data unit, behind that Publish. A `claim` of a pool that keeps the extent of a failed write beside its hold set is refused, which takes steps of the model's `Reuse` away and adds none. The model's `Free` reads the old process's queue; the code rests on the stop proof the restart takes before the fencing boundary."
     },
     {
       "model": "tla/Recovery.tla", "kind": "action", "name": "Finished",

@@ -205,6 +205,9 @@ fn promise_locked(
 ) -> Result<(AllocationId, Block), PromiseError> {
     let refused = PromiseError::Reserve;
     budget.debit(WorkKind::Update)?;
+    if live.fills_stopped() {
+        return Err(refused(ReserveError::WritesFailed));
+    }
     if super::reserve::retired_pressure(tables, live) {
         return Err(refused(ReserveError::RetiredPressure));
     }
@@ -354,6 +357,9 @@ impl<'s, P: Platform> Builder<'s, P> {
             // `Storage::close` takes and which refusal its owner meets.
             if let Some(refusal) = self.storage.readiness.fill_refusal() {
                 return Err(refused(refusal));
+            }
+            if live.fills_stopped() {
+                return Err(refused(ReserveError::WritesFailed));
             }
             let mut tables = access.tables();
             // No free run that a reservation can take exceeds the allocator's run

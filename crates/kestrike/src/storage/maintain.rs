@@ -845,6 +845,8 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Expiry => {
                     pressed = self.expiry_stage(minima[stage as usize], budget, report, removed);
                 }
+                // Headroom evicts to preserve capacity for new fills only while the pool accepts them.
+                MaintainStage::Headroom if self.pool.fills_stopped() => {}
                 MaintainStage::Headroom if deferred => {
                     report.more_work = true;
                 }
