@@ -43,6 +43,7 @@ pub const SWEPT: &str = "map_";
 pub(crate) struct ArenaReleased(());
 
 impl ArenaReleased {
+    /// The caller must have proven the stop of every device given the arena's pages and unmapped the arena.
     pub(crate) fn behind_stop() -> Self {
         Self(())
     }

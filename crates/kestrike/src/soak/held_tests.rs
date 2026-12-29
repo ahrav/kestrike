@@ -1312,3 +1312,53 @@ fn a_start_killed_inside_its_rebuild_leaves_a_record_that_the_next_start_goes_on
         }
     }
 }
+
+#[test]
+fn a_mark_that_holds_no_boot_s_id_ends_the_acceptance_mode_and_a_run_s_admission_at_status_2_on_its_own_line()
+ {
+    use super::super::acceptance::{exit_status, opened};
+    use super::super::bound::{SoakError, soak_status};
+    let iommu = crate::native::DmaObserved {
+        guest_iommu: Some(true),
+        vfio_no_iommu: Some(false),
+        movable: None,
+    };
+    let rig = Rig::new("0000:6a:1c.0");
+    fs::write(rig.setup.state.join(BOOT_MARK_NAME), "no boot's id\n").unwrap();
+    let provenance = Provenance {
+        instance: &rig.instance,
+        boot: &rig.boot,
+    };
+    let device = Named::of(&rig.nvme).unwrap();
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let mut out = Vec::new();
+    let mode = exit_status(opened(
+        host,
+        lock,
+        provenance,
+        device,
+        true,
+        || iommu,
+        &mut out,
+    ));
+    let run = match rig.admitted(1) {
+        Err(Unadmitted::Error(error)) => {
+            soak_status(Err(SoakError::Error(error)), Path::new("receipt"))
+        }
+        Err(Unadmitted::Refused(refusal)) => panic!("the start was refused: {refusal}"),
+        Ok(_) => panic!("the start went on"),
+    };
+    let line = "kestrike-soak: cell-unstopped holds no boot's id; reboot the host before the next start and \
+                remove the file";
+    let ended = (2, Some(line.to_owned()));
+    assert_eq!(
+        (mode, run, out.len()),
+        (ended.clone(), ended, 0),
+        "(the acceptance mode's exit status and line; the soak run's; the bytes on standard output)"
+    );
+    assert_eq!(
+        (rig.entry(BOOT_MARK_NAME).as_deref(), rig.held()),
+        (Some("no boot's id\n"), Vec::new()),
+        "the mark stands as it stood, and the pool holds no directory"
+    );
+}

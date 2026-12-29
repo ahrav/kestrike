@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 97 |
+| Revision | 98 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1075,7 +1075,7 @@ Where no output this step read routes, route the entry as a `driver` entry whose
 The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of `kestrike-soak`) forms and prints a record of the mapped device by an attach of its own, with slot lines `S1` to `S4`, each starting with its verdict.
 Running it beside a held owner reads `TBD - BLOCKS EXECUTION`: no step names its target proof and lock order there.
 The mode prints the record, or its attach's refusal, ahead of its stop and its teardown, so a printed record can stand while the mode still runs and holds the device.
-The mode has ended once its process exits: with status 0 behind a record that accepts every supply, 1 behind a refused attach or supply and behind a start refused at its read of the mark of the boot and the held-memory record, which prints no record, 2 behind an error and 3 behind a failed print (`device_acceptance` in `soak/acceptance.rs`).
+The mode has ended once its process exits: with status 0 behind a record that accepts every supply, 1 behind a refused attach or supply and behind a start refused for its held memory, whose line on standard error begins `kestrike-soak: held memory:` and which prints no record, 2 behind an error, a mark of the boot that does not read as a boot's id or that cannot be judged among them, whose line begins `kestrike-soak: cell-unstopped`, and 3 behind a failed print (`device_acceptance` in `soak/acceptance.rs`).
 The attach, the stop and the teardown each run under a deadline of 30 seconds, and one that outlives its deadline keeps the process parked with no exit status and with the custody its owner thread holds where it stops, which can be the device lock and the attached controller.
 The watchdog thread writes its notice at the expiry, and the owner thread stops at its next check of the deadline or stays inside a native call that does not return, so a notice does not show the device lock free.
 A parked thread attempts its notice on standard error at once and again one period of 60 seconds behind the return of each attempt, for as long as its process lives: two lines whose first ends `custody stays held until the host is contained` (`hold` in `storage/device/spdk/connect.rs`), and a standard error that refuses an attempt drops that attempt, so a missing notice shows no exit.

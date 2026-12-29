@@ -122,7 +122,7 @@ pub enum EnvError {
 }
 
 impl EnvError {
-    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
+    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device of a driver registered by then and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
     pub fn probed(&self) -> bool {
         match self {
             Self::AlreadyInitialized
