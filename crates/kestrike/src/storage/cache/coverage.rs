@@ -72,6 +72,9 @@ mod ack_tests;
 mod crash_tests;
 #[cfg(test)]
 mod index_tests;
+mod packed;
+#[cfg(test)]
+mod packed_tests;
 #[cfg(test)]
 mod saturated_tests;
 #[cfg(test)]
