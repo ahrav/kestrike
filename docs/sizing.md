@@ -1049,7 +1049,8 @@ So the delta blocks bound what an owner takes in the long run:
   (`host::plan::tests::ring`). No device ran for these figures, and a pass
   beside fills at a drive's pace is not in them.
 - **Near that bound a block gathers.** A tenure that turns takes its
-  region's blocks, less the 128 that a pass starts ahead, over the time of
+  region's blocks, less the 1,024 that a pass starts ahead under the row of
+  an NVMe device, over the time of
   two passes: a pass cuts at the log's head, and its settled publication
   gives the tenure the region's blocks above that cut. Sealed at the kind's
   age a block carries about one change of a cached key, its removal and its
@@ -1066,10 +1067,10 @@ So the delta blocks bound what an owner takes in the long run:
   cut and a planned exit seal at once, and an INVALIDATE is acknowledged
   behind its stored page as before. By the paced writes of its units alone,
   an owner of 8,000,000 keys, whose pass of 195,122 units is counted at
-  7.99 s, is charged 1,310 microseconds a block, and one of 20,000,000 keys,
-  487,805 units and 19.98 s, is charged 3,277: 762 and 305 blocks a second,
+  7.99 s, is charged 1,387 microseconds a block, and one of 20,000,000 keys,
+  487,805 units and 19.98 s, is charged 3,468: 720 and 288 blocks a second,
   where the age of 250 microseconds seals 4,000. An owner of 4,096 keys or
-  more whose pass is counted under 1.52 s is charged less than the kind's
+  more whose pass is counted under 1.44 s is charged less than the kind's
   age and seals as before.
   On the plan's simulated device, with the pass's unit lengthened so that a
   pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
@@ -1084,8 +1085,10 @@ So the delta blocks bound what an owner takes in the long run:
 
 A PUT is granted, and its client sends its bytes, while the journal has room
 ahead of its reserved end for a record of the widest body, 5 blocks, for each
-PUT that holds a grant and for itself, and one block more. The last 5 blocks
-ahead of each end of a tenure's journal therefore record removals alone.
+PUT that holds a grant and for itself, and one block more. A PUT that asks
+inside the last 5 blocks ahead of an end of a tenure's journal is therefore
+not granted, and those blocks take the records of the PUTs granted ahead of
+them and of removals.
 A PUT that finds that room short waits for it up to 60 ms and then ends
 failed with none of its bytes sent; where one step of the store can record
 the room, the wait makes that step due. A step of 64 blocks holds 12 grants

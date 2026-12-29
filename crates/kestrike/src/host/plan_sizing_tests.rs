@@ -1209,7 +1209,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let (paced_unit, _) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
     let paced_unit = super::super::unit_ns(paced_unit);
-    let blocks = delta - SUFFIX.margin;
+    let ahead = bounds_at(Some(Nvme), 4096).margin;
+    let blocks = delta - ahead;
     let charged = |keys: u64| {
         let units = keys.div_ceil(UNIT_ENTRIES);
         let pass_ns = units * paced_unit;
@@ -1218,9 +1219,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (mid, large) = (charged(8_000_000), charged(20_000_000));
     let unpaced = wait * 1_000 * 3 * blocks / 8 / 10_000_000;
     page.states(&format!(
-        "A tenure that turns takes its region's blocks, less the {} that a pass starts ahead, over the time of \
-         two passes",
-        SUFFIX.margin
+        "A tenure that turns takes its region's blocks, less the {} that a pass starts ahead under the row of \
+         an NVMe device, over the time of two passes",
+        grouped(ahead)
     ));
     page.states(&format!(
         "an owner of 8,000,000 keys, whose pass of {} units is counted at {}.{:02} s, is charged {} microseconds \
@@ -1294,8 +1295,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A PUT is granted, and its client sends its bytes, while the journal has room ahead of its reserved end \
          for a record of the widest body, {span} blocks, for each PUT that holds a grant and for itself, and one \
-         block more. The last {span} blocks ahead of each end of a tenure's journal therefore record removals \
-         alone. A PUT that finds that room short waits for it up to {} ms and then ends failed with none of its \
+         block more. A PUT that asks inside the last {span} blocks ahead of an end of a tenure's journal is \
+         therefore not granted, and those blocks take the records of the PUTs granted ahead of them and of \
+         removals. A PUT that finds that room short waits for it up to {} ms and then ends failed with none of its \
          bytes sent; where one step of the store can record the room, the wait makes that step due. A step of \
          {} blocks holds {} grants at once and a step of {step} blocks {}",
         put.run_wait_us / 1_000,
