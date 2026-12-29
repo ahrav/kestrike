@@ -830,7 +830,9 @@ simulated medium. The module
 holds the step map and what each compared value is read from, and the record
 `recovery-trace-correspondence` holds the claim with its bounds. The replay
 refuses a behavior pinned to another text of `Recovery.tla`, so a changed model
-fails it until its behaviors are made again.
+fails it. Make the behaviors again before you move that digest: the replay
+compares the digest alone, no lane checks that they were made, and a change of
+the constants in `Recovery.cfg` goes unseen.
 
 | Behavior | Steps |
 |---|---|
@@ -839,7 +841,7 @@ fails it until its behaviors are made again.
 | `oldDropRefill` | `Fill(1,1)`, `Fill(2,2)`, `Land` and `Publish` of the first, `Crash`, `OldDrop` of the second, `Replay`, `Recover`, `Fill(2,2)`, `Land` |
 
 They take nine of the envelope's twenty actions. Eleven are left out: `Exhaust`,
-which ends the issuer's generations; `PersistFence`, whose constant is off;
+which ends a run once every generation is issued; `PersistFence`, whose constant is off;
 `RequestExclude`, `Exclude`, `Ack`, `Observe`, `Lose` and `Unprotect`, since the
 storage keeps no observation, and an exclusion reaches the warm load through
 the store's coverage page; `LiveInvalidate`, whose redelivery during a replay no
@@ -855,6 +857,10 @@ therefore the publication together with its checkpoint, and no behavior dies
 between the two. A death there binds the label in the model and nothing in the
 code, which no property of the model covers; that `install` records nothing before the suffix is required, the row `Publish` of
 `verification/models/links.json` states.
+
+The driver hands that checkpoint to the second tenure in a shard record of its
+own, with no read-back and no commit to a store, so the replay does not show that
+a store names the checkpoint behind a death.
 
 Between `Crash` and `Recover` the model's `vol.index` is empty; the warm load
 publishes the restored bindings ahead of `begin_replay`, and `reserve` grants no
@@ -921,7 +927,7 @@ OldDropRefillEnds == at < 10
 A fixture's second line is TLC's dump of the counterexample, byte for byte, and
 the first line, written around it, states the recipe, the step count and the
 SHA-256 of `Recovery.tla`. To make one behavior again, `recoverReuse` here, run
-in a scratch directory that holds both modules, `Recovery.cfg` and the jar as `tla2tools.jar`:
+in a new scratch directory that holds both modules, `Recovery.cfg` and the jar as `tla2tools.jar`:
 
 ```sh
 sed '/^SPECIFICATION/,$d' Recovery.cfg > model.cfg
