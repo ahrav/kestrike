@@ -23,6 +23,7 @@ use crate::storage::{
     PoolKind, PoolSpec,
 };
 
+#[derive(Clone, Copy)]
 pub(crate) struct Wire {
     pub(crate) endpoint: u32,
     pub(crate) peers: [(u32, [u8; 32]); PEERS],
@@ -183,7 +184,8 @@ pub(crate) struct Setup<'e> {
     pub(crate) wire: Wire,
     pub(crate) bodies: &'e [u8],
     pub(crate) classes: &'e [Class],
-    pub(crate) cpu: Option<usize>,
+    /// One processor carries both sessions on one thread; two carry one session each.
+    pub(crate) cpus: Vec<usize>,
 }
 
 const OPENING: u8 = 1;
@@ -200,9 +202,8 @@ const BATCH: u32 = 16;
 
 #[derive(Default)]
 struct Mail {
-    offer: Option<(u64, Vec<Planned>)>,
+    offer: Option<Phase>,
     answers: VecDeque<Answer>,
-    owed: usize,
     failed: Option<String>,
     gone: bool,
 }
@@ -223,40 +224,59 @@ impl Shared {
 }
 
 pub(crate) struct Peer<'s> {
-    shared: Arc<Shared>,
-    thread: Option<ScopedJoinHandle<'s, ()>>,
+    threads: Vec<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
+    offered: usize,
+    taken: usize,
 }
 
 impl<'s> Peer<'s> {
     pub(crate) fn start<'e>(scope: &'s Scope<'s, 'e>, setup: Setup<'e>) -> std::io::Result<Self> {
-        let shared = Arc::new(Shared::default());
-        let theirs = Arc::clone(&shared);
-        let thread = std::thread::Builder::new()
-            .name("cell-peer".to_owned())
-            .spawn_scoped(scope, move || {
-                if let Err(failed) = run(setup, &theirs) {
-                    theirs.mail().failed.get_or_insert(failed);
-                }
-            })?;
-        Ok(Self {
-            shared,
-            thread: Some(thread),
-        })
+        let Setup {
+            far,
+            wire,
+            bodies,
+            classes,
+            cpus,
+        } = setup;
+        let mut peer = Self {
+            threads: Vec::with_capacity(PEERS),
+            offered: 0,
+            taken: 0,
+        };
+        let mut lanes: Vec<_> = far.ports.into_iter().enumerate().collect();
+        let split = if cpus.len() < PEERS { PEERS } else { 1 };
+        let mut cpus = cpus.into_iter();
+        while !lanes.is_empty() {
+            let rest = lanes.split_off(split);
+            let (theirs, cpu) = (std::mem::replace(&mut lanes, rest), cpus.next());
+            let shared = Arc::new(Shared::default());
+            let state = Arc::clone(&shared);
+            let thread = std::thread::Builder::new()
+                .name("cell-peer".to_owned())
+                .spawn_scoped(scope, move || {
+                    if let Err(failed) = run(theirs, &wire, (bodies, classes), cpu, &state) {
+                        state.mail().failed.get_or_insert(failed);
+                    }
+                })?;
+            peer.threads.push((shared, Some(thread)));
+        }
+        Ok(peer)
     }
 
     fn failed(&self) -> Result<(), String> {
-        match &self.shared.mail().failed {
-            Some(failed) => Err(failed.clone()),
-            None => Ok(()),
-        }
+        let mut failed =
+            (self.threads.iter()).filter_map(|(shared, _)| shared.mail().failed.clone());
+        failed.next().map_or(Ok(()), Err)
     }
 
     pub(crate) fn stop(mut self) -> Result<(), String> {
-        self.shared.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            return Err("the peer's thread panicked".to_owned());
+        for (shared, _) in &self.threads {
+            shared.stop.store(true, Ordering::Release);
+        }
+        for (_, thread) in &mut self.threads {
+            if thread.take().is_some_and(|thread| thread.join().is_err()) {
+                return Err("a peer's thread panicked".to_owned());
+            }
         }
         self.failed()
     }
@@ -264,7 +284,9 @@ impl<'s> Peer<'s> {
 
 impl Drop for Peer<'_> {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
+        for (shared, _) in &self.threads {
+            shared.stop.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -292,14 +314,23 @@ struct Flight {
     acked: bool,
 }
 
+/// One thread's sends of a phase: every `stride`-th of `sends` from `first` on.
 struct Phase {
     begin: u64,
-    sends: Vec<Planned>,
+    sends: Arc<[Planned]>,
+    first: usize,
+    stride: usize,
     next: usize,
     answers: Vec<Option<Answer>>,
     published: usize,
     closed: bool,
     waiting: [VecDeque<usize>; 3],
+}
+
+impl Phase {
+    fn send(&self, at: usize) -> Planned {
+        self.sends[self.first + at * self.stride]
+    }
 }
 
 const GETS: usize = 0;
@@ -320,14 +351,13 @@ fn stream<'e>(bodies: &'e [u8], planned: &Planned) -> Result<&'e [u8], String> {
         .ok_or_else(|| format!("a send names {len} bytes at {at}, outside the load's bodies"))
 }
 
-fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
-    let Setup {
-        far,
-        wire,
-        bodies,
-        classes,
-        cpu,
-    } = setup;
+fn run(
+    lanes: Vec<(usize, Port)>,
+    wire: &Wire,
+    (bodies, classes): (&[u8], &[Class]),
+    cpu: Option<usize>,
+    shared: &Shared,
+) -> Result<(), String> {
     if let Some(cpu) = cpu {
         let refused = CpuSet::from_cpus(&[cpu])
             .ok_or_else(|| format!("the peer's processor {cpu} is outside a seat's range"))?
@@ -376,8 +406,8 @@ fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
     .validate::<ClientRequest>(&config)
     .map_err(|refused| format!("the peer's endpoint: {refused:?}"))?;
     let mut budget = EngineBudget::new(usize::MAX);
-    let mut arenas = Vec::with_capacity(PEERS);
-    for _ in 0..PEERS {
+    let mut arenas = Vec::with_capacity(lanes.len());
+    for _ in &lanes {
         let arena = BufferArena::initialize(&config, TestPlatform::heap(4096), &mut budget)
             .map_err(|failure| format!("the peer's arena: {failure:?}"))?;
         arenas.push(arena);
@@ -397,9 +427,9 @@ fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
         .and_then(|capacity| ShardRoutes::new(capacity, &mut budget).ok())
         .map(Arc::new)
         .ok_or("the peer's shard routes")?;
-    let mut sessions = Vec::with_capacity(PEERS);
-    for (at, (port, requests)) in far.ports.into_iter().zip(tables).enumerate() {
-        let (principal, key) = wire.peers[at];
+    let mut sessions = Vec::with_capacity(lanes.len());
+    for (at, ((lane, port), requests)) in lanes.into_iter().zip(tables).enumerate() {
+        let (principal, key) = wire.peers[lane];
         let memory = ClientMemory {
             receive: &views[at],
             releases: &boards[at],
@@ -439,7 +469,7 @@ fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
             key: &key,
         }];
         let client = Client::initialize(config, memory, link, &entry, wire.epoch, &mut budget)
-            .map_err(|refused| format!("the peer's client {at}: {:?}", refused.error))?;
+            .map_err(|refused| format!("the peer's client {lane}: {:?}", refused.error))?;
         sessions.push(Session {
             client,
             held: [0; 3],
@@ -507,20 +537,12 @@ impl Turn<'_, '_> {
         self.retiring
             .retain(|(session, id)| !sessions[*session].client.retire(*id));
         if self.phase.is_none()
-            && let Some((begin, sends)) = shared.mail().offer.take()
+            && let Some(phase) = shared.mail().offer.take()
         {
             for most in &shared.most {
                 most.store(0, Ordering::Relaxed);
             }
-            self.phase = Some(Phase {
-                begin,
-                closed: sends.last().is_none_or(|last| last.at == 0),
-                answers: vec![None; sends.len()],
-                sends,
-                next: 0,
-                published: 0,
-                waiting: Default::default(),
-            });
+            self.phase = Some(phase);
         }
         let Some(mut phase) = self.phase.take() else {
             return Ok(());
@@ -546,7 +568,7 @@ impl Turn<'_, '_> {
             mail.answers
                 .extend(phase.answers[from..phase.published].iter().flatten());
         }
-        if phase.published != phase.sends.len() {
+        if phase.published != phase.answers.len() {
             self.phase = Some(phase);
         }
         Ok(())
@@ -573,7 +595,11 @@ impl Turn<'_, '_> {
                 }
             }
         }
-        let state = if active == PEERS { READY } else { OPENING };
+        let state = if active == self.sessions.len() {
+            READY
+        } else {
+            OPENING
+        };
         shared.state.store(state, Ordering::Release);
         Ok(())
     }
@@ -632,7 +658,8 @@ impl Turn<'_, '_> {
 
     fn admit(&mut self, phase: &mut Phase, now: u64, now_us: u64) -> Result<bool, String> {
         let mut admitted = false;
-        while let Some(planned) = phase.sends.get(phase.next).copied() {
+        while phase.next < phase.answers.len() {
+            let planned = phase.send(phase.next);
             if phase.begin.saturating_add(planned.at) > now {
                 break;
             }
@@ -676,12 +703,12 @@ impl Turn<'_, '_> {
         kind: usize,
         now_us: u64,
     ) -> Result<bool, String> {
-        let planned = phase.sends[send];
+        let planned = phase.send(send);
         let class = self.class(&planned)?;
         let (metadata, body) = (class.metadata as u32, class.body as u32);
         let due_us = (phase.begin.saturating_add(planned.at) / 1_000).min(now_us);
-        for turn in 0..PEERS {
-            let at = (send + turn) % PEERS;
+        for turn in 0..self.sessions.len() {
+            let at = (send + turn) % self.sessions.len();
             let session = &mut self.sessions[at];
             let held: u32 = session.held.iter().sum();
             if held >= self.slots || session.held[kind] >= self.bounds[kind] {
@@ -749,12 +776,9 @@ impl Turn<'_, '_> {
         });
         let mut mail = shared.mail();
         mail.gone = true;
-        let (answered, sends) = match phase {
+        let (answered, published) = match phase.or_else(|| mail.offer.take()) {
             Some(phase) => (phase.answers, phase.published),
-            None => (
-                vec![None; mail.offer.take().map_or(0, |(_, sends)| sends.len())],
-                0,
-            ),
+            None => (Vec::new(), 0),
         };
         let unsent = Answer {
             sent: 0,
@@ -764,7 +788,7 @@ impl Turn<'_, '_> {
             copied: false,
             end_kind: End::Unanswered,
         };
-        let rest = answered.into_iter().skip(sends);
+        let rest = answered.into_iter().skip(published);
         mail.answers
             .extend(rest.map(|answer| answer.unwrap_or(unsent)));
     }
@@ -791,7 +815,7 @@ impl Turn<'_, '_> {
             let Some(flight) = self.flights[slot].as_mut() else {
                 continue;
             };
-            let planned = phase.sends[flight.send];
+            let planned = phase.send(flight.send);
             let bytes = stream(self.bodies, &planned)?;
             let client = &mut self.sessions[flight.session].client;
             let ended = match (flight.op, flight.id) {
@@ -884,7 +908,7 @@ impl Turn<'_, '_> {
         {
             self.retiring.push((flight.session, id));
         }
-        let key = phase.sends[flight.send].key;
+        let key = phase.send(flight.send).key;
         if let Some(slots) = self.keys.get_mut(&key) {
             slots.retain(|&held| held != slot);
             if slots.is_empty() {
@@ -897,38 +921,74 @@ impl Turn<'_, '_> {
 
 impl loads::Peer for Peer<'_> {
     fn ready(&mut self) -> Result<bool, String> {
-        self.shared.go.store(true, Ordering::Release);
         self.failed()?;
-        Ok(self.shared.state.load(Ordering::Acquire) == READY)
+        let ready = |(shared, _): &(Arc<Shared>, _)| {
+            shared.go.store(true, Ordering::Release);
+            shared.state.load(Ordering::Acquire) == READY
+        };
+        Ok(self
+            .threads
+            .iter()
+            .map(ready)
+            .fold(true, |all, one| all && one))
     }
 
     fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
         self.failed()?;
-        let mut mail = self.shared.mail();
-        if mail.gone {
-            return Err("the owner closed the rings".to_owned());
-        }
-        if mail.owed != 0 || mail.offer.is_some() {
+        if self.taken != self.offered {
             return Err("the phase before has sends with no answer taken".to_owned());
+        }
+        let stride = self.threads.len();
+        let closed = sends.last().is_none_or(|last| last.at == 0);
+        let sends: Arc<[Planned]> = sends.into();
+        let mut phases: Vec<_> = (0..stride)
+            .map(|first| Phase {
+                begin: 0,
+                first,
+                stride,
+                next: 0,
+                answers: vec![None; (sends.len() + stride - 1 - first) / stride],
+                published: 0,
+                closed,
+                waiting: Default::default(),
+                sends: Arc::clone(&sends),
+            })
+            .collect();
+        let mut mails: Vec<_> = (self.threads.iter())
+            .map(|(shared, _)| shared.mail())
+            .collect();
+        if mails.iter().any(|mail| mail.gone) {
+            return Err("the owner closed the rings".to_owned());
         }
         let now = loads::clock().ok_or("the load's clock gave no reading")?;
         let begin = now.saturating_add(LEAD_NS);
-        mail.owed = sends.len();
-        mail.offer = Some((begin, sends.to_vec()));
+        for (mail, mut phase) in mails.iter_mut().zip(phases.drain(..)) {
+            phase.begin = begin;
+            mail.offer = Some(phase);
+        }
+        (self.offered, self.taken) = (sends.len(), 0);
         Ok(begin)
     }
 
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {
         self.failed()?;
-        let mut mail = self.shared.mail();
-        mail.owed -= mail.answers.len();
-        into.extend(mail.answers.drain(..));
-        Ok(mail.owed == 0 && mail.offer.is_none())
+        let mut mails: Vec<_> = (self.threads.iter())
+            .map(|(shared, _)| shared.mail())
+            .collect();
+        let threads = mails.len();
+        while let Some(answer) = mails[self.taken % threads].answers.pop_front() {
+            into.push(answer);
+            self.taken += 1;
+        }
+        Ok(self.taken == self.offered)
     }
 
+    /// With two threads, each count is the sum of the two threads' peaks.
     fn most(&self) -> (u32, u32, u32) {
-        let [gets, large, small] = &self.shared.most;
-        let read = |count: &AtomicU32| count.load(Ordering::Relaxed);
-        (read(gets), read(large), read(small))
+        let read = |kind: usize| {
+            let peaks = self.threads.iter().map(|(shared, _)| &shared.most[kind]);
+            peaks.map(|peak| peak.load(Ordering::Relaxed)).sum()
+        };
+        (read(GETS), read(LARGE), read(SMALL))
     }
 }

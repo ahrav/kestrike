@@ -150,7 +150,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             },
             bodies: &bodies,
             classes: &CLASSES,
-            cpu: None,
+            cpus: Vec::new(),
         };
         body(Scene {
             owner,
