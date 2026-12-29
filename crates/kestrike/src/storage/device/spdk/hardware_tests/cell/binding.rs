@@ -2356,6 +2356,13 @@ pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u3
     Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))
 }
 
+pub(crate) fn write_cut(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().write_cut))
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].
@@ -2372,13 +2379,6 @@ pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
         return Ok(false);
     };
     Ok(planned(kind, rated)?.kept_tails().is_some())
-}
-
-pub(crate) fn write_cut(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
-    let Some(kind) = DeviceKind::parse(kind) else {
-        return Ok(None);
-    };
-    Ok(Some(planned(kind, rated)?.shaped().write_cut))
 }
 
 /// # Errors

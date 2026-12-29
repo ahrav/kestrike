@@ -2289,6 +2289,10 @@ pub(crate) fn read_buffer(_kind: &str, _rated: Option<&Rated>) -> Result<Option<
     Ok(None)
 }
 
+pub(crate) fn write_cut(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    Ok(None)
+}
+
 pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
     Ok(None)
 }
