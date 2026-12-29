@@ -81,9 +81,12 @@
 //!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of the
 //!   volume that passes INCARNATION-ORDER and the replay checks, with one exception: a `Starting` status with no
 //!   entry that carries the exit label `held` and a later incarnation than the latch's keeps the latch
-//!   (STARTING-ORDER in [`super`]). [`Agent::expire`] clears a latch kept this way once the first such status the
-//!   agent took since the latch was set is more than the restart grace old. The count starts once: a later
-//!   `Starting` status labelled `held` leaves it running, and a final held status that replaces the latch ends it.
+//!   (STARTING-ORDER in [`super`]). A caller that refused a frame of a later incarnation's process for its link
+//!   version has no status of that process to give: it gives a notice of the incarnation ([`Inputs::unread`]), which
+//!   leaves the latch as such a `Starting` status does. [`Agent::expire`] clears a latch once the first status or
+//!   notice of either kind the agent took since the latch was set is more than the restart grace old. The count
+//!   starts once: a later one of either kind leaves it running, and a final held status that replaces the latch
+//!   ends it.
 //!   The latch also clears on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
 //!   the agent, which keeps it in memory only. A `Starting` status with no entry is its incarnation's first, so one
@@ -1229,19 +1232,26 @@ impl Agent {
         own.then_some(entry)
     }
 
-    /// Whether the receipt of this agent's next turn takes `status` and a seal can carry its entry, read
-    /// against the agent as it stands, with nothing changed: the entry is the status's own
+    /// Whether the receipt of the next turn takes `status` and a seal can carry its entry, for an agent that is
+    /// given no sync, read against the agent as it stands, with nothing changed: the entry is the status's own
     /// ([`Agent::own_entry`]) and encodes under the status's phase and exit label ([`Agent::stamped`]), and
     /// the status is of no incarnation below its volume's newest, of no earlier tenure than its
     /// incarnation's baseline, and no sample of that tenure whose `io` or `completions` fell. `receive` owns
     /// the order and replay rules and the seal owns the encoding: this function reads both a second time, and
     /// the case `takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do` holds its answer to what
     /// the agent does with each status. The receipt's fourth rule drops a `Starting` status with no entry
-    /// behind its incarnation's end, and a status with no entry has none for a seal either. A caller asks for
-    /// each status of a turn ahead of that turn: a cell gives two statuses in one turn only as its first
-    /// slot's status and then the final held status that follows it ([`Agent::follows`]), which names no
-    /// tenure, carries an entry and is of no lower incarnation, so the first one's receipt changes no answer
-    /// for the second. Its one caller is the supervisor's sealer, which no default build holds.
+    /// behind its incarnation's end, and a status with no entry has none for a seal either. Under a sync that
+    /// does not support a final held status the receipt sets no latch of it and no seal carries it
+    /// ([`Agent::stands`]), and this function answers true: its one caller is the supervisor's sealer, whose
+    /// agent is given none and which no default build holds. That caller asks for
+    /// each status of a turn ahead of that turn, and the first one's receipt changes no answer for the second
+    /// by the order in which the supervisor's shell fills the cell: it publishes the running incarnation's
+    /// statuses alone, a final one it hands over behind that incarnation's end among them, and takes the cell
+    /// ahead of each start, so a cell gives two statuses in one turn only
+    /// as its first slot's status and then the final held status that follows it ([`Agent::follows`]), which
+    /// names no tenure, carries an entry and is of no lower incarnation. The cell itself keeps no such order:
+    /// from one filled with a `Starting` status of a later incarnation and then a final held status of an
+    /// earlier one, this function answers true for the second and `receive` drops it.
     #[cfg_attr(
         not(test),
         allow(dead_code, reason = "the supervisor's sealer alone calls it")
@@ -1293,8 +1303,8 @@ impl Agent {
     /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
     /// status latches, replacing its volume's latch, and every other status of the volume clears the volume's
     /// latch but one: a `Starting` status with no entry that carries the exit label `held` and a later incarnation
-    /// than the latch's leaves the latch, and [`Agent::expire`] clears it once the first such status, taken at
-    /// `now`, is more than the restart grace old. A final held status that no record of the last sync supports
+    /// than the latch's leaves the latch and starts its restart grace at `now`, where it does not run
+    /// ([`Agent::carry`]). A final held status that no record of the last sync supports
     /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
     /// sync every final held status the agent takes latches. `receive` calls this for a status that names no tenure
     /// and [`Agent::unlatch`] for a status that names one, which is no final held status.
@@ -2077,8 +2087,9 @@ impl Agent {
     /// Sets the restart grace. `sync` keeps a status
     /// whose role the records no longer list, and whose volume holds no latch that keeps it, while its receipt is at
     /// most the grace
-    /// old. [`Agent::expire`] ends a latch once the first `Starting` status labelled `held` that kept it is more than
-    /// the grace old. [`Agent::healthy`] classifies a process as silent when its row's silence, counted from
+    /// old. [`Agent::expire`] ends a latch once the first evidence of a later incarnation that left it
+    /// ([`Agent::carry`]) is more than the grace old. [`Agent::healthy`] classifies a process as silent when its
+    /// row's silence, counted from
     /// [`Received::since`], exceeds the grace, with a `Parked` or `Closing` row exempt while its own receipt is
     /// fresh, and counts a standby-named role with no status once the first sync in the
     /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run

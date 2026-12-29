@@ -4253,11 +4253,10 @@ fn a_turn_that_takes_two_statuses_counts_each_as_the_agent_s_receipt_takes_it() 
 /// part: both frames stand ahead of the status in the pipe, so a turn that takes the status finds both
 /// counted. The report sealed behind the second child's frame reads 3, by a turn whose takes gave no
 /// status: the first child's status leaves the cell in the turn that reads it, ahead of that child's end,
-/// and the second child
-/// publishes none. A later seal of the same writer boot reads 3 again, and the cell holds no count behind
-/// the supervision. A turn that handed the agent no count of the cell's would seal 0 throughout, one that
-/// handed a count it left in the cell would seal more with each turn, and one that took the cell's count
-/// only where a take gave a status would seal 2 and never the second child's frame.
+/// and the second child publishes none. A later seal of the same writer boot reads 3 again, and the cell
+/// holds no count behind the supervision. A turn that handed the agent no count of the cell's would seal 0
+/// throughout, one that handed a count it left in the cell would seal more with each turn, and one that
+/// took the cell's count only where a take gave a status would seal 2 and never the second child's frame.
 #[test]
 fn a_report_counts_each_status_the_shell_refused_for_its_link_version_once() {
     exact_child::run(

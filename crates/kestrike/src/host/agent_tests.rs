@@ -7324,10 +7324,11 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
 /// [`Agent::takes`] answers for a status as the receipt and the seal then do with it. `receive` and the seal
 /// own the rules, and `takes` reads them a second time: this table holds the two readings together. Each
 /// row asks `takes` of one agent, gives that agent the status in a turn whose seal is due, and reads what
-/// the agent did: whether the status took its volume's row at that turn, whether the sealed report carries
+/// the agent did: whether it kept the status, as its volume's row taken at that turn or as its volume's
+/// latch, whether the sealed report carries
 /// the status's own entry under its phase and label, and the report's count of refused entries. Each row's
 /// entry says its row's number as its attempt count, so no other row's entry reads as its own. The
-/// expectations are literals, and `takes` answers true exactly where the status took the row and the report
+/// expectations are literals, and `takes` answers true exactly where the agent kept the status and the report
 /// carries its entry. The rows stand on each side of each rule: a tenure's sample again with equal counts is
 /// taken, and one whose `io` fell or whose `completions` fell is dropped; a status of an earlier tenure is
 /// dropped, and one of a later tenure with lower counts and one of a later incarnation under an earlier
@@ -7335,7 +7336,8 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
 /// taken; an entry that is its status's own and does not encode under the status's exit label is taken by
 /// the receipt and left out by the seal, which counts it; a final held status is taken and sealed from its
 /// latch; a `Starting` status with no entry of that incarnation is dropped behind it, and one of the next
-/// incarnation, and a second one of that, are taken and carry nothing. A `receive` whose rule changed
+/// incarnation, and a second one of that, are taken and carry nothing; and the final status of a hold on a
+/// collided load, which takes no row and is latched, is sealed from its latch. A `receive` whose rule changed
 /// and left `takes` behind, or a `takes` that read a rule otherwise, fails the row on that rule's side.
 #[test]
 fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
@@ -7383,7 +7385,8 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
             Phase::Starting,
         )
     };
-    // The row's name, its status, whether the receipt takes it, whether the seal carries its entry, and the
+    let held_load = collided_load_final(&record(1, OWN, Some(11)), run(10));
+    // The row's name, its status, whether the agent keeps it, whether the seal carries its entry, and the
     // report's count of refused entries.
     let rows = [
         (
@@ -7485,9 +7488,16 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
             false,
             0,
         ),
+        (
+            "a held load's final status, which takes no row",
+            numbered(15, held_load),
+            true,
+            true,
+            0,
+        ),
     ];
     let mut agent = agent();
-    for (turn, (name, status, took, carried, refused)) in (0..).zip(rows) {
+    for (turn, (name, status, keeps, carried, refused)) in (0..).zip(rows) {
         let now = turn * REPORT_US;
         let said = agent.takes(&status);
         let inputs = Inputs {
@@ -7503,12 +7513,12 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
         let row = |kept: &super::Received| kept.status == status && kept.at == now;
         let own = Agent::own_entry(&status).map(|own| Agent::stamped(&status, own));
         let did = (
-            agent.statuses.iter().any(row),
+            agent.statuses.iter().any(row) || agent.latched.contains(&status),
             own.is_some_and(|own| report.entries.contains(&own)),
             out.entries_refused,
         );
-        assert_eq!(did, (took, carried, refused), "{name}");
-        assert_eq!(said, took && carried, "{name}");
+        assert_eq!(did, (keeps, carried, refused), "{name}");
+        assert_eq!(said, keeps && carried, "{name}");
     }
 }
 

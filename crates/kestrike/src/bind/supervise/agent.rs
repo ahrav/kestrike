@@ -16,7 +16,9 @@
 //!   the key are that directory's lab store's, so two state directories on one host give two writer boots
 //!   of one host number, each under its own directory's key and with its own volume's statuses, and
 //!   neither report is the whole host's.
-//! - LOCAL-ALONE: the agent is given what the shell took from the volume's cell (COUNT-ONCE) and no more: no
+//! - LOCAL-ALONE: the agent is given what the shell took from the volume's cell (COUNT-ONCE), the shell's
+//!   notice of a child whose statuses it does not read (LATEST-INSTALLED) and the volume's count of recovery
+//!   attempts (ATTEMPTS-SINCE-BOOT), and no more: no
 //!   sync, no heartbeat and no probe message, an untrusted detector clock and the unavailable host sample.
 //!   Its detector bounds are valid constants ([`WATCH`]) that no peer exercises, since an agent with no sync
 //!   tracks no host. So a report of this agent reads its detector 0 of 0, its producer gauge unavailable and
@@ -33,7 +35,8 @@
 //!   empties the count, so the agent sums each such frame once, and a report states the sum since its
 //!   writer's boot. A call that returns behind its first take leaves the count in the cell for the next
 //!   turn that builds inputs, and a count handed where no seal is due stands in the next report.
-//! - DUE-TURN: a call of [`Sealer::turn`] gives the agent a turn where its takes gave a status, or where
+//! - DUE-TURN: a call of [`Sealer::turn`] gives the agent a turn where its takes gave a status, where a
+//!   notice of a child whose statuses the shell does not read stands ([`Sealer::unread`]), or where
 //!   the time has come that the agent's last turn named for its next work, a due seal among it
 //!   (`Outputs::deadline` of `host::agent`), or where that turn named no time. Every other call returns
 //!   behind its first take: the agent has nothing to read and nothing due. So a status is given to the agent
@@ -59,12 +62,15 @@
 //!   holds the status fresh.
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
-//!   the freshness rule: through a successor's `Starting` status labelled `held` for up to the restart
-//!   grace, and for as long as no later start publishes a status. A later child that runs and publishes
-//!   frames of an unsupported link version alone publishes no status in that sense: the shell counts and
-//!   drops each frame (COUNT-ONCE) and tells the agent of no later incarnation, so each report carries its
-//!   predecessor's held entry under a new sequence and stamp, beside a count of refused statuses that
-//!   rises, for as long as that child runs. A refused seal and a failed install are
+//!   the freshness rule: for as long as the agent has no evidence of a later child, and for up to the
+//!   restart grace behind the first such evidence where a later child leaves the latch. That evidence is a
+//!   successor's `Starting` status labelled `held`, or the first frame of a successor that the shell refused
+//!   for its link version: the shell counts and drops each such frame (COUNT-ONCE), builds no status of it,
+//!   and tells the agent of the first one of each child by the volume and the running incarnation
+//!   ([`Sealer::unread`]). Neither a later `Starting` status labelled `held` nor a later frame starts the
+//!   grace again. So a child whose every frame is refused leaves its predecessor's held entry in the reports
+//!   for the grace at most, beside a count of refused statuses that rises, and each report behind it carries
+//!   no entry of the volume until the agent takes a status with one. A refused seal and a failed install are
 //!   returned as an [`Unsealed`] for the shell to say, once: for the first such turn behind the agent's
 //!   construction or behind an install that succeeded, and for none behind it until an install has
 //!   succeeded. The once is counted at the return and not at the line's acceptance: where the shell's
@@ -74,21 +80,19 @@
 //!   held status of a store cycle the reset erased until the next child reports.
 //! - ATTEMPTS-SINCE-BOOT: a report counts a volume's recovery attempts since its writer's boot
 //!   (`Recovery::attempts` of `failover::report`), and an owner process counts its own incarnation's. This
-//!   agent's writer lives through the supervision's children, so [`Sealer::turn`] gives the agent each
-//!   status with the highest counts of the volume's earlier incarnations added to its own incarnation's
-//!   highest, saturating, and a status with no count as it came. A count is taken only from a status the
-//!   agent takes and whose entry a seal can carry (`Agent::takes` of `host::agent`): a status the agent's
-//!   receipt drops, as a late one of an earlier incarnation or of an earlier tenure or as a sample whose
-//!   progress counts fell, and a status whose entry the agent refuses or that does not encode under the
-//!   status's phase and exit label, is given as it came and moves no count, so the boot's count is the sum,
+//!   agent's writer lives through the supervision's children, so the sealer sums the highest counts of the
+//!   volume's incarnations, saturating, apart from the statuses that said them, which reach the agent as
+//!   they came. It gives the agent the sum in every turn that builds its inputs, a turn with no status among
+//!   them (`Inputs::attempts` of `host::agent`), and a seal lays the sum into each entry of the volume that
+//!   says a count: a fresh, a latched and a retained status's alike. An entry that says no count keeps none.
+//!   So no report of one writer boot says a lower count than a report sealed before it. A count is taken
+//!   only from a status the agent takes and whose entry a seal can carry (`Agent::takes` of `host::agent`):
+//!   a status the agent's receipt drops, as a late one of an earlier incarnation or of an earlier tenure or
+//!   as a sample whose progress counts fell, and a status whose entry the agent refuses or that does not
+//!   encode under the status's phase and exit label, moves no count, so the boot's count is the sum,
 //!   over the incarnations the agent took a status of, of the highest count the agent took. The sum is a
-//!   lower bound: an attempt of a child that ended ahead of a
-//!   status that reported it, or whose status the cell replaced or refused, is not counted. A status of an
-//!   earlier incarnation than the newest one counted is given as it came, and the agent's order of
-//!   incarnations drops it. An entry's count is the boot's sum as of its status's receipt: the agent can
-//!   seal a retained row of an earlier tenure behind a report that carried a later status, so such an entry
-//!   can state a lower count than a report sealed before it, and a reader takes the highest count of one
-//!   writer boot.
+//!   lower bound of what the children attempted: an attempt of a child that ended ahead of a
+//!   status that reported it, or whose status the cell replaced or refused, is not counted.
 
 use std::fmt;
 use std::io;

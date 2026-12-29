@@ -49,7 +49,9 @@
 //!   the child's last line, gives the core the status and keeps of it what the child's
 //!   end reads: its phase, and the status itself only where the cell refused it. A frame the reader
 //!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
-//!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. A
+//!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. The first
+//!   frame of a child that is refused for its link version is told to the supervision's agent as well, by
+//!   the supervised volume and the incarnation the child was started as (LATEST-INSTALLED of `agent`). A
 //!   status of another shard than the lab store's is dropped as one of another volume is. A
 //!   publication the cell refuses is dropped while the child runs: the child's next status replaces it.
 //! - HAND-OVER-BY-THE-KEEPER: behind an exit by status that the wait returned, the shell gives the keeper,
@@ -72,30 +74,35 @@
 //!   status, and that status carries the end's label.
 //! - AGENT-TURN: where the supervision built an agent (`agent`), the shell gives it a turn behind each
 //!   `poll` of the loop, in a turn with a child behind that child's frames, and a turn ahead of every
-//!   start, as the first act of the start's carrying-out. In the turn that reaps a child the agent's turn
+//!   start, once the tick that asks the core for it is due. In the turn that reaps a child the agent's turn
 //!   stands behind the wait and the reading of the end's time and ahead of the end's handing to the core:
 //!   at the wait the cell holds what that turn's frames published, and the time that turn's install takes
-//!   is no part of the child's run as the core reads it. An install of the turn ahead of a start and one
-//!   of a turn with a child that reaps nothing stand inside the reading of a run: the turn ahead of a
-//!   start runs behind the reading of the tick that dates the start, and an install in a turn that reaps
-//!   nothing delays the reading of the child's end by the time it takes, as every other write of a turn
+//!   is no part of the child's run as the core reads it. The turn ahead of a start stands ahead of the one
+//!   reading of the clock that the core takes for the start's spacing and for the tick that dates it, so
+//!   the time that turn's install takes is no part of that start's run either. An install of a turn with a
+//!   child that reaps nothing stands inside the reading of a run: it delays the reading of the child's end
+//!   by the time it takes, as every other write of a turn
 //!   does. So such an install can move, by its own length, what the core reads from a run's length
 //!   (`Core::end` of `host::supervise`): its answer to a planned end at the roll's least period of 50 s,
 //!   which backs off nothing behind a run of that length and the first backoff behind a shorter one, and
-//!   its count of ends, which starts over behind a run longer than the restart grace. An install of a
-//!   turn with no child, in the loop's rest, stands in no run: behind the reading of the last end's time
+//!   its count of ends, which starts over behind a run longer than the restart grace of 60 s. An install of
+//!   a turn with no child, in the loop's rest, stands in no run: behind the reading of the last end's time
 //!   and ahead of the tick that dates the next start. It changes neither run's length nor the backoff the
-//!   core chose; where it runs past the backoff's end it delays that tick by as long, and a stop asked
-//!   meanwhile is read ahead of the tick, so that the successor is not started. A wait's error that
+//!   core chose. Where an install behind a `poll` runs past the backoff's end it delays that tick by as
+//!   long, and a stop asked meanwhile is read ahead of the tick, so that the successor is not started; an
+//!   install of a due tick's own turn delays the start by as long, and a stop asked meanwhile is read
+//!   behind the start. A wait's error that
 //!   ends the supervision is
 //!   returned behind the agent's turn as well. A turn is the two takes of the cell and, where
 //!   they gave a status or the agent's work is due, the agent's own turn over what they gave and the
 //!   install of a report it sealed (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
-//!   holds when a start is carried out, a final status the keeper handed over among them, reaches the
+//!   holds when a start falls due, a final status the keeper handed over among them, reaches the
 //!   agent ahead of the successor's first status, which replaces an untaken one in the cell, and the turn
 //!   ahead of the start seals it where a seal is due. A due tick's start comes back from the loop's rest
-//!   with no `poll`, so the turn in the start is the one take between a hand-over that closed at the
-//!   backoff's end and the successor. The turn is the shell's scheduling and gives the core no event: it
+//!   with no `poll`, so the due tick's turn is the one take between a hand-over that closed at the
+//!   backoff's end and the successor. That order is the shell's and not the cell's, and the agent rests on
+//!   it: a child's final status reaches the agent ahead of each status of its successor and of the notice of
+//!   a successor whose frames are refused. The turn is the shell's scheduling and gives the core no event: it
 //!   changes no hand-over, and a start, the reading of a stop and a backoff only by the time an install
 //!   takes, as stated above, and what a turn left undone is one line on the error
 //!   stream, said where a seal or an install first fails and again only behind an install that succeeded

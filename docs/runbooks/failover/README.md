@@ -784,17 +784,21 @@ the supervisor gives its agent no sync, so no `producer-missing` ticket
 follows from it. In this file, as in any host report, a status that is refused
 for its link version adds no entry and takes none away, so an entry of the
 volume can stand beside a count `other_version_statuses` that rises. Such an
-entry is the final held status of a child that has ended, which the agent
-keeps until it takes a later status of the volume that carries an entry, names
-a tenure or lacks the label `held`; an agent that is given a sync keeps it
-only while the records of its last sync support it. A later child that
-publishes a `Starting` status with the label `held` and nothing more leaves
-the entry in each report for up to the restart grace of 60 s from that status,
-and a child behind it that publishes statuses of an unsupported link version
-alone neither ends that grace nor starts it again; with no such `Starting`
-status the entry stands in each report for as long as such a child runs. The
-volume has no entry only where no held status stands for it and its last
-status is stale, which an ordinary status is 3 s behind its receipt. So
+entry is the last status of a child that has ended: an ordinary one for the
+3 s behind its receipt in which it is fresh, or a final held one. The agent
+keeps a final held status until it takes a later status of the volume, with
+one exception: a `Starting` status of a later child that carries the label
+`held` and no entry leaves it for up to the restart grace of 60 s from that
+status. An agent that is given a sync keeps it only while the records of its
+last sync support it. The supervisor also tells its agent of each child's
+first status that it refuses for its link version, and that status starts the
+same grace; neither a later `Starting` status nor a later refused one starts
+it again. So behind a child whose statuses are all refused the entry of a
+child before it stands in a report for 60 s at most, counted from the first of
+them, and for as long as no later child publishes or writes a status it stands
+in each. The volume has no entry where no held status stands for it and its
+last status is stale or carries no entry, as a child's first `Starting` status
+does. So
 neither an entry, nor its absence, nor a quiet alarm shows that the running
 child's statuses are accepted. The supervisor says one line on its error
 stream for each child's first status that it refuses for its link version,

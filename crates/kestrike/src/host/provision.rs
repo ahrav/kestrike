@@ -164,9 +164,9 @@ use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::supervise::{OPEN_NAME, RECORD_NAME, REPORT_NAME, emptied_in_place, reset_files};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
-    KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX,
-    STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX, check_record_name, identity_reach,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DISPLACED_SUFFIX, Family, HOST_KEY_NAME,
+    HeldDirectory, Host, KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock,
+    REFUSAL_PREFIX, STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX, check_record_name, identity_reach,
     private_canonical_outside_proc, sweep,
 };
 use crate::entropy::EntropyError;
@@ -276,7 +276,7 @@ impl fmt::Display for Unplaced {
             Self::Staging(place) => {
                 write!(
                     f,
-                    "the name of {place} is a staging name, which a record write removes"
+                    "the name of {place} ends in {STAGING_SUFFIX:?} or {DISPLACED_SUFFIX:?}, in some ASCII case, which the record writer reserves for its own entries"
                 )
             }
             Self::Above(place, path) => {
