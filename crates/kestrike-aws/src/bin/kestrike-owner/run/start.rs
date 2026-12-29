@@ -71,11 +71,13 @@
 //!   the bring-up asks of its caller behind a held release.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
 //!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
-//!   took is written before the process ends, the open's line among them. The stop guard stands from ahead
-//!   of the bind until behind that drain, so a stop request inside the run's end sets its flag and ends no
-//!   process ahead of its lines. Behind the guard's drop, while the run's values drop and the process
-//!   returns, a SIGTERM meets the default action again and ends the process by the signal, with its lines
-//!   whole and its status lost. An end whose lines were not all written whole says so by one line on
+//!   took is written before the process ends, the open's line among them. The stop guard stands from behind
+//!   the bind of the run's thread to the owner's CPU until behind that drain, so a stop request inside the
+//!   run's end sets its flag and ends no process ahead of its lines. The guard's drop tries to put back the
+//!   action that its install replaced, which need not be the default one. Where the default action stands
+//!   again behind the drop, a SIGTERM that lands while the run's values drop and the process returns ends
+//!   the process by the signal, with its lines whole and its status lost. An end whose lines were not all
+//!   written whole says so by one line on
 //!   standard error that names standard output's last tally, which stands behind that handoff's end,
 //!   where standard error still takes a line, and by its status, but for the three ends that keep their
 //!   own (`lines::written`).

@@ -89,12 +89,14 @@
 //! them, which no code checks: the wipe of the volume and the `reset` are the rule for it. That covers a
 //! deadline a newer checkpoint carries over from an older one. What a load under the other provider does
 //! stands behind that load's own clock checks, which come ahead of every entry: an untrusted reading, a
-//! reading wider than the host's bound and a load with no monotonic sample ahead of its reading each refuse
-//! the whole warm load for its clock, and on aarch64 `SegmentV2` reads untrusted wherever the attempt that
-//! supplied its snapshot found the segment's writer to be no audited build (`AUDITED_WRITERS`). The writer
-//! is judged at that attempt: a reader can use an ordered snapshot again for under 100 ms with no new check
-//! of the writer's process, so it can read trusted just behind a change of the writer. Past those checks a
-//! `SegmentV2` reader holds the fixture's deadlines, which lie
+//! reading wider than the host's bound and a load with no monotonic sample ahead of its reading each refuse,
+//! for its clock, a warm load that may hold a present pair, in an entry the replay kept or dropped or on a
+//! failed or lost data unit, and no other load, since the conversion omits an absent pair at every
+//! reading. On aarch64 `SegmentV2` reads untrusted wherever the attempt that supplied its snapshot found the
+//! segment's writer to be no audited build (`AUDITED_WRITERS`). The writer is judged at that attempt: a
+//! reader can use an ordered snapshot again for under 100 ms with no new check of the writer's process, so
+//! it can read trusted just behind a change of the writer. Past those checks a `SegmentV2` reader holds the
+//! fixture's deadlines, which lie
 //! within one lifetime of the fixture's fixed instant, against its own reading: where that reading's earliest
 //! bound has reached such a deadline, as a trusted reading of the true time has, it omits the entry from its
 //! warm load as expired, with no refusal. Past the same checks the lab clock refuses, as a backward step,

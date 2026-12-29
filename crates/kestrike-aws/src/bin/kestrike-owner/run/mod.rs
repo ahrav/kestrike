@@ -78,9 +78,10 @@
 //! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
 //!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
 //!   that says so; a host in no role the incarnation function runs ends with the same status.
-//! - A mark of the running boot is lifted by a proven stop of this process alone, and a mark of another boot
-//!   by the admission that reads it stale. The run reads no option, no environment word and no operator's
-//!   word for a mark.
+//! - A mark that this start laid is lifted behind a proven stop of this process alone. A mark of the running
+//!   boot that an earlier process left is lifted by a start's proof of a quiet controller (`quiet_boot`),
+//!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads
+//!   no option, no environment word and no operator's word for a mark.
 //! - Behind a start or a stop that leaves a device in reach of memory, of the controller or of the port, and
 //!   behind a bring-up or an incarnation that unwinds, on a host with an IOMMU and on one without, the
 //!   process does not end: it prints the cause once, keeps its custody, the owner lock and the arena where

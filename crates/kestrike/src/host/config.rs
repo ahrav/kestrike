@@ -509,7 +509,8 @@ type Lines<'t> = (
     BTreeMap<u32, &'t str>,
 );
 
-/// Where a key's value is kept: the place of a field in [`FIELDS`] or in [`OPTIONAL`], or a client's number.
+/// Where a key's value is kept: the place of a field in [`FIELDS`], in [`DEFAULTED`] or in [`OPTIONAL`], or
+/// a client's number.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
@@ -608,9 +609,11 @@ impl Config {
     /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
     /// clients behind `port`; `Value` for a key of [`DEFAULTED`] that is present and outside its type,
     /// `engine_bytes` ahead of `clock`; `Value` for a rate of the volume that is present and no count above
-    /// zero, then
-    /// `Rates` for one rate without the other; then `Limits`, `Bounds` and `Periods` from the constructors,
-    /// each with the keys it was handed. No file returns `Disagree`.
+    /// zero, then `Rates` for one rate without the other; then `Limits` and `Bounds` from their constructors,
+    /// each with the keys it was handed; `PairCap`, naming `registrant_max`, for bounds whose pair cap is
+    /// below `PAIR_CAP_MIN`; `WindowSettle`, naming `window_us`, for a window that reaches the detach settle
+    /// floor (`window_reaches`); and `Periods` from its constructor, with the keys it was handed. No file
+    /// returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
