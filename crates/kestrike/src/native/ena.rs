@@ -789,6 +789,7 @@ impl<'e> EnaPort<'e> {
             _thread: PhantomData,
         };
         port.leased_behind(registration, Self::configure, |port| {
+            let _table = shared.table();
             // SAFETY: the callback only stores to the leaked flag, which outlives every delivery.
             native("callback", unsafe {
                 sys::rte_eth_dev_callback_register(
