@@ -1033,7 +1033,7 @@ fn a_controller_s_loss_ends_every_owner_and_the_mark_is_handed_back_behind_a_pro
 #[test]
 fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_drive_and_the_boot_s_mark()
  {
-    use crate::host::several::{Closed, Held as Kept, close};
+    use crate::host::several::{Closed, Held as Kept, close, stays, unstarted};
 
     let setup = crate::bind::authority_tests::Setup::new();
     let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
@@ -1043,10 +1043,11 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
     let ran = looped(drive.marked(laid), &quiet, |stop| {
         behind += u32::from(!quiet.ends.lock().unwrap().is_empty());
         if behind == 100 {
-            let said = quiet.said.lock().unwrap().len();
+            let said = quiet.said.lock().unwrap().clone();
             assert_eq!(
-                said, 1,
-                "the line is said at the held end, ahead of the stop of all"
+                said,
+                [stays(1), unstarted(1, 1)],
+                "the lines are said at the held end, ahead of the stop of all"
             );
         }
         stop.store(behind > 200, Ordering::Release);
@@ -1066,8 +1067,8 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
     assert_eq!(ends, [(0, true), (1, false)]);
     assert_eq!(
         *quiet.said.lock().unwrap(),
-        [crate::host::several::stays(1)],
-        "the held end said its one line"
+        [stays(1), unstarted(1, 1), unstarted(0, 1)],
+        "the held end said its lines, and the neighbour's end behind the lost port says that it starts no more"
     );
     let asked = Cell::new(false);
     let functions = || {
@@ -1560,7 +1561,7 @@ fn a_lent_driver_s_stop_gives_its_proof_once_the_device_answered_and_none_past_f
         clock.set(clock.get() + DRAIN_BOUND_US);
         clock.get()
     };
-    let unproven = stopped(&mut stuck.disk, now_us, || {});
+    let unproven = unanswered(|| stopped(&mut stuck.disk, now_us, || {}));
     assert!(
         unproven.is_none() && stuck.disk.stop_proof().is_none(),
         "a device that answers nothing gives no proof"
