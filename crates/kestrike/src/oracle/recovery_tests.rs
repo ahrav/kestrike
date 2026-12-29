@@ -2070,6 +2070,117 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
     }
 }
 
+/// A publication of A that T0 invokes behind the capture of A is not what
+/// that capture row holds, here with no witness ahead of the capture or with
+/// one.
+///
+/// Behind a cover of the captured version the attempt keeps nothing owed,
+/// and beside a witnessed publication it makes no live-only entry owed and
+/// explains no restore of it. An attempt whose interval holds the capture
+/// may have landed ahead of it, and a second capture row of the cut behind
+/// the attempt can hold it: both keep A owed.
+///
+/// An acknowledged publication behind the capture did land. Beside it no
+/// witness makes A live-only, and it explains a hit that would otherwise
+/// show that a timed-out cover of the captured version removed nothing.
+#[test]
+fn a_publication_invoked_behind_the_capture_is_not_the_cuts_member() {
+    use super::tenure_golden::{CUT, T1};
+    const PLAIN: Rows = |s| attempt(s, 1, None);
+    const WITNESSED: Rows = |s| witnessed_attempt(s, None);
+    const RETRIES: Rows = |s| attempt(s, 2, None);
+    const COVERS_AND_RETRIES: Rows = |s| {
+        invalidate_version(s, 1, ACK);
+        attempt(s, 2, None);
+    };
+    const RECAPTURES: Rows = |s| {
+        attempt(s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    };
+    const REPUBLISHES: Rows = |s| {
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(2);
+        s.close(publication, Some(ACK));
+    };
+    const MAY_COVER_AND_HIT: Rows = |s| {
+        invalidate_version(s, 1, TIMED_OUT);
+        hit(s, K, A);
+    };
+    const MAY_COVER_REPUBLISHES_AND_HIT: Rows = |s| {
+        invalidate_version(s, 1, TIMED_OUT);
+        REPUBLISHES(s);
+        hit(s, K, A);
+    };
+    let restored_live_only = Due::LiveOnly(ActionKind::Restore);
+    for (case, ahead, behind, t1, due) in [
+        ("covered", PLAIN, COVERS_AND_RETRIES, OMITS, Due::Passes),
+        ("not covered", PLAIN, RETRIES, OMITS, Due::Lost),
+        (
+            "may be covered, a hit",
+            PLAIN,
+            MAY_COVER_AND_HIT,
+            OMITS,
+            Due::Lost,
+        ),
+        (
+            "may be covered, republished, a hit",
+            PLAIN,
+            MAY_COVER_REPUBLISHES_AND_HIT,
+            OMITS,
+            Due::Passes,
+        ),
+        (
+            "witnessed, republished, omitted",
+            WITNESSED,
+            REPUBLISHES,
+            OMITS,
+            Due::Lost,
+        ),
+        (
+            "witnessed, republished, restored",
+            WITNESSED,
+            REPUBLISHES,
+            RESTORES,
+            Due::Passes,
+        ),
+        ("live-only, omitted", WITNESSED, RETRIES, OMITS, Due::Passes),
+        (
+            "live-only, restored",
+            WITNESSED,
+            RETRIES,
+            RESTORES,
+            restored_live_only,
+        ),
+        (
+            "captured again, omitted",
+            WITNESSED,
+            RECAPTURES,
+            OMITS,
+            Due::Lost,
+        ),
+        (
+            "captured again, restored",
+            WITNESSED,
+            RECAPTURES,
+            RESTORES,
+            Due::Passes,
+        ),
+    ] {
+        judges(case, &around_the_capture(ahead, behind, t1), due);
+    }
+    for (successor, due) in [(OMITS, Due::Lost), (RESTORES, Due::Passes)] {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        let mut across = s.begin_publish(K, A, BODY, None);
+        across.set_version(2);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.close_custody(across, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        successor(&mut s);
+        judges("an attempt across the capture", &s.finish(), due);
+    }
+}
+
 /// A key search that stops at its bound decides no origin. The entry is
 /// then neither lost nor live-only, no use of it fails, and the search's
 /// reason is what the retention judgment leaves. A restore of an entry whose

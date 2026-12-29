@@ -65,12 +65,12 @@
 //!
 //! The key search decides which publication the cut captured, with the
 //! witness and without it, beside a witnessed one or none ([`owed`]):
-//! one in the tenure of the capture or below it that some legal order of the
-//! key's live
+//! one invoked ahead of the capture's response, in the tenure of the capture
+//! or below it, that some legal order of the key's live
 //! operations lands with every other publication of the label refused
 //! ([`lands_alone`]). The search orders the key's operations of every tenure
-//! and no capture, so one invoked behind the capture in its tenure counts as
-//! well. That
+//! and no capture, so the bound by the capture stands beside it ([`held`]).
+//! That
 //! publication must explain each use of the label that the history
 //! records: a restore, a hit, an expired lookup, an expiry or an eviction. A
 //! use it cannot explain shows that another publication landed, since a
@@ -129,10 +129,19 @@
 //! `Retained::WitnessBelowALaterLanding`, and lets no restore stand of an
 //! entry that is live-only beside a covered publication without the
 //! witness (`Retained::WitnessOnTheUncoveredLandingBelowALaterLanding`).
-//! The class reads every publication of the key and label that may take
-//! hold in the tenure of the capture or below it, one invoked behind the
-//! capture among them. The rules above read each removing effect below the
-//! activated tenure, so
+//! The bound by the capture is each capture row's own. An attempt whose
+//! interval holds the capture may have landed ahead of it and counts. One
+//! invoked behind the capture's response is what that row did not capture,
+//! and it counts on neither side of the entry as one above the tenure does.
+//! A recovery can still hold it, by the certified suffix that it replays or
+//! by a later capture row of the same cut. So a later capture row reads it
+//! as its own, an effect behind the capture still removes the entry, and an
+//! acknowledged publication behind the capture still explains a use. A
+//! cancelled or timed-out one in the capture's tenure explains none: the
+//! capture shows that the label had landed, so the attempt can only be
+//! refused, and a hit behind both is the captured entry's
+//! (`Retained::PublishedAgainAfterInvalidation`). The rules above read each
+//! removing effect below the activated tenure, so
 //! one cut can read differently at two activations.
 //!
 //! [`segments`] is the filter ahead of the search, which refuses each
@@ -143,8 +152,8 @@
 //! proof that the hit's label already landed, which is the search's to
 //! decide. An
 //! acknowledged publication of the label refuses every cancelled or
-//! timed-out publication of it, in whichever tenure. One above the tenure of
-//! the capture would leave the cut no publication to hold, so the entry is
+//! timed-out publication of it, in whichever tenure. One that the cut
+//! cannot hold would leave it no publication to hold, so the entry is
 //! read with it refused and with the uses that it explains recorded as
 //! nothing ([`reading`]). No witness counts there: the entry is required
 //! while a publication that lands in that reading keeps it, whether or not
@@ -2135,11 +2144,12 @@ fn landing<T>(
 
 /// Whether the cut of captured `entry` can hold `published`, a publication
 /// of its key and label that may take hold in `segment`: in the tenure of
-/// the capture or below it, and where its sample fits ([`sampled_in`]). One
-/// invoked behind the capture in its tenure counts, since no search orders
-/// the capture.
+/// the capture or below it, invoked ahead of the capture's response, and
+/// where its sample fits ([`sampled_in`]).
 fn held(live: &[&Row], log: &ActivationLog, entry: &Row, published: &Row, segment: Tenure) -> bool {
-    segment <= log.tag(entry) && sampled_in(live, log, published, segment)
+    segment <= log.tag(entry)
+        && published.invoked < entry.responded
+        && sampled_in(live, log, published, segment)
 }
 
 /// A copy of `row`, a publication that may take hold in `segment`, refused.
@@ -2551,8 +2561,8 @@ fn judge_cold_start(
 /// retained set is restored from the cut, or its loss is accounted to damage
 /// ([`damages`]), and no restore names an entry the cut never captured. No
 /// row of the tenure shows a live-only entry ([`Owed::Omission`],
-/// [`judge_live_only`]). A cut that captured one key and label in two
-/// tenures holds one entry: it is live-only where each of its captures is,
+/// [`judge_live_only`]). A cut that captured one key and label more than
+/// once holds one entry: it is live-only where each of its captures is,
 /// and its latest capture bounds what the cut can hold ([`held`]).
 fn judge_cut(
     rows: &[&Row],
@@ -2621,7 +2631,7 @@ fn judge_cut(
     let mut live_only: Vec<&Row> = Vec::new();
     for entry in of_class(Owed::Omission) {
         let covered = owed.iter().any(|&(other, class)| {
-            alike(other, entry) && (class != Owed::Omission || log.tag(entry) < log.tag(other))
+            alike(other, entry) && (class != Owed::Omission || entry.responded < other.responded)
         });
         if !covered && !live_only.iter().any(|known| alike(known, entry)) {
             live_only.push(entry);
