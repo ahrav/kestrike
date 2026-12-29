@@ -887,7 +887,7 @@
    "document": "crates/kestrike/src/host/duties_roll.rs",
    "region": [{"after": "pub(super) fn intake<"}],
    "order": ["let mut delivered = std::mem::take(&mut self.delivered);",
-             "self.admit_request(owner, &bytes, now);",
+             "self.admit_request(owner, &bytes, now, clock);",
              "#[cfg(test)]\n    pub(super) fn deliver(&mut self, bytes: &[u8]) {",
              "self.delivered.push(request);"]},
   {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
