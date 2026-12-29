@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
-use super::counted::{asked, beside, logged, said, seated, stand, unattended};
+use super::counted::{asked, beside, late_ns, logged, said, seated, stand, unattended};
 use super::loads::{Ask, Load, Pace, Tenure};
 use super::measure_tests::{inputs, provenance, released, whole};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
@@ -270,7 +270,7 @@ fn load() -> Load {
         CLASSES.to_vec(),
         pool,
         Compare::Whole,
-        DeviceKind::Nvme,
+        late_ns(DeviceKind::Nvme),
     )
     .expect("a load")
 }
@@ -383,6 +383,12 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
         assert_eq!(of(name), Some(word), "{name}");
     }
     assert!(records[2]["store"]["calls"].as_u64() > Some(0));
+}
+
+#[test]
+fn a_send_is_late_from_a_millisecond_on_hdd_and_from_a_microsecond_on_nvme_and_ebs() {
+    let bounds = [DeviceKind::Hdd, DeviceKind::Nvme, DeviceKind::Ebs].map(late_ns);
+    assert_eq!(bounds, [1_000_000, 1_000, 1_000]);
 }
 
 /// Two nodes of eight processors, two a core: `n` and `n + 8` share a core, and node 1 holds the odd numbers.

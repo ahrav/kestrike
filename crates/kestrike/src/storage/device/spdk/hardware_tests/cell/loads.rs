@@ -10,16 +10,7 @@ use super::inputs::Reader;
 use super::ops::{BLOCK, Class, Compare, Op, Pool, VERSIONS, key_bytes};
 use super::phases::{Step, released};
 use super::timed::Row;
-use crate::bind::DeviceKind;
 use crate::net::Status;
-
-/// A send is late when the peer begins it more than `late_ns(kind)` nanoseconds after its planned instant.
-pub(super) const fn late_ns(kind: DeviceKind) -> u64 {
-    match kind {
-        DeviceKind::Hdd => 1_000_000,
-        DeviceKind::Nvme | DeviceKind::Ebs => 1_000,
-    }
-}
 
 /// A paced phase fails when more than one in `LATE_IN` counted sends is late.
 pub(super) const LATE_IN: u64 = 1_000;
@@ -270,7 +261,7 @@ impl Load {
         classes: Vec<Class>,
         pool: Pool,
         compare: Compare,
-        kind: DeviceKind,
+        late_ns: u64,
     ) -> Result<Self, String> {
         if classes.is_empty() || classes.len() > usize::from(u8::MAX) + 1 {
             return Err("the load: the classes count none or more than 256".to_owned());
@@ -311,7 +302,7 @@ impl Load {
             next_get: 0,
             planned: 0,
             evicting: false,
-            late_ns: late_ns(kind),
+            late_ns,
         })
     }
 

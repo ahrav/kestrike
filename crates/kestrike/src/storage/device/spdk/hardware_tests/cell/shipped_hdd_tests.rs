@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
-use super::counted::{logged, played, unattended};
+use super::counted::{late_ns, logged, played, unattended};
 use super::loads::{Ask, Load, Pace, Stated, Tenure};
 use super::loads_tape::{Plays, Round, Sections, samples};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
@@ -343,7 +343,7 @@ fn load(keys: u64, class: usize) -> Load {
         vec![SMALL, LARGE],
         pool,
         Compare::Whole,
-        KIND,
+        late_ns(KIND),
     )
     .expect("a load")
 }
@@ -594,7 +594,14 @@ fn a_tape_plays_on_an_hdd_volume_and_each_answer_is_a_row_of_the_samples() {
         let asks: Vec<Ask<'_>> = named.iter().map(|&(_, ask)| ask).collect();
         let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
         let (laid, asked) = (tape.load(), tape.saturation());
-        let load = Load::new(laid, asked, vec![SMALL, LARGE], pool, Compare::Whole, KIND);
+        let load = Load::new(
+            laid,
+            asked,
+            vec![SMALL, LARGE],
+            pool,
+            Compare::Whole,
+            late_ns(KIND),
+        );
         let mut load = load.expect("a load");
         let lived = lived(&mut ground(NARROW), &mut load, &asks, (&[], false));
         assert!(timely(lived.cut.as_deref()), "{:?}", lived.cut);

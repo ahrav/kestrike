@@ -7,7 +7,6 @@ use super::ops::{BLOCK, BLOCKS, Compare, Op, Pool, Request};
 use super::samples::FILE_LIMIT;
 use super::tape::Tape;
 use super::timed::Row;
-use crate::bind::DeviceKind;
 
 const TAPE: &str = "\
 {\"form\":1,\"kind\":\"hdd\",\"seed\":7,\"workload_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}
@@ -37,15 +36,7 @@ fn plays(ceiling: u64, flood: bool) -> Plays {
 fn load(tape: &Tape) -> Load {
     let pool = Pool::drawn(7, 8_448, BLOCKS * BLOCK).expect("a pool");
     let (laid, asked) = (tape.load(), tape.saturation());
-    Load::new(
-        laid,
-        asked,
-        CLASSES.to_vec(),
-        pool,
-        Compare::Whole,
-        DeviceKind::Nvme,
-    )
-    .expect("a load")
+    Load::new(laid, asked, CLASSES.to_vec(), pool, Compare::Whole, 1_000).expect("a load")
 }
 
 fn played(peer: impl Peer) -> (Option<String>, String, bool) {

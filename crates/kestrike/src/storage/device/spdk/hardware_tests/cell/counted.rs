@@ -23,7 +23,7 @@ use super::shipped::{
     drive,
 };
 use super::tape::Tape;
-use crate::bind::{Imds, Metadata};
+use crate::bind::{DeviceKind, Imds, Metadata};
 use crate::failover::attachments::InstanceId;
 use crate::failover::restart::LocalSource;
 use crate::storage::CpuSet;
@@ -319,6 +319,13 @@ pub(super) fn unattended<'b>() -> Beside<'b> {
     }
 }
 
+pub(super) const fn late_ns(kind: DeviceKind) -> u64 {
+    match kind {
+        DeviceKind::Hdd => 1_000_000,
+        DeviceKind::Nvme | DeviceKind::Ebs => 1_000,
+    }
+}
+
 /// The processors that share `cpu`'s core, `cpu` among them.
 fn core(cpu: usize) -> Result<Vec<usize>, String> {
     let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
@@ -458,7 +465,7 @@ fn turn(
         classes,
         pool,
         Compare::Whole,
-        plan.mapped().kind,
+        late_ns(plan.mapped().kind),
     )?;
     let mut load = match turned.young_keys {
         Some(keys) => load.youngest(keys)?,

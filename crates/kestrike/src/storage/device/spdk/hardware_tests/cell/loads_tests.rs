@@ -5,13 +5,12 @@ use serde_json::{Map, Value, json};
 
 use super::loads::{
     Answer, Ask, Beside, End, Flags, LAY_ROUNDS, Load, Pace, Peer, Planned, ROW, Said, Stated,
-    Tenure, Times, Told, Waits, alike, clock, late_ns, record, tenure,
+    Tenure, Times, Told, Waits, alike, clock, record, tenure,
 };
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
 use super::owner_tests::Scratch;
 use super::phases::{self, Step};
 use super::timed::Row;
-use crate::bind::DeviceKind;
 
 pub(super) const CLASSES: [Class; 2] = [
     Class {
@@ -46,13 +45,13 @@ fn rows(op: Op, keys: u64) -> Vec<Row> {
 }
 
 fn load(keys: u64, compare: Compare) -> Load {
-    load_of(keys, compare, DeviceKind::Nvme)
+    load_of(keys, compare, 1_000)
 }
 
-fn load_of(keys: u64, compare: Compare, kind: DeviceKind) -> Load {
+fn load_of(keys: u64, compare: Compare, late_ns: u64) -> Load {
     let pool = Pool::drawn(7, 8_448, BLOCKS * BLOCK).expect("a pool");
     let (laid, asked) = (rows(Op::Fill, keys), rows(Op::Get, keys));
-    Load::new(&laid, &asked, CLASSES.to_vec(), pool, compare, kind).expect("a load")
+    Load::new(&laid, &asked, CLASSES.to_vec(), pool, compare, late_ns).expect("a load")
 }
 
 pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
@@ -178,11 +177,11 @@ fn ran_beside(
 }
 
 fn counted(pace: Pace, sends: &[Planned], answers: &[Answer]) -> Stated {
-    counted_of(pace, sends, answers, DeviceKind::Nvme)
+    counted_of(pace, sends, answers, 1_000)
 }
 
-fn counted_of(pace: Pace, sends: &[Planned], answers: &[Answer], kind: DeviceKind) -> Stated {
-    let mut stated = Stated::new("hits", pace, CLASSES.len(), late_ns(kind));
+fn counted_of(pace: Pace, sends: &[Planned], answers: &[Answer], late_ns: u64) -> Stated {
+    let mut stated = Stated::new("hits", pace, CLASSES.len(), late_ns);
     stated.count(sends, 0, BEGIN, answers, false);
     stated.judge();
     stated
@@ -249,33 +248,24 @@ fn a_phase_fails_past_one_late_send_in_a_thousand() {
     load.phase(Ask::Standing).unwrap();
     let pace = Pace::Half(2_000);
     let sends = load.phase(Ask::Hits { pace, sends: 1_000 }).unwrap().sends;
-    let state = |kind: DeviceKind, late: [u64; 2]| {
+    let state = |late_ns: u64, late: [u64; 2]| {
         let late = |index: usize| late.get(index).copied().unwrap_or(0);
         let answers = sends.iter().enumerate();
         let answers: Vec<Answer> = answers
             .map(|(index, send)| answered(send, late(index), 40_000))
             .collect();
-        counted_of(pace, &sends, &answers, kind)
+        counted_of(pace, &sends, &answers, late_ns)
     };
-    let bounds = [
-        (DeviceKind::Nvme, 1_000),
-        (DeviceKind::Ebs, 1_000),
-        (DeviceKind::Hdd, 1_000_000),
-    ];
-    for (kind, bound) in bounds {
-        let edge = state(kind, [bound, bound]);
-        assert_eq!((edge.late, edge.failed), (0, None), "{kind:?}");
-        let one = state(kind, [bound + 1, 0]);
-        assert_eq!((one.late, one.failed), (1, None), "{kind:?}");
-        let mut two = state(kind, [bound + 1, bound + 1]);
+    for bound in [1_000, 1_000_000] {
+        let edge = state(bound, [bound, bound]);
+        assert_eq!((edge.late, edge.failed), (0, None), "{bound}");
+        let one = state(bound, [bound + 1, 0]);
+        assert_eq!((one.late, one.failed), (1, None), "{bound}");
+        let mut two = state(bound, [bound + 1, bound + 1]);
         let failed =
             format!("2 of 1000 sends began more than {bound} ns behind their planned instants");
-        assert_eq!(
-            (two.late, two.failed.clone()),
-            (2, Some(failed)),
-            "{kind:?}"
-        );
-        assert_eq!(two.json(told())["late_ns"], bound, "{kind:?}");
+        assert_eq!((two.late, two.failed.clone()), (2, Some(failed)), "{bound}");
+        assert_eq!(two.json(told())["late_ns"], bound, "{bound}");
     }
 }
 
@@ -1161,7 +1151,7 @@ fn a_flood_fails_below_99_late_gets_in_100_behind_its_head_and_a_tape_s_sections
         })
         .collect();
     let run = |timely: usize| {
-        let mut load = load_of(4, Compare::Whole, DeviceKind::Hdd);
+        let mut load = load_of(4, Compare::Whole, 1_000_000);
         let mut peer = Scripted::new(|round, index, send: &Planned| match round {
             1 if index >= timely => answered(send, 1_000_000, 40_000),
             _ => answered(send, 999_999, 40_000),
@@ -1236,7 +1226,7 @@ fn a_flood_whose_fills_alone_wait_reads_the_fills_due_behind_eight_seconds() {
             _ => given(at * 50_000, Op::Fill, 100 + at, 1),
         })
         .collect();
-    let mut load = load_of(4, Compare::Whole, DeviceKind::Hdd);
+    let mut load = load_of(4, Compare::Whole, 1_000_000);
     let mut peer = Scripted::new(|round, _, send: &Planned| {
         let waits = round == 1 && send.op == Op::Fill && send.at > 8_000_000_000;
         answered(send, if waits { 1_000_000 } else { 999_999 }, 40_000)
