@@ -4172,13 +4172,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         places
     }
 
+    /// `hand_over` processes pending fragments in reverse insertion order.
     fn hand_over(&mut self, now_us: u64) {
         let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         #[cfg(test)]
         if self.handed > 0 {
             step(Step::Handed);
         }
-        for at in 0..std::mem::take(&mut self.handed) {
+        for at in (0..std::mem::take(&mut self.handed)).rev() {
             let Some((place, hold, peer)) = self.handing[at].take() else {
                 continue;
             };
