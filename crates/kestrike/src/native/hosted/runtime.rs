@@ -130,7 +130,7 @@ pub enum Failure {
 pub enum StartError {
     /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, or because they record another host's or another boot's devices; or by the mark of the boot in the mappings' directory, which the start read as the running boot's or as no boot's, at its name or where a removal set it aside, or could not read, list for, remove or lay. The start may be corrected and tried again in this process, except where a standing mark refused it: that refusal names the reboot that ends it. A running host whose own instance ID or boot ID cannot be read or stands under a mount is refused here as well, since no mappings can be held to this host and this boot then, and so is a start whose claim of the recorded network function is refused; [`ConfigError::Mappings`] lists the causes of a refused mappings path. The refusal itself spends nothing of the process's one native environment: a corrected value is started as a first start is, which a stage may still refuse, the polling thread's own among them, and reads `Started` behind an earlier start that spent or holds that environment.
     Config(ConfigError),
-    /// An earlier start in the process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, or a start under way. The call took no native step. The checks of the configuration's own value run first, so a second start whose value they refuse reads `Config`. The checks of the mappings' directory, lock, file and inventory run behind the start's reservation, so a second start reads `Started` ahead of them.
+    /// An earlier start in the process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, a start that was contained, or a start under way. The call took no native step, and the value tells nothing of the start that holds the environment: where that start was contained, or its runtime runs, the process is to stay alive as that start or that runtime requires. The checks of the configuration's own value run first, so a second start whose value they refuse reads `Config`. The checks of the mappings' directory, lock, file and inventory run behind the start's reservation, so a second start reads `Started` ahead of them.
     Started,
     /// A stage refused. The polling thread is joined and the bring-up's release ran.
     Stage(Box<StageRefusal>),
@@ -180,7 +180,7 @@ impl fmt::Display for StartError {
         match self {
             Self::Config(refused) => fmt::Display::fmt(refused, f),
             Self::Started => f.write_str(
-                "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, or a start under way; this call took no native step",
+                "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, a start that was contained, or a start under way; this call took no native step",
             ),
             Self::Stage(refusal) => fmt::Display::fmt(refusal, f),
             Self::Contained { held } => write!(
@@ -894,7 +894,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// `Config` ahead of any native step; `Started` where an earlier start in the process spent or still holds the process's one native environment, a runtime that ran among them, also behind its stop; `Stage` for a stage that refused, behind the thread's join and the release; `Contained` for a start that was contained, with no join.
 ///
-/// Each is an error a service hands up: [`StartError`] and a handle's [`Refused`](super::Refused) implement [`std::error::Error`], so a function that returns a boxed error takes a refused start and a refused call with `?`, and each prints as one line. A contained start is the one a service does not hand up: its line says that the process is to stay alive, and the function below parks on it as the first program does, and on a stop whose report holds no release.
+/// Each is an error a service hands up: [`StartError`] and a handle's [`Refused`](super::Refused) implement [`std::error::Error`], so a function that returns a boxed error takes a refused start and a refused call with `?`, and each prints as one line. A contained start is one a service does not hand up: its line says that the process is to stay alive, and the function below parks on it as the first program does, and on a stop whose report holds no release. `Started` tells nothing of the start that holds the process's environment, so a service ends its process on it only where no earlier start of that process was contained and no runtime of it runs.
 ///
 /// ```no_run
 /// use std::io::Write;
@@ -909,7 +909,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         Err(StartError::Contained { .. }) => loop {
 ///             std::thread::park();
 ///         },
-///         // Every other refused start that returns lets the process end, so the `?` hands it up.
+///         // A refused configuration and a refused stage that return let the process end, so the `?` hands them up. It hands `Started` up as well, which tells nothing of the start that holds the process's environment: a service ends its process on it only where no earlier start was contained and no runtime runs.
 ///         started => started?,
 ///     };
 ///     let got = get(&runtime.handle(), key);
@@ -1078,7 +1078,7 @@ const BIND_WRITES: &str =
 /// The clause behind the line of a file whose record names another boot identity than the one the host reads now, in the start's refusal and in the client program's own line of it alike. The line names no program that writes the file: whether this host may release or bind is the runbook's to say, by its entry conditions, and the line clears neither.
 pub(super) const CLEARS_NOTHING: &str = "this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them";
 
-/// A refusal of an inventory, the claim's or the bring-up's, as the text behind the file's path. The check of the running host names one of three states. The file was written on another instance: it reads as the mappings' own sentence of it, with the sentence on the program that writes the file. The boot identity the record names differs from the one the host reads now: it reads as the mappings' own sentence of it, with [`CLEARS_NOTHING`] and no word of the binder. Or the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. Any other refusal keeps the check's own form. The client program reads a start's refusal of another instance's or another boot's file by this text.
+/// A refusal of an inventory, the claim's or the bring-up's, as the text behind the file's path. The check of the running host names one of three states. The file was written on another instance: it reads as the mappings' own sentence of it, with the sentence on the program that writes the file. The boot identity the record names differs from the one the host reads now: it reads as the mappings' own sentence of it, with [`CLEARS_NOTHING`] and no word of the binder. Or the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. The claim names a fourth state, which a record of mappings format 5 adds: the record states the mark of the function it bound, the inode number of that function's directory under `/sys/bus/pci/devices`, and the function at the recorded address does not show that mark: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read. It reads as a sentence of its own, with the way on as `docs/client-host.md` states it, a reboot and a bind behind it, and no word that a bind writes the file: no bind follows on this boot. Any other refusal keeps the check's own form. The client program reads a start's refusal of another instance's or another boot's file by this text.
 pub(super) fn unheld(error: &DataplaneError) -> String {
     match error {
         DataplaneError::Inventory("instance") => {
@@ -1086,6 +1086,7 @@ pub(super) fn unheld(error: &DataplaneError) -> String {
         }
         DataplaneError::Inventory("boot") => format!("{}; {CLEARS_NOTHING}", MappingsError::Boot),
         DataplaneError::Inventory("host") => "the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot".to_owned(),
+        DataplaneError::Inventory("function") => "the record states the inode number of the bound function's directory under /sys/bus/pci/devices, and the function at the recorded address does not show it: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read; the way on is a reboot and a bind behind it, since this start bars every release and bind on this boot".to_owned(),
         other => format!("{other:?}"),
     }
 }

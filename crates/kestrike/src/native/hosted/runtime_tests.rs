@@ -5087,7 +5087,7 @@ fn mappings_line(started: Result<Runtime, StartError>) -> String {
     }
 }
 
-/// A mappings path the linked start refuses reads as a sentence that names the path, in four rows: a directory that does not stand, a directory with no `mappings` file, a file that holds no line of this build's format, empty or of other text, and a file whose one `format=` line names another format, the record of an earlier build. Each is refused as `Config` naming `mappings`, and its text is what a service's log holds of it. The first three files' lines end with the sentence that `kestrike-bind` writes the file; the line of a record of another format names both formats, says that no release and no bind of this host follows on this boot, and has no word of the binder behind it.
+/// A mappings path the linked start refuses reads as a sentence that names the path, in four rows: a directory that does not stand, a directory with no `mappings` file, a file that holds no line of a format this build reads, empty or of other text, and a file whose one `format=` line names a format this build does not read, the record of an earlier build. Each is refused as `Config` naming `mappings`, and its text is what a service's log holds of it. The first three files' lines end with the sentence that `kestrike-bind` writes the file; the line of a record of a format this build does not read names that format and the formats the build reads and writes, says that no release and no bind of this host follows on this boot, and has no word of the binder behind it.
 ///
 /// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a directory that does not stand says anything but that it names no entry, one that names the path of none of the rows, and one that tells the reader of a record of another format that `kestrike-bind` writes the file.
 #[cfg_attr(
@@ -5148,9 +5148,9 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     );
 }
 
-/// A refusal of an inventory by the check of the running host reads as a sentence behind the file's path, in each of its three states: a file written on another instance, a file whose record names another boot identity than the host reads now, and a running host whose own boot ID cannot be read. The first names the program that writes the file; the second says that the line clears no release and no bind and names no program; the third stands alone. Each is refused as `Config` naming `mappings`, behind the lock and the read of the file and ahead of every stage.
+/// A refusal of an inventory by the check of the running host reads as a sentence behind the file's path, in each of its three states: a file written on another instance, a file whose record names another boot identity than the host reads now, and a running host whose own boot ID cannot be read. The first names the program that writes the file; the second says that the line clears no release and no bind and names no program; the third stands alone. The claim of the recorded function adds a state over a record of mappings format 5, which states the mark of the function it bound: a function at the recorded address that does not show that mark reads as a sentence of its own, with the way on and no word that a bind writes the file. Each is refused as `Config` naming `mappings`, behind the lock and the read of the file and ahead of every stage.
 ///
-/// The case rejects a start that prints the check's error by its `Debug` form, one that reads an unreadable host as a file of another boot, one that tells the reader of a file of another boot that `kestrike-bind` writes the file, and one that names the file in none of the three.
+/// The case rejects a start that prints the check's error by its `Debug` form, for a function of another mark as for the three states, one that reads an unreadable host as a file of another boot, one that tells the reader of a file of another boot that `kestrike-bind` writes the file, and one that names the file in none of the three.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -5167,6 +5167,9 @@ fn an_inventory_of_another_host_or_boot_and_an_unread_host_each_read_as_a_senten
     other.instance = "i-0fffffffffffffff0".into();
     let mut earlier = mappings(false);
     earlier.boot = "earlier".into();
+    // A record that states a mark the scratch host's function does not show: the scripted claim is the production one over that host.
+    let mut exchanged = mappings(false);
+    exchanged.marks.eni = Some(crate::bind::InstanceMark::of(u64::MAX));
     let stale = [
         (
             other,
@@ -5175,6 +5178,10 @@ fn an_inventory_of_another_host_or_boot_and_an_unread_host_each_read_as_a_senten
         (
             earlier,
             "the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them".to_owned(),
+        ),
+        (
+            exchanged,
+            "the record states the inode number of the bound function's directory under /sys/bus/pci/devices, and the function at the recorded address does not show it: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read; the way on is a reboot and a bind behind it, since this start bars every release and bind on this boot".to_owned(),
         ),
     ];
     for (inventory, sentence) in stale {
@@ -5214,7 +5221,7 @@ fn held_at(stage: ReleaseStage, ran: &[ReleaseStage]) -> bringup::Release<Infall
     })
 }
 
-/// The ending of a held release's line, behind the stage it is held at: a refusal or a report that returns leaves the network function stopped or never probed, so the hold keeps its memory and the call leaves the process free to end.
+/// The ending of a held release's line, behind the stage it is held at: a refused stage or a report that holds a release leaves the network function stopped or never probed, so the hold keeps its memory and the call leaves the process free to end.
 const KEPT: &str = ": the process keeps the memory that release kept for its life, and this call leaves it free to end";
 
 /// A refused stage's line names its stage and its cause and ends by how its release ended: a release that ran to its end; or a release held at a stage, where the process keeps the memory that release kept for its life and the call leaves it free to end, since a refusal that returns leaves the network function stopped or never probed. The rows are refusals formed here: a hold behind the port's stop stage and short of the registration's undo, the same with the stages' times taken, a hold at the undo, a hold behind the undo, a hold at the undo behind a refused attach, a hold behind the undo of a refused attach that took no lease, and two holds behind a start refused ahead of the attach each end in the one held line, by the stage the release is held at alone.
@@ -5285,7 +5292,10 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_how_its_release_
             StageRefusal {
                 stage: Stage::Dataplane(attach),
                 cause: Failure::Dataplane(no_interface),
-                release: held_at(ReleaseStage::Undo, &[ReleaseStage::CallerStop]),
+                release: held_at(
+                    ReleaseStage::Undo,
+                    &[ReleaseStage::CallerStop, ReleaseStage::PortStop],
+                ),
                 times: came_up()[..4].to_vec(),
             },
             format!(
@@ -5300,6 +5310,7 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_how_its_release_
                     ReleaseStage::EnvironmentFinish,
                     &[
                         ReleaseStage::CallerStop,
+                        ReleaseStage::PortStop,
                         ReleaseStage::Undo,
                         ReleaseStage::CallerDetach,
                     ],
@@ -5314,7 +5325,7 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_how_its_release_
             StageRefusal {
                 stage: Stage::Dataplane(bringup::Stage::Registration),
                 cause: Failure::Dataplane(bringup::StartError::Registration(kept)),
-                release: held_at(ReleaseStage::EnvironmentFinish, &[]),
+                release: held_at(ReleaseStage::EnvironmentFinish, &[ReleaseStage::PortStop]),
                 times: came_up()[..2].to_vec(),
             },
             format!(
@@ -5454,15 +5465,15 @@ fn a_stop_s_report_reads_its_release_as_a_refused_stage_s_line_ends() {
     }
 }
 
-/// The already-started line says which earlier starts leave a process so, a refused configuration's line under a start is the configuration's own, which opens with its field, and a contained start's line names the stages the start had completed and tells the process to stay alive, in the words of the kind's own text.
+/// The already-started line says which earlier starts leave a process so, a contained start among them, a refused configuration's line under a start is the configuration's own, which opens with its field, and a contained start's line names the stages the start had completed and tells the process to stay alive, in the words of the kind's own text.
 ///
-/// The case rejects an already-started line that names a runtime that ran alone, a start's line that puts words ahead of a refused configuration's field, a start that names the configuration's refusal as its source, which a printer of the chain would print twice, and a contained start that prints by its `Debug` form, which names the stages and says nothing of what the process is to do.
+/// The case rejects an already-started line that names a runtime that ran alone, one that leaves out a contained start, behind which a later start reads this line while the process is to stay alive, a start's line that puts words ahead of a refused configuration's field, a start that names the configuration's refusal as its source, which a printer of the chain would print twice, and a contained start that prints by its `Debug` form, which names the stages and says nothing of what the process is to do.
 #[test]
 fn the_already_started_line_names_the_starts_that_read_it_and_a_refused_configuration_keeps_its_own_line()
  {
     assert_eq!(
         StartError::Started.to_string(),
-        "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, or a start under way; this call took no native step"
+        "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, a start that was contained, or a start under way; this call took no native step"
     );
     let refused = StartError::Config(ConfigError::Recovery);
     assert_eq!(

@@ -53,7 +53,7 @@ fn the_pool_s_sentence_names_each_bound_that_failed_with_the_values_it_read() {
 
 /// A budget's refusal reads as the bytes its refused charge needed in all, the use and the charge together, beside the limit, under each error that carries one, and each names what the budget does not hold.
 ///
-/// The case rejects a sentence that prints the last charge where the bytes needed stand: with 60 bytes charged, a charge of 50 needs 110. It rejects one error's sentence printed for another's, a budget's refusal that drops its bytes, and a sentence that prints a sum past a count of bytes as a total: 60 charged and a charge of `usize::MAX` state no number of bytes needed.
+/// The case rejects a sentence that prints the last charge where the bytes needed stand: with 60 bytes charged, a charge of 50 needs 110. It rejects one error's sentence printed for another's, a budget's refusal that drops its bytes, and a sentence that prints a sum past a count of bytes as a total: 60 charged and a charge of `usize::MAX` state no number of bytes needed, and neither does that charge over a use of zero, which a sentence that only asks whether the two add would print as a total.
 #[test]
 fn a_budget_s_sentence_reads_the_bytes_needed_and_not_the_last_charge() {
     let exceeded = EngineBudgetExceeded {
@@ -71,6 +71,16 @@ fn a_budget_s_sentence_reads_the_bytes_needed_and_not_the_last_charge() {
     assert_eq!(
         Worded(&uncounted).to_string(),
         "the bytes needed pass what a count of bytes holds, with 60 charged, and the limit is 100"
+    );
+    // The same mark over a use of zero, the value the configuration's checks form where the entries' own bytes cannot be counted: the two would add to a number, and the sentence still states no total.
+    let from_nothing = EngineBudgetExceeded {
+        limit: 1,
+        used: 0,
+        requested: usize::MAX,
+    };
+    assert_eq!(
+        Worded(&from_nothing).to_string(),
+        "the bytes needed pass what a count of bytes holds, with 0 charged, and the limit is 1"
     );
     let limit = "the budget, `dataplane.engine_bytes`, does not hold";
     let client = "the engine client refused its build";

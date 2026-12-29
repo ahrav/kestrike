@@ -405,6 +405,14 @@ pub(super) const ROWS: &[Row] = &[
         },
     },
     Row {
+        bound: "a slot that leaves the standby out beside two clients and two peers",
+        field: "slots",
+        change: |config| {
+            paired(config);
+            config.slots[0].endpoints = vec![0];
+        },
+    },
+    Row {
         bound: "a client under another principal",
         field: "principal",
         change: |config| config.principal += 1,
@@ -876,9 +884,9 @@ fn line_of(bound: &str) -> String {
     refused.to_string()
 }
 
-/// A refusal's line states its bound behind its field: a bound between two fields names the other field by its path, a bound a constant states holds that constant's number, and a kind that carries the value its check read prints it. The rows are the standing table's, read by their bound, and the budget's refusal is formed here with a use above zero, so the bytes needed, 60 charged and 50 more, differ from the last charge. A refusal of a client behind the first is formed here too, a standby whose batch passes the request driver's bound: its line opens with the field of the refusal it holds, names the client by its index, and then reads as the owner's same refusal reads.
+/// A refusal's line states its bound behind its field: a bound between two fields names the other field by its path, a bound a constant states holds that constant's number, and a kind that carries the value its check read prints it. The rows are the standing table's, read by their bound, and the budget's refusal is formed here with a use above zero, so the bytes needed, 60 charged and 50 more, differ from the last charge. A refusal of a client behind the first is formed here too, a standby whose batch passes the request driver's bound: its line opens with the field of the refusal it holds, names the client by its index, and then reads as the owner's same refusal reads. So is a refusal of the fetch resends at a retry time whose low end is not the engine's constant.
 ///
-/// The case rejects a line that prints the kind's name behind the field, one that reads a bound's number from another constant, as the slot cap's for the window's, one that prints the budget's last charge where the bytes needed stand, and one that prints a later client's refusal with no index.
+/// The case rejects a line that prints the kind's name behind the field, one that reads a bound's number from another constant, as the slot cap's for the window's, one that prints the budget's last charge where the bytes needed stand, one that prints a later client's refusal with no index, one that prints the constant of the fetch resends where the low end of the ladder's own retry time stands, and a line of the slots that names no cause of a slot that leaves an endpoint out.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -936,8 +944,8 @@ fn a_refusal_s_line_states_its_bound_with_its_constant_s_number_and_names_both_f
                 .to_owned(),
         ),
         (
-            "a slot of two that lists the owner twice",
-            "slots: the list is not one slot, under a shard number from 1, that lists each endpoint that may serve its shard once, the owner and its standbys: it holds no slot or a second one, the slot declares shard zero, or the slot lists no endpoint, an endpoint twice, or an endpoint that neither a client of `clients` nor a peer of `dataplane.peers` stands for"
+            "a slot that leaves the standby out beside two clients and two peers",
+            "slots: the list is not one slot, under a shard number from 1, that lists each endpoint that may serve its shard once, the owner and its standbys: it holds no slot or a second one, the slot declares shard zero, or the slot lists no endpoint, an endpoint twice, or an endpoint that neither a client of `clients` nor a peer of `dataplane.peers` stands for, or leaves out an endpoint that a client and a peer stand for"
                 .to_owned(),
         ),
         (
@@ -1025,6 +1033,13 @@ fn a_refusal_s_line_states_its_bound_with_its_constant_s_number_and_names_both_f
     held.push(format!(
         "clients.batch: the client at index 1 of `clients`: the batch lies outside 1 through {INVALIDATED_INBOX}, the INVALIDATED frames the engine keeps between two turns"
     ));
+    // A retry time whose low end of resends lies above the constant: at 3,000 microseconds a waiting read's answer comes behind 35 waits, of which the first three resends cover 7 and each resend behind them 8, so the low end is 3 and 4 more, 7, worked by hand. One resend fewer is refused.
+    let mut quick = config();
+    quick.clients[0].fetch.retry_us = 3_000;
+    quick.clients[0].fetch.attempts = 6;
+    let few = quick.validate().expect_err("six resends are refused");
+    read.push(few.to_string());
+    held.push("clients.fetch.attempts: 6 resends are below 7, the engine's low end for a retry time, `clients.fetch.retry_us`, of 3000 microseconds".to_owned());
     read.push(short.to_string());
     held.push("dataplane.engine_bytes: the limit does not hold the whole of what the start charges, and `entries` is the first part past it: 110 bytes are needed, 60 charged and 50 more, and the limit is 100".to_owned());
     assert_eq!(read, held);
