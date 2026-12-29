@@ -21,7 +21,7 @@ use super::tables::{Tables, release_extent};
 
 pub(crate) const TAIL_ROWS: u8 = 64;
 
-/// A hit reads a member's units and its last bytes into one buffer.
+/// A member's extent holds up to 15 full record units; its row on the shared tail page holds the remaining bytes.
 pub(crate) const MEMBER_UNITS: u32 = 15;
 
 pub(crate) fn shares_tail(
@@ -100,7 +100,6 @@ impl TailPlaces<'_> {
         word.store(SET | place.0, Ordering::Relaxed);
     }
 
-    /// The caller owns the slot's fill, whose row left its write set.
     pub(super) fn answer(&self, slot: usize) {
         self.0[slot].fetch_or(ANSWERS, Ordering::Relaxed);
     }
@@ -121,18 +120,15 @@ impl TailPlaces<'_> {
         (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & ANSWERS != 0)
     }
 
-    /// The caller holds the capture mutex.
     pub(super) fn pend(&self, slot: usize) {
         let word = self.0[slot].load(Ordering::Relaxed);
         self.0[slot].store(word & !ANSWERS | PENDING, Ordering::Relaxed);
     }
 
-    /// The caller holds the capture mutex.
     pub(super) fn is_pending(&self, slot: usize) -> bool {
         (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & PENDING != 0)
     }
 
-    /// The caller holds the capture mutex. Returns whether the slot's object was pending.
     pub(super) fn unpend(&self, slot: usize) -> bool {
         self.is_pending(slot) && self.0[slot].fetch_and(!PENDING, Ordering::Relaxed) != 0
     }

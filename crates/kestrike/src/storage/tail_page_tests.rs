@@ -5,7 +5,6 @@ use super::tail_page::{OpenPage, RowMismatch, TAIL_ROWS, TailPlace, open_row, pa
 const UNIT: u64 = 0x01_0203_0405;
 const SESSION: u64 = (7 << 32) | 2;
 const ROWS: [(u64, &[u8]); 2] = [(0x1122_3344_5566_7788, b"tail"), (9, &[0xAB; 128])];
-/// The count's two bytes, then 14 and 138 bytes of rows, behind a header of 116.
 const PAYLOAD: usize = 2 + 14 + 138;
 const HEADER: usize = 116;
 
@@ -31,7 +30,6 @@ fn sealed() -> Vec<u8> {
     page
 }
 
-/// The page's bytes from the format's table of offsets, with both crcs folded over the bytes laid here.
 fn laid(rows: &[u8]) -> Vec<u8> {
     let crc = Crc32c::detect();
     let mut page = vec![0; IO_UNIT];
@@ -87,7 +85,6 @@ fn a_sealed_page_holds_the_bytes_of_the_format_and_gives_each_member_its_own_row
     }
 }
 
-/// Each page below passes both crcs of its header, so the rows alone decide.
 #[test]
 fn a_row_is_refused_by_its_word_its_length_and_the_page_s_own_count() {
     let first = ROWS[0].0;
@@ -148,7 +145,6 @@ fn a_page_takes_rows_to_its_last_byte_and_64_at_most() {
         assert!(open.push(&config, &mut page, n, &[1]), "row {n}");
     }
     assert!(!open.push(&config, &mut page, 64, &[1]), "a 65th row");
-    // 28 rows of 138 bytes and one of 114 fill the 3,978 bytes behind the count.
     let mut open = OpenPage::default();
     for n in 0..28 {
         assert!(open.push(&config, &mut page, n, &[2; 128]), "row {n}");

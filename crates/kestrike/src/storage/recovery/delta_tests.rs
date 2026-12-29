@@ -874,7 +874,6 @@ fn written(
     ))
 }
 
-/// The writer's bodies of kinds 4 and 5 are the ones laid out by hand that the decoder reads.
 #[test]
 fn a_change_with_a_place_writes_the_body_laid_out_by_hand_and_needs_its_place() {
     let entry = placed(3, 24);

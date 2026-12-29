@@ -37,9 +37,7 @@ type Fill<'s, 'a> = WritableFill<'s, 'a, TestPlatform>;
 
 const BODY: usize = IO_UNIT;
 const UNIT: usize = IO_UNIT;
-/// The write joins of a drive's volume and of a volume whose commands carry runs.
 const JOINS: [u32; 2] = [0, 4 * IO_UNIT as u32];
-/// A member's header of one chunk of 8,192 bytes, and what it moves past the first unit of a [`BODY`].
 const HEADER: usize = 84 + 4;
 const TAIL: usize = HEADER + BODY - UNIT;
 const CHUNK: u64 = 8192;
@@ -65,7 +63,6 @@ fn body(n: u8) -> Vec<u8> {
     bytes(BODY, u64::from(n))
 }
 
-/// A fill of `key(n)` that sent its record whole and whose page is not flushed yet.
 fn sent<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, 'a>,
@@ -97,7 +94,6 @@ fn first_byte(storage: &Storage<TestPlatform>, fill: &Fill<'_, '_>) -> usize {
     )
 }
 
-/// The device's writes since the capture was cleared, in order: the command, its first byte and its units.
 fn writes(control: &SimControl) -> Vec<(CommandToken, usize, usize)> {
     let capture = control.capture();
     assert!(!capture.overflow, "premise: the capture holds every event");
@@ -128,7 +124,6 @@ fn end(dev: &mut Device<'_, '_>, token: CommandToken) {
     poll(dev);
 }
 
-/// The record of `key(n)` as the device holds it for the slot of `id`, which `session` wrote: its extent, then its row.
 fn stored(
     storage: &Storage<TestPlatform>,
     control: &SimControl,
@@ -185,7 +180,6 @@ fn publish<'s, 'a>(dev: &mut Device<'s, 'a>, fill: Fill<'s, 'a>) -> Result<(), F
     (fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())).map(drop)
 }
 
-/// Invalidates each of `keys`, waits for the removals' blocks and returns what no object holds.
 fn emptied(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>, keys: &[u8]) {
     for &n in keys {
         let _ = invalidate(storage, n);
@@ -198,7 +192,6 @@ fn emptied(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>, keys: &[u8
     serve(storage);
 }
 
-/// The model's `ListedIsWritten`, with both orders of `endFirst` and `endTail`.
 #[test]
 fn a_member_publishes_behind_the_terminals_of_its_first_page_and_of_its_tail_page() {
     for page_first in [false, true] {
@@ -259,7 +252,6 @@ fn fault(dev: &Device<'_, '_>, page: usize, fault: Fault) {
     dev.control.fault(command.0, fault);
 }
 
-/// The model's `FailedPageIsKept` and `EndedFillIsUnlisted`. A command that lands in part is a failed one.
 #[test]
 fn a_page_that_ends_badly_fails_each_member_and_keeps_its_unit_and_their_first_pages() {
     let bad = [
@@ -317,7 +309,6 @@ fn a_page_that_ends_badly_fails_each_member_and_keeps_its_unit_and_their_first_p
     }
 }
 
-/// The wait runs by the owner's clock from the page's first row, on a local drive alone.
 #[test]
 fn a_page_leaves_a_local_drive_250_us_behind_its_first_row_with_no_later_fill() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
@@ -356,7 +347,6 @@ fn a_page_leaves_a_local_drive_250_us_behind_its_first_row_with_no_later_fill() 
     }
 }
 
-/// The model's `UnitWaitsForItsWrites` at `end`, `giveBack` and `drop`, and at an expiry behind the terminals.
 #[test]
 fn a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page_s_terminal() {
     for join in JOINS {
@@ -413,7 +403,6 @@ fn a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page
     }
 }
 
-/// Tenure B over A's medium, warm from A's checkpoint of `key(1)`, its suffix log open.
 fn second<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
@@ -440,8 +429,6 @@ fn second<'s, 'a>(
     dev
 }
 
-/// What tenure C holds of each of `keys` behind B's end: whether a lookup finds it. Each found one has its record whole
-/// on the medium, and the page counts as many holds as members were found. `first` says whether A's object is found.
 fn third(a: &TenureA, suffix: Suffix, (first, keys): (bool, &[u8]), case: &str) -> Vec<bool> {
     let (storage, arena) = (sharing(0), buffers());
     let named = ShardRecord {
@@ -493,7 +480,6 @@ fn recorded(storage: &Storage<TestPlatform>) -> Suffix {
     storage.with_suffix(|log| log.recorded()).unwrap()
 }
 
-/// The model's `HandedOutIsUnnamed` and `LostPageLosesItsOwnersAlone`: `end` of one owner ahead of `endTail`.
 #[test]
 fn a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a_restart() {
     let a = first_tenure();
@@ -518,14 +504,11 @@ fn a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// The terminal of the command of this place in the order of the submits: two first pages, then the page.
     End(usize),
     Publish(u8),
-    /// The journal's blocks reach the medium.
     Land,
 }
 
-/// The model's `crash`, `cease` and `recover` behind each step, with both orders of `endFirst` and `endTail`.
 #[test]
 fn a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses() {
     use Step::{End, Land, Publish};
@@ -633,7 +616,6 @@ fn a_fill_refused_at_its_page_s_promise_holds_nothing() {
     assert_eq!((free(&storage), escrow(&storage)), (3, 0));
 }
 
-/// 512 units is 64 times the eight slots, the bound of the units a page may lie on.
 #[test]
 fn a_member_whose_page_finds_no_unit_until_its_end_gives_back_its_units_and_its_promise() {
     let mut config = wide_config(8, 600);
@@ -694,7 +676,6 @@ fn a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step() {
     assert_eq!(publish(&mut dev, fill), Ok(()));
 }
 
-/// 84 bytes, 4 for each chunk of 8,192 record bytes, and the body.
 fn member_len(body: u64) -> u64 {
     (1..)
         .map(|chunks| (chunks, 84 + 4 * chunks + body))
@@ -703,15 +684,12 @@ fn member_len(body: u64) -> u64 {
         .1
 }
 
-/// The ways a payload reaches a fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Road {
     Pieces(usize),
     Lent,
 }
 
-/// A record of whole units and 1 to 128 bytes lands as the encoder builds it, whichever command carries which units:
-/// at a transfer of 16,384 bytes the last segment of a record of four units is its tail alone.
 #[test]
 fn a_member_of_any_length_lands_as_its_whole_record() {
     const WIDE: u32 = 8 * IO_UNIT as u32;
@@ -783,7 +761,6 @@ fn a_member_of_any_length_lands_as_its_whole_record() {
     }
 }
 
-/// One command carries a run of members with their page inside it, and a later member behind the page.
 #[test]
 fn a_run_carries_its_members_and_their_page_in_one_command() {
     let (storage, arena) = (sharing(JOINS[1]), buffers());
@@ -816,7 +793,6 @@ fn a_run_carries_its_members_and_their_page_in_one_command() {
     assert_eq!(free(&storage), whole);
 }
 
-/// 40 rows of 10 and 88 bytes fit the 3,978 bytes behind a page's header of 116 and its count.
 #[test]
 fn a_full_page_leaves_and_the_next_member_opens_another() {
     for waits in [false, true] {
@@ -872,7 +848,6 @@ fn full_page(waits: bool) {
     assert_eq!((free(&storage), escrow(&storage)), (whole, 0));
 }
 
-/// An older build reads version 3 alone, and it meets no other version where no entry names a shared page.
 #[test]
 fn a_header_of_version_4_stands_on_members_alone() {
     let bodies = [
@@ -1034,7 +1009,6 @@ fn an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its
     );
 }
 
-/// Three versions of one key: the first recorded, the second pending on one page and the third over it.
 #[test]
 fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);

@@ -353,7 +353,6 @@ fn each_forged_field_of_a_version_4_header_yields_its_own_mismatch() {
     ));
 }
 
-/// The encoder of a compact layout writes the bytes that `laid` lays by hand under a bitwise crc32c.
 #[test]
 fn a_compact_layout_encodes_to_the_record_laid_by_hand() {
     for chunk in [4096, 8192, 65_536] {

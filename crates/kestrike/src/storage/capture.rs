@@ -371,12 +371,6 @@ impl Pool {
         self.suffix_wake(suffix);
         Ok(())
     }
-    /// Appends the INSERT of `id`, an object answered ahead of its tail page, and admits it to the membership. An
-    /// object that left ahead of this call gets neither, and the call returns `Ok(false)`.
-    ///
-    /// # Errors
-    ///
-    /// The suffix's refusal or a failed copy of the entry; the object stays pending.
     pub(super) fn record_pending(
         &self,
         capture: &mut MutexGuard<'_, Capture>,
