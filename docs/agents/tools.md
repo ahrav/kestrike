@@ -767,8 +767,8 @@ it skips both.
 The join family's mutants
 `join-coverage-preserve-mutant-acknowledged-entry-stays-live` and
 `join-coverage-preserve-mutant-recover-reads-acks-alone` take their
-fields, argv and source digests from the recorded row of a mutant of the same projection, and
-the digest of their `case.qnt` from the tool's `quint-check cases`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
+fields and argv from the recorded row of a mutant of the same projection, and hold each `case.qnt` to a
+digest of its own. The fourteen cases of the projection `coverage-replacement` take their fields and argv
 from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
 invariants and replacements, and hold each `case.qnt` to a digest of its own. The seven cases of
 `pass-publication` take theirs in the same way from the recorded rows of `capture-suffix`, whose prefix and

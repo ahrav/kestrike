@@ -51,79 +51,43 @@ fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_re
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
 }
 
-const SIBLING: &str = "join-coverage-preserve-mutant-fallback-before-page-fence";
+type Replaced = Option<(&'static str, &'static str)>;
+
 /// Each row gives an added mutant of `coverage-preserve` as its name, its property, its replacement and the SHA-256
-/// of its `case.qnt`, which `quint-check cases` lists for it.
-const ADDED: [(&str, &str, (&str, &str), &str); 2] = [
+/// of its `case.qnt`.
+const ADDED: [(&str, &str, Replaced, &str); 2] = [
     (
         "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
         "InvalidationNotReinstated",
-        (
+        Some((
             "P::drop(r.k - 1, \"invalidate\")",
             concat!(
                 "P::issuing, P::tick(\"invalidate\"), ",
                 "P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }"
             ),
-        ),
+        )),
         "ece38d0aa9c705ed8ecf75141449785da29d793385375618ac393192f3b7a4b6",
     ),
     (
         "join-coverage-preserve-mutant-recover-reads-acks-alone",
         "CoveredExcluded",
-        ("P::cover(r.k - 1)", "keepP"),
+        Some(("P::cover(r.k - 1)", "keepP")),
         "81b2289f9bfafaa593d775bb46575c5a524c9b5747a01db0eea205ec929ff7fa",
     ),
 ];
 
 #[test]
 fn each_added_mutant_holds_the_recorded_search_of_its_projection_under_its_own_replacement() {
-    let named = |row: &&Value| fields(object(row).get("fields").unwrap()).name == SIBLING;
-    let recorded = object(RECORDED.cases.iter().find(named).unwrap());
-    let cases = (FAMILY.module.cases)(None).unwrap();
-    for (name, property, (old, new), instance) in ADDED {
-        let listed = |row: &Value| fields(object(row).get("fields").unwrap()).name == name;
-        assert!(!RECORDED.cases.iter().any(listed));
-        let mut wanted = fields(recorded.get("fields").unwrap());
-        wanted.name = name.into();
-        wanted.invariant = Some(property.into());
-        wanted.mutations = vec![(old.into(), new.into())];
-        let case = cases.iter().find(|c| c.fields().name == name).unwrap();
-        assert_eq!(case.fields(), &wanted);
-
-        let mut argv: Vec<&str> = array(recorded.get("argv").unwrap())
-            .iter()
-            .map(text)
-            .collect();
-        let at = argv.iter().position(|word| *word == "--invariant").unwrap();
-        assert_eq!(argv[at + 1], "DropCovered");
-        argv[at + 1] = property;
-        let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
-        let got = DISPATCH
-            .command(case, quint, evidence, Some(1), None)
-            .unwrap();
-        assert_eq!(got, argv.iter().map(OsString::from).collect::<Vec<_>>());
-
-        let texts = DISPATCH.inputs(case, &source()).unwrap();
-        let rows = array(recorded.get("texts").unwrap());
-        assert_eq!(texts.len(), rows.len());
-        for ((file, body), row) in texts.iter().zip(rows) {
-            let [copied, digest] = array(row) else {
-                panic!("a text row is a name and a digest")
-            };
-            assert_eq!(file, text(copied));
-            let digest = if file == "case.qnt" {
-                instance
-            } else {
-                text(digest)
-            };
-            if holds(file) {
-                assert_eq!(hex(body.as_bytes()), digest, "{file} of {name}");
-            }
-        }
+    let models =
+        ["coverage.qnt", "preserve.qnt"].map(|name| (name, read(&source(), name).unwrap()));
+    let twin = "join-coverage-preserve-mutant-fallback-before-page-fence";
+    for (name, property, replaced, digest) in ADDED {
+        let [case] = &listed(name)[..] else {
+            panic!("one case is named {name}")
+        };
+        holds_twin(case, twin, 19, property, replaced, &models, digest);
     }
 }
-
-type Replaced = Option<(&'static str, &'static str)>;
 
 /// Each row gives a case of `coverage-replacement` as its name, its invariant or witness, its replacement and the
 /// SHA-256 of its `case.qnt`.
@@ -232,7 +196,7 @@ const REPLACEMENT: [(&str, &str, Replaced, &str); 14] = [
     ),
 ];
 
-/// Holds `case` to the recorded row of `twin`, a case of another projection under the same root: its fields and its
+/// Holds `case` to the recorded row of `twin`, a case under the same root: its fields and its
 /// argv are the row's under the case's own name, `bound`, `property` and replacement. Its texts are `models` and a
 /// `case.qnt` whose SHA-256 is `digest`.
 fn holds_twin(
