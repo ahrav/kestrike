@@ -734,17 +734,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let promised = u64::from(put.puts - put.small_puts) * charge + u64::from(put.small_puts) * 4;
     let removes = 2 * 55 * charge + 1;
     let units = wide_marks.low_units - promised - 1 - removes;
-    let slots = wide_marks.min_free_slots - held.storage.volume().slot_count / 1_024;
+    let share = (200_000 + 64) / 1_024;
+    let slots = wide_marks.min_free_slots - share;
+    let objects = 4_000_000_000_u64 * 80 / 1_000 / 68_400;
+    assert_eq!((share, slots, objects), (195, 7_016, 4_678));
+    assert!(put.small_puts > 0);
     page.states(&format!(
-        "The free-slot mark holds that count of objects above its share of the slots, or one part in 32 of \
-         the slots where that is less. At {} stated bytes a second the \
-         figures are {} bytes, {} units and {} objects, and a volume of 10 GiB or more holds them whole: {} \
-         fewer objects of 253,888 bytes rest on it, and {} fewer where its keys bind first.",
+        "The free-slot mark holds the rest's slots above its share of the slots where that passes the slots \
+         above the keys: one slot for each object of the rest, and in a plan with small places one for each \
+         unit of it, up to the {} slots above the keys. At {} stated bytes a second the \
+         figures are {} bytes, {} units and {} objects, and a volume of 10 GiB or more holds the units whole: \
+         {} fewer objects of 253,888 bytes rest on it. Its plan of 200,000 keys holds small places, so its \
+         free-slot mark is {}, the share of {share} and {} slots.",
+        grouped(slots as u64),
         grouped(4_000_000_000),
         grouped(4_000_000_000 * 80 / 1_000),
         grouped(units),
-        grouped(slots as u64),
+        grouped(objects),
         grouped(units / charge),
+        grouped(wide_marks.min_free_slots as u64),
         grouped(slots as u64)
     ));
     // The client host page states what such a session takes of a client: its slots, and its gets among them.

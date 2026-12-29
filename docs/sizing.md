@@ -658,13 +658,16 @@ It keeps free what its stated bytes fill in 80 ms, the time in which a removed
 object's units and its slot return behind one journal write, the wait for the
 store and one store step at 20 ms a call: 335,544,320 bytes, which are 81,920
 units and 4,905 objects of 68,400 bytes, and at most one part in 32 of the
-volume's own units and object slots, 8,060 units on this volume of 1 GiB. Its
-retired allowance is 12,093 units and its low-unit mark 14,110. The free-slot
-mark holds that count of objects above its share of the slots, or one part in
-32 of the slots where that is less. At 4,000,000,000 stated bytes
+volume's own units and object slots, 8,059 units on this volume of 1 GiB. Its
+retired allowance is 12,092 units and its low-unit mark 14,109. The free-slot
+mark holds the rest's slots above its share of the slots where that passes
+the slots above the keys: one slot for each object of the rest, and in a plan
+with small places one for each unit of it, up to the 7,016 slots above the
+keys. At 4,000,000,000 stated bytes
 a second the figures are 320,000,000 bytes, 78,125 units and 4,678 objects, and
-a volume of 10 GiB or more holds them whole: 1,240 fewer objects of 253,888
-bytes rest on it, and 4,678 fewer where its keys bind first. A plan with no
+a volume of 10 GiB or more holds the units whole: 1,240 fewer objects of 253,888
+bytes rest on it. Its plan of 200,000 keys holds small places, so its
+free-slot mark is 7,211, the share of 195 and 7,016 slots. A plan with no
 stated rate keeps the marks of its puts.
 
 Where the driver keeps 48 of them, the same owner attaches once and serves
