@@ -1366,6 +1366,51 @@ mod volume {
         );
     }
 
+    /// The header records the 20,480-byte unit, the trailer occupies the final eight bytes, and the checksum field
+    /// holds the crc32c of the whole block with that field read as zero.
+    fn root_a_of_20480_bytes() -> Vec<u8> {
+        const LEN: usize = 20_480;
+        let mut block = ROOT_A.to_vec();
+        block.resize(LEN, 0);
+        block.copy_within(UNIT - 8..UNIT, LEN - 8);
+        block[UNIT - 8..UNIT].fill(0);
+        block[12..16].copy_from_slice(&20_480u32.to_le_bytes());
+        block[64..68].fill(0);
+        let crc = Crc32c::detect().checksum(&block);
+        block[64..68].copy_from_slice(&crc.to_le_bytes());
+        block
+    }
+
+    #[test]
+    fn a_whole_slot_a_of_20480_bytes_exits_0_with_its_unit_and_one_changed_byte_exits_1_with_its_length()
+     {
+        const NO_SLOT_B: &str =
+            "no slot B: no block from 4096 to 16384 records its offset as its unit";
+        let summary = "scanned [0, 36864) read-only: 9 units, 1 records found, 1 valid, 0 failed";
+        let mut image = root_a_of_20480_bytes();
+        image.resize(ROOTS, 0);
+        image.extend_from_slice(&golden());
+        let (status, stdout) = scanned("longer-root", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!(
+                "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 \
+                 sequence 3 unit 20480; {NO_SLOT_B}"
+            ),
+        );
+        assert_eq!(status, Some(0), "{stdout}");
+
+        image[20_479] ^= 1;
+        let (status, stdout) = scanned("longer-root-changed", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!("roots: slot A at 0 not whole (invalid) over 20480 bytes; {NO_SLOT_B}"),
+        );
+        assert_eq!(status, Some(1), "{stdout}");
+    }
+
     #[test]
     fn image_v_exits_0_and_each_line_prints_its_own_chunk_length() {
         let (dir, image) = written("v", &image_v());
@@ -3396,7 +3441,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1713218123 headroom_bytes=1073741824 sum_bytes=3323830859"
+            "budgets start_bytes=1719714470 headroom_bytes=1073741824 sum_bytes=3330327206"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
@@ -4597,7 +4642,7 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     };
     let absent = (
         Some(0),
-        "owners count=0 sum_bytes=0\n".to_owned(),
+        "owners count=0 sum_bytes=0 ended=0 ended_bytes=0\n".to_owned(),
         String::new(),
     );
     assert_eq!(owners(&[]), absent);
@@ -4617,15 +4662,31 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         "9 \"3\" /etc/kestrike-owner/d.conf\n",
     )
     .unwrap();
-    let listed = "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
-                  owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
-                  owners count=2 sum_bytes=5007\n";
+    let stands = dir.join("held");
+    fs::create_dir(&stands).unwrap();
+    fs::write(stands.join("arena"), "").unwrap();
+    let ended = "11 \"5\" /etc/kestrike-owner/e.conf\n";
+    fs::write(locks.join("budgets.3"), ended).unwrap();
+    fs::write(
+        locks.join("budgets.3.held"),
+        format!("{}\n", stands.display()),
+    )
+    .unwrap();
+    let listed = format!(
+        "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
+         owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
+         ended bytes=11 processor=5 name=/etc/kestrike-owner/e.conf (ended, its files stand under {})\n\
+         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11\n",
+        stands.display()
+    );
     assert_eq!(
         owners(&[]),
-        (Some(0), listed.to_owned(), String::new()),
-        "a reading that lists an entry with no lock counts an owner that ended"
+        (Some(0), listed, String::new()),
+        "a reading that lists an ended owner with no file standing counts it, and one that passes over an \
+         ended owner whose files stand leaves out bytes a start counts"
     );
     assert!(!locks.join("budgets.2").exists());
+    assert!(locks.join("budgets.3.held").exists());
     fs::write(locks.join("budgets.1"), "7\n").unwrap();
     let (code, out, err) = owners(&[]);
     let unread = format!(

@@ -63,10 +63,19 @@ pub(super) use super::frame_support::integer;
 pub(super) use super::vocabulary::string as word;
 pub(crate) use crate::hit_gate::run_support::{at, at_mut};
 
-/// `held` maps each record path to the bytes its pin names: the committed file's for a record
+/// The path at which a campaign's measured commit registers its target.
+pub(crate) const CLAIMED: &str = "verification/measurement/claimed-improvement.json";
+
+/// The record that registers the term of [`TARGET`](super::report::comparison_support::TARGET),
+/// whose stratum `recovery` is no phase.
+pub(crate) const REGISTERED: &str =
+    r#"{"class": "warm-takeover", "field": "rto", "stratum": "all"}"#;
+
+/// `pinned` maps each record path to the bytes its pin names: the committed file's for a record
 /// whose SHA-256 matches the committed record's, else [`json::dump`] of the document, whose
-/// SHA-256 [`build`] pins.
-pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
+/// SHA-256 [`build`] pins. The map holds no file at [`CLAIMED`]: it is what the held read serves of
+/// a commit that registers no target.
+pub(crate) fn pinned(records: &Records) -> HashMap<Text, Vec<u8>> {
     let (committed, _) = committed();
     RecordKind::ALL
         .into_iter()
@@ -81,6 +90,15 @@ pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
             (Text::from(path), bytes)
         })
         .collect()
+}
+
+/// `held` maps each record path to the bytes [`pinned`] gives it, and [`CLAIMED`] to [`REGISTERED`].
+/// The record at [`CLAIMED`] is a fixture of the held read alone: no commit of a campaign's tree
+/// holds it.
+pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
+    let mut files = pinned(records);
+    files.insert(Text::from(CLAIMED), REGISTERED.as_bytes().to_vec());
+    files
 }
 
 /// The held read returns `Ok(Some(bytes))` for paths in `held(records)` and `Ok(None)` for other
@@ -160,7 +178,8 @@ pub(crate) fn only(receipt: &Value) -> &Value {
     cell
 }
 
-/// An unset seam uses the committed records' held read, the binding's own [`hit_gate`] under the
+/// An unset seam uses the held read of [`held`] for the committed records, which serves them and
+/// the fixture's registered target at every commit, the binding's own [`hit_gate`] under the
 /// report's manifest, or [`per_request`].
 #[derive(Default)]
 pub(crate) struct Seams<'s> {
@@ -316,9 +335,10 @@ impl Campaign {
     }
 
     /// `commit_records` creates exclusively, at each record path of the campaign's tree, the file
-    /// [`held`] gives for the campaign's records, commits the tree and returns the commit's id.
+    /// [`pinned`] gives for the campaign's records, commits the tree and returns the commit's id.
+    /// The commit holds no file at [`CLAIMED`].
     pub(crate) fn commit_records(&self) -> String {
-        for (path, bytes) in held(&self.records) {
+        for (path, bytes) in pinned(&self.records) {
             let relative = path.to_str().expect("a record path is UTF-8");
             written(&self.tree.root().join(relative), &bytes);
         }
@@ -429,8 +449,8 @@ impl Campaign {
     }
 
     /// `reported` judges the campaign under the committed log and manifest and the held read of
-    /// the committed records, whatever records the campaign was built under, and panics on a
-    /// refusal.
+    /// [`held`] for the committed records, whatever records the campaign was built under, and
+    /// panics on a refusal.
     pub(crate) fn reported(&mut self) -> Value {
         self.report(&committed().1, manifest(), Seams::default())
             .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"))
@@ -484,8 +504,8 @@ impl Campaign {
 
 /// `judged` reports `value` through [`report_by`] over `sources` with the digests
 /// [`CAMPAIGN_SHA256`] and [`digest`] and [`JUDGE`] as the frame judge's. An unset seam of `seams`
-/// takes the held read of the committed records, the binding's [`hit_gate`] under `document`,
-/// [`digest`] and [`GATE_JUDGE`], or [`per_request`].
+/// takes the held read of [`held`] for the committed records, the binding's [`hit_gate`] under
+/// `document`, [`digest`] and [`GATE_JUDGE`], or [`per_request`].
 fn judged(
     sources: &mut super::Sources,
     records: &Records,

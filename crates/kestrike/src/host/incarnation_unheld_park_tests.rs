@@ -110,7 +110,11 @@ pub(crate) fn firings(turns: &Turns) -> Vec<(String, &'static str, u64)> {
 /// `unheld_parked` defines the expected status independently of the builder under test.
 pub(super) fn unheld_parked(holder: &Holder, run: Run) -> Status {
     let unheld = (RecoveryKind::Restart, RecoveryCheck::Unheld);
-    refused_parked(holder, run, unheld, (RecoveryNext::Hold, None))
+    let mut status = refused_parked(holder, run, unheld, (RecoveryNext::Hold, None));
+    if let Some(entry) = &mut status.entry {
+        entry.recovery.attempts = Some(2);
+    }
+    status
 }
 
 pub(super) fn refused_parked(

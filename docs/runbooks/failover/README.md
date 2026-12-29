@@ -707,7 +707,7 @@ first publish the document of a lower format stands, so read `format` first
 and take the next tick's document for a field of `part`. From
 `"format": 13` on the document names the schema of its `part` as
 `status_schema`, and a count of `part.receipts` is read by that schema:
-under schema 11 a held receipt counts under `held` alone, and under an
+under schema 11 or 12 a held receipt counts under `held` alone, and under an
 earlier schema under its phase as well. A document of a lower format names
 no schema: record `status_schema` as unread and read the schema as
 [the reconciler guide](../../agents/reconciler.md#the-sealed-statuss-schema)
@@ -1261,7 +1261,7 @@ edit takes with `flock --nonblock`, and `{hold_file}`, a file the operator
 file names on each reconciler host for the unit `kestrike-reconciler` of
 that host, which is the lock and the record of the unit's holds as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
-states them), tools (`{report_viewer}`) and
+states them), tools (`{report_viewer}` and `{aws_cli}`) and
 the waits, wave values and controller commands each runbook names, among the
 waits `{evidence_store_wait}`, a time the operator file gives, which bounds in
 sum the operations in `{evidence_store}` that one step makes under
@@ -1354,6 +1354,7 @@ step that needs one stops.
 | `{host_change_record}` | The site's record of the changes made on `{reconciler_host}`: each mount and each unmount there, and each first start of the unit `kestrike-reconciler` for a zone, with its time. A step that reads it names a span of time and what that span must not hold. The reading meets the step's condition only where the record covers the whole span and no entry of the span names what the step rules out. A record that does not cover the span, and a site that keeps no such record, leave the condition open, and the step takes its stop. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
 | `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
+| `{aws_cli}` | The absolute path of the AWS CLI that the site installed. A step that names it compares it with the file that `PATH` resolves for `aws`. | site |
 | `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
 | `{report_viewer}` | The tool that shows an operator a host report. | site |
 | `{instance_control}` | The instance control of a host or of a zone, which a stop of a host's instance, the start of a stopped owner's instance and a zone's return use. | site |
@@ -1466,7 +1467,7 @@ systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
   sudo -u {reconciler_user} sh -c 'jq -f "$2" -- "$1" > "$3" 2> /dev/null' sh {directory_file} {directory_edit} "$new" &&
   echo "prepared $new"
 } 9>&-
-# 4. The check. Go on only behind exit 0 and a first line that names {directory_file} as the file last admitted and holds this step's edit alone.
+# 4. The check. Go on only behind exit 0 and a first line that opens with this step's zone, names {directory_file} as the file last admitted and holds this step's edit alone.
 {
 refusal=$(mktemp) &&
   checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal")
@@ -1554,6 +1555,12 @@ names another state or another ID, the proof is unmet: escalate. The proof cover
 `{directory_lock}`, no process of `{reconciler_user}` outside the unit that writes `{state_dir}`, and not the first
 directory that a restarted run admits.
 
+The file's `zone`, the first number that part 2 prints, is `{zone_name}`'s number, the zone
+that the step is for, and so is the number behind `zone` that opens the first line of part 4 and of part 5: the
+reconciler host of another zone holds a configuration, a directory file, a lock and a state directory at the same
+paths, and there each part of an edit meant for this zone ends as it does here. On another number stop, at any part,
+and escalate with the line.
+
 Part 2 prints the file's `zone` and `version` only as numbers up to 2^53 - 1, up to which `jq` keeps every whole
 number, and `"no number this edit takes"` in the place of any other value: the file holds every host's keys, and a
 value in the wrong place can be one. Behind those words, or an error of `jq`, escalate ahead of part 3.
@@ -1572,12 +1579,15 @@ less than the `volume_bytes` that the owner of a shard on it is configured with.
 that a create left for a shard is found among the listed disks alone. Step 3 of RB-control-plane still takes entries
 out to repair a refused file, and a later edit lists them again.
 
-Go on from part 4 only behind exit 0 and a first line that holds both of these:
+Go on from part 4 only behind exit 0 and a first line that holds all three of these:
 
+- It opens, behind `candidate <path>: `, with `zone <number>; ` for `{zone_name}`'s number, as
+  [the target proof](#the-target-proof) asks. `check` and `install` print there the zone of the candidate, which they
+  hold to the zone of `{config}` and of the file they compare with.
 - It names `{directory_file}` as the file last admitted, behind the words `a loop that last admitted directory file`.
   `check` takes that path from `{config}` as it stands at the read, and the lock covers no change of `{config}`.
   Phrases over another file say nothing of the one that `install` replaces, and a line that reads, behind
-  `candidate <path>: `, `no directory file stands at` is no line of this case: stop, and escalate. `--prior` is a word
+  `candidate <path>: ` and the zone, `no directory file stands at` is no line of this case: stop, and escalate. `--prior` is a word
   of the repair alone.
 - Its phrases are the `version` raised by one and this step's edit alone, ahead of the count of listed hosts. Hold each
   value to the approved one: a layout by its values, and a key by the SHA-256 of its 32 bytes, which the holder of the
@@ -1585,8 +1595,22 @@ Go on from part 4 only behind exit 0 and a first line that holds both of these:
   key stands in no command. The exit status does not show this, since the loop admits more than the rule allows, as a
   removed shard or a host set from `draining` back to `active`.
 
+Part 4 prints its two lines, and between them one line more for each host that the edit adds or sets `active` with
+another `zone` than the file's, as `host 13 is added with zone 2, another zone than the directory file's zone 1`. The
+exit status does not show it: `check` admits such an edit, since a file may list hosts of other zones. Behind that line
+stop, unless the step is to list a host of another zone.
+
 The count, as `131 of at most 4096 hosts listed`, takes in retired hosts and hosts of other zones. A step that retires
-a host gives parts 4 and 5 `--retire <host>`. A start applies one check more than a tick or `check`: with no
+a host gives parts 4 and 5 `--retire <host>`. Both parts admit that word alone for a host that `{directory_file}` lists
+`draining`, and refuse the retirement of every other host by name, as
+``it sets host 12 to `retired`, which the compared directory does not list `draining`, and no `--lost 12` names that host``:
+a host that serves, whose number stands in the edit and behind `--retire` in the place of the drained host's, reads
+`active` there. Behind that refusal stop, and read the host's number again from the step's Target proof. `--lost <host>`
+beside `--retire <host>` is the word of a step that retires a host lost with no drain, and of no other step: the step
+asks for it behind the read that the host's instance is terminated, and the first line then reads
+``host <host> is retired with no drain under `--lost <host>`, the word for a host whose instance <instance> reads terminated``.
+Hold that instance to the one the step read as terminated, and stop where it is another. Both parts refuse a `--lost`
+for a host that the file lists `draining`. A start applies one check more than a tick or `check`: with no
 `population_cap` in `{config}` it refuses a file that lists no shard.
 
 An edit that adds a shard raises no census cap. Under a `{config}` with no `population_cap` the running unit keeps
@@ -1706,8 +1730,10 @@ The parts change so:
 - Part 4 first ends at exit 2 with a `candidate` count of 1 and a line that reads, behind `candidate <path>: `,
   `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`. Only where that line
   names `{directory_file}` and the error that the journal names, run part 4 again and then part 5, each with
-  `--uncompared` and with `--retire <host>` for each host that the candidate lists `retired`. Go on from part 4 behind
-  exit 0 and a listing that is the approved file's, value by value.
+  `--uncompared` and with `--retire <host>` for each host that the candidate lists `retired`, and with no `--lost`:
+  the candidate is compared with no earlier directory, so no file lists a host's earlier state. Go on from part 4 behind
+  exit 0, a first line that opens with `zone <number>; ` for `{zone_name}`'s number, and a listing that is the
+  approved file's, value by value.
 - The repair ends at the `installed` line, exit 0 and the digest on disk, as a first file does.
 
 ### The zone's first file
@@ -1717,10 +1743,11 @@ its provisioning and names no start of the unit for this zone, and `{state_dir}`
 record is missing or covers less, or a `status.json` stands, change nothing and escalate.
 
 Run part 1, and leave out part 2 and the reading of part 5. Part 3 writes the approved file whole into `$new`, in the
-place of what `jq` prints. Go on from part 4 only where its first line reads, behind `candidate <path>: `,
+place of what `jq` prints. Go on from part 4 only where its first line reads, behind `candidate <path>: ` and
+`zone <number>; ` for `{zone_name}`'s number,
 `no directory file stands at`, names `{directory_file}` and lists the candidate whole. Hold every value to the approved
 file, since no later version sets right a host's instance or a host listed `retired`. Parts 4 and 5 take
-`--retire <host>` for each host that the file lists `retired`.
+`--retire <host>` for each host that the file lists `retired`, and no `--lost`.
 
 The edit ends at the `installed` line, exit 0, and a `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
 that prints the digest of that line. Then remove `$new` and run part 6. The first admission is a reading of its own,
@@ -1751,7 +1778,17 @@ gate (`Reconciler::create_first`, `provision_first`, `create_shard`,
 `provision`, `record_attach`, `record_attach_bound`, `add_spare`, `retire`
 and `retire_spare`), and the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
-gated step that is the change that opens the production gate. Seven of the nine
+gated step that is the change that opens the production gate. A lab build of
+the owner's program has a word for two of these writes, runs only on the lab
+host that built it ([RB-activation](RB-activation.md)), and a default build
+refuses both words with status 2:
+`kestrike-owner retire --config FILE --shard ID --volume ID` runs
+`Reconciler::retire`, and
+`kestrike-owner abandon --config FILE --shard ID --volume ID --others N` runs
+that retirement for the volume the shard's receipt records, where ID names
+it, and then `Reconciler::abandon`. Each works on the file store of the state
+directory that FILE names, as the user that owns the directory, and opens no
+store table. Neither is a production command, so the marks stand. Seven of the nine
 writes that take no gate take a volume and a shard from their caller as
 separate inputs. `create_first`, the act that creates a shard's first records,
 takes both in the shard record it is given: it creates the volume's record

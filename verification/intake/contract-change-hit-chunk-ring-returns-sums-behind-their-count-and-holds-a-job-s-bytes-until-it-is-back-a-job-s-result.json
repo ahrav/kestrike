@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back-a-job-s-result",
+  "kind": "contract-change",
+  "changed": "The invariant of hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back in verification/obligations.json gains the job's result: a job can carry a note of the caller's fold, the taker's fold writes a result of 82 words behind the job's last chunk, the taker stores it ahead of the job's last count, and the owner reads it behind that count and hands it to the caller's fold ahead of the job's chunks. The model's first kernel hands its jobs over with a note and compares the result, and the control that stores a count ahead of its sum stores it ahead of the result as well.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property is unchanged; the order that publishes a sum behind its count now also publishes the job's result."
+  }
+}

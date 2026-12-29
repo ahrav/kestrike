@@ -148,6 +148,7 @@ struct Run {
     retired: u64,
     payload: u64,
     slots: u64,
+    waited: u64,
 }
 
 fn run(sizes: Sizes, population: usize, fills: u32, len: impl Fn(u32) -> usize) -> Run {
@@ -181,6 +182,7 @@ fn run_over(
             retired: after.reserve_refused_retired - before.reserve_refused_retired,
             payload: after.reserve_refused_payload - before.reserve_refused_payload,
             slots: after.reserve_refused_slots - before.reserve_refused_slots,
+            waited: after.room_waits - before.room_waits,
         });
         scene.drain();
     });
@@ -264,13 +266,14 @@ fn largest_objects_meet_retired_pressure_under_one_charge_and_none_under_two_cha
     };
     let ran = run(one, LARGE, 48, |_| LARGE);
     assert!(
-        ran.retired > 0 && ran.ended.unpublished.len() as u64 == ran.retired,
-        "under one charge a retired victim is the whole allowance: {ran:?}"
+        ran.waited > 0 && (ran.ended.published, refused(&ran)) == (48, (0, 0, 0, 0)),
+        "under one charge a retired victim is the whole allowance, so fills wait for its return and \
+         publish behind it: {ran:?}"
     );
     let ran = run(FULL, LARGE, 48, |_| LARGE);
     assert_eq!(
-        (ran.ended.published, refused(&ran)),
-        (48, (0, 0, 0, 0)),
+        (ran.ended.published, refused(&ran), ran.waited),
+        (48, (0, 0, 0, 0), 0),
         "{ran:?}"
     );
 }

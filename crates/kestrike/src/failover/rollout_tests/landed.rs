@@ -30,14 +30,14 @@ const LANDED: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 3), (2, 2)),
+    ("CheckpointUnit", (0, 3), (3, 3)),
     ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
-    ("Frame", (4, 4), (4, 4)),
+    ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 13), (13, 13)),
-    ("Report", (9, 12), (12, 12)),
+    ("Link", (10, 14), (13, 13)),
+    ("Report", (9, 13), (12, 12)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 2), (0, 0)),
+    ("SuffixRun", (0, 3), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -66,19 +66,19 @@ const TABLE: &[Row] = &[
     ("CheckpointUnit", (0, 3), (3, 3)),
     ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
-    ("Frame", (4, 4), (4, 4)),
+    ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 13), (13, 13)),
-    ("Report", (9, 12), (12, 12)),
+    ("Link", (10, 14), (14, 14)),
+    ("Report", (9, 13), (13, 13)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (2, u32::MAX), (2, 2)),
+    ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 2), (0, 0)),
+    ("SuffixRun", (0, 3), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -160,12 +160,17 @@ target's build or a later one, by step 1 of RB-wave: the gate of a reconciler th
 refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release; \
 no landed build that keeps wave grade 1 has the generation wait's row, so this step's road serves no wave";
 
+const PAIR_GRADE_ROAD: &str = "\
+ahead of the first Start of a release whose target keeps wave grade 3, the zone's reconciler runs that \
+target's build or a later one, by step 1 of RB-wave: the gate of a reconciler that keeps wave grade 2 \
+refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release";
+
 const MAPPINGS_WRITER: Versions = Versions {
     reads: (4, 5),
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 34] = [
+const BREAKS: [Break; 39] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -252,6 +257,14 @@ const BREAKS: [Break; 34] = [
         change: "status-held-receipt-count",
         migration: Migration::Telemetry {
             step: (10, 11),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-late-surveys-and-retired-owner",
+        migration: Migration::Telemetry {
+            step: (11, 12),
             reader: STATUS_ROAD,
         },
     },
@@ -475,6 +488,36 @@ const BREAKS: [Break; 34] = [
         },
     },
     Break {
+        family: "Link",
+        change: "volume-counts-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (10, 14),
+                writes: (13, 13),
+            },
+            after: Versions {
+                reads: (10, 14),
+                writes: (14, 14),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "volume-counts-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (9, 13),
+                writes: (12, 12),
+            },
+            after: Versions {
+                reads: (9, 13),
+                writes: (13, 13),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
         family: "CheckpointUnit",
         change: "index-key-pair-in-the-checkpoint",
         migration: Migration::Owed {
@@ -502,6 +545,30 @@ const BREAKS: [Break; 34] = [
                 writes: (2, 2),
             },
             road: GRADE_ROAD,
+        },
+    },
+    Break {
+        family: "Frame",
+        change: "hit-of-data-frames-alone",
+        migration: Migration::Owed {
+            before: Versions::one(4),
+            after: Versions::one(5),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "WaveGrade",
+        change: "release-reads-both-sides-of-a-pair",
+        migration: Migration::Crossing {
+            before: Versions {
+                reads: (2, u32::MAX),
+                writes: (2, 2),
+            },
+            after: Versions {
+                reads: (3, u32::MAX),
+                writes: (3, 3),
+            },
+            road: PAIR_GRADE_ROAD,
         },
     },
 ];
@@ -661,20 +728,24 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     };
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
-    assert_eq!(current.versions(link), reads(written - 3, written, written));
-    assert_eq!(current.versions(report), reads(9, 12, 12));
+    assert_eq!(current.versions(link), reads(written - 4, written, written));
+    assert_eq!(current.versions(report), reads(9, 13, 13));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let one_form = with(Versions::one(written - 3), Versions::one(9));
-    let readers = with(Versions::one(written - 3), reads(9, 10, 9));
+    let one_form = with(Versions::one(written - 4), Versions::one(9));
+    let readers = with(Versions::one(written - 4), reads(9, 10, 9));
     let writers = with(
-        reads(written - 3, written - 2, written - 2),
+        reads(written - 4, written - 3, written - 3),
         reads(9, 10, 10),
     );
+    // Both builds write Report schema 12. The current build writes Report schema 13, which only `reading_13`
+    // can read.
+    let sealing_12 = with(reads(10, 13, 13), reads(9, 12, 12));
+    let reading_13 = with(reads(10, 14, 13), reads(9, 13, 12));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
         (&readers, &one_form, true),
@@ -683,7 +754,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     ] {
         assert_eq!(compatible(present, target, rollback), Ok(()));
     }
-    for earlier in [&one_form, &readers, &writers] {
+    for earlier in [&one_form, &readers, &writers, &sealing_12] {
         assert_eq!(
             compatible(earlier, &current, false),
             Err(FormatRefusal::PresentReads(report)),
@@ -694,7 +765,11 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
             Err(FormatRefusal::TargetReads(report))
         );
     }
-    for earlier in [Versions::one(written - 3), writers.versions(link)] {
+    for rollback in [false, true] {
+        assert_eq!(compatible(&reading_13, &current, rollback), Ok(()));
+        assert_eq!(compatible(&current, &reading_13, rollback), Ok(()));
+    }
+    for earlier in [Versions::one(written - 4), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
         assert_eq!(compatible(&level, &current, false), Ok(()));
         assert_eq!(compatible(&current, &level, true), Ok(()));
@@ -754,31 +829,32 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
 
 #[test]
 fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
-    let now = FormatSet::current().versions(Family::Report);
+    let now = FormatSet::current().versions(Family::Frame);
     let last = (BREAKS.iter()).find_map(|each| match each.migration {
-        Migration::Owed { before, after, .. } if each.family == "Report" && after == now => {
+        Migration::Owed { before, after, .. } if each.family == "Frame" && after == now => {
             Some(before)
         }
         _ => None,
     });
-    let before = last.expect("the report's last step is an owed break");
+    let before = last.expect("the frame's last step is an owed break");
     let (from, to) = (before.writes.1, now.writes.1);
     assert_eq!((before.writes, now.writes), ((from, from), (to, to)));
-    let landed = with_rows("Report", before.reads, before.writes);
+    let landed = with_rows("Frame", before.reads, before.writes);
     assert_eq!(unrecorded(&landed, &BREAKS), [""; 0]);
     let unexcused = [format!(
-        "Report {from} to {to} is refused with no break that holds its two rows"
+        "Frame {from} to {to} is refused with no break that holds its two rows"
     )];
-    assert_eq!(unrecorded(&with_row("Report", from), &BREAKS), unexcused);
+    let wider = (from - 1, from);
     assert_eq!(
-        unrecorded(
-            &with_rows("Report", before.reads, (from - 1, from)),
-            &BREAKS
-        ),
+        unrecorded(&with_rows("Frame", wider, before.writes), &BREAKS),
+        unexcused
+    );
+    assert_eq!(
+        unrecorded(&with_rows("Frame", wider, wider), &BREAKS),
         unexcused
     );
     let without: Vec<Break> = (BREAKS.into_iter())
-        .filter(|each| !(each.family == "Report" && each.step() == (from, to)))
+        .filter(|each| !(each.family == "Frame" && each.step() == (from, to)))
         .collect();
     assert_eq!(unrecorded(&landed, &without), unexcused);
 }
@@ -828,12 +904,16 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
         writes: (2, 2),
     };
     assert_eq!(ends, [reader]);
-    assert_eq!(landed, Some(marked));
+    assert_eq!(landed, Some(current));
     assert_eq!((current.reads, current.writes), ((0, 3), (3, 3)));
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != name)
         .collect();
     assert_eq!(unrecorded(LANDED, &without), [""; 0]);
+    assert_eq!(
+        unrecorded(&with_rows(name, marked.reads, marked.writes), &without),
+        [""; 0]
+    );
     for row in [reader, keyed] {
         assert_eq!(
             unrecorded(&with_rows(name, row.reads, row.writes), &BREAKS),
@@ -933,8 +1013,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 12), &BREAKS),
-        ["Status left the table at 12 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 13), &BREAKS),
+        ["Status left the table at 13 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";
@@ -1007,21 +1087,24 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         ["TakeoverFence 1 to 2 is refused with no break that holds its two rows"]
     );
     assert_eq!(
-        unrecorded(&moved("WaveGrade", 3), &BREAKS),
-        ["WaveGrade 3 to 2 is refused with no break that holds its two rows"]
+        unrecorded(&moved("WaveGrade", 4), &BREAKS),
+        ["WaveGrade 4 to 3 is refused with no break that holds its two rows"]
     );
     let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
     assert_eq!(landed.map(versions), Some(rule(2)), "the landed grade");
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "WaveGrade")
         .collect();
-    assert_eq!(unrecorded(&moved("WaveGrade", 1), &BREAKS), [""; 0]);
+    assert_eq!(unrecorded(LANDED, &BREAKS), [""; 0]);
     assert_eq!(
-        unrecorded(&moved("WaveGrade", 1), &without),
-        ["WaveGrade 1 to 2 is refused with no break that holds its two rows"]
+        unrecorded(LANDED, &without),
+        ["WaveGrade 2 to 3 is refused with no break that holds its two rows"]
     );
-    assert_eq!(unrecorded(&moved("WaveGrade", 1), &BREAKS), [""; 0]);
-    for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 2)] {
+    assert_eq!(
+        unrecorded(&moved("WaveGrade", 1), &BREAKS),
+        ["WaveGrade 1 to 3 is refused with no break that holds its two rows"]
+    );
+    for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 3)] {
         assert_eq!(
             unrecorded(&moved(name, version), &BREAKS),
             [""; 0],
@@ -1045,7 +1128,7 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
 }
 
 #[test]
-fn this_build_reads_named_runs_and_writes_single_blocks_so_it_stands_beside_the_landed_build_and_beside_a_writer_of_named_runs()
+fn this_build_writes_named_runs_so_it_stands_beside_a_reader_of_them_and_is_refused_beside_each_build_that_reads_run_forms_below_2()
  {
     let current = FormatSet::current();
     let run = Family::SuffixRun;
@@ -1057,33 +1140,45 @@ fn this_build_reads_named_runs_and_writes_single_blocks_so_it_stands_beside_the_
         };
         FormatSet::new(rows).expect("a set that reads what it writes")
     };
-    let landed = with((0, 1), 0);
+    let earlier = with((0, 1), 0);
     let reader = with((0, 2), 0);
-    let writer = with((0, 2), 2);
+    let writer = with((0, 3), 2);
     let single = with((0, 0), 0);
     assert_eq!(
-        current, reader,
-        "this build reads run forms 0 to 2 and writes form 0"
+        current, writer,
+        "this build reads run forms 0 to 3 and writes form 2"
     );
     for rollback in [false, true] {
         for (one, other, named) in [
-            (&landed, &reader, "the landed build and this build"),
-            (&reader, &writer, "this build and a writer of named runs"),
-            (&single, &reader, "a reader of single blocks and this build"),
+            (
+                &earlier,
+                &reader,
+                "a reader of run forms 0 to 1 and the landed reader of named runs",
+            ),
+            (
+                &reader,
+                &writer,
+                "the landed reader of named runs and this build",
+            ),
+            (
+                &single,
+                &reader,
+                "a reader of single blocks and the landed reader of named runs",
+            ),
         ] {
             assert_eq!(compatible(one, other, rollback), Ok(()), "{named}");
             assert_eq!(compatible(other, one, rollback), Ok(()), "{named}");
         }
-        for (earlier, named) in [(&landed, "run forms 0 to 1"), (&single, "single blocks")] {
+        for (earlier, named) in [(&earlier, "run forms 0 to 1"), (&single, "single blocks")] {
             assert_eq!(
                 compatible(&writer, earlier, rollback),
                 Err(FormatRefusal::TargetReads(run)),
-                "a rollback or a start from a writer of named runs to a reader of {named}"
+                "a rollback or a start from this build to a reader of {named}"
             );
             assert_eq!(
                 compatible(earlier, &writer, rollback),
                 Err(FormatRefusal::PresentReads(run)),
-                "a start or a rollback of a writer of named runs over a reader of {named}"
+                "a start or a rollback of this build over a reader of {named}"
             );
         }
     }
