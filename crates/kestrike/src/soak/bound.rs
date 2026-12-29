@@ -363,13 +363,15 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 /// under `policy`, the stages behind the check would refuse it, behind what the start builds: the environment's
 /// initialization where a reading that would decide the pin is missing, and the registration, whichever mode the
 /// environment chose, for every other. So the start ends at the check. A posture that passes can still be
-/// refused at the registration: the rule admits one address mode for it, and the environment chooses the
-/// effective one.
+/// refused behind the check. On a host that shows no IOMMU the environment's initialization makes the ring that
+/// pins device memory, ahead of the registration, and a failure of that ring or of a pin it takes ends the start
+/// at that stage. At the registration the rule admits one address mode for the posture, and the environment
+/// chooses the effective one.
 ///
 /// # Errors
 ///
-/// - The registration's own line for a host whose kernel may move a huge page, `registration: Frames: ` and what
-///   stood, where `policy` allows a host with no IOMMU.
+/// - The registration's own line for a host that shows no IOMMU and whose kernel may move a huge page,
+///   `registration: Frames: ` and what stood, where `policy` allows a host with no IOMMU.
 /// - The line of a posture for which the rule admits no address mode under `policy`. It names the policy and the
 ///   reading's two observations, and leaves the reading's roads out: a reading holds roads at this line only
 ///   under a policy that forbids its host, since FRAME-HELD refused it above under the other, and closing them
@@ -745,9 +747,10 @@ pub(super) fn storage_indexed<P: Platform>(
 /// ([`DmaMode::select`](crate::native::DmaMode::select)) admits neither address mode for what the host shows
 /// under the policy, the run returns an error that names the policy and the reading and gives the cause and the
 /// remedy in the words of the registration's mode refusal. The same check holds
-/// FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host whose kernel may move a
-/// huge page gets the registration's own line for it, which starts `registration: Frames: `. A run that ends at
-/// the check has built no storage and no arena, and the environment is not initialized with the volume's address.
+/// FRAME-HELD to that reading: under a policy that allows a host with no IOMMU, a host that shows no IOMMU and
+/// whose kernel may move a huge page gets the registration's own line for it, which starts
+/// `registration: Frames: `. A run that ends at the check has built no storage and no arena, and the environment
+/// is not initialized with the volume's address.
 ///
 /// A storage initialization failure reports any mapping its rollback
 /// retained. Once the storage initialized, an arena-creation or
@@ -757,18 +760,21 @@ pub(super) fn storage_indexed<P: Platform>(
 /// report. Once the controller attached, `drive` drains the storage once its
 /// stop succeeded. A registration that refuses behind the check of the DMA
 /// policy (as at its mode step, for the address mode the environment chose,
-/// or at its capacity step), an instance-metadata or attach refusal, and a
-/// stop that failed at the device-stopped record, the watchdog,
-/// unregistration or detach, return their error directly and drop the
-/// storage unfinalized, so the storage's mappings stay mapped until the
-/// process exits.
+/// or at its capacity step), an instance-metadata refusal, an attach
+/// refusal that left no controller attached, and a stop that failed at
+/// the device-stopped record, the watchdog, unregistration or detach,
+/// return their error directly and drop the storage unfinalized, so the
+/// storage's mappings stay mapped until the process exits. An attach
+/// refusal that left its controller attached returns nothing: the owner
+/// thread parks behind a notice that holds the refusal, and the process
+/// keeps the controller's custody.
 ///
 /// The run first blocks `SIGXFSZ` on the calling thread and leaves it blocked, so a write past the file size limit
 /// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
 /// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
 /// its inputs or takes its owner lock.
 ///
-/// The run takes its device claim behind its store and ahead of its storage, its arena and its environment (`claimed`), and each attach connects under a share of that claim.
+/// The run holds its device claim ahead of its storage, its arena and its environment, and each attach connects under a share of that claim. On a reach that is not shared the claim is taken ahead of the store's open; on a shared reach, whose open takes none, behind the store (`claimed`).
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
@@ -924,12 +930,14 @@ pub(super) fn bound_run<W: Write>(
 
 /// FRAME-HELD ahead of what a start builds and of the environment's start, which is given the volume's address.
 /// Each native start of the soak asks it through [`posture_admitted`], of that check's one reading of the
-/// posture. A host that `allow_no_iommu` does not admit passes here and is refused by the rule of the address
-/// modes behind this call in that function.
+/// posture. The reading holds roads only for a host that shows no IOMMU: no guest IOMMU unit, with VFIO in
+/// no-IOMMU mode. Such a host that `allow_no_iommu` does not admit passes here and is refused by the rule of the
+/// address modes behind this call in that function.
 ///
 /// # Errors
 ///
-/// The line of the registration's own refusal of a host whose kernel may move a huge page.
+/// The line of the registration's own refusal of a host that shows no IOMMU and whose kernel may move a huge
+/// page.
 pub(super) fn frames_held(observed: DmaObserved, allow_no_iommu: bool) -> Result<(), String> {
     match observed.movable {
         Some(roads) if allow_no_iommu => Err(format!("registration: Frames: {roads}")),
