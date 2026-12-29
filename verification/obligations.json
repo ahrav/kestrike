@@ -27961,6 +27961,7 @@
         "storage::device::spdk::record_tests::a_queued_refused_command_after_reuse_is_an_invalid_contract_control"
       ],
       "controls": [],
+      "no_control": "the failing form of the staged duplicate's rule is the stored plant i11-staged-duplicate, a patch no crate compiles, which stages a staged record again and names a_duplicate_callback_for_a_staged_command_is_a_stray as its proof: under it that test reads the second callback's status in place of the first's, and a_queued_refused_command_after_reuse_is_an_invalid_contract_control fails too; the other four tests pass under it and have no stored failing form",
       "reference": "the Scripted fixture's origin log, which fixes each callback's submission when it is queued or replayed, against the driver witness's stray count and delivered tokens"
     },
     {
