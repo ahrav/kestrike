@@ -3363,13 +3363,13 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     drop(claim);
 }
 
+const ANOTHER_MARK: &str = "attach: SpdkAttachError::Identity part=instance\nkestrike-soak: attach: the function at the recorded address shows another mark than the record states, or none; keep the record as it is, release nothing by address, and compare the attachment with the record by kestrike-inspect bind-record";
+
 /// The run's claim stands ahead of its environment for every reach. The store's open takes no claim for a shared
 /// reach, so the run takes it then. Another device took the recorded address: the claim refuses under the device
 /// lock with the pair the host read, in the words of the run's attach, and the lock is free behind it, so the run
 /// ends with no environment initialized. With the recorded pair the claim is taken and holds the device lock,
 /// and a claim the store's open took is the run's as it stands.
-const ANOTHER_MARK: &str = "attach: SpdkAttachError::Identity part=instance\nkestrike-soak: attach: the function at the recorded address shows another mark than the record states, or none; keep the record as it is, release nothing by address, and compare the attachment with the record by kestrike-inspect bind-record";
-
 #[test]
 fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_environment() {
     use super::bound::claimed;
