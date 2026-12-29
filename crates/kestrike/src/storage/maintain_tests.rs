@@ -4892,6 +4892,127 @@ fn a_call_over_1_300_read_residents_visits_512_members_and_the_third_call_takes_
     );
 }
 
+/// 1,000 residents of one unit under a mark of 80, of the free slots or with `units` of the free units, at rest
+/// with the mark just met. The volume then owes the mark one for each fill.
+fn at_a_mark_of_eighty(units: bool) -> Burst {
+    let (marks, held, slots) = match units {
+        true => (watermarks(80, 4), 1_000 + 80, 1_200),
+        false => (watermarks(2, 80), 2 * 1_080, 1_080),
+    };
+    let burst = Burst {
+        storage: storage_arena(held, Some(marks), 200, 1, 0, slots),
+        residents: 1_000,
+        published: Cell::new(0),
+    };
+    burst.publish(1_000);
+    let rest = maintain(&burst.storage);
+    let domain = rest.domain.expect("premise: the call reads the domain");
+    let read = match units {
+        true => domain.free_units,
+        false => domain.free_slots as u64,
+    };
+    assert_eq!((rest.evicted, read), (0, 80), "premise: {domain:?}");
+    burst
+}
+
+/// The keys that calls of `work` steps remove until one finds the marks met, and the most members a call visited.
+fn removed_until_met(burst: &Burst, work: usize) -> (Vec<u32>, usize) {
+    let (mut removed, mut most) = (Vec::new(), 0);
+    for _ in 0..4_000 {
+        let (report, keys) = burst.call(&mut WorkBudget::new(work));
+        removed.extend(keys);
+        most = most.max(report.headroom.visited);
+        if report.domain.is_some_and(|domain| !domain.short()) {
+            return (removed, most);
+        }
+    }
+    panic!("premise: the calls meet the marks: {removed:?}");
+}
+
+#[test]
+fn a_volume_that_owes_over_an_eighth_of_a_mark_takes_each_64th_read_resident_in_a_row_down_to_the_eighth()
+ {
+    let sixty_fourths = |victims: u32| (1..=victims).map(|row| 64 * row - 1);
+    for units in [false, true] {
+        for (fills, owed_over) in [(10, 0), (11, 1), (25, 15)] {
+            let burst = at_a_mark_of_eighty(units);
+            read_each(&burst, 0..1_000);
+            burst.publish(fills);
+            let (removed, most) = removed_until_met(&burst, 1 << 16);
+            let expected: Vec<u32> = sixty_fourths(owed_over)
+                .chain(0..fills as u32 - owed_over)
+                .collect();
+            assert_eq!(
+                removed, expected,
+                "{fills} fills owe a mark of 80 {fills}, of units: {units}, and one part in eight is 10. For \
+                 each victim owed beyond 10 the hand clears 63 marks and takes the 64th read resident. At 10 \
+                 it passes every read resident, returns to the tail at the objects just published and takes \
+                 the oldest residents, whose marks it cleared. The form with no bound takes the oldest in \
+                 each row, behind 1,000 visits; the form that bounds every walk takes a 64th resident at 10"
+            );
+            assert!(most <= super::evict::HAND_PASS, "{most} visits in a call");
+        }
+    }
+}
+
+#[test]
+fn a_row_of_read_residents_runs_on_through_calls_that_fund_fewer_visits_than_it_holds() {
+    let burst = at_a_mark_of_eighty(false);
+    read_each(&burst, 0..1_000);
+    burst.publish(11);
+    let least = burst.storage.maintain_minimum();
+    let (removed, most) = removed_until_met(&burst, least);
+    assert!(
+        most < 64,
+        "premise: a call at the storage's least of {least} steps ends inside a row: {most} visits"
+    );
+    assert_eq!(
+        removed,
+        [63, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "the first victim is the 64th read resident, over the calls that its row spans. The wrong form counts \
+         a row anew in each call, reaches no 64th resident and takes the oldest behind 1,000 visits"
+    );
+}
+
+#[test]
+fn a_whole_row_that_ends_at_an_object_just_published_and_read_takes_the_oldest_resident() {
+    let burst = at_a_mark_of_eighty(false);
+    burst.publish(40);
+    read_each(&burst, 0..1_040);
+    let (removed, _) = removed_until_met(&burst, 1 << 16);
+    let expected: Vec<u32> = (1..=15).map(|row| 64 * row - 1).chain(0..25).collect();
+    assert_eq!(
+        removed, expected,
+        "1,040 members are read and the volume owes 40 slots of a mark of 80. The hand takes the last read \
+         resident of 15 rows. The 16th row ends at key 1,023, one of the 40 bound since the marks were last \
+         met, so the hand passes it and the rest of them, returns to the tail and takes the oldest residents, \
+         whose marks it cleared. The form that ends a row at any member takes key 1,023 behind its PUT"
+    );
+}
+
+#[test]
+fn a_calm_mix_loses_its_unread_residents_alone_behind_rows_of_190_read_ones() {
+    let burst = at_a_mark_of_eighty(false);
+    let mut removed = Vec::new();
+    for round in 0..4 {
+        for row in 0..5 {
+            read_each(&burst, 200 * row..200 * row + 190);
+        }
+        burst.publish(10);
+        removed.extend(removed_until_met(&burst, 1 << 16).0);
+        assert_eq!(removed.len(), 10 * (round + 1), "a victim for each fill");
+    }
+    let unread: Vec<u32> = (0..4)
+        .flat_map(|row| 200 * row + 190..200 * row + 200)
+        .collect();
+    assert_eq!(
+        removed, unread,
+        "10 fills a round owe a mark of 80 one part in eight of it, so in each round the hand passes the 190 \
+         read residents at its place and takes the 10 unread ones behind them, and no read resident goes. The \
+         form that ends each walk at the 64th read resident takes three read ones in each round"
+    );
+}
+
 #[test]
 fn a_pass_over_600_unpublished_residents_reads_blocked_at_the_call_that_ends_it() {
     let storage = storage_arena(2 * 604 + 2, Some(watermarks(2, 4)), 200, 1, 0, 604);
@@ -5090,5 +5211,32 @@ fn the_first_round_behind_a_start_with_no_mark_loses_304_reads_of_a_set_of_1_200
          had reached when the first victims left: {tally:?}",
         tally.missed_first_round,
         tally.missed
+    );
+}
+
+#[test]
+fn free_units_over_the_low_mark_beside_both_wanted_runs_leave_a_pool_of_small_members_at_rest() {
+    let read = DomainReport {
+        members: 7_432,
+        charge_units: 63,
+        used_units: 7_432,
+        low_units: 758,
+        min_free_slots: 0,
+        free_units: 806,
+        placeable_units: 126,
+        longest_run: 63,
+        kept_run: 63,
+        runs_free: 2,
+        runs_out: 0,
+        runs_wanted: 2,
+        ..ready(6).domain_report().unwrap()
+    };
+    assert!(
+        !read.runs_short(),
+        "premise: both wanted runs stand free: {read:?}"
+    );
+    assert!(
+        !read.short(),
+        "806 units stand free over a mark of 758 and both runs stand, so no one-unit member leaves: {read:?}"
     );
 }

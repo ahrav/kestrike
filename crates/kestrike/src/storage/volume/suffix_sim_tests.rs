@@ -5061,6 +5061,44 @@ fn a_headroom_eviction_the_suffix_refuses_ends_the_stage_with_no_more_work() {
     );
 }
 
+/// A maintenance call times the records of its evictions by the sample its expiry stage took. The clock moves a millisecond at each later reading. By hand: the block that the call's first eviction opens counts from `CALL`, so 10 ms past `CALL` it is 10 ms old, and it is due no later than one that counts from its record's own time. A removal that reads the clock for its record opens the block at `CALL` and 1 ms, and the block reads 9 ms.
+#[test]
+fn an_eviction_s_block_counts_its_age_from_its_call_s_sample() {
+    const CALL: u64 = 1_000_000_000;
+    const MILLISECOND: u64 = 1_000_000;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 63,
+        retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    for n in 1..=3 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let blocks = |storage: &Storage<TestPlatform>| storage.suffix_backlog().unwrap().blocks;
+    assert_eq!(blocks(&storage), 0, "premise: no record waits");
+    let readings: Vec<Option<u64>> = (0..8).map(|n| Some(CALL + n * MILLISECOND)).collect();
+    storage.platform.ticks(&readings);
+    let maintained = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+    let super::super::super::Maintained::Open(report) = maintained else {
+        panic!("{maintained:?}")
+    };
+    assert_eq!(report.evicted, 2, "premise: {report:?}");
+    storage.platform.ticks(&[Some(CALL + 10 * MILLISECOND)]);
+    let backlog = storage.suffix_backlog().unwrap();
+    assert_eq!(
+        (backlog.blocks, backlog.age_ns),
+        (1, Some(10 * MILLISECOND))
+    );
+}
+
 /// After warm takeover, reads miss for every evicted key and return the published bytes for the surviving key.
 #[test]
 fn a_crash_behind_three_calls_that_evicted_five_members_revives_none_of_them() {
@@ -7873,8 +7911,8 @@ fn an_evicted_slot_a_reader_holds_leaves_flight_once_its_block_is_durable() {
 }
 
 /// Drives the delta writer to a sealed block it cannot stage for want of a buffer: one try at 40, then a
-/// try at 55 whose second sample is `second`. Returns the writer's capture-mutex tries at a third stage at 56.
-fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
+/// try at 55, behind which the clock reads `behind`. Returns the writer's capture-mutex tries at a third stage at `third`.
+fn tries_after_a_stage_at_55(behind: u64, third: u64) -> usize {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -7909,27 +7947,28 @@ fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
     storage.platform.ticks(&[Some(45)]);
     dev.volume.stage_delta();
     assert_eq!(tries() - before, 1, "45 lies inside the flush interval");
-    storage.platform.ticks(&[Some(55), second]);
+    storage.platform.ticks(&[Some(55), Some(behind)]);
     dev.volume.stage_delta();
     assert_eq!(tries() - before, 2, "the second try at 55");
-    storage.platform.ticks(&[Some(56)]);
-    let at_56 = tries();
+    storage.platform.ticks(&[Some(third)]);
+    let earlier = tries();
     dev.volume.stage_delta();
     drop(taken);
-    tries() - at_56
+    tries() - earlier
 }
 
 /// With every clock sample served, the try at 55 sets the next try one flush interval later, so a stage at 56 returns ahead of the capture mutex's try.
 #[test]
 fn a_served_clock_keeps_the_flush_interval_between_unstaged_tries() {
-    assert_eq!(tries_after_a_stage_whose_clock_sample_was(Some(55)), 0);
+    assert_eq!(tries_after_a_stage_at_55(55, 56), 0);
 }
 
-/// When the try at 55 reads no second clock sample (`now_ticks` is `None`), stage_delta paces from the wake's sample,
-/// 55, so the stage at 56 still lies inside the flush interval and takes no capture-mutex try.
+/// The sample that woke the try at 55 also sets the next one. By hand: the flush interval is 10, so the block is due
+/// again at 65, whatever the clock reads behind the wake. A stage that reads the clock again, at 64, asks at 74.
 #[test]
-fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
-    assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
+fn a_try_paces_the_next_one_from_the_sample_that_woke_it() {
+    assert_eq!(tries_after_a_stage_at_55(64, 64), 0);
+    assert_eq!(tries_after_a_stage_at_55(64, 65), 1);
 }
 
 /// Each of the 12 ticks records one change and offers one write for unit 0. The journal cell writes one block per
@@ -7937,7 +7976,7 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
 #[test]
 fn a_block_sealed_in_each_tick_is_written_in_its_tick_beside_the_unit_cell_s_commands() {
     let storage = storage(1);
-    let buffers = two_maintenance_buffers();
+    let buffers = maintenance_buffers(2);
     let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     storage.start_capture(1024, true, 1024).unwrap();
@@ -7982,16 +8021,16 @@ fn a_block_sealed_in_each_tick_is_written_in_its_tick_beside_the_unit_cell_s_com
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
 
-/// The arena of [`arena_with`]`(4, 9)` with two maintenance buffers, one for the journal cell's command and one for
-/// the unit cell's.
-fn two_maintenance_buffers() -> crate::storage::BufferArena<TestPlatform> {
+/// The arena of [`arena_with`]`(4, 9)` with `count` maintenance buffers: one for the journal cell and one for each unit
+/// command.
+fn maintenance_buffers(count: u32) -> crate::storage::BufferArena<TestPlatform> {
     use super::super::super::volume_fixture::{BUFFER, maintenance_len, pools_maintained};
     let platform = TestPlatform::heap(4096);
     pools_maintained(
         platform,
         (4, BUFFER),
         (9, BUFFER),
-        (2, maintenance_len()),
+        (count, maintenance_len()),
         0,
     )
 }
@@ -8039,7 +8078,7 @@ fn unit_write_charge(price: Option<(u64, u64)>) -> u64 {
     let (mut dev, possible, mut stage, _) = three_sealed_blocks(&storage, &buffers);
     settle(&storage, &mut dev.volume, &dev.control);
     let before = dev.volume.recovery_io_peak().0;
-    dev.volume.price_units(price);
+    dev.volume.price_units(price, false);
     assert!(dev.volume.unit_share_holds(1));
     dev.volume
         .stage_unit_write(&possible, &mut stage, 0)
@@ -8074,7 +8113,7 @@ fn a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes(
 #[test]
 fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_answer() {
     let storage = storage(1);
-    let buffers = two_maintenance_buffers();
+    let buffers = maintenance_buffers(2);
     let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
     settle(&storage, &mut dev.volume, &dev.control);
     assert_eq!(log_ends(&storage), (first + 3, first + 3), "premise");
@@ -8115,6 +8154,85 @@ fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_
         matches!(read, Some(UnitDone::Read { count: 1, .. })) && stage.unit_verified(0),
         "{read:?}"
     );
+}
+
+/// UNIT-BESIDE-JOURNAL under a pass that pairs its commands: the device holds a read-back and the write of the next
+/// unit, each of which takes one place of the fills' writes, and three blocks sealed beside them persist. A pass that
+/// does not pair its commands is refused the second, and a second read-back is refused while the first one's bytes
+/// wait to be compared.
+#[test]
+fn a_journal_block_persists_beside_the_read_back_and_the_write_that_a_paired_pass_has_out() {
+    let storage = storage(1);
+    let buffers = maintenance_buffers(3);
+    let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
+    settle(&storage, &mut dev.volume, &dev.control);
+    let slot = stage.slot();
+    let done = |dev: &mut Device<'_, '_>, stage: &mut StagedCheckpoint, unit: u32| {
+        (0..64).find_map(|_| {
+            tick(&mut dev.volume, &dev.control);
+            dev.volume.take_unit_at(stage, unit)
+        })
+    };
+    (dev.volume.stage_unit_write(&possible, &mut stage, 0)).unwrap();
+    assert!(matches!(
+        done(&mut dev, &mut stage, 0),
+        Some(UnitDone::Written { unit: 0, .. })
+    ));
+    let idle = dev.volume.write_room();
+    dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+    let alone = dev.volume.write_room();
+    assert_eq!(
+        dev.volume.stage_unit_write(&possible, &mut stage, 1),
+        Err(UnitRefused::Busy),
+        "one command at a time"
+    );
+    dev.volume.price_units(None, true);
+    (dev.volume.stage_unit_write(&possible, &mut stage, 1)).unwrap();
+    let paired = dev.volume.write_room();
+    assert!(
+        idle >= alone && alone == paired + 1,
+        "the write takes a place of the fills' writes: {idle}, {alone}, {paired}"
+    );
+    tick(&mut dev.volume, &dev.control);
+    let (read_back, _) = *submitted(&dev.control, Operation::Read).last().unwrap();
+    let (write, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    dev.control.hold(read_back);
+    dev.control.hold(write);
+    for now in 1..=3 {
+        assert!(matches!(storage.probe_append(now), Some(Ok(_))), "{now}");
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    }
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        (log_ends(&storage), dev.volume.take_unit()),
+        ((first + 6, first + 6), None),
+        "(the log's head and durable end, a unit's result) while the device holds both commands"
+    );
+    dev.control.release(write);
+    assert!(matches!(
+        done(&mut dev, &mut stage, 1),
+        Some(UnitDone::Written { unit: 1, .. })
+    ));
+    let second = (slot, 1);
+    assert_eq!(
+        dev.volume.stage_unit_read(&possible, second),
+        Err(UnitRefused::Busy),
+        "the first read-back is out"
+    );
+    dev.control.release(read_back);
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.stage_unit_read(&possible, second),
+        Err(UnitRefused::Busy),
+        "the first read-back's bytes wait"
+    );
+    assert!(done(&mut dev, &mut stage, 0).is_some() && stage.unit_verified(0));
+    dev.volume.stage_unit_read(&possible, second).unwrap();
+    assert!(done(&mut dev, &mut stage, 1).is_some() && stage.unit_verified(1));
 }
 
 #[path = "admitted_layout_tests.rs"]
