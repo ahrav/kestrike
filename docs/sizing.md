@@ -1803,7 +1803,10 @@ a second. On a rotating disk the pressed rate is the paced one. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
-pass lets in. At either rate the write of each run goes beside the read-back
+pass lets in. On a volume that states its bytes a second the upper of the two
+rates is an eighth of them where that is more than 256 MiB, and the lower one
+half of the upper: 524,288,000 and 262,144,000 bytes a second on a volume of
+4,194,304,000. At either rate the write of each run goes beside the read-back
 of the run ahead of it, so the pass has two commands out: where a command
 takes 2.2 ms, the 584 runs of 1,532,000 objects take 1.3 seconds, and 2.6
 one command at a time. The second command takes a place of the fills' writes
@@ -2062,8 +2065,9 @@ behind such a write:
 
   At a moderate rate a block carries one to five records, and a fill that evicts
   writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks
-  a second on a device. Past the rate that the region carries it fills, and every
-  PUT is refused until a pass gives blocks back. A refused PUT ends
+  a second on a device. Past the rate that the region carries it fills. A
+  PUT then waits for the room that a pass gives back, 60 ms at the most, and is
+  refused with none of its bytes sent where none comes. A refused PUT ends
   `ObjectPressure`, as it does where the table is full, and nothing acknowledged
   is lost: the caller sends it again. An owner of a build ahead of this one,
   whose pass keeps one share throughout, refused every PUT for 0.6 to 1.1
