@@ -107,7 +107,6 @@
   "metadata-layout-tiles-the-prefix-in-qualified-blocks-verified",
   "miri-arena-rollback-releases-once",
   "miri-final-drop-releases-right-before-credit",
-  "miri-held-arena-keeps-backing",
   "miri-lease-survives-facade-and-interval",
   "miri-live-writable-buffers-disjoint",
   "miri-publication-unwind-fixed-custody",

@@ -19316,7 +19316,12 @@
       "tests": [
         "storage::device::pool_tests::a_forgotten_handle_blocks_release_without_an_unmap"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "arena_control_tests::negative_control_a_forgotten_holder_that_no_record_counts_lets_the_release_unmap_its_buffer",
+          "violation": "the release unmapped the buffer of a forgotten holder"
+        }
+      ],
       "reference": "the heap platform's unmap census"
     },
     {
