@@ -204,11 +204,19 @@ pub enum AttachError {
     /// A [`TickConfig`] field is zero.
     ZeroTickField,
     /// The larger burst exceeds the table depth.
-    BurstAboveDepth { burst: u32, depth: u16 },
+    BurstAboveDepth {
+        burst: u32,
+        depth: u16,
+    },
     /// `read_commands` is zero or at least the table depth.
-    ReadCommandsOutOfRange { read_commands: u32, depth: u16 },
+    ReadCommandsOutOfRange {
+        read_commands: u32,
+        depth: u16,
+    },
     /// `read_ahead` exceeds [`MAX_READ_AHEAD`](super::MAX_READ_AHEAD).
-    ReadAheadOutOfRange { read_ahead: u8 },
+    ReadAheadOutOfRange {
+        read_ahead: u8,
+    },
     /// `Disk::attach_facts` returned `None`; attach derives the persistence profile from those facts.
     NoAttachFacts,
     /// The attach facts admit no persistence profile.
@@ -218,7 +226,10 @@ pub enum AttachError {
     /// `metadata_commands` or `metadata_retries` is zero.
     ZeroMetadataField,
     /// The maintenance pool has `buffers` free buffers of `buffer_len` bytes, fewer than `metadata_commands` or each shorter than one metadata block.
-    MaintenanceShort { buffers: u32, buffer_len: u32 },
+    MaintenanceShort {
+        buffers: u32,
+        buffer_len: u32,
+    },
     /// the read, metadata and driver Report shares together reach the table depth, leaving fills no table slot.
     MetadataCommandsOutOfRange {
         read_commands: u32,
@@ -232,27 +243,46 @@ pub enum AttachError {
         contract: super::super::portable::ClockScale,
     },
     /// `chunk_len` does not divide the receive-write buffer length.
-    ChunkLenNotDividingBuffer { chunk_len: u32, buffer_len: u32 },
+    ChunkLenNotDividingBuffer {
+        chunk_len: u32,
+        buffer_len: u32,
+    },
     /// The windows that hold the largest admissible local header and the first payload chunk, `(floor(max_header_bytes / chunk_len) + 1) * chunk_len` bytes, exceed `min(read-response buffer length, max_transfer)`.
-    ReadCommandFit { needed: u64, limit: u64 },
-    /// The receive-write pool holds fewer than `sum(F[s]) + 1` buffers that have not retired: every live fill may hold its first segment's buffer until its last payload byte, and one more buffer lets some fill submit a later segment, so the fills cannot all wait on a pool that serves only this volume.
-    ReceiveBuffersBelowFills { buffers: u32, needed: usize },
+    ReadCommandFit {
+        needed: u64,
+        limit: u64,
+    },
+    ReceiveBuffersBelowFills {
+        buffers: u32,
+        needed: usize,
+    },
     /// The driver's geometry is invalid, the depth is zero, or the depth exceeds the device's queue depth.
     Table(TableError),
     /// The volume's `raw_bytes` exceed the device's validated `capacity`, so the volume's last units would lie past the device's end.
-    VolumeExceedsDevice { raw_bytes: u64, capacity: u64 },
+    VolumeExceedsDevice {
+        raw_bytes: u64,
+        capacity: u64,
+    },
     /// The table and the volume's arrays, with a warm source also its envelope, together exceed the caller's budget.
     Envelope(EngineBudgetExceeded),
     /// Attach returns `WriteJoin` when `write_join % IO_UNIT != 0` or `write_join > write_max`, where `write_max`
     /// is the bytes one write command may carry.
-    WriteJoin { write_join: u32, write_max: u32 },
+    WriteJoin {
+        write_join: u32,
+        write_max: u32,
+    },
     /// This storage already attached a volume; attach succeeds once per storage.
     AlreadyAttached,
     /// A [`RecoveryLimits`](super::helpers::RecoveryLimits) count is zero, `helpers` exceeds `jobs`, the CPU set is empty, a byte bound holds less than one `unit`-byte metadata block's window charge (`unit` input bytes and `24 * unit` output bytes, the helpers' output factor), or the recovery I/O share's owner part holds less than one `unit`-byte metadata block plus one suffix block, or the share has a zero interval, no owner or more than 128 owners; with a warm source, less than one `unit`-byte slot read's charge or one destination guard's bytes, fewer `jobs` than the reader's windows and destinations, or an owner part below one slot read plus one suffix block. `unit` is the length the refusing check compared against: the metadata block length for the helper counts and byte bounds; the larger of the metadata block and a warm source's slot read for the recovery I/O share, its interval and owner count included; the slot read length for a warm source's window, guard and job bounds; and one `IO_UNIT` when the warm plan's estimate overflows, which no recovery limit fixes. Equal lengths identify no single check, so the caller tests every condition listed here against its limits.
-    RecoveryLimits { unit: u32 },
+    RecoveryLimits {
+        unit: u32,
+    },
     /// The warm source's records layout spans `units` and the volume's metadata prefix `metadata_units`, two different
     /// counts; a restored locator names a payload unit after the layout's units.
-    NamedSlot { units: u64, metadata_units: u64 },
+    NamedSlot {
+        units: u64,
+        metadata_units: u64,
+    },
 }
 
 /// The clock contract of [`test_volume`]: smeared UTC, readings up to 4 ms wide, no rate error.

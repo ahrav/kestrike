@@ -264,7 +264,9 @@ test_module! { mod tick_room_tests; }
 #[cfg(test)]
 mod tick_tests;
 #[cfg(test)]
-test_module! { mod unit_command_failure_tests; }
+mod turn_clock_tests;
+#[cfg(test)]
+mod unit_command_failure_tests;
 #[cfg(test)]
 test_module! { mod unit_staging_tests; }
 #[cfg(test)]

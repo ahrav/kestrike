@@ -693,6 +693,8 @@ test_module! { mod extent_payload_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod extent_return_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod failed_read_leaves_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod failed_tries_tests; }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod failed_writes;
@@ -1133,7 +1135,7 @@ pub use budget::{
 };
 pub use config::{ConfigError, StorageConfig, ValidatedConfig};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use config::{PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX};
+pub(crate) use config::{PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX, SMALL_UNITS};
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 pub use fill::SERIAL_MAX;
 pub use layout::{AllocationLayout, LayoutError};
@@ -1204,7 +1206,8 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, ReportShare, SMALL_EXTENT,
+    ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, SeatPhase, Turn};
@@ -1326,6 +1329,8 @@ pub(crate) use recovery::checkpoint::{
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint_tests::{later_unit_0, unit_0_parts};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::compact_unit_tests::logical as checkpoint_unit_payload;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta::room as delta_room;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::BOUNDS_CHARGED as SUFFIX_BOUNDS_CHARGED;
@@ -1360,6 +1365,7 @@ pub use recovery::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{Head, HeadSlots};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{

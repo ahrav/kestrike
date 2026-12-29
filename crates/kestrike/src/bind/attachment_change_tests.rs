@@ -2136,14 +2136,14 @@ struct Killed;
 fn killed_behind_its_record<T>(
     world: &World,
     bdf: &'static str,
-    exchanged: bool,
+    exchanged: Option<&'static str>,
     bind: impl FnOnce() -> T,
 ) {
     let takes = a_like_function_takes(world, bdf);
     let kill = Rc::new(Cell::new(None));
     let slot = Rc::clone(&kill);
-    let exchange = ahead_of("consultRecords", move || {
-        if exchanged {
+    let exchange = ahead_of(exchanged.unwrap_or("consultRecords"), move || {
+        if exchanged.is_some() {
             takes();
         }
         slot.set(Some(ahead_of("secondCapture", || panic_any(Killed))));
@@ -2186,9 +2186,10 @@ fn a_bind_moves_nothing_where_a_like_function_took_the_address_behind_its_first_
 #[test]
 fn a_release_passes_over_a_like_function_that_took_the_address_ahead_of_a_killed_bind_s_record() {
     for exchanged in [true, false] {
+        let behind = exchanged.then_some("consultRecords");
         let world = World::new();
         let binder = world.tool(Owner::A);
-        killed_behind_its_record(&world, X, exchanged, || {
+        killed_behind_its_record(&world, X, behind, || {
             world.run(&binder, Op::Bind(Owner::A), true)
         });
         assert_eq!(binder.kernel.writes.take(), [], "premise: nothing moved");
@@ -2202,7 +2203,7 @@ fn a_release_passes_over_a_like_function_that_took_the_address_ahead_of_a_killed
         let world = World::new();
         let binder = world.tool(Owner::A);
         let metadata = FakeMetadata::new();
-        killed_behind_its_record(&world, ENI_BDF, exchanged, || {
+        killed_behind_its_record(&world, ENI_BDF, behind, || {
             bind_eni(&binder, None, &metadata)
         });
         assert_eq!(binder.kernel.writes.take(), [], "premise: nothing moved");
@@ -2219,4 +2220,36 @@ fn a_release_passes_over_a_like_function_that_took_the_address_ahead_of_a_killed
         assert!(world.gone(Owner::A), "exchanged {exchanged}: the record");
         assert_eq!(world.driver(ENI_BDF).as_deref(), Some("ena"));
     }
+}
+
+#[test]
+fn a_bind_records_the_mark_of_the_function_that_its_first_capture_opened() {
+    let world = World::new();
+    world.mark(X, 41);
+    let binder = world.tool(Owner::A);
+    killed_behind_its_record(&world, X, Some("functionHeld"), || {
+        world.run(&binder, Op::Bind(Owner::A), true)
+    });
+    assert_eq!(binder.kernel.writes.take(), [], "premise: nothing moved");
+    let shown = world.fixture.host.instance_mark(X);
+    assert_eq!(shown, Some(InstanceMark::of(7)), "premise: the exchange");
+    let record = Mappings::read(&mappings_path(&world.dir(Owner::A))).unwrap();
+    let opened = Some(InstanceMark::of(41));
+    assert_eq!(record.marks.nvme, opened, "the record's mark");
+}
+
+#[test]
+fn a_bind_refuses_an_interface_whose_function_is_exchanged_behind_its_first_check_s_open() {
+    let world = World::new();
+    world.mark(ENI_BDF, 42);
+    let binder = world.tool(Owner::A);
+    let exchange = ahead_of("functionHeld", a_like_function_takes(&world, ENI_BDF));
+    let refused = bind_eni(&binder, None, &FakeMetadata::new());
+    drop(exchange);
+    let shown = world.fixture.host.instance_mark(ENI_BDF);
+    assert_eq!(shown, Some(InstanceMark::of(7)), "premise: the exchange");
+    assert!(matches!(refused, Err(BindError::Changed)), "{refused:?}");
+    assert_eq!(binder.kernel.writes.take(), []);
+    assert!(world.gone(Owner::A), "no record is written");
+    assert_eq!(world.driver(ENI_BDF).as_deref(), Some("ena"));
 }

@@ -67,7 +67,7 @@ mod table_kani;
 #[cfg(test)]
 mod table_sequences_tests;
 #[cfg(test)]
-test_module! { mod table_tests; }
+mod table_tests;
 
 #[cfg(test)]
 use super::client::Invalidated;

@@ -109,6 +109,7 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{Ancestry, ENTRY_BYTES, Host, NamedCheckpoint, Record, ShardRecord};
 use crate::failover::restart::Restarted;
 use crate::failover::restart::tests as restart_tests;
+use crate::failover::retire::Target;
 use crate::failover::takeover::Refused;
 use crate::failover::takeover::tests::{
     CONDITION, Card, Reservation, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host,
@@ -172,12 +173,14 @@ mod readmitted;
 mod report_match;
 mod second_load;
 mod stale_owner;
+mod store_fault;
 
 /// The hypothesis the recovery rows are recorded under.
 const EVIDENCE: Hypothesis = Hypothesis("warm-takeover");
 /// The retained cut: the capturing tenure's capture 9 and the suffixes the record names.
 const CUT: CutId = CutId(9);
 const CLIENT: ClientId = ClientId(1);
+const STALE_CLIENT: ClientId = ClientId(2);
 const METADATA: u32 = 4;
 const BODY: u64 = 40;
 const ACK: Outcome = Outcome::Acknowledged;
@@ -334,6 +337,11 @@ enum Event {
         tenure: Tenure,
         cut: CutId,
         unit: u32,
+    },
+    Unread {
+        tenure: Tenure,
+        cut: CutId,
+        units: Vec<u32>,
     },
     /// An object's label the successor's index holds from cut `cut`.
     Restore {
@@ -572,11 +580,16 @@ impl Event {
             | Self::Activate { .. }
             | Self::Dropped { .. }
             | Self::LoadRefused { .. }
+            | Self::Unread { .. }
             | Self::Surfaced => None,
         }
     }
 
     fn record(&self, script: &mut Script) {
+        self.record_by(CLIENT, script);
+    }
+
+    fn record_by(&self, client: ClientId, script: &mut Script) {
         match self {
             Self::Publish { n, label, tenure } => {
                 script.in_tenure(*tenure);
@@ -613,6 +626,7 @@ impl Event {
             Self::LoadRefused { tenure, cut, unit } => {
                 script.load_refused(EVIDENCE, (*tenure, *cut), *unit);
             }
+            Self::Unread { .. } => {}
             Self::Restore {
                 n,
                 label,
@@ -629,7 +643,7 @@ impl Event {
                 answer,
             } => {
                 script.in_tenure(Some(*tenure));
-                script.by_client(Some(CLIENT));
+                script.by_client(Some(client));
                 let (key, lengths) = (KeyId(*n), (METADATA, BODY));
                 let observed = Acceptance {
                     high_water: *high_water,
@@ -700,7 +714,12 @@ struct World {
     reservation: Rc<RefCell<Reservation>>,
     routes: Arc<ShardRoutes>,
     events: Vec<Event>,
+    stale_reads: Vec<usize>,
     objects: Vec<Object>,
+    /// Each fill a tenure published while its suffix log's admission was open: the tenure, the object and the LSN
+    /// of the block that holds the last byte of the fill's record (`SuffixLog::last_block` read behind the
+    /// publication), in publication order.
+    journaled: Vec<(Tenure, u8, u64)>,
     fresh: Option<LocalRecord>,
     /// `World::host` uses the first matching `generated` record in preference to the host's fixture record.
     generated: Vec<(Host, LocalRecord)>,
@@ -1036,7 +1055,9 @@ impl World {
             reservation,
             routes,
             events,
+            stale_reads: Vec::new(),
             objects,
+            journaled: Vec::new(),
             fresh: None,
             generated: Vec::new(),
             served: 0,
@@ -1698,24 +1719,63 @@ impl World {
     /// Returns `false`, and joins nothing, for a fill the tenure no longer holds resident, which has a removal
     /// record after it.
     fn join_fill(&mut self, serving: &Serving<'_>, n: u8) -> bool {
+        let unit = Self::fill_unit(serving, n);
+        if let Some(unit) = unit {
+            self.join_unit(n, unit, CUT);
+        }
+        unit.is_some()
+    }
+
+    fn fill_unit(serving: &Serving<'_>, n: u8) -> Option<u32> {
         let fingerprint = (serving.storage.fingerprint_of(&object_key(n)))
             .expect("premise: the fill's key routes")
             .2;
         let resident = serving.resident();
-        let Some(&(_, unit)) = resident.iter().find(|(of, _)| *of == fingerprint) else {
-            return false;
-        };
-        let unit = unit as u32;
+        let slot = resident.iter().find(|(of, _)| *of == fingerprint);
+        slot.map(|&(_, unit)| unit as u32)
+    }
+
+    fn join_unit(&mut self, n: u8, unit: u32, cut: CutId) {
         let object = self.objects.iter_mut().find(|object| object.n == n);
         object.expect("premise: the published fill").units = Some((unit, unit));
         self.events.push(Event::Captured {
             n,
             label: first(n),
             units: (unit, unit),
-            cut: CUT,
+            cut,
             version: 0,
         });
-        true
+    }
+
+    /// Each fill that `serving`'s tenure published through its suffix log and holds resident
+    /// ([`World::journaled`]), with the LSN of its record's last block and its payload unit.
+    fn journaled_fills(&self, serving: &Serving<'_>) -> Vec<(u8, u64, u32)> {
+        let own = (self.journaled.iter()).filter(|(tenure, ..)| *tenure == serving.tenure);
+        own.filter_map(|&(_, n, lsn)| Some((n, lsn, Self::fill_unit(serving, n)?)))
+            .collect()
+    }
+
+    /// Joins each fill of `fills` ([`World::journaled_fills`]) whose record lies below `durable`, the durable
+    /// prefix of the publishing tenure's suffix log, to the retained set of the cut whose checkpoint the shard
+    /// record names: loading that checkpoint replays the fill's block.
+    fn join_durable(&mut self, fills: &[(u8, u64, u32)], durable: u64) {
+        let named = self.checkpoint_named();
+        let recorded = named.and_then(|named| self.cuts.iter().find(|(of, _)| *of == named));
+        let Some(&(_, cut)) = recorded else {
+            return;
+        };
+        let of_cut = |event: &Event| matches!(event, Event::Cut { cut: of } | Event::Restore { cut: of, .. } if *of == cut);
+        let from = self.events.iter().rposition(of_cut).unwrap_or(0);
+        let damaged = |event: &Event| matches!(event, Event::Damaged { .. } | Event::VolumeLost);
+        if self.events[from..].iter().any(damaged) {
+            return;
+        }
+        for &(n, _, unit) in fills.iter().filter(|(_, lsn, _)| *lsn < durable) {
+            let held = |event: &Event| matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut));
+            if !self.events.iter().any(held) {
+                self.join_unit(n, unit, cut);
+            }
+        }
     }
 
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the rows that name
@@ -1739,7 +1799,7 @@ impl World {
         );
         let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
-        for event in &self.events {
+        for (at, event) in self.events.iter().enumerate() {
             let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
             let used = row && used.next() == Some(true);
             if event
@@ -1749,7 +1809,8 @@ impl World {
                 if used {
                     script.without_information_next();
                 }
-                event.record(&mut script);
+                let stale = self.stale_reads.contains(&at);
+                event.record_by(if stale { STALE_CLIENT } else { CLIENT }, &mut script);
             }
         }
         script.finish()
@@ -1855,6 +1916,7 @@ impl World {
                 | Event::Activate { .. }
                 | Event::Dropped { .. }
                 | Event::LoadRefused { .. }
+                | Event::Unread { .. }
                 | Event::Surfaced => continue,
             };
             if listed(n) {
@@ -2664,6 +2726,7 @@ fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,
+            rest_ns: 50_000_000,
         },
         step: SUFFIX_STEP,
         margin: 5,
@@ -2726,6 +2789,7 @@ struct Serving<'w> {
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
     exit_seen: Option<ExitSeen>,
+    flips: Vec<(Target, (u64, u64))>,
     /// Whether the duties named an exit of their own in the tenure's last serving turn, as they do for a
     /// store error that withdraws the client.
     duties_named: bool,
@@ -2765,7 +2829,7 @@ struct Serving<'w> {
     now: Rc<Cell<u64>>,
     /// While the production bring-up (`host::serve::turn_up`) drives the owner, the tenure's `(g, owner, E)`; each
     /// owner turn is one `turn_up`, and the first turn that ends the bring-up sets `risen` and clears this.
-    rising: Option<crate::failover::retire::Target>,
+    rising: Option<Target>,
     /// How the production bring-up ended: `Live` or its exit short of `Live`.
     risen: Option<crate::host::serve::Rising>,
     /// The checkpoint of the warm source the tenure's authority carried into its attach
@@ -2801,7 +2865,7 @@ struct Serving<'w> {
     renewal: Option<crate::host::Renewal<'static>>,
 }
 
-fn format_fill(target: crate::failover::retire::Target) -> [u8; 16] {
+fn format_fill(target: Target) -> [u8; 16] {
     let mut fill = [0; 16];
     fill[..8].copy_from_slice(&target.owner.get().to_le_bytes());
     fill[8..12].copy_from_slice(&(target.generation.get() as u32).to_le_bytes());
@@ -2940,6 +3004,14 @@ impl<'w> Serving<'w> {
         self.fell |= accepted < self.accepted;
         self.accepted = self.accepted.max(accepted);
         self.note_withdrawal();
+        self.note_flip(self.owner.authority_report().flip);
+    }
+
+    fn note_flip(&mut self, flip: Option<Target>) {
+        let named = self.flips.last().map(|(target, _)| *target);
+        if let Some(target) = flip.filter(|of| named != Some(*of)) {
+            self.flips.push((target, self.records_seen().0));
+        }
     }
 
     /// Whether the device's count of accepted commands fell below a count the tenure read of it: in a turn's
@@ -3037,6 +3109,7 @@ impl<'w> Serving<'w> {
             line.pop();
             self.recovery_line = Some(line);
         }
+        self.note_flip(self.owner.authority_report().flip);
         exit
     }
 
@@ -3368,7 +3441,7 @@ impl<'w> Serving<'w> {
         let Ok(fill) = reserved else {
             return false;
         };
-        self.stream(world, n, (fill, u64::MAX), step)
+        self.stream(world, (n, first(n)), (fill, u64::MAX), step)
     }
 
     fn fill_ending(
@@ -3382,7 +3455,7 @@ impl<'w> Serving<'w> {
         let (key, version) = (object_key(n), crate::storage::CacheVersion(0));
         let reserved =
             crate::storage::owner_fixture::reserve_at(self.storage, &key, version, metadata, body);
-        reserved.is_ok_and(|fill| self.stream(world, n, (fill, expires_at_ticks), step))
+        reserved.is_ok_and(|fill| self.stream(world, (n, first(n)), (fill, expires_at_ticks), step))
     }
 
     /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
@@ -3397,23 +3470,22 @@ impl<'w> Serving<'w> {
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
-        reserved.is_some_and(|fill| self.stream(world, n, (fill, u64::MAX), step))
+        reserved.is_some_and(|fill| self.stream(world, (n, first(n)), (fill, u64::MAX), step))
     }
 
-    /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
+    /// Streams the reserved `fill` of object `n` under `label` through the owner, with `step` as the round
     /// between its writes, and publishes it when every write completed, which records the tenure's publication.
     /// `step` polls the owner once. Returns whether it published.
     fn stream(
         &mut self,
         world: &mut World,
-        n: u8,
+        (n, label): (u8, Label),
         (mut fill, expires_at_ticks): (
             crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
             u64,
         ),
         mut step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
-        let label = first(n);
         let payload = content(n, label);
         let mut taken = 0;
         for _ in 0..400 {
@@ -3440,8 +3512,15 @@ impl<'w> Serving<'w> {
             return false;
         }
         let tenure = Some(self.tenure);
+        let journal = (self.storage).with_suffix(|log| log.is_open().then(|| log.last_block()));
+        if let Ok(Some(lsn)) = journal {
+            world.journaled.push((self.tenure, n, lsn));
+        }
         world.events.push(Event::Publish { n, label, tenure });
         world.members.borrow_mut().set(self.tenure, n, true);
+        if label != first(n) {
+            return true;
+        }
         world.objects.push(Object {
             n,
             units: None,
@@ -4006,6 +4085,7 @@ impl<'w> Serving<'w> {
             duties: None,
             duty_exit: None,
             exit_seen: None,
+            flips: Vec::new(),
             duties_named: false,
             records: world.records.clone(),
             client,
@@ -4151,6 +4231,19 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
     let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
+    if let Some(cut) = cut
+        && lied.is_empty()
+        && let Some(units) = note.unread_on(outcome)
+    {
+        world.events.push(Event::Unread { tenure, cut, units });
+        let recovered = Step::Recovered {
+            tenure,
+            cut: Some(cut),
+        };
+        world.steps.borrow_mut().list.push(recovered);
+        world.loads.push(note);
+        return outcome;
+    }
     if !inactive {
         world.events.push(Event::Activate { tenure, cut });
     }
@@ -7624,6 +7717,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
