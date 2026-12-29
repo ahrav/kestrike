@@ -1027,15 +1027,13 @@ impl OwnerLock {
         Mappings::read_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 
-    /// [`mappings`](Self::mappings) with the SHA-256 of the bytes that read decoded, taken in the call that
-    /// decoded them. A release reads its record through this call, so the digest it reports is of the bytes
-    /// it decoded under this lock, and of no earlier and no later read (THE RELEASE'S RECORD).
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`mappings`](Self::mappings).
-    pub(crate) fn mappings_digested(&self) -> Result<(Mappings, String), MappingsError> {
-        Mappings::read_digested_in(&self.directory, OsStr::new(MAPPINGS_NAME), |_| true)
+    /// `mappings_digested_of` returns the record that `pin` holds and the SHA-256 digest of the exact bytes it
+    /// decoded.
+    pub(crate) fn mappings_digested_of(
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<(Mappings, String), MappingsError> {
+        Mappings::read_digested_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 }
 
