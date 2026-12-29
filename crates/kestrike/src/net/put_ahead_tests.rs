@@ -9,7 +9,7 @@ use super::adapters::drive;
 use super::datagram::HEADER_LEN;
 use super::frame::{Header, Kind, PUT_AHEAD, Status};
 use super::frame_tests::reseal;
-use super::geometry::FRAGMENT_LEN;
+use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{DropReason, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::{PutConfig, PutReport};
@@ -481,24 +481,33 @@ struct Fill {
 }
 
 fn fill(ahead: u32) -> Fill {
-    let config = OwnerConfig {
-        put: PutConfig { ahead, ..OWNER.put },
-        ..OWNER
-    };
+    fill_of(PutConfig { ahead, ..OWNER.put }, 1000)
+}
+
+fn fill_of(put: PutConfig, len: usize) -> Fill {
+    let config = OwnerConfig { put, ..OWNER };
     let mut shown = None;
     scene_with(config, &PRINCIPALS, |mut scene| {
-        let object = payload(1000, 67);
+        let object = payload(len, 67);
         let (before, start) = (scene.owner.report(), scene.turn);
         let client = &mut scene.clients[0];
         let id = client
             .put(key(NAME), CacheVersion(0), start * 100, 30_000_000)
             .unwrap();
-        let mut supplied = false;
+        let (total, mut supplied) = (len as u64, 0);
         while scene.clients[0].put_outcome(id).is_none() {
             assert!(scene.turn - start < 400, "the upload ends");
             let client = &mut scene.clients[0];
-            if !supplied && client.prepare(id, 0, 1000, 60_000).is_ok() {
-                supplied = client.supply(id, 0, &object).is_ok();
+            let prepared = client.prepare(id, 0, len as u32, 60_000).is_ok();
+            if let Some(first) = client.put_first(id).filter(|_| prepared) {
+                while u64::from(supplied) < FragmentGeometry::cut_fragments(first, total) {
+                    let range = FragmentGeometry::cut_fragment(first, supplied, total);
+                    let piece = &object[range.start as usize..range.end as usize];
+                    if client.supply(id, supplied, piece).is_err() {
+                        break;
+                    }
+                    supplied += 1;
+                }
             }
             drive(&mut scene, 1);
         }
@@ -1095,4 +1104,47 @@ fn a_whole_upload_sent_ahead_whose_write_waits_for_a_later_turn_draws_no_ready_a
             }
         },
     );
+}
+
+fn larger() -> OwnerConfig {
+    OwnerConfig {
+        put: PutConfig {
+            ahead_large: 1,
+            ..acting(OWNER.put.run_wait_us).put
+        },
+        ..OWNER
+    }
+}
+
+const TWO: usize = FRAGMENT_LEN as usize + 1000;
+
+#[test]
+fn a_fill_of_two_fragments_takes_one_ask_fewer_with_its_prepare_behind_its_begin() {
+    let (single, both) = (acting(OWNER.put.run_wait_us).put, larger().put);
+    let (one_ahead, one_today) = (fill(1), fill(0));
+    let (early, today) = (fill_of(both, TWO), fill_of(single, TWO));
+    assert_eq!(today, fill_of(OWNER.put, TWO), "the word for one fragment");
+    assert_eq!((early.received, today.received), (4, 4), "{early:?}");
+    assert_eq!(early.sent, today.sent, "{early:?} {today:?}");
+    // A one-fragment fill sent ahead saves both asks. A two-fragment fill saves the first.
+    let ask = (one_today.turns - one_ahead.turns) / 2;
+    assert_eq!(
+        (ask, today.turns - early.turns),
+        (2, ask),
+        "{early:?} {today:?}"
+    );
+    assert_eq!(fill_of(both, 1000), one_ahead, "one fragment goes ahead");
+}
+
+#[test]
+fn a_fitted_owner_states_a_nonzero_word_exactly_where_it_holds_one_fragment_ahead() {
+    for (ahead, ahead_large, stated) in [(0, 0, 0), (1, 0, 1), (1, 1, 1 << 8 | 1)] {
+        let put = PutConfig {
+            ahead,
+            ahead_large,
+            ..OWNER.put
+        };
+        assert_eq!(put.stated_ahead(), stated);
+        assert_eq!(stated != 0, ahead == 1, "read whole as a count");
+    }
 }
