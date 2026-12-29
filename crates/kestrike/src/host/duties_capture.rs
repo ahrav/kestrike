@@ -154,8 +154,9 @@ pub(super) struct Capture {
     measured_units: u64,
     /// The storage's eviction total at the running pass's start.
     began_evicted: u64,
-    /// `calm` holds the storage's eviction total at the end of the last measured pass if the total stayed constant
-    /// throughout that pass.
+    /// `calm` holds the storage's eviction total at the start of the last measured pass if the total stayed constant
+    /// throughout that pass, or if the preceding measured pass was calm and both passes began with the same eviction
+    /// total. A tenure's first measured pass is also calm if it began with an eviction total of zero.
     calm: Option<u64>,
     pub(super) share: WalkShare,
     /// `walking_ns` accumulates the running walk's batch time in nanoseconds and becomes `None` at the first
@@ -1501,7 +1502,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             capture.measured = Some((written.div_ceil(runs.max(1)), beside));
             capture.measured_units = units;
             let evicted = owner.storage().maintain_totals().evicted;
-            capture.calm = (evicted == capture.began_evicted).then_some(evicted);
+            let began_calm = capture.began_evicted == capture.calm.unwrap_or(0);
+            capture.calm =
+                (began_calm || evicted == capture.began_evicted).then_some(capture.began_evicted);
             capture.timed |= capture.began_moving;
             capture.ended = now;
         }
