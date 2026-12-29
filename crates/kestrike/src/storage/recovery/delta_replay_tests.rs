@@ -15,8 +15,8 @@ use super::delta::*;
 use super::delta_replay::*;
 use super::delta_replay_oracle::{Report, SuffixLoad, alike, bytes, replay};
 use super::delta_tests::{
-    SESSION, block, packed, packed_as, packed_at, packed_in, packed_sectored, push, remove,
-    renamed, shard, wide,
+    SESSION, TAIL_UNIT, block, packed, packed_as, packed_at, packed_in, packed_sectored, placed,
+    placed_body, push, remove, renamed, shard, wide,
 };
 use super::load_guard::{LoadCause, LoadLimits};
 use super::unwritten_tests::{armed, hole as unwritten_hole, led_unit, seed};
@@ -26,6 +26,7 @@ use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::{Crc32c, HeaderMismatch};
 use crate::storage::seeded::SplitMix64;
+use crate::storage::tail_page::{ReadPlaces, TailPlace};
 
 impl Patch {
     /// The fate of the checkpoint entry `entry`.
@@ -95,6 +96,7 @@ pub(crate) fn limits() -> LoadLimits {
         n_max: 1 << 20,
         record_chunk_len: 8192,
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     }
 }
 
@@ -124,7 +126,7 @@ impl Medium {
         alike(
             crate::storage::device::BlockWrite::Atomic,
             (Crc32c::detect(), shard(), SESSION),
-            (&layout, &limits()),
+            (&layout, &limits(), None),
             cut,
             ancestry,
             |lsn, unit| {
@@ -3707,7 +3709,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
             *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
             true
         };
-        let limits = (&layout, &narrow);
+        let limits = (&layout, &narrow, None);
         let write = crate::storage::device::BlockWrite::Atomic;
         patch(write, reader, limits, 0, &ancestry, read).unwrap()
     };
@@ -4343,7 +4345,7 @@ fn seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_hol
         let (live, _, patch, _) = patch(
             write,
             reader,
-            (&layout, &narrow),
+            (&layout, &narrow, None),
             0,
             &history.ancestry,
             read,
@@ -4548,7 +4550,7 @@ fn the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_e
         assert!(under.installable(), "history {row}: {:?}", under.report);
         let write = crate::storage::device::BlockWrite::Atomic;
         let (live, _, patch, _) =
-            patch(write, reader, (&layout, &narrow), 0, &ancestry, read).unwrap();
+            patch(write, reader, (&layout, &narrow, None), 0, &ancestry, read).unwrap();
         let standing = (entries[..base].iter()).filter(|entry| patch.fate_of(entry) == Fate::Kept);
         let joined: Vec<CaptureEntry> = standing.chain(&live).cloned().collect();
         assert_eq!(joined, of(kept), "history {row}: the patch's entries");
@@ -5482,7 +5484,7 @@ fn beside_a_later_kind(gone: &CaptureEntry, kind: u8, version: u32) -> Medium {
 #[test]
 fn a_block_that_holds_a_later_kind_is_damage_at_any_lsn_and_installs_nothing() {
     let gone = wide(1, 8, 1);
-    for (kind, reads) in [(1, true), (4, false), (5, false), (0, false), (255, false)] {
+    for (kind, reads) in [(1, true), (6, false), (7, false), (0, false), (255, false)] {
         for certified in 0..=2 {
             let medium = beside_a_later_kind(&gone, kind, 3);
             let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
@@ -5508,7 +5510,7 @@ fn a_block_of_a_later_header_version_at_or_above_the_certified_end_is_the_tail_a
  {
     let gone = wide(1, 8, 1);
     for certified in 0..=2 {
-        let medium = beside_a_later_kind(&gone, 1, 4);
+        let medium = beside_a_later_kind(&gone, 1, 5);
         let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
         assert_eq!(load.installable(), certified < 2, "certified {certified}");
         if certified < 2 {
@@ -5545,4 +5547,157 @@ fn a_journal_block_and_a_checkpoint_unit_state_record_header_version_3_in_both_e
             .collect();
         assert_eq!(versions, [[3, 0, 0, 0]; 3], "{write:?}");
     }
+}
+
+fn placed_beside_a_removal(x: &CaptureEntry, member: &CaptureEntry, place: u64) -> Medium {
+    let mut packer = Packer::default();
+    push(&mut packer, 0, (4, &placed_body(member, place)));
+    let (kind, body) = remove(x, Cause::Invalidate).body().unwrap();
+    push(&mut packer, 1, (kind, &body));
+    packer.seal();
+    let payload = packer.sealed.pop_front().unwrap();
+    let mut medium = Medium::default();
+    let unit = seal(Crc32c::detect(), block(10), &payload);
+    medium.units.insert(10, unit);
+    medium
+}
+
+#[test]
+fn a_removal_in_a_block_beside_an_insert_with_a_place_excludes_its_entry() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, TAIL_UNIT);
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    assert_eq!(load.report.excluded, ids(std::slice::from_ref(&x)));
+    assert_eq!(load.entries, vec![member]);
+    assert!(load.report.tails.is_empty() && load.report.damage.is_empty());
+    assert!(load.installable());
+}
+
+#[test]
+fn negative_control_a_reader_of_kinds_1_to_3_misses_the_removal_and_names_the_block_as_damage() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, TAIL_UNIT);
+    KINDS_TO_REPLACE.with(|planted| planted.set(true));
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    KINDS_TO_REPLACE.with(|planted| planted.set(false));
+    assert_eq!(load.entries, vec![x]);
+    assert!(load.report.excluded.is_empty());
+    assert_eq!(
+        (load.report.tails.len(), lsns(&load.report.damage)),
+        (0, vec![10])
+    );
+    assert!(!load.installable(), "a load with damage installs nothing");
+}
+
+#[test]
+fn an_insert_whose_place_lies_outside_the_payload_is_no_live_entry_and_its_block_s_removal_applies()
+{
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, limits().payload_end);
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    assert_eq!(load.report.excluded, ids(std::slice::from_ref(&x)));
+    assert_eq!(load.entries, vec![]);
+    assert_eq!(lsns(&load.report.damage), vec![10]);
+}
+
+fn folded(units: &[Box<[u8; UNIT_LEN]>], windows: &[usize], places: &ReadPlaces) -> SuffixReport {
+    let tails = true;
+    let limits = LoadLimits { tails, ..limits() };
+    folded_in(&limits, units, windows, places)
+}
+
+fn folded_in(
+    limits: &LoadLimits,
+    units: &[Box<[u8; UNIT_LEN]>],
+    windows: &[usize],
+    places: &ReadPlaces,
+) -> SuffixReport {
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let end = units.len() as u64;
+    let seal = (Crc32c::detect(), BlockWrite::Atomic);
+    let ancestry = [suffix(0, end, end)];
+    let fold = Fold::new(seal, (shard(), SESSION), (&layout, limits), (0, &ancestry));
+    let (mut fold, mut at) = (fold.unwrap(), 0);
+    for &count in windows {
+        let read = units[at..at + count].iter();
+        let mut bytes: Vec<u8> = read.flat_map(|unit| unit.iter().copied()).collect();
+        fold.take(at as u64, count as u64, &mut bytes);
+        at += count;
+    }
+    assert_eq!(at, units.len(), "premise: the windows cover the suffix");
+    let (live, report, ..) = fold.finish();
+    places.replayed(&live);
+    report
+}
+
+fn sealed(records: &[(u8, Vec<u8>)]) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let mut packer = Packer::default();
+    for (seq, (kind, body)) in (0..).zip(records) {
+        push(&mut packer, seq, (*kind, body));
+    }
+    packer.seal();
+    let blocks = (0..).zip(packer.sealed.drain(..));
+    blocks
+        .map(|(lsn, payload)| seal(Crc32c::detect(), block(lsn), &payload))
+        .collect()
+}
+
+#[test]
+fn drawn_histories_leave_each_member_at_the_unit_that_a_list_of_its_changes_gives() {
+    let mut rng = SplitMix64::new(0x0006_D07E);
+    let (mut replaced, mut rows_kept) = (0, 0);
+    for history in 0..400 {
+        let mut members: Vec<(CaptureEntry, Option<u64>)> = Vec::new();
+        for slot in 0..8 {
+            members.push((placed(slot, 8 * slot as u64), Some(900 + rng.below(5))));
+        }
+        let rows = members.clone();
+        let mut records = Vec::new();
+        for _ in 0..40 {
+            let at = rng.below(members.len() as u64) as usize;
+            let unit = 900 + rng.below(5);
+            let old = members[at].0.clone();
+            let slot = members.len();
+            let new = placed(slot, 8 * slot as u64);
+            match (rng.below(3), members[at].1) {
+                (0, _) if slot < 60 => {
+                    records.push((4, placed_body(&new, unit)));
+                    members.push((new, Some(unit)));
+                }
+                (1, Some(_)) if slot < 60 => {
+                    let mut body = remove(&old, Cause::Evict).body().unwrap().1;
+                    body.extend(placed_body(&new, unit));
+                    records.push((5, body));
+                    members[at].1 = None;
+                    members.push((new, Some(unit)));
+                    replaced += 1;
+                }
+                (2, Some(_)) => {
+                    records.push((2, remove(&old, Cause::Evict).body().unwrap().1));
+                    members[at].1 = None;
+                }
+                _ => {}
+            }
+        }
+        rows_kept += members[..8].iter().filter(|row| row.1.is_some()).count();
+        let units = sealed(&records);
+        let places = ReadPlaces::new(limits().slot_count);
+        for (entry, unit) in &rows {
+            places.row(entry.allocation, TailPlace::new(unit.unwrap()).unwrap());
+        }
+        let report = folded(&units, &vec![1; units.len()], &places);
+        assert!(report.installable(), "history {history}: {report:?}");
+        for (entry, unit) in members.iter().filter(|member| member.1.is_some()) {
+            let read = places.of(entry.allocation, entry.session);
+            let slot = entry.slot();
+            assert_eq!(read.map(TailPlace::unit), *unit, "{history}: slot {slot}");
+        }
+    }
+    let premise = replaced > 1_000 && rows_kept > 400;
+    assert!(premise, "premise: {replaced} {rows_kept}");
 }

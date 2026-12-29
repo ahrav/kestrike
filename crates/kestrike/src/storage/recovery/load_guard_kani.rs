@@ -32,6 +32,7 @@ mod verification {
             n_max: kani::any(),
             record_chunk_len: kani::any(),
             extents: kani::any(),
+            tails: false,
         };
         let start = bits & ((1 << START_BITS) - 1);
         let len = bits >> LEN_SHIFT;

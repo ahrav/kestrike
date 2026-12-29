@@ -877,6 +877,50 @@ impl<'t> ExtentAllocator<'t> {
         })
     }
 
+    /// `reserve_unit_below` reserves one unit whose start lies below `bound`, or returns `NoFit`.
+    pub(crate) fn reserve_unit_below(
+        &mut self,
+        bound: u64,
+        limit: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<ExtentLocator, ExtentRefusal> {
+        if bound >= self.root.payload_units {
+            return self.reserve(1, 0, limit, budget);
+        }
+        budget.preflight(limit)?;
+        self.work = 0;
+        let placed = self.place_below(bound);
+        budget
+            .debit_n(WorkKind::Visit, plan::charged(self.work, limit))
+            .expect("the preflight covered the work limit");
+        placed
+    }
+
+    fn place_below(&mut self, bound: u64) -> Result<ExtentLocator, ExtentRefusal> {
+        let below = |start: &u64| *start < bound;
+        let ahead = match self.root.places {
+            0 => None,
+            _ => self.fit_from(self.root.cursor, 1).filter(below),
+        };
+        let lowest = match (ahead, self.longest_run()) {
+            (Some(start), _) => Some(start),
+            (None, 0) => None,
+            (None, _) => self.first_fit(1).filter(below),
+        };
+        let start = lowest.ok_or(ExtentRefusal::NoFit { units: 1 })?;
+        let ledger = self.root.ledger.reserve(IO_UNIT, 0)?;
+        let top = start + self.free_after(start);
+        let high = top.min(self.part_of(start).1);
+        self.unindex(start, high - start);
+        if ahead.is_some() {
+            self.root.cursor = start + 1;
+        }
+        self.take_low(start, 1, high, (start, top));
+        self.root.ledger = ledger;
+        self.debug_check_placeable();
+        Ok(ExtentLocator::from_bits(pack(start, 1)))
+    }
+
     /// The placement of `n` units, leaving the tables unchanged: the smallest indexed key at least `(n, 0)`, else first fit, which then finds the maximal run around its start.
     /// An index miss with a root that shows a fitting run means every fitting run was dropped, so the first fit lies in an unindexed run.
     /// An address-ordered volume places by [`next_fit`](Self::next_fit), and a volume of several parts by [`part_fit`](Self::part_fit).
@@ -1218,7 +1262,7 @@ impl<'t> ExtentAllocator<'t> {
     ///
     /// `hold` applies [`release`](Self::release)'s held check and preserves the free term, the bitmap, the index
     /// and the placeable count. It returns `Ok(false)` with every table unchanged when the hold set holds
-    /// [`HOLD_LIMIT`] entries, when the extent would take the held units past [`hold_unit_limit`], or when the hold
+    /// [`HOLD_LIMIT`] entries and the extent requires a new entry, when the extent would take the held units past [`hold_unit_limit`], or when the hold
     /// would leave fewer than `floor.free_units` free units or fewer than `floor.placeable_units` placeable units.
     /// `hold` returns `Ok(false)` before the held check reads the bitmap.
     ///
@@ -1236,9 +1280,9 @@ impl<'t> ExtentAllocator<'t> {
         let (start, len) = (locator.start_unit(), u64::from(locator.len_units()));
         let end = start + len;
         self.work = 0;
-        let count = self.root.hold_count as usize;
         let units = self.root.held_units.saturating_add(len);
-        if count >= HOLD_LIMIT
+        let joined = self.adjoining_holds(start, end);
+        if (self.root.hold_count as usize >= HOLD_LIMIT && joined == [None; 2])
             || units > hold_unit_limit(self.root.payload_units)
             || self.root.payload_units.saturating_sub(units) < floor.free_units
         {
@@ -1255,8 +1299,7 @@ impl<'t> ExtentAllocator<'t> {
             return Err(ExtentStateError::NotHeld);
         }
         self.root.ledger = self.wasted(len, phase, payload)?;
-        self.root.holds[count] = ExtentLocator::from_bits(pack(start, locator.len_units()));
-        self.root.hold_count += 1;
+        self.add_hold((start, end), joined);
         self.root.held_units += len;
         debug_assert_eq!(
             self.root.held_units,
@@ -1284,6 +1327,49 @@ impl<'t> ExtentAllocator<'t> {
         (self.root.ledger)
             .release(phase, extent, payload)
             .and_then(|ledger| ledger.reserve(extent, 0))
+    }
+
+    /// `adjoining_holds` returns hold indices in boundary order: slot 0 for a hold ending at `start`, slot 1 for a hold starting at `end`. It selects holds in scan order while the combined length stays below `LOCATOR_LEN_LIMIT`.
+    fn adjoining_holds(&self, start: u64, end: u64) -> [Option<usize>; 2] {
+        let mut joined = [None; 2];
+        let mut len = end - start;
+        for (at, held) in self.holds().iter().enumerate() {
+            let (low, units) = (held.start_unit(), u64::from(held.len_units()));
+            let side = match (low + units == start, low == end) {
+                (true, _) => 0,
+                (_, true) => 1,
+                _ => continue,
+            };
+            if len + units < u64::from(LOCATOR_LEN_LIMIT) {
+                joined[side] = Some(at);
+                len += units;
+            }
+        }
+        joined
+    }
+
+    fn add_hold(&mut self, (start, end): (u64, u64), joined: [Option<usize>; 2]) {
+        let bounds = |at: usize| {
+            let held = self.root.holds[at];
+            (
+                held.start_unit(),
+                held.start_unit() + u64::from(held.len_units()),
+            )
+        };
+        let low = joined[0].map_or(start, |at| bounds(at).0);
+        let high = joined[1].map_or(end, |at| bounds(at).1);
+        let run = ExtentLocator::from_bits(pack(low, (high - low) as u32));
+        let count = self.root.hold_count as usize;
+        let (at, count) = match joined {
+            [Some(at), Some(gone)] => {
+                self.root.holds[gone] = self.root.holds[count - 1];
+                (if at == count - 1 { gone } else { at }, count - 1)
+            }
+            [Some(at), None] | [None, Some(at)] => (at, count),
+            [None, None] => (count, count + 1),
+        };
+        self.root.holds[at] = run;
+        self.root.hold_count = count as u64;
     }
 
     pub(crate) fn holds(&self) -> &[ExtentLocator] {
@@ -1388,6 +1474,11 @@ impl ExtentAllocator<'_> {
 
     /// The recorded count can differ from the number of entries in the hold set.
     pub(crate) fn plant_hold_count(&mut self, count: u64) -> u64 {
+        let empty = ExtentLocator::from_bits(pack(self.root.payload_units, 0));
+        let held = self.root.hold_count as usize;
+        if let Some(planted) = self.root.holds.get_mut(held..count as usize) {
+            planted.fill(empty);
+        }
         std::mem::replace(&mut self.root.hold_count, count)
     }
 

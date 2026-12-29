@@ -107,6 +107,7 @@ impl Counts {
 pub(crate) struct Composed<'v> {
     pub(super) geometry: VolumeGeometry,
     pub(super) slot_count: usize,
+    pub(super) tail_slots: usize,
     pub(super) reserve_units: u64,
     pub(super) read_ops: u32,
     pub(super) read_commands: u32,
@@ -129,6 +130,10 @@ impl<'v> Composed<'v> {
         Self {
             geometry: descriptor.geometry,
             slot_count: descriptor.slot_count,
+            tail_slots: match storage.pool().image.tables.shares_tails() {
+                true => descriptor.slot_count,
+                false => 0,
+            },
             reserve_units: storage
                 .live_pool()
                 .map_or(0, |pool| pool.image.reserve_units),
@@ -157,6 +162,11 @@ impl<'v> Composed<'v> {
         Some(Self {
             geometry: config.geometry(),
             slot_count: volume.slot_count,
+            tail_slots: if volume.shared_tails {
+                volume.slot_count
+            } else {
+                0
+            },
             reserve_units: volume.reserve_units,
             read_ops: volume.read_ops,
             read_commands: volume.read_commands,
@@ -194,6 +204,7 @@ impl<'v> Composed<'v> {
             n_max: entries as usize,
             record_chunk_len: self.record.chunk_len(),
             extents: self.largest.extents() as usize,
+            tails: self.tail_slots != 0,
         }
     }
 

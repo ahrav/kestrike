@@ -1,6 +1,6 @@
 //! A checkpoint whose unit 0 states the eviction hand carries each member's read mark in the member's first row.
 
-use super::capture::CaptureEntry;
+use super::capture::{CaptureEntry, Captured};
 use super::checkpoint::{
     Checkpoint, Cut, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode_counted, layout, run,
 };
@@ -28,7 +28,12 @@ pub(crate) fn encoded(
 ) -> Units {
     let (mut cut, budget) = (Cut::new(), EngineBudget::unlimited());
     for (at, entry) in entries.iter().enumerate() {
-        (cut.push_marked(entry, third(at), &budget)).expect("an unlimited budget");
+        let visited = third(at);
+        let captured = Captured {
+            visited,
+            ..Captured::default()
+        };
+        (cut.push_captured(entry, captured, &budget)).expect("an unlimited budget");
     }
     if let Some(pair) = pair {
         cut.key(pair);
@@ -231,10 +236,10 @@ fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_t
     let cases: [(&str, Change, Option<LoadCause>); 6] = [
         ("bit 2 of the parts word", |unit| unit[24] |= 4, later),
         ("bit 63 of the parts word", |unit| unit[31] |= 0x80, later),
-        ("form 2", |unit| unit[20] = 2, later),
+        ("form 3", |unit| unit[20] = 3, later),
         (
-            "form 2 beside another unit count",
-            |unit| (unit[20], unit[16]) = (2, unit[16] + 1),
+            "form 3 beside another unit count",
+            |unit| (unit[20], unit[16]) = (3, unit[16] + 1),
             later,
         ),
         (

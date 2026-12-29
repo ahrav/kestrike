@@ -9561,6 +9561,7 @@ fn replayed_bytes(blocks: u64, levels: usize, limits: &LoadLimits) -> usize {
         slots: limits.slot_count,
         entries: limits.n_max,
         extents: limits.extents,
+        tails: limits.tails,
     };
     bound.bytes(READ_LEN).expect("the replay's charge fits")
 }
