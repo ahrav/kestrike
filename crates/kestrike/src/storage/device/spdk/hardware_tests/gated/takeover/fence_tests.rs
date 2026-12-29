@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Value, json};
 
 use super::super::super::cell::commands::{self, Seen, own_euid};
-use super::super::super::cell::exercise::{Ended, Exercise, end_record, record_name};
+use super::super::super::cell::exercise::{Ended, Exercise, end_record, record_name, start_record};
 use super::super::super::cell::inputs::Base;
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::owner::{FORM, Opened};
@@ -19,7 +19,7 @@ use super::super::super::cell::sim::{CYCLE, RUN};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::hex;
 use super::super::check::{Witness, check_by, check_command, connected, listened};
-use super::super::commands_tests::rebooted;
+use super::super::commands_tests::{FIRST_BOOT, rebooted};
 use super::super::crash::{STOOD, Timing, checking};
 use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
 use super::super::instants::{Given, LISTED, line};
@@ -675,13 +675,15 @@ fn apart(cycle: &Cycle) -> String {
 /// no more. A failed record of an earlier start, of either kind, fails the later start's check, and a verdict that a
 /// standing rule failed keeps that rule beside one. A record that is no evidence, of another session, short of an extent
 /// or of a member, unreadable or gone behind its listing, withholds the result by its name, and leaves a failure that
-/// another record proves as it is. A readback of any start that began ahead of its asked wait withholds it too, where no
-/// extent of it differs.
+/// another record proves as it is. So does one that states another start record than the one at its ordinal, for each
+/// kind, also where a later launch's start record took that name, and one whose start record is gone or does not read,
+/// which other readers of the check refuse ahead of these rules. A readback of any start that began ahead of its asked
+/// wait withholds it too, where no extent of it differs.
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
     // The rows below that the arm `event` withholds. It judges the last three.
-    const WITHHELD: usize = 18;
+    const WITHHELD: usize = 24;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -819,6 +821,16 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             Some(line(&record))
         };
         let unasked = |text: &str| Some(lacking(text, "asked_wait_us"));
+        let relaunched = |text: &str| {
+            let stated = digests.iter().find(|digest| text.contains(*digest));
+            let zeros = format!("\"started\":\"{}\"", "0".repeat(64));
+            Some(text.replacen(stated.unwrap(), &zeros, 1))
+        };
+        let unstarted = |text: &str| Some(lacking(text, "started"));
+        let later = |_: &str| {
+            let clock = (2_000_000, None, None);
+            Some(start_record(&exercise.base, 1, FIRST_BOOT, clock, true))
+        };
         let rows: [((&str, u64), Change<'_>); WITHHELD + 3] = [
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
@@ -838,6 +850,12 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             (("pending", 1), &untold),
             (("readback", 2), &early),
             (("readback", 2), &unasked),
+            (("fence", 2), &relaunched),
+            (("pending", 1), &relaunched),
+            (("overwrite", 2), &relaunched),
+            (("readback", 2), &relaunched),
+            (("fence", 2), &unstarted),
+            (("start", 1), &later),
             (("overwrite", 2), &unequal),
             (("readback", 2), &unequal),
             (("readback", 2), &gone),
@@ -848,17 +866,24 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         let both = without(dir, ("overwrite", 2), &unequal, || {
             without(dir, ("readback", 2), &unequal, || check(Arm::Event))
         });
-        // A verdict that a standing rule failed keeps that rule beside a record of an unequal extent.
-        let kept = without(dir, ("overwrite", 2), &unequal, || {
+        // The takeover's rules alone, behind a standing verdict of the case.
+        let ruled = |ok: bool, code: &str| {
             let mut event = exercise.clone();
             event.arm = Arm::Event;
-            let failed = json!({"ok": false, "reason_code": "check:3"});
-            let report = json!({"result": failed});
+            let result = json!({"ok": ok, "reason_code": code});
+            let report = json!({"result": result});
             let taken = Taken::of(&event, 2, given_by(Form::Own));
-            let (_, verdict) = taken.ruled(report, Ok((failed, "{}".to_owned())));
+            let (_, verdict) = taken.ruled(report, Ok((result, "{}".to_owned())));
             verdict.map(|(result, _)| result["reason_code"].clone())
-        });
+        };
+        let kept = without(dir, ("overwrite", 2), &unequal, || ruled(false, "check:3"));
         assert_eq!(kept, Ok(json!("check:3")), "a standing failure's rule");
+        assert_eq!(ruled(true, "opened warm"), Ok(json!("opened warm")));
+        for change in [&unread as Change<'_>, &gone] {
+            let unstarted = without(dir, ("start", 2), change, || ruled(true, "opened warm"));
+            let why = "cell-fence.2 does not state the start record that stands at its ordinal";
+            assert_eq!(unstarted, Err(why.to_owned()));
+        }
         let beside =
             [("overwrite", "readback"), ("readback", "overwrite")].map(|(fails, reads)| {
                 without(dir, (fails, 2), &unequal, || {
@@ -1003,6 +1028,12 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         "cell-pending.1 holds other members",
         "the readback of start 2 waited",
         "cell-readback.2 holds other members",
+        "cell-fence.2 does not state the start record",
+        "cell-pending.1 does not state the start record",
+        "cell-overwrite.2 does not state the start record",
+        "cell-readback.2 does not state the start record",
+        "cell-fence.2 holds other members",
+        "cell-pending.1 does not state the start record",
     ];
     for (reason, name) in reasons.into_iter().zip(named) {
         assert!(reason.contains(name), "{name}: {reason}");

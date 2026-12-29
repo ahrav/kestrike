@@ -424,7 +424,7 @@ directory.
 | Member | Value |
 | --- | --- |
 | `form`, `run`, `cycle`, `ordinal` | the cell's form, the run, the cycle and the start's ordinal |
-| `started` | the SHA-256 of that start's own record |
+| `started` | the SHA-256 of that start's own record. The armed check holds it to the start record that stands at the ordinal |
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
@@ -536,9 +536,10 @@ The standing rules judge the keys. Behind them, in the arm `event`:
   whose `together` reads `true`, or a record that is no evidence: exit 1 with no `RESULT`. A stream that never had an
   accepted write out on each named extent together leaves a closing record as well, and such a record is not that
   prerequisite. A record is no evidence where it does not read or lacks a member, where it is of another
-  session than its start's accepted open, where it does not state the four named extents, and where it leaves its name
-  behind the check's listing. A verdict `check:1` or `check:2` is a finding of wrong bytes: it stands ahead of that and
-  is printed.
+  session than its start's accepted open, where its `started` is not the digest of the start record that stands at its
+  ordinal or that start record does not read, where it does not state the four named extents, and where it leaves its
+  name behind the check's listing. No member has a default, so a cycle whose records two builds wrote is run again. A
+  verdict `check:1` or `check:2` is a finding of wrong bytes: it stands ahead of that and is printed.
 - a readback record of any start whose `waited_us` is below its `asked_wait_us` gives no pass: exit 1 with no `RESULT`,
   where no extent of a record differs.
 - an overwrite record with an unequal extent fails a verdict that holds as `check:overwrite`, and a readback

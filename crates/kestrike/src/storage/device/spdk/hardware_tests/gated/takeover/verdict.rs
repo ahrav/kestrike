@@ -11,8 +11,9 @@
 //! takeover: the check states the records and adds no rule.
 //!
 //! A record is evidence for the start at whose name it stands only where it is of the session that this start's accepted
-//! open states and states the four named extents. A record that is none, or that left its name behind the listing, is
-//! refused by name: it proves no extent equal, and it hides no other record's finding.
+//! open states, states the digest of this start's own record and states the four named extents. A record that is none, or
+//! that left its name behind the listing, is refused by name: it proves no extent equal, and it hides no other record's
+//! finding.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -25,6 +26,7 @@ use super::super::super::cell::rules::Arm;
 use super::super::check::failed_as;
 use super::super::crash::{Verdict, stood};
 use super::super::instants::{self, recorded};
+use super::super::reading::launched;
 use super::block::ranges;
 use super::commands::former;
 use super::fence::Fence;
@@ -59,13 +61,15 @@ pub(crate) struct Taken {
     readback: Listed<Readback>,
 }
 
-/// `taken` reads the record of `T`'s kind that stands for the start `ordinal`, as evidence of that start's tenure. Two
-/// launches that drew one session under one ordinal are not told apart.
+/// `taken` reads the record of `T`'s kind that stands for the start `ordinal`, as evidence of that start's tenure. The
+/// record's `started` is held to the start record that stands at `ordinal` now, so what an earlier launch left under one
+/// ordinal and one session with it is no evidence of the later one.
 ///
 /// # Errors
 ///
 /// [`recorded`]'s refusal, that of the start's open record, and the record's name where it is of another session than
-/// that start's accepted open or does not state the four named extents ([`Answer::states`]).
+/// that start's accepted open, states another digest than the start record's, stands beside a start record that does not
+/// read, or does not state the four named extents ([`Answer::states`]).
 fn taken<T: Answer>(base: &Base, ordinal: u64, bound: u64) -> Result<Option<T>, String> {
     let kind = T::KIND;
     let Some(record) = recorded::<T>(&base.state, kind, ordinal, base)? else {
@@ -77,6 +81,11 @@ fn taken<T: Answer>(base: &Base, ordinal: u64, bound: u64) -> Result<Option<T>, 
     if accepted.and_then(|open| open.session) != Some(record.of().session) {
         return Err(format!(
             "{name} is of another session than its start's accepted open"
+        ));
+    }
+    if launched(&base.state, ordinal).as_deref() != Some(record.of().started.as_str()) {
+        return Err(format!(
+            "{name} does not state the start record that stands at its ordinal"
         ));
     }
     match ranges(bound).is_some_and(|ranges| record.states(&ranges)) {
