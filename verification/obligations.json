@@ -20828,19 +20828,19 @@
       ],
       "controls": [
         {
-          "test": "failover::identity::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
+          "test": "failover_identity_kani::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
           "violation": "swapped.is_err_and(|error| Some(error) != expected)"
         },
         {
-          "test": "failover::identity::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
+          "test": "failover_identity_kani::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
           "violation": "swapped.is_ok_and(|key| key.encode() != raw)"
         },
         {
-          "test": "failover::identity::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
+          "test": "failover_identity_kani::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
           "violation": "a.cmp(&b) != raw.cmp(&other)"
         },
         {
-          "test": "failover::identity::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
+          "test": "failover_identity_kani::verification::each_planted_key_codec_breaks_an_assertion_of_the_proof",
           "violation": "Key::decode(raw | 1).is_ok() && expected.is_some()"
         }
       ],
@@ -33184,19 +33184,19 @@
       ],
       "controls": [
         {
-          "test": "failover::identity::verification::each_planted_volume_check_differs_from_the_grammar",
+          "test": "failover_identity_kani::verification::each_planted_volume_check_differs_from_the_grammar",
           "violation": "is_volume_field(len, &low) && !admitted"
         },
         {
-          "test": "failover::identity::verification::each_planted_volume_check_differs_from_the_grammar",
+          "test": "failover_identity_kani::verification::each_planted_volume_check_differs_from_the_grammar",
           "violation": "is_volume_field(len, &last) && !admitted"
         },
         {
-          "test": "failover::identity::verification::each_planted_volume_check_differs_from_the_grammar",
+          "test": "failover_identity_kani::verification::each_planted_volume_check_differs_from_the_grammar",
           "violation": "is_volume_field(len, &cleared) && !admitted"
         },
         {
-          "test": "failover::identity::verification::each_planted_volume_check_differs_from_the_grammar",
+          "test": "failover_identity_kani::verification::each_planted_volume_check_differs_from_the_grammar",
           "violation": "!is_volume_field(len.wrapping_sub(1), &name) && admitted"
         }
       ],

@@ -129,6 +129,9 @@
    "crates/kestrike/src/failover/zone_loop/directory.rs",
    "crates/kestrike/src/failover/zone_loop/evidence.rs"
   ],
+  "crates/kestrike/src/failover_identity_kani.rs": [
+   "crates/kestrike/src/failover/identity.rs"
+  ],
   "crates/kestrike/src/failover_records_kani.rs": [
    "crates/kestrike/src/failover/records.rs"
   ],

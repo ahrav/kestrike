@@ -84,6 +84,9 @@ pub mod net;
 mod geometry_kani;
 
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
+mod failover_identity_kani;
+
+#[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod failover_records_kani;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
