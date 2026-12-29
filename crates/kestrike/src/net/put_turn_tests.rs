@@ -829,8 +829,8 @@ fn a_changed_frame_in_a_batch_of_three_or_four_ends_the_upload_whose_fill_took_i
             scene.turns(14);
             assert_eq!(
                 scene.owner.report().dropped - dropped,
-                u64::from(frames - 1),
-                "a batch of {frames}: the changed frame and each fragment behind it, which finds its upload ended"
+                2,
+                "a batch of {frames}: the changed frame and the first fragment, whose verdict follows it and finds its upload ended"
             );
             assert_eq!(unauthenticated(&scene) - refused, 1, "a batch of {frames}");
             let replies = scene.replies(PEER);
@@ -1333,4 +1333,46 @@ fn a_loop_that_keeps_more_than_the_array_holds_hands_over_at_the_cut_and_again_a
         assert_eq!(scene.fetch(5), object);
         assert_eq!(free(&scene), before, "every packet is back");
     });
+}
+
+fn settled(scene: &Scene<'_, '_>) -> Vec<u32> {
+    let (validations, overflow) = scene.owner.put_validated();
+    assert!(!overflow, "the record of validations holds every fragment");
+    validations.iter().map(|taken| taken.index).collect()
+}
+
+#[test]
+fn a_burst_s_last_fragment_is_checked_first_and_each_verdict_is_taken_once() {
+    for (cut, order) in [(usize::MAX, [3, 2, 1, 0]), (3, [2, 1, 0, 3])] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.track_put_validation();
+            let object = payload(45_000, 4315);
+            let before = free(&scene);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let dropped = scene.owner.report().dropped;
+            let kept = CutAt::kept(cut);
+            for index in 0..4 {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+            }
+            scene.turns(4);
+            assert_eq!(
+                settled(&scene),
+                order,
+                "with the array cut at {cut}, each hand-over's last fragment has the first verdict"
+            );
+            assert_eq!(acks(&scene.replies(PEER)).last(), Some(&4));
+            assert_eq!(scene.owner.report().dropped, dropped);
+            drop(kept);
+            for index in 4..count {
+                let (header, body) = piece(&mut scene, upload, &object, index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+                scene.turns(2);
+            }
+            scene.turns(10);
+            assert_eq!(scene.owner.put_report().published, 1);
+            assert_eq!(scene.fetch(5), object);
+            assert_eq!(free(&scene), before, "every packet is back");
+        });
+    }
 }
