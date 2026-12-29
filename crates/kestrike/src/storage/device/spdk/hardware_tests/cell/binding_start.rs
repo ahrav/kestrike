@@ -2468,9 +2468,9 @@ pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held,
 pub(crate) const PARKS: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
 
-/// The config the bind step is asked at a table of `depth`, the one `requested` gives: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.
+/// The config the bind step is asked at a table of `depth`, the one [`asked_of`] gives for no pairs: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.
 pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {
-    super::device::requested(depth)
+    super::device::asked_of(depth, None)
 }
 
 /// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant, and [`Records`] has no value.
@@ -2607,5 +2607,13 @@ fn offline_road(vm: &Path) -> Option<String> {
             Err(_) => Some(unread.to_owned()),
         },
         Err(_) => Some(unread.to_owned()),
+    }
+}
+
+/// The config a bind step is asked at a table of `depth`: the queue depth that `queue_depth` of `cell/device.rs` gives and no word of `_pairs`, since the start commit's config holds a queue depth and two timeouts alone.
+pub(crate) fn asked_of(depth: u16, _pairs: Option<u32>) -> SpdkConfig {
+    SpdkConfig {
+        queue_depth: super::device::queue_depth(depth),
+        ..super::super::CONFIG
     }
 }

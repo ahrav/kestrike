@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::json;
 
-use super::device::{io_shape, requested};
+use super::device::{io_shape, queue_depth};
 use super::inputs::{USAGE, Workload};
 use super::inputs_tests::{EMPTIED, admitted as variables_of, refusal};
 use super::measure::cell_checked;
@@ -209,7 +209,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
     };
     assert_eq!(wide.values().read_ops, 12);
     assert_eq!(pools(&wide)[..2], [(16, 16384), (32, 16384)]);
-    assert_eq!(requested(TABLE_DEPTH).queue_depth, 10);
+    assert_eq!(queue_depth(TABLE_DEPTH), 10);
     let arena = absent.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, absent.bytes);
     assert_eq!((rig.depth, driven(&mut rig)), (8, (8, 16384)));

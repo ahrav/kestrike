@@ -566,6 +566,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "if let Err(unlocked) = arena.platform().lock_program() {",
         "use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};",
         "let roads = crate::native::DmaObserved::read(&host.0).movable?;",
+        "queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
@@ -1853,8 +1854,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked and the queue grant an attach states, which the start form answers with the config `requested` gives, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host that does not show that its kernel moves no huge page by itself, which the head form takes from the crate's rule of held frames and the start form from a read of its own of the two roads.
-const REPLACEMENTS: [(&str, &str, &str); 88] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host that does not show that its kernel moves no huge page by itself, which the head form takes from the crate's rule of held frames and the start form from a read of its own of the two roads.
+const REPLACEMENTS: [(&str, &str, &str); 89] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -3854,21 +3855,18 @@ const REPLACEMENTS: [(&str, &str, &str); 88] = [
     (
         QUEUE,
         concat!(
-            "/// The config the bind step is asked at a table of `depth`: the depth `requested` gives, with the queue pairs of the recorded NVMe entry's kind, or the harness's own count where the lock reads no entry.\n",
+            "/// The config the bind step is asked at a table of `depth`: the one [`asked_of`] gives for the queue pairs of the recorded NVMe entry's kind, or for no pairs where the lock reads no entry.\n",
             "pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {\n",
             "    use crate::storage::AttachShape;\n",
             "    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);\n",
             "    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));\n",
-            "    SpdkConfig {\n",
-            "        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),\n",
-            "        ..super::device::requested(depth)\n",
-            "    }\n",
+            "    super::device::asked_of(depth, pairs)\n",
             "}\n",
         ),
         concat!(
-            "/// The config the bind step is asked at a table of `depth`, the one `requested` gives: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.\n",
+            "/// The config the bind step is asked at a table of `depth`, the one [`asked_of`] gives for no pairs: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.\n",
             "pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {\n",
-            "    super::device::requested(depth)\n",
+            "    super::device::asked_of(depth, None)\n",
             "}\n",
         ),
     ),
@@ -4078,6 +4076,28 @@ const REPLACEMENTS: [(&str, &str, &str); 88] = [
             "            Err(_) => Some(unread.to_owned()),\n",
             "        },\n",
             "        Err(_) => Some(unread.to_owned()),\n",
+            "    }\n",
+            "}\n",
+        ),
+    ),
+    (
+        QUEUE,
+        concat!(
+            "/// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`.\n",
+            "pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {\n",
+            "    SpdkConfig {\n",
+            "        queue_depth: super::device::queue_depth(depth),\n",
+            "        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),\n",
+            "        ..super::super::CONFIG\n",
+            "    }\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The config a bind step is asked at a table of `depth`: the queue depth that `queue_depth` of `cell/device.rs` gives and no word of `_pairs`, since the start commit's config holds a queue depth and two timeouts alone.\n",
+            "pub(crate) fn asked_of(depth: u16, _pairs: Option<u32>) -> SpdkConfig {\n",
+            "    SpdkConfig {\n",
+            "        queue_depth: super::device::queue_depth(depth),\n",
+            "        ..super::super::CONFIG\n",
             "    }\n",
             "}\n",
         ),

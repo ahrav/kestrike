@@ -9,18 +9,18 @@ use crate::failover::zone_loop::config::ZoneBounds;
 use crate::host::Inbound;
 use crate::storage::store::sim::AsReconciler;
 
-pub(super) struct Turned {
+pub(crate) struct Turned {
     at: u64,
     pub(super) took: Vec<Status>,
     report: Vec<u8>,
     pub(super) healthy: bool,
 }
 
-pub(super) type Turns = Rc<RefCell<Vec<Turned>>>;
+pub(crate) type Turns = Rc<RefCell<Vec<Turned>>>;
 
 /// Each callback invocation advances the clock by `STATUS_US` and runs `own`'s agent with `link.status.take()`
 /// and the latest shard record from `store`.
-pub(super) fn watched(
+pub(crate) fn watched(
     own: Host,
     store: &Shared,
     link: &'static Link,
@@ -64,7 +64,7 @@ pub(super) fn watched(
     (turn, turns)
 }
 
-pub(super) fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
+pub(crate) fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
     let shard = inputs().shard();
     let mut reader = Reader::default();
     (turns.borrow().iter())
@@ -77,7 +77,16 @@ pub(super) fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
 }
 
 /// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
-pub(super) fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
+pub(crate) fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
+    let mut fired = BTreeMap::new();
+    for (row, severity, turn) in firings(turns) {
+        let first = fired.entry(row).or_insert((severity, u64::MAX));
+        first.1 = first.1.min(turn);
+    }
+    fired
+}
+
+pub(crate) fn firings(turns: &Turns) -> Vec<(String, &'static str, u64)> {
     use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
     let mut reader = Reader::default();
     let records: Vec<Input> = (turns.borrow().iter())
@@ -92,12 +101,10 @@ pub(super) fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
         .collect();
     let catalog = catalog();
     let rows = catalog["rows"].as_array().expect("the catalog's rows");
-    let mut fired = BTreeMap::new();
-    for alarm in (rows.iter()).flat_map(|row| evaluate(row, &records, Deltas::ResetAware)) {
-        let first = fired.entry(alarm.row).or_insert((alarm.severity, u64::MAX));
-        first.1 = first.1.min(alarm.at_us / STATUS_US);
-    }
-    fired
+    (rows.iter())
+        .flat_map(|row| evaluate(row, &records, Deltas::ResetAware))
+        .map(|alarm| (alarm.row, alarm.severity, alarm.at_us / STATUS_US))
+        .collect()
 }
 
 /// `unheld_parked` defines the expected status independently of the builder under test.

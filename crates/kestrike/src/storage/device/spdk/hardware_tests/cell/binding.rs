@@ -2715,15 +2715,12 @@ pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held,
 pub(crate) const PARKS: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
 
-/// The config the bind step is asked at a table of `depth`: the depth `requested` gives, with the queue pairs of the recorded NVMe entry's kind, or the harness's own count where the lock reads no entry.
+/// The config the bind step is asked at a table of `depth`: the one [`asked_of`] gives for the queue pairs of the recorded NVMe entry's kind, or for no pairs where the lock reads no entry.
 pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
     use crate::storage::AttachShape;
     let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
     let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
-    SpdkConfig {
-        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),
-        ..super::device::requested(depth)
-    }
+    super::device::asked_of(depth, pairs)
 }
 
 /// The queue pairs that the row of the attach facts' kind asks, beside the queue the controller granted. `None` where `facts` is `None` or states no grant.
@@ -2772,4 +2769,13 @@ pub(super) use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_o
 pub(crate) fn movable_frames(host: &Host) -> Option<String> {
     let roads = crate::native::DmaObserved::read(&host.0).movable?;
     Some(format!("registration: Frames: {roads}"))
+}
+
+/// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`.
+pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
+    SpdkConfig {
+        queue_depth: super::device::queue_depth(depth),
+        queue_pairs: pairs.unwrap_or(super::super::CONFIG.queue_pairs),
+        ..super::super::CONFIG
+    }
 }
