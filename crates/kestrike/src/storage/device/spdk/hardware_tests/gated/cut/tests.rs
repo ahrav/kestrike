@@ -211,8 +211,8 @@ fn a_wrapped_ring_keeps_its_last_polls_and_is_judged_by_their_indices() {
 /// The expected counts are those `docs/sizing.md` states under a stated rate for queues of 192 and of 48.
 #[test]
 fn the_cut_s_shape_is_the_plan_s_rule_under_the_granted_queue() {
-    let table = |queue| {
-        let plan = super::derived(queue, 16_000, 4_194_304_000).unwrap();
+    let table = |queue, operations| {
+        let plan = super::derived(queue, operations, 4_194_304_000).unwrap();
         let shape = plan.shape;
         let reads = (shape.read_commands, plan.gets);
         (
@@ -222,8 +222,11 @@ fn the_cut_s_shape_is_the_plan_s_rule_under_the_granted_queue() {
             shape.metadata_commands,
         )
     };
-    assert_eq!(table(192), (192, (128, 128), 32, 1));
-    assert_eq!(table(48), (48, (34, 34), 11, 1));
+    assert_eq!(table(192, 64_000), (192, (128, 128), 32, 1));
+    assert_eq!(table(192, 16_000), (96, (70, 70), 23, 1));
+    for operations in [16_000, 64_000] {
+        assert_eq!(table(48, operations), (48, (34, 34), 11, 1));
+    }
 }
 
 /// A second read of the record on the armed thread would take the changed text and fail.
@@ -556,10 +559,12 @@ impl Scene {
 fn a_cut_whose_records_and_answers_agree_with_what_the_client_was_told_passes() {
     let unpaced = SuffixBounds {
         limits: SuffixLimits {
+            uncertified: 2_048,
             rest_ns: 0,
             ..SUFFIX.limits
         },
-        ..SUFFIX
+        step: 2_048,
+        margin: 1_024,
     };
     assert_eq!((CUT_BOUNDS, unpaced.limits.queue_blocks), (unpaced, 8));
     assert_eq!((crate::storage::delta_room(), most_lost()), (3_980, 330));
