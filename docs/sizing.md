@@ -344,6 +344,20 @@ second resumes too
 [RB-handoff step 2](runbooks/failover/RB-handoff.md#step-2-request-the-handoff)
 gives the time a request needs).
 
+A pass's time holds a turn of the owner for each 41 key slots of its walk
+([How a tenure ends](#how-a-tenure-ends)), so it grows with the time of a
+turn. For the session store's owner of 28
+([How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes)),
+1,785,715 keys on an EBS volume, a request that waits for a whole pass waits
+5,318 ms and 44,675 turns: 5,765 ms at a turn of 10 microseconds, 6,212 at
+20, 7,573 at 50 and 9,842 at 100, each inside the cap. The rule and the
+figures are another session's, of a transfer on the plan's simulated device.
+A request asked inside a pass whose Publish is unsent, over a checkpoint
+within half the region, now drops that pass and waits for none of it. The
+figure holds for the two other acts of the list above: a request that runs a
+pass of its own, and one that waits for the pass under way over any other
+checkpoint or behind that pass's Publish.
+
 Runs of a restart request on a simulated NVMe device, on an owner of single
 reach whose serve turn takes 2 microseconds, one run each, under the rule
 ahead of the drop, where a request waited for the pass under way over every

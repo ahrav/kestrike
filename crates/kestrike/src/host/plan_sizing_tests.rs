@@ -2480,6 +2480,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
          EBS volume whose record names a standby.",
     );
     page.states(
+        "1,785,715 keys on an EBS volume, a request that waits for a whole pass waits 5,318 ms and 44,675 turns: \
+         5,765 ms at a turn of 10 microseconds, 6,212 at 20, 7,573 at 50 and 9,842 at 100, each inside the cap.",
+    );
+    page.states(
+        "The figure holds for the two other acts of the list above: a request that runs a pass of its own, and one \
+         that waits for the pass under way over any other checkpoint or behind that pass's Publish.",
+    );
+    page.states(
         "A rate that a document of this tree gives for small hits on `nvme` holds for objects on a unit of 16 GiB of \
          the drive, in writing order, that has not been read past some 60 million blocks of 64 KiB since it was \
          written. Past some 118 million such blocks the drive itself reads that unit slower, in a raw read as well.",
