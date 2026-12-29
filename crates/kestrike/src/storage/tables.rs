@@ -816,9 +816,12 @@ impl Tables<'_> {
         }
     }
 
+    /// Whether `slot`'s units count in the domain's `apart_units`. A slot charged there holds at least one unit, so
+    /// a count of zero answers for every slot, and the link's line, cold by the time most slots return, stays
+    /// unread.
     #[inline(always)]
     pub(crate) fn is_apart(&self, slot: usize) -> bool {
-        self.policy_next[slot] == POLICY_APART
+        self.domain.apart_units != 0 && self.policy_next[slot] == POLICY_APART
     }
 
     /// Whether `apart_units + units <= limit`. A sum past `u64::MAX` reads
