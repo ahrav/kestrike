@@ -38,6 +38,26 @@ fn both_sector_sizes_yield_a_4k_aligned_transfer_and_a_tracker_bounded_depth() {
 }
 
 #[test]
+fn one_queue_pair_of_an_nvme_drive_holds_the_whole_table_of_an_owner() {
+    use crate::bind::DeviceKind::Nvme;
+    use crate::storage::AttachShape;
+    let mut drive = facts(512);
+    drive.max_queue_size = AttachShape::queue_entries(Nvme).unwrap();
+    let table = AttachShape::asked(Nvme);
+    let limits = drive.limits(table).unwrap().over(table, 1);
+    assert_eq!(
+        limits.depth, 192,
+        "168 reads, 23 writes and 1 metadata command"
+    );
+    drive.max_queue_size = 128;
+    let short = drive.limits(table).unwrap();
+    assert!(
+        short.over(table, 1).depth < 192,
+        "premise: a pair of few entries bounds the table"
+    );
+}
+
+#[test]
 fn the_transfer_is_capped_at_256k_and_rounded_down_to_4k() {
     let mut big = facts(512);
     big.max_transfer = 1 << 20;

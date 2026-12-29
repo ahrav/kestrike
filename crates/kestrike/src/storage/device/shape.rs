@@ -874,6 +874,15 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn queue_pairs_of(kind: DeviceKind, owners: u8) -> u32 {
+        const AT_THE_DRIVE: u8 = 4;
+        match owners {
+            0 | 1 => Self::queue_pairs(kind),
+            _ if AT_THE_DRIVE / owners < 2 => 1,
+            _ => Self::queue_pairs(kind),
+        }
+    }
+
     /// `bytes` gives the configured volume throughput in bytes per second.
     pub(crate) const fn body_checkers(kind: DeviceKind, bytes: Option<u64>) -> usize {
         const CARRIED_ALONE: u64 = 2_980_000_000;
@@ -1623,6 +1632,15 @@ mod tests {
             );
             assert_eq!(row, (pairs, entries), "{kind}");
         }
+    }
+
+    #[test]
+    fn the_owners_of_one_drive_divide_four_queue_pairs_and_each_holds_one_or_two() {
+        let owners = [1, 2, 3, 4, 8];
+        let pairs = |kind| owners.map(|owners| AttachShape::queue_pairs_of(kind, owners));
+        assert_eq!(pairs(DeviceKind::Nvme), [2, 2, 1, 1, 1]);
+        assert_eq!(pairs(DeviceKind::Ebs), [1; 5]);
+        assert_eq!(pairs(DeviceKind::Hdd), [1; 5]);
     }
 
     #[test]

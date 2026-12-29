@@ -1122,7 +1122,12 @@ On a device of the kind `nvme` the plan takes the same rule with neither
 rate key: a local drive sends no reservation Report, so the commands its
 driver keeps are the one bound on its table. The plan asks the driver for 2
 queue pairs and a table of 192 commands: 168 for reads, 23 for writes and 1 for
-the metadata command. It holds 168 gets and 23 puts, 191 request slots, and
+the metadata command. An owner of one of two ranges of a drive asks 2 pairs as
+well, and an owner of one of three or four ranges asks 1; its table keeps the
+192 commands. One queue of a drive read 8.5 to 8.8 GB a second and two of an odd
+and an even number 11.9 to 12.0, so an owner of one pair reaches the lower rate
+beside owners at rest, and so can two busy ones whose queues are both odd or
+both even. It holds 168 gets and 23 puts, 191 request slots, and
 gives each of two clients a share of 95 and a session 95 slots, 11 of them
 for a client's puts. At most 24 writes stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 288 read buffers and 64

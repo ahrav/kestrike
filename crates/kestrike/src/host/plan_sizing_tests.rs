@@ -1762,6 +1762,24 @@ fn the_sizing_page_states_the_plan_s_figures() {
         shaped.write_commands,
         shape.metadata_commands
     ));
+    let pairs = [("20", 2), ("30", 3), ("40", 4)].map(|(split, ranges)| {
+        let part = crate::bind::NvmeBinding {
+            volume: format!("vol-0123456789abcde{split}"),
+            capacity: ranges * (2 * GIB + (1 << 29)),
+            ..entry.clone()
+        };
+        let plan = Plan::of_range(&two, CpuSet::empty(), &part).expect("one range's owner plans");
+        assert_eq!(plan.shaped().shape.table_depth, shape.table_depth);
+        plan.spdk().queue_pairs
+    });
+    assert_eq!(pairs[1], pairs[2]);
+    page.states(&format!(
+        "An owner of one of two ranges of a drive asks {} pairs as well, and an owner of one of three or four \
+         ranges asks {}; its table keeps the {} commands. One queue of a drive read 8.5 to 8.8 GB a second and two \
+         of an odd and an even number 11.9 to 12.0, so an owner of one pair reaches the lower rate beside owners at \
+         rest, and so can two busy ones whose queues are both odd or both even.",
+        pairs[0], pairs[1], shape.table_depth
+    ));
     let caps = &local.owner;
     page.states(&format!(
         "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \

@@ -89,6 +89,27 @@ fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_changes_nothing_else
 }
 
 #[test]
+fn the_owners_of_a_split_drive_ask_the_pairs_of_the_drive_and_keep_the_table_of_an_owner_alone() {
+    let alone = whole(DeviceKind::Nvme, "vol-0123456789abcde");
+    let ranges = [
+        ranged("vol-0123456789abcde20", 2, 0),
+        ranged("vol-0123456789abcde21", 2, 1),
+        ranged("vol-0123456789abcde32", 3, 2),
+        ranged("vol-0123456789abcde43", 4, 3),
+    ];
+    let asked = |plan: &Plan| {
+        let (spdk, shaped) = (plan.spdk(), plan.shaped());
+        (spdk.queue_pairs, spdk.queue_depth, shaped.gets)
+    };
+    assert_eq!(asked(&alone), (2, 192, 168));
+    assert_eq!(
+        ranges.each_ref().map(asked),
+        [(2, 192, 168), (2, 192, 168), (1, 192, 168), (1, 192, 168)],
+        "two owners hold four pairs at the drive, and three or four owners one pair each"
+    );
+}
+
+#[test]
 fn a_plan_of_a_whole_device_hands_the_driver_no_slice_on_every_kind_and_length_of_name() {
     let names = ["vol-0a", "vol-0123456789abcde", "vol-0123456789abcde99"];
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd, DeviceKind::Nvme] {
