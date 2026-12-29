@@ -82,10 +82,10 @@
 //! - Debug builds recheck each payload segment's IOVA against the
 //!   registration once the descriptor is written.
 //! - A datagram to a peer leaves from the source port its first frame's wire
-//!   slot selects, to the peer's base port, and a DATA fragment leaves one
-//!   port further, modulo the host's source-port count, for each
+//!   slot selects, to the peer's base port, and a DATA or PUT DATA fragment
+//!   leaves one port further, modulo the host's source-port count, for each
 //!   [`STRIPE_FRAGMENTS`] fragments of its request before it. One request's
-//!   lone datagrams of every other kind share one flow, and so do the DATA
+//!   lone datagrams of every other kind share one flow, and so do the
 //!   fragments of one stripe; the datagrams of one flow keep their order
 //!   through per-flow paths and queues. A peer's requests whose wire slots
 //!   differ modulo the source-port count leave from different source ports,
