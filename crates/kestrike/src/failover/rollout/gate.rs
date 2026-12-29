@@ -1466,6 +1466,34 @@ struct Started {
     /// owner of each later tick that lists the member under a host of that color ([`Gate::follow`]).
     members: BTreeMap<Shard, Host>,
     ends: usize,
+    #[cfg(test)]
+    beside: BTreeMap<Shard, (ShardGeneration, u32)>,
+    #[cfg(test)]
+    beside_ended: BTreeMap<Shard, (Host, Host)>,
+}
+
+#[cfg(test)]
+fn beside_mode() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("CG_BESIDE_ENDS").as_deref() {
+        Ok("any") => 1,
+        Ok("two") => 2,
+        Ok("owners") => 3,
+        Ok("hosts") => 4,
+        _ => 0,
+    })
+}
+
+#[cfg(test)]
+fn beside_signs(ended: &BTreeMap<Shard, (Host, Host)>) -> bool {
+    let mode = beside_mode();
+    let apart = |a: &(Host, Host), b: &(Host, Host)| match mode {
+        2 => a.0 != b.0 && a.1 != b.1,
+        3 => a.0 != b.0,
+        4 => a.1 != b.1,
+        _ => false,
+    };
+    (ended.values()).any(|a| ended.values().any(|b| apart(a, b)))
 }
 
 fn owner_of(observation: &Observation<'_>, shard: Shard, color: Color) -> Option<Host> {
@@ -3339,7 +3367,24 @@ impl Gate {
         }
     }
 
+    #[cfg(test)]
+    fn beside_made(&self) -> (BTreeSet<Host>, BTreeSet<Shard>) {
+        let Some(started) = self.wave.as_ref() else {
+            return Default::default();
+        };
+        let rows = || self.actions.iter().filter(|row| row.of(started.release.id));
+        let made = |row: &&Admitted| match row.progress {
+            Progress::Unverified => !row.unsent,
+            Progress::Verified { .. } => true,
+            _ => false,
+        };
+        let hosts = rows().filter(made).map(|row| row.action.host).collect();
+        (hosts, rows().map(|row| row.action.shard.0).collect())
+    }
+
     fn read_ends(&mut self, observation: &Observation<'_>) {
+        #[cfg(test)]
+        let (made, own) = self.beside_made();
         let canary = (self.bound())
             .and_then(|release| self.canary(release.id, None))
             .map(|row| row.action.id);
@@ -3356,6 +3401,32 @@ impl Gate {
             };
             if counted && row.reads_end(target, observation) {
                 ended.insert(row.action.shard.0);
+            }
+        }
+        #[cfg(test)]
+        if beside_mode() > 0 {
+            for record in observation.records() {
+                let stands = |standby: Host| standby != record.owner && made.contains(&standby);
+                let Some(standby) = record.standby.filter(|standby| stands(*standby)) else {
+                    continue;
+                };
+                if own.contains(&record.shard) {
+                    continue;
+                }
+                let report = observation.report(record.owner);
+                let Some(entry) = report.and_then(|report| owner_entry(report, record)) else {
+                    continue;
+                };
+                let at = (record.generation, record.attempts);
+                let before = started.beside.insert(record.shard, at);
+                let moved = before.is_some_and(|before| at.0 == before.0 && at > before);
+                if moved && entry.ended == Some(Ended::Fault) {
+                    let sign = (record.owner, standby);
+                    started.beside_ended.insert(record.shard, sign);
+                    if beside_mode() == 1 {
+                        ended.insert(record.shard);
+                    }
+                }
             }
         }
         started.ends += ended.len();
@@ -3381,6 +3452,10 @@ impl Gate {
 
     fn ends_halt(&self) -> Option<Reason> {
         let read = self.wave.as_ref().map_or(0, |started| started.ends);
+        #[cfg(test)]
+        if (self.wave.as_ref()).is_some_and(|started| beside_signs(&started.beside_ended)) {
+            return Some(Reason::OwnerEnded);
+        }
         (read >= ENDS_MAX).then_some(Reason::OwnerEnded)
     }
 
@@ -4427,6 +4502,10 @@ impl Gate {
             finished_hosts,
             members,
             ends,
+            #[cfg(test)]
+            beside: BTreeMap::new(),
+            #[cfg(test)]
+            beside_ended: BTreeMap::new(),
         });
         Decision::Accepted
     }
