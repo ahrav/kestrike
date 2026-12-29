@@ -919,9 +919,9 @@ bytes fit under the 7,300,000 bytes of records that the owner's reads hold out
 at once, and while fewer than 168 reads are out. The kind's row holds the
 7,300,000 bytes for the drive, and the rule divides them among the owners that
 share the drive: 3,650,000 for each of two, 2,433,333 for each of three and
-1,460,000 for each of five. The plan states one owner a drive. One drive of
-this kind, shared by three owners, read at 993 thousandths of its own rate at
-4,096 bytes under this rule where it read 827 with 72 gets an owner. A get
+1,460,000 for each of five. One drive of this kind, shared by three owners,
+read at 993 thousandths of its own rate at 4,096 bytes under this rule where
+it read 827 with 72 gets an owner. A get
 that fits no more keeps its request slot and waits with its deadline running,
 a get of at most 16,384 bytes of record in one list and a larger one in
 another, each list in order of arrival. It starts when the reads that end
@@ -1052,7 +1052,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one kept for the host | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 70 | 140 | 280 |
 | Pages of 2 MiB with the native environment's heap | 72 | 143 | 284 |
-| Bytes of the engine budgets and of the two budgets beside each | 4,831,838,208 | 9,663,676,416 | 19,327,352,832 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 10,701,841,276 | 21,427,120,296 | 42,877,674,616 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -1070,9 +1070,11 @@ tree take for each owner of one `nvme` drive:
   for 2 owners, 3 for 4 and 4 for 8. The bind of each owner's interface refuses a host
   with fewer free pages than the sum
   (`crates/kestrike/src/host/owners_fit.rs`).
-- **Memory.** The bytes are those of
-  [What each owner and each standby takes](#what-each-owner-and-each-standby-takes)
-  with no `engine_bytes` stated. A larger owner's budgets are larger.
+- **Memory.** The bytes are the plan's at the most keys that each range
+  admits: the engine budget, the start's allowance and the capture's headroom
+  of each owner. The allowance holds the records of the whole delta region,
+  which has its full length from 16,384 keys on
+  ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
 - **Queue pairs.** The owners share the pairs that the drive's controller grants
   in equal parts, and a drive that grants fewer than one an owner is refused.
 - **Reads of the store at a start.** A first start reads the volume record of
@@ -1100,9 +1102,28 @@ processors less one over five:
 The first three figures are the provider's
 ([Specifications for Amazon EC2 storage optimized instances](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html),
 read on 29 December 2026). So 2 owners of one drive fit from an i9g.4xlarge
-on, 4 from an i9g.8xlarge on and 8 from an i9g.12xlarge on. The table is
-arithmetic: it bounds neither memory nor network traffic, and no run on such a
-host stands behind it.
+on, 4 from an i9g.8xlarge on and 8 from an i9g.12xlarge on. Where every drive
+of a host is divided the interfaces end the count: the 4 drives of an
+i9g.24xlarge take 3 owners each and leave 2 interfaces, and the 8 of an
+i9g.48xlarge take 2 each and leave 7. The table is arithmetic: it bounds
+neither memory nor network traffic, and no run on such a host stands behind
+it.
+
+With no `engine_bytes` stated 2, 4 and 8 owners of a drive of 5,625 GB hold at
+most 1,062,518, 1,449,710 and 1,643,306 keys each, and that many objects of
+1,000 bytes fill under 1 in 100 of the drive. So state the key for the share
+of the drive that small objects are to fill. Each owner more adds its fixed
+bytes, so the same share asks more memory in all of 8 owners than of 2:
+
+| Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
+| --- | --- | --- | --- | --- | --- |
+| 10 in 100 | 17,144,217 | 2,768,166,232 | 15,888,354,641 | 127,106,837,128 | 107,167,996,384 |
+| 50 in 100 | 85,721,088 | 13,168,557,400 | 65,131,321,015 | 521,050,568,120 | 501,547,856,970 |
+
+In both rows an owner of the 8 holds more entries than the 10,009,740 whose
+paced writes fit the roll cap, and in the second more than the 60,058,563 of the
+capture ceiling
+([A larger owner](#a-larger-owner)).
 
 A local drive reads a stretch of its bytes more slowly once its reads have
 touched the stretch often enough since the bytes were written. The count
