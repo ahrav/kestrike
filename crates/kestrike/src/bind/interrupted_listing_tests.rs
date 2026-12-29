@@ -2258,6 +2258,9 @@ const PROXIED: &str = "{\"dst\":\"10.0.1.9\",\"dev\":\"ens6\",\"proxy\":null}";
 /// `ip` prints it: one array on one line.
 const LEFT: &str = "[{\"dst\":\"10.0.1.77\",\"dev\":\"ens6\",\"proxy\":null}]";
 
+/// A proxy listing that holds no entry, as `ip` prints it.
+const NONE_LISTED: &str = "[]";
+
 /// A bind refuses a peer whose next hop the host answers by proxy, and a
 /// proxy listing the kernel answered in several replies can lack an entry
 /// that stood throughout. The host holds a proxy entry of the first
@@ -2275,7 +2278,17 @@ const LEFT: &str = "[{\"dst\":\"10.0.1.77\",\"dev\":\"ens6\",\"proxy\":null}]";
 /// bind that read the proxy listing once would find no proxy entry of the
 /// hop, take the hop's MAC from its reachable entry and succeed.
 ///
-/// The second row is the control: every run prints the hop's entry, the
+/// In the second row the first run prints an array of no entry and
+/// every later run the hop's entry alone. The first run printed no entry
+/// for a later run to hold, so the second and the third run agree and
+/// the read settles on the third: the bind is refused for the hop
+/// itself, with `Neighbor`, behind those three runs and one of the
+/// ordinary listing. A read that handed out the first run's listing
+/// would find no proxy entry of the hop and bind, and one that compared
+/// a listing as its one printed line would hold the first run's line
+/// against every pair and refuse with `"neighbors"` behind six runs.
+///
+/// The third row is the control: every run prints the hop's entry, the
 /// read settles in two runs, and the bind is refused for the hop itself,
 /// with `Neighbor`, behind those two runs and one of the ordinary
 /// listing.
@@ -2285,15 +2298,26 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
               a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_is_refused";
     exact_child::run(id, ALONE, || {
         let hop = format!("{:?}", BindError::Eni(EniError::Neighbor(PEERS[0])));
+        // A row: the torn runs, the array a torn run prints in the place of the hop's, the
+        // answer, the stand-in's runs for each neighbor listing run and how each ended.
         let rows = [
             (
                 "first",
+                LEFT,
                 unverifiable("neighbors"),
                 vec![6],
                 vec![(Read::Neighbors, Ended::Unsettled)],
             ),
             (
+                "first",
+                NONE_LISTED,
+                Err(hop.clone()),
+                vec![3, 1],
+                vec![(Read::Neighbors, Ended::Listed); 2],
+            ),
+            (
                 "never",
+                LEFT,
                 Err(hop),
                 vec![2, 1],
                 vec![(Read::Neighbors, Ended::Listed); 2],
@@ -2301,7 +2325,7 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
         ];
         let mut ended = Vec::new();
         let (mut shown, mut expected) = (Vec::new(), Vec::new());
-        for (runs, answer, ran, ends) in rows {
+        for (runs, other, answer, ran, ends) in rows {
             let (seen, taken) = bound_beside(Vec::new(), |fixture, _| {
                 fs::create_dir_all(fixture.root.join("proxy"))
                     .expect("premise: the directory of the proxy entries is made");
@@ -2312,13 +2336,14 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
                     fixture,
                     Read::Neighbors,
                     PROXIED,
-                    LEFT,
+                    other,
                     runs,
                 ))
             });
             ended.extend(seen.ended.clone());
             shown.push((
                 runs,
+                other,
                 seen.answer,
                 seen.wrote,
                 seen.recorded,
@@ -2328,6 +2353,7 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
             ));
             expected.push((
                 runs,
+                other,
                 answer,
                 false,
                 false,
@@ -2342,9 +2368,9 @@ fn a_bind_whose_proxy_listing_s_first_run_lacks_the_hop_s_entry_reads_again_and_
             "{}",
             failure(
                 &ended,
-                "for each row: (the runs that print the other entry, the answer, a driver write, a \
-                 record, the ENI's driver, the stand-in's runs for each neighbor listing run, how \
-                 each such listing run ended)"
+                "for each row: (the runs that print the other array, that array, the answer, a \
+                 driver write, a record, the ENI's driver, the stand-in's runs for each neighbor \
+                 listing run, how each such listing run ended)"
             )
         );
     });
