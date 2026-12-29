@@ -5,7 +5,8 @@
 //! kestrike-inspect clock-writer --pid <n> [--segment <path>]
 //! kestrike-inspect formats listed <file>
 //! kestrike-inspect formats compare <listed file> <printed file>
-//! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
+//! kestrike-inspect bind-record --state-dir <dir> --address <pci> --volume <id> [--eni <id>]
+//! kestrike-inspect bind-record --state-dir <dir> --address <pci> --eni <id>
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
@@ -986,8 +987,7 @@ mod bind_words {
     };
 
     const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
-    const RECORD: &str =
-        "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+    const RECORD: &str = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
 
     pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
         let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
@@ -1111,15 +1111,13 @@ mod bind_words {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {RECORD}")),
         };
-        let (Some(dir), Some(volume), Some(address)) = (dir, volume, address) else {
-            return refused(format!(
-                "--state-dir, --volume and --address are required; {RECORD}"
-            ));
+        let (Some(dir), Some(address)) = (dir, address) else {
+            return refused(format!("--state-dir and --address are required; {RECORD}"));
         };
-        let words = text("--volume", &volume).and_then(|volume| {
-            let address = text("--address", &address)?;
+        let words = text("--address", &address).and_then(|address| {
+            let volume = volume.as_ref().map(|volume| text("--volume", volume));
             let eni = eni.as_ref().map(|eni| text("--eni", eni)).transpose()?;
-            Ok((volume, address, eni))
+            Ok((volume.transpose()?, address, eni))
         });
         let asked = words.and_then(|(volume, address, eni)| {
             Asked::new(PathBuf::from(dir), volume, address, eni).map_err(str::to_owned)

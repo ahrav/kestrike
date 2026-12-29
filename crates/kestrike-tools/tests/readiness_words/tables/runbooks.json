@@ -3590,7 +3590,7 @@
              "Some(\"bind-record\") => {": 1,
              "Some(\"bind-starts\") => {": 1,
              "const STARTS: &str = \"give bind-starts --ran <seconds> [--span <seconds>]\";": 1,
-             "\"give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]\";": 1,
+             "\"give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone\";": 1,
              "None => Duration::from_secs(20),": 1,
              "|read| bounded(&SysfsKernel, read),": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
