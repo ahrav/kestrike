@@ -1,10 +1,14 @@
-//! The eight calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The nine calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form.
 
 use std::io::Write;
+use std::path::Path;
 use std::thread::Scope;
 
+use super::super::cell::binding::Recorded;
+use super::super::cell::measure::{Steps, Tenures};
 use super::super::cell::ops::Outcome;
+use super::super::cell::owner::Shape;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
@@ -110,6 +114,29 @@ pub(super) fn attachment(
         depth,
         grant: HostGrant::UNSTATED,
         tick,
+    }
+}
+
+/// The cell's values of a tenure of `shape` over the volume of `binding`, in the state directory at `state`. This tree's
+/// [`Tenures`] holds the device and inode numbers of the directory that the run was admitted in, which the start commit's
+/// lacks. The io2 stand reads them from the directory itself and refuses a tenure whose values state others, zeros among
+/// them where the run could not read its own.
+pub(super) fn tenures<'t>(
+    (state, admitted): (&'t Path, Option<(u64, u64)>),
+    (binding, shape): (&'t Recorded, &'t Shape),
+    scope: (&'t str, u64),
+    (limit_us, boot): (u64, &'t str),
+    binder: &'t dyn Steps,
+) -> Tenures<'t> {
+    Tenures {
+        state,
+        admitted: admitted.unwrap_or_default(),
+        binding,
+        shape,
+        scope,
+        limit_us,
+        boot,
+        binder,
     }
 }
 

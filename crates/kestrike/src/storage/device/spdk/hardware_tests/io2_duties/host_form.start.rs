@@ -1,10 +1,14 @@
-//! The eight calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The nine calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
+use std::path::Path;
 use std::thread::Scope;
 
+use super::super::cell::binding::Recorded;
+use super::super::cell::measure::{Steps, Tenures};
 use super::super::cell::ops::Outcome;
+use super::super::cell::owner::Shape;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
@@ -124,6 +128,28 @@ pub(super) fn attachment(
         clock,
         depth,
         tick,
+    }
+}
+
+/// The cell's values of a tenure of `shape` over the volume of `binding`, in the state directory at `state`. This cell's
+/// [`Tenures`] holds no numbers of the admitted directory. The io2 stand reads them from the directory itself and holds
+/// the tenure's lock to them.
+pub(super) fn tenures<'t>(
+    (state, admitted): (&'t Path, Option<(u64, u64)>),
+    (binding, shape): (&'t Recorded, &'t Shape),
+    scope: (&'t str, u64),
+    (limit_us, boot): (u64, &'t str),
+    binder: &'t dyn Steps,
+) -> Tenures<'t> {
+    let _ = admitted;
+    Tenures {
+        state,
+        binding,
+        shape,
+        scope,
+        limit_us,
+        boot,
+        binder,
     }
 }
 

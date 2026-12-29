@@ -1,0 +1,168 @@
+//! The bound volume's side of a measured run, with no volume: the plan of its tenure, what its rig brings, and the whole
+//! hit span over the simulated rig.
+
+use std::fmt::Write;
+
+use serde_json::{Value, json};
+
+use super::super::TICK;
+use super::super::cell::device::{self, Spdk};
+use super::super::cell::inputs::Workload;
+use super::super::cell::owner::{CellRig, ENGINE_BUDGET};
+use super::super::cell::phases;
+use super::super::cell::shape::Planner;
+use super::super::cell::sim::Sim;
+use super::super::cell::tape::Tape;
+use super::bound::{Asked, Bound, Local, most, played, shaped};
+use super::client_tests::now_us;
+use super::hit::Left;
+use super::sizing::Plan;
+use super::tenure::{Adapter, timed};
+use super::tenure_tests::doubled;
+use crate::bind::authority_tests::{owner_records, owner_setup};
+use crate::storage::owner_fixture::TestPlatform;
+
+/// The sizes, the rates and the durations of the kind's sealed workload, whose file the start commit's tree does not hold.
+fn sealed() -> Value {
+    json!({
+        "kind": "io2",
+        "inputs": [{"path": "a", "sha256": "0".repeat(64)}],
+        "sizes": {
+            "object_bytes": [8192, 15_743, 241_011, 8076],
+            "metadata_bytes": [48, 48, 48, 0],
+            "weights": [1, 1, 1, 1],
+            "large_object_bytes": 241_011,
+            "volume_gib": 64,
+            "population_objects": 600_000,
+            "keys": "uniform",
+        },
+        "rates": {
+            "concurrency": 8,
+            "requests_per_second": 1000,
+            "miss_share": 0.05,
+            "raw_flush": false,
+        },
+        "durations": {
+            "steady_s": 300,
+            "saturation_s": 60,
+            "restart_span_s": 60,
+            "refill_cap_s": 1800,
+        },
+        "seeds": [1, 2, 3, 4, 5],
+    })
+}
+
+/// The sealed workload with each member of `changed`, by its group and its name, in the place of its own.
+fn workload(changed: &[(&str, &str, u64)]) -> Workload {
+    let mut whole = sealed();
+    for (group, member, value) in changed {
+        assert!(whole[group][member].is_u64(), "{group}.{member}");
+        whole[group][member] = json!(value);
+    }
+    Workload::parse(whole.to_string().as_bytes()).unwrap()
+}
+
+/// The time between two unit writes of a pass over the simulated rig, under which a pass of the small workload lasts five
+/// seconds.
+pub(super) const PACE_NS: u64 = 1_250_000_000;
+
+/// A workload of 130 objects whose steady span is 11 seconds at 50 requests a second, planned on 64 MiB, and its tape.
+/// The open section reads the keys in turn, and one key in fifteen is none of the population. The tape's other sections
+/// hold the least that its form admits.
+pub(super) fn small() -> (phases::Plan, Tape) {
+    const KEYS: u64 = 130;
+    let workload = workload(&[
+        ("sizes", "population_objects", KEYS),
+        ("rates", "requests_per_second", 50),
+        ("durations", "steady_s", 11),
+    ]);
+    let limit_us = now_us() + 90_000_000;
+    let plan = workload.plan("a-run", 64 << 20, limit_us);
+    let mut text = format!(
+        "{{\"form\":1,\"kind\":\"io2\",\"seed\":5,\"workload_sha256\":\"{}\"}}\n",
+        "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f500da88e60e37"
+    );
+    writeln!(text, "{{\"section\":\"load\",\"rows\":{KEYS}}}").unwrap();
+    for key in 0..KEYS {
+        writeln!(text, "[null,\"fill\",{key},{},1]", key % 4).unwrap();
+    }
+    text.push_str("{\"section\":\"open\",\"rows\":550,\"rate\":50}\n");
+    for nth in 0..550 {
+        let key = nth * 37 % (KEYS + 10);
+        writeln!(text, "[{},\"get\",{key},{},1]", nth * 20_000, key % 4).unwrap();
+    }
+    writeln!(text, "{{\"section\":\"saturation\",\"rows\":{KEYS}}}").unwrap();
+    for key in 0..KEYS {
+        writeln!(text, "[null,\"get\",{key},{},1]", key % 4).unwrap();
+    }
+    (plan, Tape::parse(&text).unwrap())
+}
+
+/// Plays the span of `asked` over the simulated rig, under a host-local record that the module wrote itself.
+pub(super) fn over_the_rig(asked: &Asked<'_>) -> Left {
+    let setup = owner_setup();
+    let host = owner_records(&setup).host;
+    let pair = Adapter::<Sim<'_>>::pair(&doubled());
+    std::fs::remove_file(setup.state.join("authority")).unwrap();
+    let local = Local::written(&setup.lock, pair).unwrap();
+    let arena = asked.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &asked.shape);
+    let records = local.records(&setup.lock, host);
+    let clock = &mut || Some(now_us());
+    let left = played(&mut rig, &doubled(), records, asked, clock).unwrap();
+    assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+    left
+}
+
+/// The bound volume's rig carries the tenure of the sealed workload: the stand's arena holds the plan's pools and the
+/// reservation's buffers, the attach runs dry over them inside the stand's budget, and the gated owner's limits pass the
+/// tenure's bounds. The plan holds each object of the population, and no plan holds one pass more.
+#[test]
+fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
+    let cell = workload(&[]).plan("a-run", 64 << 30, 0);
+    let shape = shaped(&cell).unwrap();
+    let residents = [150_000; 4];
+    let plan = most(|passes| Plan::new(&shape, &residents, 600_000, passes)).unwrap();
+    let slots = plan.layout.slots;
+    println!("{slots} passes of {} units", plan.layout.slot_units);
+    assert!(slots >= 206 + 2, "{slots} passes");
+    assert!(Plan::new(&shape, &residents, 600_000, slots + 1).is_err());
+    let limits = Adapter::<Spdk<'_, '_>>::limits(&Bound::new().unwrap());
+    timed(limits).unwrap();
+    let arena = device::arena(&shape, TestPlatform::heap(4096)).unwrap();
+    let planner = Planner {
+        table_depth: shape.values().table_depth,
+        tick: TICK,
+        budget: ENGINE_BUDGET,
+    };
+    plan.carried((64 << 30, &planner), &arena, limits).unwrap();
+    let storage = plan.storage().unwrap();
+    plan.attachable(&storage, &arena, (&planner, limits))
+        .unwrap();
+}
+
+/// A run of the module's own parts over the simulated rig plays the span whole: the tenure takes the host-local record
+/// that the module wrote, and the span plays the tape's steady rows of loaded keys. The passes used are fewer than the
+/// ones planned. A run whose time ends ahead of its span's end is cut there, and the tenure stops clean.
+#[test]
+fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
+    let (cell, tape) = small();
+    let mut asked = Asked::of(&cell, &tape).unwrap();
+    assert_eq!(
+        (asked.plan.paced_unit_ns, asked.plan.timed),
+        (100_000, true)
+    );
+    let loaded = tape.open().iter().filter(|row| row.request.key < 130);
+    assert_eq!(asked.hits.len(), loaded.count());
+    asked.plan.paced_unit_ns = PACE_NS;
+    let left = over_the_rig(&asked);
+    assert_eq!(left.span.withheld(), None, "{:?}", left.span);
+    assert_eq!(left.span.counts.hits, asked.hits.len() as u64);
+    assert!(left.used < asked.plan.layout.slots, "{} used", left.used);
+    asked.limit_us = now_us() + 3_000_000;
+    let left = over_the_rig(&asked);
+    assert_eq!(left.span.withheld(), Some("cut"), "{:?}", left.span);
+    let cut = left.span.cut.unwrap();
+    let ended = cut.what.starts_with("the tenure ended while the span ");
+    assert_eq!((ended, cut.unproven), (true, false), "{cut:?}");
+}

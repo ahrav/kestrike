@@ -1,0 +1,522 @@
+//! The measure case with no cell: what its entry refuses, how it enters and leaves its state directory, and the end of a
+//! run over a stand-in for the tools.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock, held_state};
+use super::super::cell::inputs::Inputs;
+use super::super::cell::measure::{Stopped, Untenured, finished_held};
+use super::super::cell::owner::{Cut, cpus_of};
+use super::super::cell::record::{RECORD, Released, SAMPLES};
+use super::super::cell::samples::Samples;
+use super::super::cell::tape::Header;
+use super::super::cell::tools::{Tools, sha256_of};
+use super::super::io2::admission::Io2;
+use super::super::io2::tenure_tests::{Dir, names};
+use super::bound::Asked;
+use super::bound_tests::{PACE_NS, over_the_rig, small};
+use super::hit::Left;
+use super::measure::{
+    Behind, End, Entered, Entry, SERIAL, Stated, entered, probed, retaken, targeted, vacant,
+};
+use super::sizing::Plan;
+use super::span_tests::spanned;
+use super::tenure_tests::shape;
+use crate::storage::CpuSet;
+
+/// The serial of the volume that [`shown`] shows, and another volume's.
+const OWN: &str = "vol0123456789abcdef0";
+const ANOTHER: &str = "vol0123456789abcdef1";
+
+/// The user of the case's own process, which owns the directories that it makes.
+fn user() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").unwrap().uid()
+}
+
+/// The inputs of a run of `class` over the state directory `state`, whose files stand there as well.
+fn inputs(state: &Path, class: &str) -> Inputs {
+    let within = |name: &str| state.join(name).to_str().unwrap().to_owned();
+    let mut given = HashMap::from([
+        ("KESTRIKE_CELL_RUN", "made-run-1".to_owned()),
+        ("KESTRIKE_CELL_CYCLE", "1".to_owned()),
+        ("KESTRIKE_CELL_DEVICE", "/dev/nvme1n1".to_owned()),
+        ("KESTRIKE_CELL_BYTES", (1_u64 << 30).to_string()),
+        ("KESTRIKE_CELL_STATE", state.to_str().unwrap().to_owned()),
+        ("KESTRIKE_CELL_LIMIT_S", "600".to_owned()),
+        ("KESTRIKE_CELL_WC_MANIFEST", within("wc-manifest")),
+        ("KESTRIKE_CELL_WORKLOAD", within("workload.json")),
+        ("KESTRIKE_CELL_SEED", "5".to_owned()),
+        ("KESTRIKE_CELL_COMMIT", "0123456789".repeat(4)),
+        ("KESTRIKE_CELL_TOOLS", within("sh")),
+        ("KESTRIKE_CELL_TOP", within("top")),
+        ("KESTRIKE_CELL_CLASS", class.to_owned()),
+    ]);
+    if class == "candidate" {
+        given.insert("KESTRIKE_CELL_TARGETS", within("targets.json"));
+    }
+    Inputs::read(&|name| given.get(name).map(OsString::from)).unwrap()
+}
+
+/// Makes `host` show an EBS volume of the serial [`OWN`] on its kernel node `nvme1n1`, as the cell's probe reads one.
+fn shown(host: &Host) {
+    let written = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let function = host.sys().join("bus/pci/devices/0000:00:1f.0");
+    written(function.join("vendor"), "0x1d0f\n");
+    written(function.join("device"), "0x8061\n");
+    let class = host.sys().join("class/nvme/nvme1");
+    written(class.join("serial"), &format!("{OWN}\n"));
+    written(class.join("model"), "Amazon Elastic Block Store\n");
+    std::os::unix::fs::symlink(&function, class.join("device")).unwrap();
+    let namespace = class.join("nvme1n1");
+    written(namespace.join("nsid"), "1\n");
+    written(namespace.join("size"), "134217728\n");
+    written(namespace.join("queue/logical_block_size"), "512\n");
+    let node = host.sys().join("block/nvme1n1/device/serial");
+    written(node, &format!("{OWN}\n"));
+}
+
+/// Asks `ask` again while it answers nothing, for ten seconds at most: a child process that another case starts keeps an
+/// inherited copy of a lock's descriptor until its own exec.
+fn once_free<T>(mut ask: impl FnMut() -> Option<T>) -> Option<T> {
+    let begun = Instant::now();
+    loop {
+        let answer = ask();
+        if answer.is_some() || begun.elapsed() > Duration::from_secs(10) {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A run that names no serial is refused by the variable's name, and it asked for no other variable by then: so it read no
+/// file, took no lock and wrote nothing. The refusal says why the variable is asked.
+#[test]
+fn a_run_that_names_no_serial_is_refused_ahead_of_every_other_read() {
+    let asked = RefCell::new(Vec::new());
+    let var = |name: &str| {
+        asked.borrow_mut().push(name.to_owned());
+        None
+    };
+    let refused = Entry::read(&var).err().unwrap();
+    let why = "KESTRIKE_CELL_ADMITTED_SERIAL: unset, and this run writes the volume at KESTRIKE_CELL_DEVICE";
+    assert!(refused.starts_with(why), "{refused}");
+    assert_eq!(asked.into_inner(), [SERIAL]);
+}
+
+/// A run that gives a value to a variable that the entry has no use for is refused by that variable's name.
+#[test]
+fn a_run_that_sets_a_variable_which_the_entry_takes_no_value_of_is_refused() {
+    for name in [
+        "KESTRIKE_CELL_STEP",
+        "KESTRIKE_CELL_SHAPE",
+        "KESTRIKE_CELL_END",
+        "KESTRIKE_CELL_COMPARE",
+        "KESTRIKE_CELL_CLOCK",
+    ] {
+        let var = |asked: &str| [SERIAL, name].contains(&asked).then(|| OWN.into());
+        let refused = Entry::read(&var).err().unwrap();
+        assert_eq!(refused, format!("{name}: this entry takes no value of it"));
+    }
+}
+
+/// The entry admits the volume whose serial the caller named. Another volume's serial refuses the run inside the
+/// admission's probe, ahead of the identity record: the directory holds the two locks and nothing that states a run.
+#[test]
+fn a_volume_of_another_serial_than_the_caller_named_is_refused_ahead_of_the_run_s_identity() {
+    let another = format!(
+        "KESTRIKE_CELL_DEVICE: the volume's serial reads \"{OWN}\", and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+    );
+    for (serial, admits) in [(ANOTHER, Err(another)), (OWN, Ok(()))] {
+        let (root, state) = (Dir::new(), Dir::new());
+        let host = Host::rooted(root.path(), INSTANCE, BOOT);
+        shown(&host);
+        let steps = Io2::over(Binder::new(host, state.path().to_owned()));
+        let base = inputs(state.path(), "baseline").base();
+        let probe = |lock: &OwnerLock| probed(&serial.into(), &base, &steps, lock);
+        let entry = entered(&base, user(), probe).map(drop);
+        assert_eq!(entry, admits, "{serial}");
+        let left = names(state.path());
+        let identity = left.iter().any(|name| name == "cell-identity");
+        assert_eq!(identity, admits.is_ok(), "{serial}: {left:?}");
+    }
+}
+
+/// A candidate's run is admitted where the targets file holds the measure's own row beside others, and refused where it
+/// holds none, where it is another kind's, and where it does not read.
+#[test]
+fn a_candidate_s_targets_file_holds_the_measure_s_own_row_or_refuses_the_run() {
+    let row = |id: &str| json!({"id": id, "measure": "below", "value": 1.5});
+    let file = |kind: &str, ids: &[&str]| {
+        let rows: Vec<Value> = ids.iter().map(|id| row(id)).collect();
+        json!({"kind": kind, "targets": rows}).to_string()
+    };
+    let (own, sealed) = ("io2.hit-latency-p99-duties-capture", "io2.hit-latency-p99");
+    assert_eq!(
+        targeted(file("io2", &[sealed, own]).as_bytes(), "io2"),
+        Ok(())
+    );
+    let absent = format!(
+        "KESTRIKE_CELL_TARGETS: no row {own}: a candidate's run prints no id ahead of its append"
+    );
+    assert_eq!(
+        targeted(file("io2", &[sealed]).as_bytes(), "io2"),
+        Err(absent.clone())
+    );
+    let other = file("ebs", &["ebs.hit-latency-p99-duties-capture"]);
+    assert_eq!(targeted(other.as_bytes(), "io2"), Err(absent));
+    let unread = targeted(b"[]", "io2").unwrap_err();
+    assert!(unread.starts_with("KESTRIKE_CELL_TARGETS: "), "{unread}");
+}
+
+/// Enters `state` for a run of a device that no probe reads.
+fn entering(state: &Path) -> Result<Entered, String> {
+    use super::super::cell::measure::Device;
+    use super::super::cell::record::Binding;
+    let device = Device {
+        serial: OWN.to_owned(),
+        namespace: "nvme1n1".to_owned(),
+        size: (1 << 30) + 4096,
+        step: Binding::Bind,
+        bound: None,
+        resolved: None,
+        boot: BOOT.to_owned(),
+    };
+    entered(&inputs(state, "baseline").base(), user(), |_| Ok(device))
+}
+
+/// A run holds its directory to its end: a second run is refused while the first one's guard stands, with nothing
+/// changed. Behind its tenure the run takes the owner lock again only where the directory's name still leads to the
+/// guarded one, and it publishes under a lock only where the directory states the run and holds none of its outputs.
+#[test]
+fn a_run_publishes_only_in_the_directory_it_entered_which_no_second_run_enters_meanwhile() {
+    let state = Dir::new();
+    let run = entering(state.path()).unwrap();
+    let held = names(state.path());
+    let second = entering(state.path()).err();
+    let busy = "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
+    assert_eq!(second.as_deref(), Some(busy));
+    assert_eq!(names(state.path()), held);
+    drop(run.admitted.lock);
+    let lock = once_free(|| retaken(state.path(), &run.guard)).expect("the lock taken again");
+    assert!(vacant(&lock, &run.line), "{held:?}");
+    assert!(!vacant(
+        &lock,
+        &run.line.replace("made-run-1", "made-run-2")
+    ));
+    for name in [RECORD, SAMPLES] {
+        std::fs::write(state.path().join(name), "another's").unwrap();
+        assert!(!vacant(&lock, &run.line), "{name}");
+        std::fs::remove_file(state.path().join(name)).unwrap();
+    }
+    drop(lock);
+    let aside = state.path().with_extension("aside");
+    std::fs::rename(state.path(), &aside).unwrap();
+    let gone = retaken(state.path(), &run.guard).is_none();
+    std::fs::rename(&aside, state.path()).unwrap();
+    assert!(gone, "a lock of a directory that its name does not lead to");
+}
+
+/// The release runs behind each end of a tenure whose driver's stop is proven, a refused one and one whose teardown left
+/// something undone among them, so the volume goes back to the kernel's driver. Behind an unproven stop it does not run,
+/// and the run states that it keeps the lock.
+#[test]
+fn the_volume_is_released_behind_every_end_but_an_unproven_stop() {
+    let cut = || Err("recover: refused; connect: refused".to_owned());
+    let stopped = |stopped| Ok((cut(), stopped));
+    let undone = || "environment".to_owned();
+    for (ran, asks, teardown) in [
+        (stopped(Stopped::Clean), 1, false),
+        (stopped(Stopped::Unfinished(undone())), 1, true),
+        (stopped(Stopped::Unproven(undone())), 0, true),
+        (Err(Untenured::refused(undone())), 1, true),
+        (Err(Untenured::marked(undone())), 0, true),
+    ] {
+        let (stated, released) = (
+            format!("{:?}", ran.as_ref().map(|(_, stopped)| stopped)),
+            Cell::new(0),
+        );
+        let behind = Behind::of(ran, || {
+            released.set(released.get() + 1);
+            Ok("ok".to_owned())
+        });
+        assert_eq!(released.get(), asks, "{stated}");
+        assert_eq!(behind.released.is_ok(), asks == 1, "{stated}");
+        assert_eq!(behind.unstopped, asks == 0, "{stated}");
+        assert_eq!(behind.teardown.is_some(), teardown, "{stated}");
+    }
+}
+
+/// The lines of the kind's judge over a samples file of the hit span, the ones of its empty phases among them.
+const JUDGED: [&str; 3] = [
+    r#"MEASURE {"target": "io2.hit-latency-p50", "value": 0.400, "low": 0.400, "high": 0.400}"#,
+    r#"MEASURE {"target": "io2.hit-latency-p99", "value": 0.713, "low": 0.700, "high": 0.730}"#,
+    r#"MEASURE {"target": "io2.first-recovered-hit", "value": 60.000, "low": 60.000, "high": 60.000}"#,
+];
+
+/// A state directory of a run, with a shell in the place of the tools binary and a script in the place of the checkout
+/// that it runs on. The script writes its arguments to `words` and the bytes of the samples to `read`.
+struct Stand {
+    state: Dir,
+    lock: OwnerLock,
+    inputs: Inputs,
+    tools: Result<Tools, String>,
+}
+
+impl Stand {
+    /// A stand whose judge prints `lines` and exits with `status`.
+    fn new(class: &str, lines: &[&str], status: i32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let state = Dir::new();
+        let inputs = inputs(state.path(), class);
+        std::fs::copy("/bin/sh", &inputs.tools).unwrap();
+        std::fs::set_permissions(&inputs.tools, PermissionsExt::from_mode(0o755)).unwrap();
+        let at = |name: &str| format!("'{}'", state.path().join(name).display());
+        let printed: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(state.path().join("printed"), printed).unwrap();
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncat \"$6\" > {}\ncat {}\nexit {status}\n",
+            at("words"),
+            at("read"),
+            at("printed"),
+        );
+        std::fs::write(&inputs.top, script).unwrap();
+        let lock = OwnerLock::acquire(state.path()).unwrap();
+        let tools = Tools::pinned(&inputs.tools).map_err(|refused| format!("{refused:?}"));
+        Self {
+            state,
+            lock,
+            inputs,
+            tools,
+        }
+    }
+
+    fn end(&self, publishing: bool, limit_us: u64) -> End<'_> {
+        End {
+            inputs: &self.inputs,
+            kind: "io2",
+            tools: &self.tools,
+            publishing: publishing.then_some(&self.lock),
+            limit_us,
+        }
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.state.path().join(name)).ok()
+    }
+}
+
+fn stated() -> Stated {
+    Stated {
+        executable_sha256: "e".repeat(64),
+        workload_sha256: "d".repeat(64),
+        manifest_sha256: Some("c".repeat(64)),
+        targets_sha256: None,
+        load_start: Some("0.10 0.20 0.30".to_owned()),
+        io: Some(json!({"made": true})),
+        cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
+        hugepages: None,
+    }
+}
+
+/// The end of the clock that a run's end reads, far behind the case.
+const LATE_US: u64 = u64::MAX;
+
+/// A run whose span the module played over the simulated rig ends with exit 0, its two lines and its `RECORD`. The judge
+/// runs once, over the workload file and the bytes that the run published as its samples, and is handed no targets file
+/// in a candidate's run. The row's line holds the judge's figures under the row's own id, and no other line of the judge
+/// is printed. `RECORD` states the samples' digest, the passes planned and used, and the pace.
+#[test]
+fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
+    let (cell, tape) = small();
+    let mut asked = Asked::of(&cell, &tape).unwrap();
+    asked.plan.paced_unit_ns = PACE_NS;
+    let left = over_the_rig(&asked);
+    let (used, plan) = (left.used, asked.plan.clone());
+    let stand = Stand::new("candidate", &JUDGED, 0);
+    let behind = Behind::of(Ok((Ok((left, plan.clone())), Stopped::Clean)), whole);
+    let ended = stand.end(true, LATE_US).ended(behind, stated());
+    let samples = stand.read(SAMPLES).unwrap();
+    assert_eq!(stand.read("read").as_ref(), Some(&samples));
+    let words = stand.read("words").unwrap();
+    let workload = stand.inputs.workload.display();
+    let asks = format!("measure-judge samples --workload {workload} --samples /proc/");
+    assert!(
+        words.starts_with(&asks) && words.lines().count() == 1,
+        "{words}"
+    );
+    assert_eq!(words.split_whitespace().count(), 6, "{words}");
+    let mut printed = Vec::new();
+    let inputs = &stand.inputs;
+    let exit = finished_held(inputs, ended.clone(), true, &mut printed, || ());
+    let printed = String::from_utf8(printed).unwrap();
+    let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty()).collect();
+    let [row, beside, record] = lines[..] else {
+        panic!("{printed}");
+    };
+    let line = r#"MEASURE {"target": "io2.hit-latency-p99-duties-capture", "value": 0.713, "low": 0.700, "high": 0.730, "members": "#;
+    assert!(row.starts_with(line), "{row}");
+    let span = r#"SPAN {"target": "io2.hit-latency-p99-duties-capture", "in_flight_percent": "#;
+    assert!(beside.starts_with(span), "{beside}");
+    let record: Value = serde_json::from_str(record.strip_prefix("RECORD ").unwrap()).unwrap();
+    assert_eq!((exit, &record["exit"]), (0, &json!(0)));
+    let published: Value = serde_json::from_str(&stand.read(RECORD).unwrap()).unwrap();
+    assert_eq!(published, record);
+    let spanned = &record["duties"]["spans"][0];
+    assert_eq!(spanned["printed"], true);
+    assert_eq!(spanned["samples_sha256"], sha256_of(samples.as_bytes()));
+    let working = &record["duties"]["working"];
+    assert_eq!(working["passes_planned"], plan.layout.slots);
+    assert_eq!(working["passes_used"], used);
+    assert_eq!(record["commit"], "0123456789".repeat(4));
+    for member in ["cut", "teardown", "release", "targets_sha256"] {
+        assert_eq!(record[member], Value::Null, "{member}");
+    }
+}
+
+fn whole() -> Released {
+    Ok("ok".to_owned())
+}
+
+/// What a run left whose span stands at the share, with a samples file of its five phases and no row.
+fn left() -> (Left, Plan) {
+    let mut samples = Samples::bounded(1 << 20);
+    let header = Header {
+        kind: "io2".to_owned(),
+        seed: 5,
+        workload_sha256: "0".repeat(64),
+    };
+    samples.header(&header, "made-run-1").unwrap();
+    for phase in ["load", "steady", "saturation", "restart", "refill"] {
+        let command_us = ["restart", "refill"].contains(&phase).then_some(7);
+        samples.begin(phase, 7, command_us).unwrap();
+        samples.end(8).unwrap();
+    }
+    let left = Left {
+        span: spanned(),
+        samples,
+        used: 5,
+        waits: false,
+    };
+    (left, Plan::new(&shape(), &[24], 24, 8).unwrap())
+}
+
+/// Each end but a whole one prints no line, exits with 1 and leaves a `RECORD` that says why, and the volume's end stands
+/// in it. Only a span that stands in a run that is whole behind it is judged.
+#[test]
+fn a_run_that_is_not_whole_prints_no_line_and_its_record_says_why() {
+    let cut = |what: &str| {
+        let (mut left, plan) = left();
+        left.span.cut = Some(Cut::new(what));
+        Ok((left, plan))
+    };
+    let undone = Stopped::Unfinished("environment".to_owned());
+    let unreleased = || Err("release: WouldBlock".to_owned());
+    let refused = Untenured::refused("the limit passed ahead of the first tenure".to_owned());
+    let none = [JUDGED[0], JUDGED[2]];
+    let connect = "recover: refused; connect: Attach";
+    let span = |word: &'static str| ("/duties/spans/0/withheld", json!(word));
+    let why = |word: &'static str| ("/duties/spans/0/why", json!(word));
+    let (late, clean) = (0, || Stopped::Clean);
+    for (ran, release, (lines, status), limit_us, judged, stated_as) in [
+        (
+            Ok((cut(connect), clean())),
+            whole as fn() -> Released,
+            (&JUDGED[..], 0),
+            LATE_US,
+            false,
+            vec![span("cut"), why(connect), ("/kernel_read", json!("ok"))],
+        ),
+        (
+            Ok((Ok(left()), undone)),
+            whole,
+            (&JUDGED, 0),
+            LATE_US,
+            false,
+            vec![("/teardown", json!("environment"))],
+        ),
+        (
+            Ok((Ok(left()), clean())),
+            unreleased,
+            (&JUDGED, 0),
+            LATE_US,
+            false,
+            vec![("/release", json!("release: WouldBlock"))],
+        ),
+        (
+            Ok((Ok(left()), clean())),
+            whole,
+            (&JUDGED, 0),
+            late,
+            false,
+            vec![("/limit_reached", json!(true))],
+        ),
+        (
+            Ok((Ok(left()), clean())),
+            whole,
+            (&JUDGED, 3),
+            LATE_US,
+            true,
+            vec![span("judge"), why("measure-judge exited 3")],
+        ),
+        (
+            Ok((Ok(left()), clean())),
+            whole,
+            (&none, 0),
+            LATE_US,
+            true,
+            vec![span("judge")],
+        ),
+        (
+            Err(refused),
+            whole,
+            (&JUDGED, 0),
+            LATE_US,
+            false,
+            vec![
+                ("/duties", Value::Null),
+                ("/cut", json!("the limit passed ahead of the first tenure")),
+            ],
+        ),
+    ] {
+        let stand = Stand::new("baseline", lines, status);
+        let ended = stand
+            .end(true, limit_us)
+            .ended(Behind::of(ran, release), stated());
+        let record = &ended.record;
+        assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{record}");
+        assert_eq!(record["exit"], 1, "{record}");
+        for (member, value) in stated_as {
+            assert_eq!(record.pointer(member), Some(&value), "{record}");
+        }
+        assert_eq!(stand.read("words").is_some(), judged, "{record}");
+        assert_eq!(
+            stand.read(SAMPLES).is_some(),
+            record["duties"] != Value::Null
+        );
+    }
+}
+
+/// A run that holds no lock to publish under writes nothing into the directory and has nothing judged.
+#[test]
+fn a_run_with_no_lock_to_publish_under_writes_nothing_and_prints_no_line() {
+    let stand = Stand::new("baseline", &JUDGED, 0);
+    let before = names(&held_state(&stand.lock));
+    let behind = Behind::of(Ok((Ok(left()), Stopped::Clean)), whole);
+    let ended = stand.end(false, LATE_US).ended(behind, stated());
+    let mut printed = Vec::new();
+    let exit = finished_held(&stand.inputs, ended, false, &mut printed, || ());
+    let printed = String::from_utf8(printed).unwrap();
+    let alone = printed.trim_start().starts_with("RECORD ");
+    assert_eq!((exit, alone), (1, true), "{printed}");
+    assert_eq!(names(&held_state(&stand.lock)), before);
+}

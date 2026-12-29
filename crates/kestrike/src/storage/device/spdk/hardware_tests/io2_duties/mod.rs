@@ -27,6 +27,8 @@
 //!
 //! The cases run over the simulated rig and need no device.
 
+mod bound;
+mod bound_tests;
 mod client;
 mod client_tests;
 mod front;
@@ -35,6 +37,8 @@ mod hit;
 mod hit_tests;
 mod host_form;
 mod host_form_tests;
+mod measure;
+mod measure_tests;
 mod passes;
 mod passes_tests;
 mod record;

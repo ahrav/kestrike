@@ -48,7 +48,7 @@ fn the_hit_span_plays_the_steady_rows_of_loaded_keys_at_their_intended_times() {
 }
 
 /// A span of 8 s with two adoptions, whose bound is 95 percent, and with 9 hits.
-fn spanned() -> Spanned {
+pub(super) fn spanned() -> Spanned {
     Spanned {
         row: HIT,
         flight: Ok(Flight {
