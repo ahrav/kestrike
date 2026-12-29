@@ -128,11 +128,39 @@ pub struct Rest {
 impl Rest {
     pub const NONE: Self = Self { units: 0, slots: 0 };
 
-    pub(crate) const SHARE: u64 = 32;
+    pub(crate) const SHARE: u64 = 16;
+
+    /// [`AttachShape::rest_stated`] caps reserve units at `units / STATED_SHARE` and reserve slots at
+    /// `slots / STATED_SHARE`.
+    pub(crate) const STATED_SHARE: u64 = 32;
 
     /// Two round trips of a store of 20 ms, taken twice: a step is asked once half of the rest waits, and the
     /// other half holds the removals of the step that is out and of the one behind it.
     pub(crate) const WAIT_MS: u64 = 2 * 2 * 20;
+
+    /// Slot estimates assume `OBJECT_BYTES` bytes per object.
+    pub(crate) const OBJECT_BYTES: u64 = 68_400;
+
+    const fn within(
+        share: u64,
+        (most_units, most_slots): (u64, usize),
+        units: u64,
+        slots: usize,
+    ) -> Self {
+        let (units, slots) = (units / share, slots / share as usize);
+        Self {
+            units: if units < most_units {
+                units
+            } else {
+                most_units
+            },
+            slots: if slots < most_slots {
+                slots
+            } else {
+                most_slots
+            },
+        }
+    }
 }
 
 /// `ShapeHeld` carries the [`ShapeMember`] values supplied by storage and the arena, and the storage's record
@@ -204,6 +232,7 @@ pub(crate) struct KindFacts {
     pub(crate) best_fit: bool,
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
+    pub(crate) small_join: Option<u32>,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
     pub(crate) classes: bool,
@@ -609,11 +638,12 @@ impl AttachShape {
                 queue: 192,
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
-                maintain: 1,
+                maintain: 4,
                 reads: None,
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
+                small_join: Some(65_536),
                 whole_unit: false,
                 classes: true,
                 one_copy: false,
@@ -631,6 +661,7 @@ impl AttachShape {
                 best_fit: false,
                 hold_full: false,
                 write_join: 0,
+                small_join: None,
                 whole_unit: true,
                 classes: false,
                 one_copy: true,
@@ -648,6 +679,7 @@ impl AttachShape {
                 best_fit: false,
                 hold_full: false,
                 write_join: 262_144,
+                small_join: None,
                 whole_unit: false,
                 classes: true,
                 one_copy: true,
@@ -733,8 +765,7 @@ impl AttachShape {
     /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
     pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Nvme | DeviceKind::Hdd => 2_048,
-            DeviceKind::Ebs => 256,
+            DeviceKind::Nvme | DeviceKind::Ebs | DeviceKind::Hdd => 2_048,
         }
     }
 
@@ -804,7 +835,8 @@ impl AttachShape {
     pub(crate) const fn pass_share(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (200_000_000, 400_000_000),
-            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 64 << 20),
+            DeviceKind::Ebs => (64 << 20, 256 << 20),
+            DeviceKind::Hdd => (64 << 20, 64 << 20),
         }
     }
 
@@ -820,19 +852,35 @@ impl AttachShape {
         };
         let most_units = rate_units * Rest::WAIT_MS / 1_000;
         let most_slots = rate_slots * Rest::WAIT_MS as usize / 1_000;
-        let (units, slots) = (units / Rest::SHARE, slots / Rest::SHARE as usize);
-        Rest {
-            units: if units < most_units {
-                units
-            } else {
-                most_units
-            },
-            slots: if slots < most_slots {
-                slots
-            } else {
-                most_slots
-            },
-        }
+        Rest::within(Rest::SHARE, (most_units, most_slots), units, slots)
+    }
+
+    /// `rest_stated` sizes the reserve from the volume's configured throughput in bytes per second. Over
+    /// [`Rest::WAIT_MS`] milliseconds, `rest_stated` counts whole units of `IO_UNIT` bytes and whole object slots
+    /// of [`Rest::OBJECT_BYTES`] bytes. `rest_stated` caps the unit count at `units / Rest::STATED_SHARE` and the
+    /// slot count at `slots / Rest::STATED_SHARE`. A `None` throughput yields `Rest::NONE`.
+    pub(crate) const fn rest_stated(bytes: Option<u64>, units: u64, slots: usize) -> Rest {
+        let Some(bytes) = bytes else {
+            return Rest::NONE;
+        };
+        let waited = bytes as u128 * Rest::WAIT_MS as u128 / 1_000;
+        let most_units = waited / super::super::IO_UNIT as u128;
+        let most_slots = waited / Rest::OBJECT_BYTES as u128;
+        let most_units = if most_units > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            most_units as u64
+        };
+        let most_slots = if most_slots > usize::MAX as u128 {
+            usize::MAX
+        } else {
+            most_slots as usize
+        };
+        Rest::within(Rest::STATED_SHARE, (most_units, most_slots), units, slots)
+    }
+
+    pub(crate) const fn rest_above(slots: usize) -> usize {
+        Self::rest(DeviceKind::Nvme, 0, slots).slots
     }
 
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
@@ -1175,13 +1223,13 @@ mod tests {
     fn a_pass_takes_200_and_400_mb_a_second_on_nvme_and_64_mib_on_ebs_and_hdd() {
         let rows = [
             (DeviceKind::Nvme, (200_000_000, 400_000_000)),
-            (DeviceKind::Ebs, (67_108_864, 67_108_864)),
+            (DeviceKind::Ebs, (67_108_864, 268_435_456)),
             (DeviceKind::Hdd, (67_108_864, 67_108_864)),
         ];
         for (kind, share) in rows {
             assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
         }
-        assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 67_108_864));
+        assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 268_435_456));
     }
 
     #[test]
@@ -1278,30 +1326,55 @@ mod tests {
     /// The rows state a volume's payload units and object slots, then the units and the slots it rests on each
     /// kind. A kind's values are what its rate retires in 80 ms, worked by hand: 6,000 MB a second are 1,464,844
     /// units a second and 87,700 objects, 4,000 MB a second 976,563 units and 58,480 objects, 540 MB a second
-    /// 131,836 units and 7,895 objects, each times 80 and divided by 1,000, rounded down. A volume rests at most
-    /// one part in 32 of its own units and slots, rounded down. A rest that kept a floor under a small volume,
-    /// that took the kind's values whole, or that gave one kind another's values fails a row.
+    /// 131,836 units and 7,895 objects, each times 80 and divided by 1,000, rounded down. For payload units and
+    /// object slots separately, `AttachShape::rest` takes the smaller of the device kind's 80 ms retirement count
+    /// and the volume count divided by 16, rounded down. A count below 16 yields zero for that field.
     #[test]
-    fn each_kind_rests_what_its_rate_retires_in_80_ms_and_at_most_one_part_in_32_of_the_volume() {
+    fn each_kind_rests_what_its_rate_retires_in_80_ms_and_at_most_one_part_in_16_of_the_volume() {
         let rows = [
             (DeviceKind::Nvme, 915_527_343, 1_834_235, 117_187, 7_016),
             (DeviceKind::Ebs, 915_527_343, 1_834_235, 78_125, 4_678),
             (DeviceKind::Hdd, 915_527_343, 1_834_235, 10_546, 631),
-            (DeviceKind::Nvme, 3_750_016, 224_544, 117_187, 7_016),
-            (DeviceKind::Nvme, 3_749_983, 224_511, 117_186, 7_015),
-            (DeviceKind::Ebs, 2_500_000, 149_696, 78_125, 4_678),
-            (DeviceKind::Ebs, 2_499_999, 149_695, 78_124, 4_677),
-            (DeviceKind::Hdd, 337_472, 20_192, 10_546, 631),
-            (DeviceKind::Hdd, 337_471, 20_191, 10_545, 630),
-            (DeviceKind::Nvme, 32_768, 65_600, 1_024, 2_050),
-            (DeviceKind::Hdd, 8_192, 16_448, 256, 514),
-            (DeviceKind::Ebs, 31, 31, 0, 0),
+            (DeviceKind::Nvme, 1_875_008, 112_272, 117_187, 7_016),
+            (DeviceKind::Nvme, 1_874_991, 112_255, 117_186, 7_015),
+            (DeviceKind::Ebs, 1_250_000, 74_848, 78_125, 4_678),
+            (DeviceKind::Ebs, 1_249_999, 74_847, 78_124, 4_677),
+            (DeviceKind::Hdd, 168_736, 10_096, 10_546, 631),
+            (DeviceKind::Hdd, 168_735, 10_095, 10_545, 630),
+            (DeviceKind::Nvme, 16_384, 32_800, 1_024, 2_050),
+            (DeviceKind::Hdd, 4_096, 8_224, 256, 514),
+            (DeviceKind::Ebs, 15, 15, 0, 0),
         ];
         for (kind, payload, objects, units, slots) in rows {
             assert_eq!(
                 AttachShape::rest(kind, payload, objects),
                 Rest { units, slots },
                 "{kind} at {payload} units and {objects} slots"
+            );
+        }
+    }
+
+    /// At 4,000,000,000 bytes per second, 80 ms yields 320,000,000 bytes: 78,125 units of 4,096 bytes and 4,678
+    /// objects of 68,400 bytes. At 4,194,304,000, 80 ms yields 335,544,320 bytes: 81,920 units and 4,905 objects.
+    /// At 131,072,000, 80 ms yields 10,485,760 bytes: 2,560 units and 153 objects. Rounding applies to the 80 ms
+    /// byte total when converting it to whole units and slots. A volume rests at most one part in 32 of its own
+    /// units and slots, rounded down.
+    #[test]
+    fn a_stated_rate_rests_what_it_fills_in_80_ms_and_at_most_one_part_in_32_of_the_volume() {
+        let rows = [
+            (Some(4_000_000_000), 16_777_216, 1_000_064, 78_125, 4_678),
+            (Some(4_194_304_000), 16_777_216, 1_000_064, 81_920, 4_905),
+            (Some(131_072_000), 16_777_216, 200_064, 2_560, 153),
+            (Some(4_000_000_000), 2_500_000, 149_696, 78_125, 4_678),
+            (Some(4_000_000_000), 2_499_999, 149_695, 78_124, 4_677),
+            (Some(u64::MAX), 64, 96, 2, 3),
+            (None, 16_777_216, 1_000_064, 0, 0),
+        ];
+        for (bytes, payload, objects, units, slots) in rows {
+            assert_eq!(
+                AttachShape::rest_stated(bytes, payload, objects),
+                Rest { units, slots },
+                "{bytes:?} bytes a second at {payload} units and {objects} slots"
             );
         }
     }

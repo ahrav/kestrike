@@ -7,7 +7,7 @@ use super::{
     CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage, Status, Stepping, Volume,
     VolumeRecord, configured, created, first_generation, fresh_tests, get, hosted, journal_at_rest,
     laid, media, nvme_facts, opened, planned, planned_on, put, recorded_on, shared_table, single,
-    single_reach_served, single_reach_serving, tenure_under, uploads, volume_record,
+    single_reach_served, single_reach_serving, tenure_under, topped, uploads, volume_record,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Layout, delta_blocks};
@@ -135,12 +135,11 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
     }
 }
 
-/// The row of `nvme` is 2,048 blocks above the certified end and 128 blocks not yet durable; its step is the first
-/// and its margin half of it, so the region it needs is `2 * (2,048 + 1,024) + 2,048` blocks. A layout holds four
-/// delta blocks a key and three more, so 2,048 keys are the fewest whose region holds the row. A volume keeps 256
-/// and 8 and a rotating disk 256 and 144 over every region of 1,024 blocks or more.
+/// A row of 2,048 uncertified blocks has a step of 2,048 blocks and a margin of 1,024 blocks and requires a region
+/// of at least `2 * (2,048 + 1,024) + 2,048` blocks. `delta_blocks` returns `4 * keys_max + 3`, so 2,048 keys is
+/// the minimum for a region of at least 8,192 blocks.
 #[test]
-fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queue_128_and_144_and_a_volume_keeps_256_and_8()
+fn each_kind_s_plan_holds_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queues_128_on_nvme_144_on_hdd_and_8_on_a_volume()
  {
     assert_eq!(2 * (2_048 + 1_024) + 2_048, 8_192);
     let nvme = Some(DeviceKind::Nvme);
@@ -154,9 +153,11 @@ fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_81
     assert_eq!(sized(2_048, hdd), (8_195, row, 1));
     let queued = (WIDE.0, 144, WIDE.2, WIDE.3);
     assert_eq!(sized(2_047, hdd), (8_191, queued, 1));
+    let row = (2_048, 8, 2_048, 1_024);
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
-        assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(4_096, kind), (16_387, row, 1), "{kind:?}");
+        assert_eq!(sized(2_048, kind), (8_195, row, 1), "{kind:?}");
+        assert_eq!(sized(2_047, kind), (8_191, WIDE, 1), "{kind:?}");
     }
 }
 
@@ -177,9 +178,10 @@ fn a_new_volume_s_plan_lays_out_four_delta_blocks_a_key_up_to_65536_on_nvme_and_
         assert_eq!(sized(16_384, kind), (65_539, row, flush_ns), "{kind:?}");
         assert_eq!(sized(65_536, kind), (65_539, row, flush_ns), "{kind:?}");
     }
+    let row = (2_048, 8, 2_048, 1_024);
     for kind in [None, Some(DeviceKind::Ebs)] {
-        assert_eq!(sized(16_384, kind), (16_387, WIDE, 1), "{kind:?}");
-        assert_eq!(sized(65_536, kind), (16_387, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(16_384, kind), (16_387, row, 1), "{kind:?}");
+        assert_eq!(sized(65_536, kind), (16_387, row, 1), "{kind:?}");
     }
 }
 
@@ -219,7 +221,7 @@ fn a_plan_by_the_record_plans_each_layout_of_up_to_16384_delta_blocks_on_every_k
         let region = (4 * keys_max).clamp(256, 16_384) + 3;
         assert_eq!(delta_blocks(&first), region, "{keys_max} keys");
         let shared = planned(&config).expect("the sizing plans on a shared volume");
-        assert_eq!(shared.layout(), first, "{keys_max} keys");
+        assert_eq!(shared.layout(), topped(keys_max, 16_384), "{keys_max} keys");
         for kind in kinds {
             let plan = recorded_on(&config, kind, &first);
             let plan =
@@ -272,16 +274,20 @@ fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_every_kind_and_re
              volume's record (`Plan::recorded`) plans it"
         )
     };
+    let top = topped(16_384, 65_536);
+    let among = "a `keys_max` of 16384 plans the recorded layout with the slots of its removals among its \
+        `keys_max` and 64 entries and a delta region of up to 16384 blocks, a form this plan's device kind \
+        admits beside this plan's: a start that plans by its volume's record (`Plan::recorded`) plans it";
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let fresh = planned_on(&config, kind).expect("the sizing plans");
-        assert_eq!(fresh.layout(), new, "{kind:?}");
-        assert_eq!(vetted(&fresh, new), Ok(()), "{kind:?}");
+        assert_eq!(fresh.layout(), top, "{kind:?}");
+        assert_eq!(vetted(&fresh, top), Ok(()), "{kind:?}");
         assert_eq!(
             vetted(&fresh, first),
-            Err(words(first, new, &by_record(16_384, 65_536))),
+            Err(words(first, top, among)),
             "{kind:?}"
         );
-        for layout in [first, new] {
+        for layout in [first, new, top] {
             let plan = recorded_on(&config, Some(kind), &layout).expect("the record plans");
             assert_eq!(plan.layout(), layout, "{kind:?}");
             assert_eq!(vetted(&plan, layout), Ok(()), "{kind:?}");
@@ -297,12 +303,12 @@ fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_every_kind_and_re
         assert_eq!(refused.keys, ["keys_max", "object_bytes"], "{kind:?}");
         assert_eq!(
             refused.refusal,
-            words(between, new, &unplanned(32_771)),
+            words(between, top, &unplanned(32_771)),
             "{kind:?}"
         );
         assert_eq!(
             vetted(&fresh, between),
-            Err(words(between, new, &unplanned(32_771))),
+            Err(words(between, top, &unplanned(32_771))),
             "{kind:?}"
         );
     }
@@ -314,8 +320,8 @@ fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_every_kind_and_re
         let fresh = fresh.expect("the sizing plans");
         assert_eq!(
             fresh.layout(),
-            first,
-            "{kind:?}: a new volume holds 16,384 blocks"
+            topped(16_384, 16_384),
+            "{kind:?}: a new volume holds 16,384 blocks and the slots of its removals above its keys"
         );
         for layout in [first, new] {
             let plan = recorded_on(&config, kind, &layout).expect("the record plans");
@@ -333,14 +339,18 @@ fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_every_kind_and_re
         assert_eq!(delta_blocks(&new), 65_539);
         assert_eq!(
             vetted(&fresh, new),
-            Err(words(new, first, &by_record(65_536, 16_384))),
+            Err(words(
+                new,
+                topped(16_384, 16_384),
+                &among.replace("up to 16384 blocks", "up to 65536 blocks")
+            )),
             "{kind:?}"
         );
         let refused = recorded_on(&config, kind, &between).expect_err("no region lays it out");
         assert_eq!(refused.keys, ["keys_max", "object_bytes"], "{kind:?}");
         assert_eq!(
             refused.refusal,
-            words(between, first, &unplanned(32_771)),
+            words(between, topped(16_384, 16_384), &unplanned(32_771)),
             "{kind:?}"
         );
     }
@@ -355,6 +365,94 @@ fn a_plan_by_the_record_admits_16384_and_65536_delta_blocks_on_every_kind_and_re
         [UploadOutcome::Published],
         "an owner opens a volume whose record holds 65,539 delta blocks and publishes on it"
     );
+}
+
+#[test]
+fn a_new_volume_holds_its_removal_slots_above_its_keys_and_a_record_laid_out_without_them_plans_as_it_lies()
+ {
+    let rows = [
+        (Some(DeviceKind::Nvme), 1_024_u64, 65_536, 68, 68, 4 + 68),
+        (Some(DeviceKind::Ebs), 4_096, 16_384, 260, 260, 4 + 260),
+        (Some(DeviceKind::Hdd), 16_384, 65_536, 1_028, 631, 64 + 631),
+        (None, 1_024, 16_384, 68, 0, 64),
+    ];
+    let marks = |plan: &Plan| {
+        let volume = plan.storage.volume();
+        let floor = volume.maintenance.map(|marks| marks.min_free_slots);
+        (volume.slot_count as u64, floor, plan.rest.slots)
+    };
+    for (kind, keys_max, most, above, rests, among) in rows {
+        let config = Config {
+            keys_max,
+            volume_bytes: 16 << 30,
+            object_bytes: 4096,
+            ..configured()
+        };
+        let (old, new) = (laid(keys_max, most), topped(keys_max, most));
+        assert_eq!(new.entries - old.entries, above as u32, "{kind:?}");
+        let fresh = match kind {
+            Some(kind) => planned_on(&config, kind),
+            None => planned(&config),
+        };
+        let fresh = fresh.expect("the sizing plans");
+        assert_eq!(fresh.layout(), new, "{kind:?}: a new volume");
+        let slots = keys_max + 64;
+        assert_eq!(
+            marks(&fresh),
+            (slots + above, Some(64 + above as usize), rests),
+            "{kind:?}: the slots above the keys stay free with the 64, so `keys_max` objects rest"
+        );
+        let kept = recorded_on(&config, kind, &old).expect("the earlier record plans");
+        assert_eq!(
+            kept.layout(),
+            old,
+            "{kind:?}: no start lays a volume out again"
+        );
+        assert_eq!(marks(&kept), (slots, Some(among), rests), "{kind:?}");
+        assert_eq!(vetted(&kept, old), Ok(()), "{kind:?}");
+        let by_record = recorded_on(&config, kind, &new).expect("the new record plans");
+        assert_eq!(
+            (by_record.layout(), marks(&by_record)),
+            (new, marks(&fresh))
+        );
+        let words = |recorded: Layout, planned: Layout, place: &str| {
+            format!(
+                "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; a \
+                 `keys_max` of {keys_max} plans the recorded layout with the slots of its removals {place} its \
+                 `keys_max` and 64 entries and a delta region of up to {most} blocks, a form this plan's \
+                 device kind admits beside this plan's: a start that plans by its volume's record \
+                 (`Plan::recorded`) plans it"
+            )
+        };
+        assert_eq!(
+            vetted(&kept, new),
+            Err(words(new, old, "above")),
+            "{kind:?}: a plan of the earlier form refuses a record with the slots above"
+        );
+        assert_eq!(
+            vetted(&fresh, old),
+            Err(words(old, new, "among")),
+            "{kind:?}"
+        );
+    }
+    for (keys, above, most, plans) in [
+        (16_384_u64, 1_028_u64, 65_536_u64, true),
+        (4_096, 260, 16_384, true),
+        (4_096, 260, 65_536, false),
+        (1_024, 68, 16_384, false),
+        (57, 7, 16_384, true),
+        (58, 7, 16_384, false),
+    ] {
+        let earlier = laid(keys + above, most) == topped(keys, most);
+        assert_eq!(
+            earlier,
+            plans,
+            "{keys} keys under {most} blocks: `laid` is an earlier build's layout, which equals a record \
+             with {above} slots above at `keys_max` {} where both delta regions stand at their limit or at \
+             256 blocks",
+            keys + above
+        );
+    }
 }
 
 const CHANGES: u64 = 700;
@@ -1141,12 +1239,6 @@ fn an_nvme_owner_s_journal_turns_twice_past_its_region_at_a_drive_s_rate_inside_
     );
 }
 
-/// The free-slot floor of the kind's row. A plan of 1,000,000 keys holds 1,000,064 object slots. On `nvme`
-/// maintenance keeps one in 256 of them free, 3,906, which is more than the 2,816 removals that a full queue of
-/// 128 blocks holds at 22 fills a block, and so does a rotating disk; on a volume it keeps one in 1,024, 976. A mapped
-/// kind keeps its reserve of slots above that share: 7,016 on `nvme`, 4,678 on `ebs` and 631 on `hdd`, which
-/// are 87,700, 58,480 and 7,895 removals a second over 80 ms. A volume mapped to no kind keeps the share alone.
-/// A plan of 1,024 keys keeps its 64 spare slots on every kind, which hold its share and its reserve of 34.
 #[test]
 fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and_one_of_1_024_its_spare()
  {
@@ -1178,20 +1270,106 @@ fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and
     );
     let rows = [
         (Some(DeviceKind::Nvme), 3_906 + 7_016),
-        (Some(DeviceKind::Ebs), 976 + 4_678),
-        (Some(DeviceKind::Hdd), 3_906 + 631),
-        (None, 976),
+        (Some(DeviceKind::Ebs), 976 + 7_016),
+        (Some(DeviceKind::Hdd), 3_906 + 7_016),
+        (None, 64 + 7_016),
     ];
     for (kind, kept) in rows {
-        assert_eq!(floor(1_000_000, kind), (1_000_064, kept), "{kind:?}");
+        assert_eq!(
+            floor(1_000_000, kind),
+            (1_000_064 + 7_016, kept),
+            "{kind:?}"
+        );
     }
-    for kind in [
-        None,
-        Some(DeviceKind::Nvme),
-        Some(DeviceKind::Ebs),
-        Some(DeviceKind::Hdd),
-    ] {
-        assert_eq!(floor(1_024, kind), (1_088, 64), "{kind:?}");
+    assert_eq!((1_088 / 16, 1_088 / 256, 1_088 / 1_024), (68, 4, 1));
+    let small = [
+        (None, 64 + 68),
+        (Some(DeviceKind::Nvme), 64 + 68),
+        (Some(DeviceKind::Ebs), 64 + 68),
+        (Some(DeviceKind::Hdd), 64 + 68),
+    ];
+    for (kind, kept) in small {
+        assert_eq!(floor(1_024, kind), (1_088 + 68, kept), "{kind:?}");
+    }
+}
+
+/// At `object_bytes = 253_888`, the largest object occupies 63 units. Two journal blocks hold the REMOVE records
+/// of 110 objects, so the retired allowance is 2 x 55 x 63 + 1 units, 6,931. At 4,000,000,000 stated bytes a
+/// second, 80 ms yields 320,000,000 bytes: 78,125 units and 4,678 objects of 68,400 bytes. The low-unit mark
+/// stands above the allowance by the units of the plan's PUTs and one unit, 63 units a large PUT and 4 a small
+/// one.
+#[test]
+fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_80_ms_above_its_allowance_and_its_two_marks()
+ {
+    let read = |gib: u64, keys_max, bytes: Option<u64>| {
+        let config = Config {
+            keys_max,
+            volume_bytes: gib << 30,
+            object_bytes: 253_888,
+            volume_iops: bytes.map(|_| 64_000),
+            volume_bytes_per_sec: bytes,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the sizing plans");
+        let marks = plan.storage.volume().maintenance;
+        let marks = marks.expect("the plan's watermarks");
+        let put = plan.owner.put;
+        let promised = u64::from(put.puts - put.small_puts) * 63 + u64::from(put.small_puts) * 4;
+        let payload = plan.storage.geometry().payload_units();
+        (
+            payload,
+            marks.retired_units,
+            marks.low_units - promised - 1,
+            marks.min_free_slots,
+            promised,
+        )
+    };
+    assert_eq!(
+        (2 * 55 * 63 + 1, 320_000_000 / 4_096, 320_000_000 / 68_400),
+        (6_931, 78_125, 4_678)
+    );
+    assert_eq!(
+        (64 + 7_016, 1_280_000_000 / 4_096, 1_280_000_000 / 68_400),
+        (7_080, 312_500, 18_713)
+    );
+    for (keys, share) in [(200_000, 195), (1_000_000, 976)] {
+        let (_, retired, low, slots, _) = read(64, keys, None);
+        assert_eq!(
+            (retired, low, slots),
+            (6_931, 6_931, 7_080),
+            "{keys} keys and no stated rate"
+        );
+        let (_, retired, low, slots, _) = read(64, keys, Some(4_000_000_000));
+        assert_eq!(
+            (retired, low, slots),
+            (6_931 + 78_125, 6_931 + 78_125, share + 7_016),
+            "{keys} keys at 4,000,000,000 bytes a second: a plan with small places rests a slot for each unit \
+             its rate rests, up to the 7,016 above the keys, which is more than the rate's 4,678 objects"
+        );
+    }
+    let (_, retired, low, slots, _) = read(64, 1_000_000, Some(16_000_000_000));
+    assert_eq!(
+        (retired, low, slots),
+        (6_931 + 312_500, 6_931 + 312_500, 976 + 18_713),
+        "1,000,000 keys at 16,000,000,000 bytes a second: the share and the rate's slots stand above 7,080"
+    );
+    let rows = [
+        (1, 225_540, 7_048, 3_359),
+        (10, 2_584_836, 78_125, 39_642),
+        (64, 16_740_612, 78_125, 264_337),
+    ];
+    for (gib, units, rest, at_rest) in rows {
+        let (payload, retired, low, _, promised) = read(gib, 200_000, Some(4_000_000_000));
+        let allowance = (2 * promised + 1).max(6_931.min(payload / 128));
+        assert_eq!(
+            (
+                payload,
+                retired - allowance,
+                (payload - low - promised - 1) / 63
+            ),
+            (units, rest, at_rest),
+            "{gib} GiB"
+        );
     }
 }
 

@@ -124,6 +124,7 @@ pub(super) struct Plan {
     whole_unit: bool,
     one_copy: bool,
     counts: bool,
+    small_join: Option<u32>,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
     /// `Lending::bytes` and `Lending::new` use the same pair: total fill records across all index shards, then piece count.
@@ -403,7 +404,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_free: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
-    /// The write share guarantees the fills' writes `depth - read_commands - metadata_commands` slots minus the driver's reservation share. [`write_room`](Self::write_room) also counts unclaimed metadata slots and, while `read_share` is `Lent`, lent read slots.
+    /// [`write_room`](Self::write_room) also counts unclaimed metadata slots and, while `read_share` is `Lent`, lent read slots.
     pub(super) write_commands: u32,
     /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
     pub(super) read_share: ReadShare,
@@ -413,6 +414,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) rewrite: bool,
     pub(super) rewrites: super::rewrite::Rewrites,
     pub(super) fill_waits: bool,
+    pub(super) small_join: Option<u32>,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
@@ -622,6 +624,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 whole_unit,
                 one_copy,
                 counts,
+                small_join,
                 order,
                 following,
                 lending,
@@ -755,6 +758,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let bytes = composed.geometry.volume_units() * IO_UNIT as u64;
                 super::touches::Touches::new(composed.slot_count, bytes)
             }),
+            small_join,
             order,
             write_held: 0,
             open_writes: u32::MAX,
@@ -1146,6 +1150,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             whole_unit: AttachShape::facts(facts.kind).whole_unit,
             one_copy: AttachShape::facts(facts.kind).one_copy,
             counts,
+            small_join: AttachShape::facts(facts.kind).small_join,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
             lending,
