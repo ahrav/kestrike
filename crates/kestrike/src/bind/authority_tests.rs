@@ -1302,9 +1302,8 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
         let original = fs::read(setup.state.join("authority")).unwrap();
         let store = tests::store(tests::shard_record(0), tests::volume_record());
         if !post_fb {
-            for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
-                store.schedule(arm);
-            }
+            (0..3).for_each(|_| store.schedule(Arm::Pass));
+            tests::lose_first_bump(&store, Arm::Hold);
         }
         let log = Log::default();
         let mut card = Card::new(&log);
@@ -2106,9 +2105,10 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
     let log = Log::default();
     let mut card = Card::new(&log);
     card.own = Some(epoch_6.pair());
+    let requests = Requests::default();
     let (activated, _) = run(
         &mut setup,
-        &mut counting(&store, &Requests::default()),
+        &mut counting(&store, &requests),
         tests::local_record().pair().key,
         &mut card,
     );
@@ -2119,6 +2119,14 @@ fn a_fresh_record_under_another_key_than_entry_0s_refuses_before_any_write() {
         "the kept record replays"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume)), 1);
+    // The passing run sends the store the bump and the Confirm of the shard record and the fence's one write of
+    // each coverage page. A write of the volume record, committed or refused, would be one request more.
+    let pages = usize::from(tests::shard_record(0).pages.get());
+    assert_eq!(
+        requests.seen().1,
+        2 + pages,
+        "no enrollment write: the store's write requests are the bump, the Confirm and one a coverage page"
+    );
 }
 
 #[test]

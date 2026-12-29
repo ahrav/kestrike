@@ -1325,9 +1325,8 @@ pub struct BoundClaim(DeviceClaim);
 #[cfg(any(test, kestrike_lab))]
 impl BoundClaim {
     /// [`DeviceClaim::acquire`] and, under the lock it took, the continuity of the function with the bound
-    /// instance. `mark` is the mark the entry's bind recorded of the instance it bound; the host shows the mark
-    /// of the function that stands at the address now, with no access to the function. The mappings file's
-    /// format holds no mark, so an entry read from it carries none.
+    /// instance. The claim compares the bind-time `mark` with the instance mark the host reports for `nvme.bdf`
+    /// while holding the device lock.
     ///
     /// # Errors
     ///

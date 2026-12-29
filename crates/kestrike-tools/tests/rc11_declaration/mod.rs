@@ -1,6 +1,7 @@
 //! The cases check the committed rc11 declaration and litmus files for the declared outcomes and
 //! conditions, the reachability pairs of the grace, cutoff and terminal-removal shapes, the programs
-//! each witness and control shares with its production test, and each variant's dropped fences. Each
+//! each witness and control shares with its production test, the orderings the record scan's
+//! production program shares with `register.rs`, and each variant's dropped fences. Each
 //! case reads the checkout it is built from as its input.
 
 #![cfg(target_os = "linux")]
@@ -13,6 +14,7 @@ use kestrike_tools::json::{Object, Value, parse};
 use kestrike_tools::rc11::reader::{Form, Program, dropped, fence_lines, program};
 use kestrike_tools::rc11::relation::read_litmus;
 use kestrike_tools::rc11::{AARCH64, EXPECTED, LITMUS, RC11, SETS};
+use kestrike_tools::rust_text::code_text;
 
 const CUTOFF: [&str; 4] = [
     "C0-cutoff-production-pin-first",
@@ -42,6 +44,14 @@ const S0: &str = "S0-sequence-bracket-committed";
 const S2: &str = "S2-sequence-bracket-open";
 const F0: &str = "F0-fill-terminal-production";
 const F3: &str = "F3-fill-terminal-acquire-fence";
+const RECORD_SCAN: [&str; 2] = ["R0-record-scan-production", "R1-record-scan-loads-relaxed"];
+const REGISTER: &str = "crates/kestrike/src/storage/register.rs";
+const CLAIMED: [&str; 4] = [
+    "!record.claimed.load(Ordering::",
+    "!record.claimed.swap(true, Ordering::",
+    "records[index].claimed.store(false, Ordering::",
+    "record.claimed.store(false, Ordering::",
+];
 
 type Texts = BTreeMap<&'static str, String>;
 
@@ -200,6 +210,66 @@ fn sibling_drift(texts: &Texts) -> Vec<&'static str> {
     drift
 }
 
+fn claimed_orderings(source: &str) -> Option<Vec<&'static str>> {
+    let code = code_text(source, Path::new(REGISTER)).ok()?;
+    CLAIMED
+        .iter()
+        .map(|access| {
+            let mut found = code.match_indices(access);
+            let (at, _) = found.next()?;
+            if found.next().is_some() {
+                return None;
+            }
+            let rest = &code[at + access.len()..];
+            match &rest[..rest.find(')')?] {
+                "SeqCst" => Some("memory_order_seq_cst"),
+                "AcqRel" => Some("memory_order_acq_rel"),
+                "Acquire" => Some("memory_order_acquire"),
+                "Release" => Some("memory_order_release"),
+                "Relaxed" => Some("memory_order_relaxed"),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn record_scan_program(load: &str, swap: &str, store: &str) -> Vec<String> {
+    vec![
+        "{ a = 1; b = 1; }".to_owned(),
+        "P0 (atomic_int* a, atomic_int* b) {".to_owned(),
+        format!("atomic_store_explicit(a, 0, {store});"),
+        format!("int r0 = atomic_load_explicit(a, {load});"),
+        format!("int r1 = atomic_load_explicit(b, {load});"),
+        "}".to_owned(),
+        "P1 (atomic_int* a, atomic_int* b) {".to_owned(),
+        format!("atomic_store_explicit(b, 0, {store});"),
+        format!("int r0 = atomic_exchange_explicit(a, 1, {swap});"),
+        "}".to_owned(),
+    ]
+}
+
+fn record_scan_drift(source: &str, texts: &Texts) -> Vec<&'static str> {
+    let Some(orderings) = claimed_orderings(source) else {
+        return RECORD_SCAN.to_vec();
+    };
+    let (load, swap, refused, dropped) = (orderings[0], orderings[1], orderings[2], orderings[3]);
+    if refused != dropped {
+        return RECORD_SCAN.to_vec();
+    }
+    let wanted = [
+        (RECORD_SCAN[0], record_scan_program(load, swap, dropped)),
+        (
+            RECORD_SCAN[1],
+            record_scan_program("memory_order_relaxed", swap, dropped),
+        ),
+    ];
+    wanted
+        .into_iter()
+        .filter(|(name, lines)| explored_lines(&texts[name]) != *lines)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 #[test]
 fn the_declaration_matches_the_committed_litmus_files() {
     let expected = declaration();
@@ -269,6 +339,8 @@ fn the_declaration_matches_the_committed_litmus_files() {
         ("F1-fill-terminal-release-dropped", "Sometimes"),
         ("F2-fill-terminal-acquire-dropped", "Sometimes"),
         ("F3-fill-terminal-acquire-fence", "Never"),
+        ("R0-record-scan-production", "Never"),
+        ("R1-record-scan-loads-relaxed", "Sometimes"),
     ]
     .into_iter()
     .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()))
@@ -351,6 +423,64 @@ fn the_cutoff_witnesses_and_control_run_the_production_program() {
         committed[CUTOFF[0]].replace(pin, &relaxed),
     );
     assert_eq!(cutoff_program_drift(&production), &CUTOFF[1..]);
+}
+
+#[test]
+fn the_record_scan_pair_runs_the_orderings_register_gives_the_claimed_word() {
+    let expected = declaration();
+    assert_eq!(
+        field(&expected, RECORD_SCAN[0], "condition"),
+        field(&expected, RECORD_SCAN[1], "condition")
+    );
+    assert_eq!(
+        RECORD_SCAN.map(|name| field(&expected, name, "outcome")),
+        ["Never", "Sometimes"]
+    );
+    let committed = texts(&RECORD_SCAN);
+    let source = fs::read_to_string(top().join(REGISTER)).expect("the source reads");
+    assert_eq!(
+        record_scan_drift(&source, &committed),
+        Vec::<&str>::new(),
+        "{REGISTER} and the record scan's programs give the claimed word different orderings; \
+         {} is the production program with the scan's loads at relaxed",
+        RECORD_SCAN[1]
+    );
+    let weakened = |access: &str, to: &str| {
+        let held = format!("{access}SeqCst)");
+        assert_eq!(source.matches(&held).count(), 1, "{held}");
+        source.replace(&held, &format!("{access}{to})"))
+    };
+    for to in ["Relaxed", "Acquire"] {
+        assert_eq!(
+            record_scan_drift(&weakened(CLAIMED[0], to), &committed),
+            [RECORD_SCAN[0]],
+            "the scan's load at {to}"
+        );
+    }
+    for (access, to) in [
+        (CLAIMED[1], "AcqRel"),
+        (CLAIMED[2], "Release"),
+        (CLAIMED[3], "Release"),
+    ] {
+        assert_eq!(
+            record_scan_drift(&weakened(access, to), &committed),
+            RECORD_SCAN,
+            "{access}{to}"
+        );
+    }
+    let control = &committed[RECORD_SCAN[1]];
+    assert_eq!(control.matches("memory_order_relaxed").count(), 2);
+    for planted in [
+        control.replace("memory_order_relaxed", "memory_order_seq_cst"),
+        control.replacen("memory_order_relaxed", "memory_order_seq_cst", 1),
+    ] {
+        assert_eq!(
+            record_scan_drift(&source, &with(&committed, RECORD_SCAN[1], planted)),
+            [RECORD_SCAN[1]]
+        );
+    }
+    let production = with(&committed, RECORD_SCAN[0], control.clone());
+    assert_eq!(record_scan_drift(&source, &production), [RECORD_SCAN[0]]);
 }
 
 #[test]

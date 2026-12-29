@@ -296,6 +296,9 @@ pub(crate) fn claim(
     {
         return Err(DataplaneError::Inventory("device"));
     }
+    if (mappings.marks.eni).is_some_and(|recorded| host.instance_mark(&eni.bdf) != Some(recorded)) {
+        return Err(DataplaneError::Inventory("function"));
+    }
     let command = open(host, &eni.bdf)
         .map_err(|refused| DataplaneError::Port(PortError::Pci(refused.kind())))?;
     Ok(Claimed {
