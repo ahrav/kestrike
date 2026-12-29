@@ -187,6 +187,7 @@ pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     SpdkConfig {
         queue_depth: queue_depth(depth),
         queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
+        timeout_io_us: None,
         ..CONFIG
     }
 }

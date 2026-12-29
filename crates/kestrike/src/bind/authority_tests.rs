@@ -3808,7 +3808,7 @@ fn production_attach_refuses_keyless_and_invalid_config_without_publication() {
     let config = SpdkConfig {
         queue_depth: 8,
         queue_pairs: 1,
-        timeout_io_us: 1,
+        timeout_io_us: Some(1),
         timeout_admin_us: 1,
         slice: None,
     };
@@ -6646,7 +6646,7 @@ fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow
     let config = SpdkConfig {
         queue_depth: 8,
         queue_pairs: 1,
-        timeout_io_us: 1,
+        timeout_io_us: Some(1),
         timeout_admin_us: 1,
         slice: None,
     };

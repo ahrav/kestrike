@@ -1700,7 +1700,7 @@ impl Plan {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),
             queue_pairs: self.queue_pairs,
-            timeout_io_us: 30_000_000,
+            timeout_io_us: None,
             timeout_admin_us: 30_000_000,
             slice: self.range.map(|(_, slice)| slice),
         }
