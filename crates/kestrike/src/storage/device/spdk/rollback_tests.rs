@@ -27,6 +27,7 @@ const READS: usize = 4096;
 fn brief() -> SpdkConfig {
     SpdkConfig {
         timeout_admin_us: 1,
+        slice: None,
         ..CONFIG
     }
 }
