@@ -2252,6 +2252,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          EBS volume whose record names a standby.",
     );
     page.states(
+        "an `nvme` volume near full whose bodies stepped from one unit to four, alone or by turns with bodies of one \
+         unit, published 45 to 69 in 100 of the offered load for 160 to 270 s behind the step. No PUT was refused: \
+         each waited at its place for a free run.",
+    );
+    page.states(
         "1,785,715 keys on an EBS volume, a request that waits for a whole pass waits 5,318 ms and 44,675 turns: \
          5,765 ms at a turn of 10 microseconds, 6,212 at 20, 7,573 at 50 and 9,842 at 100, each inside the cap.",
     );
