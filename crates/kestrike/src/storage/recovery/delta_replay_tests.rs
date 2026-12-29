@@ -121,7 +121,7 @@ impl Medium {
         patch(
             crate::storage::device::BlockWrite::Atomic,
             (Crc32c::detect(), shard(), SESSION),
-            (&layout, &limits(), true),
+            (&layout, &limits(), None),
             cut,
             ancestry,
             |lsn, unit| {
@@ -3702,7 +3702,7 @@ fn an_insert_of_more_extents_than_the_reader_s_limit_supersedes_by_key_slot_and_
             *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
             true
         };
-        let limits = (&layout, &narrow, false);
+        let limits = (&layout, &narrow, None);
         let write = crate::storage::device::BlockWrite::Atomic;
         patch(write, reader, limits, 0, &ancestry, read).unwrap()
     };
@@ -4328,7 +4328,7 @@ fn seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_hol
         let (live, _, patch, _) = patch(
             write,
             reader,
-            (&layout, &narrow, false),
+            (&layout, &narrow, None),
             0,
             &history.ancestry,
             read,
@@ -4533,7 +4533,7 @@ fn the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_e
         assert!(under.installable(), "history {row}: {:?}", under.report);
         let write = crate::storage::device::BlockWrite::Atomic;
         let (live, _, patch, _) =
-            patch(write, reader, (&layout, &narrow, false), 0, &ancestry, read).unwrap();
+            patch(write, reader, (&layout, &narrow, None), 0, &ancestry, read).unwrap();
         let standing = (entries[..base].iter()).filter(|entry| patch.fate_of(entry) == Fate::Kept);
         let joined: Vec<CaptureEntry> = standing.chain(&live).cloned().collect();
         assert_eq!(joined, of(kept), "history {row}: the patch's entries");

@@ -594,14 +594,15 @@ impl<P: Platform> Storage<P> {
 
     fn sweep_tails(&self, access: &mut PoolAccess<'_>, budget: &mut WorkBudget) -> u64 {
         let units = self.pool.tail_units();
-        if units.owed() != 0 {
-            let spare = budget.remaining().saturating_sub(self.service_minimum());
-            let room = self.tail_step().max(spare / 2);
-            let spent = sweep_tail_units(&mut access.tables(), &self.pool, room);
-            budget
-                .debit_n(WorkKind::Visit, spent)
-                .expect("the service minimum holds one step of the sweep");
+        if units.owed() == 0 {
+            return 0;
         }
+        let spare = budget.remaining().saturating_sub(self.service_minimum());
+        let room = self.tail_step().max(spare / 2);
+        let spent = sweep_tail_units(&mut access.tables(), &self.pool, room);
+        budget
+            .debit_n(WorkKind::Visit, spent)
+            .expect("the service minimum holds one step of the sweep");
         units.owed()
     }
 

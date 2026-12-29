@@ -278,16 +278,16 @@ impl ReadPlaces {
         let Some(word) = self.word(allocation) else {
             return;
         };
-        let own = NAMED | place.0;
-        let first = word.compare_exchange(0, own, Ordering::Relaxed, Ordering::Relaxed);
-        if first.is_err_and(|held| held != own) {
+        let first = |held: u64| (held & NAMED == 0).then_some(held | NAMED | place.0);
+        let first = word.try_update(Ordering::Relaxed, Ordering::Relaxed, first);
+        if first.is_err_and(|held| held & UNIT != place.0) {
             self.others().push(place.0);
         }
     }
 
     pub(crate) fn excluded(&self, allocation: u64) {
         if let Some(word) = self.word(allocation) {
-            word.store(0, Ordering::Relaxed);
+            word.fetch_and(REPLAYED, Ordering::Relaxed);
         }
     }
 

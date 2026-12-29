@@ -1721,9 +1721,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.end(MetadataOutcome::MetadataFailed);
             return;
         }
-        if let Some(places) = &self.metadata.places {
-            places.replayed(load.suffix.members);
-        }
         let split = Split {
             slots,
             lane: lane_len(slots, lanes),
@@ -1851,7 +1848,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
-        let reader = match source.captures_until {
+        let mut reader = match source.captures_until {
             Some(until) => reader.reading_units(self.metadata.retries, until),
             None => reader,
         };
