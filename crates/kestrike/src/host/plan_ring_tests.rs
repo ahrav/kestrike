@@ -322,10 +322,14 @@ fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_thr
 
 /// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For
 /// 120 s, one client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after
-/// publication. In one tenure, the owner publishes every fill. At test end, the acknowledgment count trails the
-/// fill count by at most 83 ms of fills. The owner's settled cut passes `3 * region` blocks, the most that tenures
-/// record in 120 s where each takes its `region` delta blocks once and rolls 50 seconds or more after its open.
-fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(keys: u64, region: u64) {
+/// publication. In one tenure, the owner publishes every fill. The owner's settled cut passes `3 * region` blocks,
+/// the most that tenures record in 120 s where each takes its `region` delta blocks once and rolls 50 seconds or
+/// more after its open.
+fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
+    keys: u64,
+    region: u64,
+    late: u64,
+) {
     const SECONDS: u64 = 120;
     const PACE: u64 = 50;
     let stepping = Stepping {
@@ -361,6 +365,11 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(keys:
          ms ahead of a change, the page store's two calls of 10 ms, and one call more where a step for a \
          certified end stands ahead of the pages in the store lane: {left:?}"
     );
+    assert!(
+        10 * left.late <= 11 * late,
+        "{late} of the {fills} changes wait past 20 ms where the plan rests no slot, and the room's steps add a \
+         tenth at the most: {left:?}"
+    );
     let record = &left.record;
     assert_eq!(
         (record.reach, record.standby),
@@ -376,19 +385,19 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(keys:
 #[test]
 fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259, 5_078);
 }
 
 #[test]
 fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 2_400);
 }
 
 #[test]
 fn an_owner_of_1_024_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(1_024, 4_099);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(1_024, 4_099, 2_153);
 }
 
 #[test]

@@ -1894,6 +1894,25 @@ fn single_store(reach: Reach) -> Shared {
     created(record, |shared| fresh::store(shared, volume))
 }
 
+pub(crate) fn on_a_blank_single_volume<R>(
+    kind: Kind,
+    body: impl for<'w> FnOnce(Stage<'w, crate::storage::device::sim::SimDisk>) -> R,
+) -> R {
+    let _facts = facts_of(kind.1);
+    staged_single_reach(
+        (
+            single_store(kind.0),
+            crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA),
+        ),
+        plain_storage,
+        |store, media, arena, serving| single_tenure((store, media), arena, serving),
+        |staged| match staged {
+            Ok(stage) => body(stage),
+            Err(short) => panic!("{kind:?}: the bring-up ended {short:?}"),
+        },
+    )
+}
+
 fn sealed_base(
     over: Base,
     prior: usize,
@@ -4694,6 +4713,48 @@ fn a_takeover_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
             format!("attempt 1: Held(Cause) after LoadRefusal::StaleWrite cause=Later; {entry}");
         assert_eq!(fell, [held]);
     });
+}
+
+#[test]
+fn a_slot_of_a_later_version_keeps_its_checkpoint_beside_a_journal_whose_damage_drops_one_of_this_version()
+ {
+    use crate::storage::warm_sim::SuffixRecord;
+    crate::storage::warm_sim::STATES_PAIR.set(true);
+    for ahead in [false, true] {
+        crate::host::serve::tests::inline(|| {
+            let malformed = |replace, _: &[_]| {
+                let SuffixRecord::Replace {
+                    old,
+                    cause,
+                    mut new,
+                } = replace
+                else {
+                    panic!("{replace:?}");
+                };
+                (new.deadline_ns, new.lifetime_ms) = (1, 0);
+                vec![SuffixRecord::Replace { old, cause, new }]
+            };
+            let (store, media, _) =
+                crate::host::serve::tests::warm_volume_holding((1, 1), false, malformed);
+            if ahead {
+                later(&store, &media);
+            }
+            let before = media.borrow().clone();
+            let again = reopened(&store, &media, (false, &Start::Owner));
+            let cause = if ahead { "Later" } else { "Saved" };
+            let named = format!("LoadRefusal::StaleWrite cause={cause};");
+            assert!(
+                again.refused && again.text.contains(&named),
+                "{}",
+                again.text
+            );
+            assert_eq!(again.dropped, !ahead, "{}", again.text);
+            if ahead {
+                assert!(stored_record(&store).checkpoint.is_some());
+                assert!(*media.borrow() == before, "a held start wrote the volume");
+            }
+        });
+    }
 }
 
 #[path = "duties_replacement_tests.rs"]

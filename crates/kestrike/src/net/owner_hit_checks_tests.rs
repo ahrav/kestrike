@@ -1,5 +1,6 @@
 use crate::storage::owner_fixture::{
     Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
+    storage_reading_ahead,
 };
 use crate::storage::{CpuSet, Crc32c, EngineBudget};
 
@@ -34,8 +35,9 @@ fn a_get_over_two_read_buffers(walked: bool) -> ((u64, u64), u64, u32) {
     let mut budget = EngineBudget::new(1 << 20);
     let mut taker = device
         .volume
-        .check_hits_apart(&mut budget)
-        .expect("the volume's one taker");
+        .check_hits_apart(1, &mut budget)
+        .expect("the volume's one taker")
+        .remove(0);
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
     let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, &mut budget)
@@ -118,6 +120,138 @@ fn a_checking_thread_that_makes_the_sums_alone_leaves_every_digest_to_the_sender
     assert_eq!(staged, (0, 0b1111));
     assert!((folded as usize) < FRAGMENT);
     assert_eq!(taken, 4);
+}
+
+fn a_get_through_two_threads(epochs: [u32; 2], first: usize) -> (u64, u64) {
+    let (metadata, body) = (10, 3 * FRAGMENT + 5);
+    let storage = storage_reading_ahead(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut takers = (device.volume)
+        .check_hits_apart(2, &mut budget)
+        .expect("a taker for each thread");
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let mut threads = epochs.map(|epoch| {
+        let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], epoch, &mut budget)
+            .expect("the thread's copy of the keys");
+        (keys, ThreadWalk::new(Crc32c::detect()))
+    });
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 30_000_000);
+    let id = client
+        .get(key(1), metadata as u32, body as u32, now, wait)
+        .unwrap();
+    let (mut bytes, mut turns, mut taken) = (Vec::new(), 0, [0; 2]);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20_000,
+        |clients| {
+            turns += 1;
+            for (wait, at) in [(40, first), (80, 1 - first)] {
+                let (keys, walk) = &mut threads[at];
+                while turns > wait && takers[at].take_one_with(&mut Keyed { walk, keys }) {
+                    taken[at] += 1;
+                }
+            }
+            collect(clients[0], id, &mut bytes);
+            assert!(turns > 40 || bytes.is_empty(), "no command is checked yet");
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    assert_eq!(taken, [2, 2], "premise: each thread took one command");
+    owner.staged_digests()
+}
+
+#[test]
+fn a_key_change_between_the_two_threads_of_one_hit_leaves_the_later_epoch_s_digests_to_the_sender()
+{
+    for first in [0, 1] {
+        for (epochs, made, sent) in [
+            ([1, 1], 0b1101, 0b0010),
+            ([1, 2], 0b0001, 0b1110),
+            ([2, 1], 0b1100, 0b0011),
+        ] {
+            assert_eq!(
+                a_get_through_two_threads(epochs, first),
+                (made, sent),
+                "keys of the epochs {epochs:?}, thread {first} first"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_owner_with_two_named_cpus_has_each_thread_hash_one_command_of_a_large_hit() {
+    let (metadata, body) = (10, 3 * FRAGMENT + 5);
+    let storage = storage_reading_ahead(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpus: Vec<usize> = permitted.cpus().take(2).collect();
+    let [_, _] = cpus[..] else {
+        return;
+    };
+    let mut budget = EngineBudget::new(1 << 20);
+    let plain = owner.start_bytes().expect("the owner's charges");
+    owner
+        .check_bodies_on(&cpus, &mut budget)
+        .expect("the checking threads start");
+    assert_eq!(owner.body_check_threads(), 2);
+    assert_eq!(owner.start_bytes(), Some(plain + budget.used()));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 600_000_000);
+    let id = client
+        .get(key(1), metadata as u32, body as u32, now, wait)
+        .unwrap();
+    let mut bytes = Vec::new();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        6_000_000,
+        |clients| {
+            std::thread::yield_now();
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    let whole = object.len() as u64;
+    assert_eq!(owner.hits_hashed(), (whole, whole));
+    let each = owner.hits_hashed_by_thread();
+    assert!(
+        matches!(each[..], [one, two] if one > 0 && two > 0 && one + two == whole),
+        "{each:?} of {whole} bytes"
+    );
 }
 
 #[test]

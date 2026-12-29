@@ -350,10 +350,11 @@ where
     let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
-        "store table {:?} at {}: opened, TableId {}",
+        "store table {:?} at {}: opened, TableId {}, state {}",
         service.table,
         service.dynamodb.host(),
-        table_id(instance)
+        table_id(instance),
+        service.state.display()
     ));
     let (last_us, mut unstamped) =
         match status::sealed_stamp(state, service.writer, service.status_key) {
