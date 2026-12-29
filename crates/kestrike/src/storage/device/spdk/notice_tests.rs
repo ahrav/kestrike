@@ -19,7 +19,7 @@ use super::disk_tests::{
 use super::limits::NamespaceFacts;
 use super::native::{Native, Spdk};
 use crate::bind::authority_tests::Setup;
-use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock};
+use crate::bind::{DEVICE_LOCKS, DeviceKind};
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::{Provenance, ReservationLimits};
 
@@ -77,9 +77,13 @@ fn attach_with<'l>(
     )
 }
 
+/// The take stands right behind a release of the lock in each case that reads it, and the kernel ends a lock with
+/// the last reference to its open file, so it goes through the bind fixture's helper, which asks again while the
+/// lock reads held.
 fn free(setup: &Setup, bdf: &str) -> bool {
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
-    !attached().contains(bdf) && DeviceLock::acquire(&locks, bdf).is_ok()
+    !attached().contains(bdf)
+        && crate::bind::fixture::device_acquired_once_free(&locks, bdf).is_ok()
 }
 
 const READS: [Call; 5] = [
