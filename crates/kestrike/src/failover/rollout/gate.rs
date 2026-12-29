@@ -179,8 +179,9 @@ use crate::failover::report::{
 };
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, Lineage, admitted_entries, at_tenure, ended_exit, entry_of, exiting, exiting_entry,
-    grade, graded, in_progress, owner_entry, records, standby_of, target, transfer_entries,
+    Grade, Lineage, Pairs, admitted_entries, at_tenure, ended_exit, entry_of, exiting,
+    exiting_entry, grade, graded, in_progress, owner_entry, pairs_among, records, standby_of,
+    target, transfer_entries,
 };
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
@@ -3644,7 +3645,18 @@ impl Gate {
                 return Some(reason);
             }
         }
-        None
+        let live = |row: &&Admitted| {
+            row.of(started.release.id)
+                && matches!(
+                    row.progress,
+                    Progress::Unverified | Progress::Verified { .. }
+                )
+        };
+        let restarted: BTreeSet<Host> = (self.actions.iter().filter(live))
+            .map(|row| row.action.host)
+            .collect();
+        let beside = pairs_among(&|host| restarted.contains(&host), observation);
+        matches!(beside, Pairs::Withdrawn(_)).then_some(Reason::Withdrawal)
     }
 
     /// Whether an unverified transfer of the gate moves `shard` from the owner and tenure of `before` to `record`'s
@@ -5558,7 +5570,7 @@ fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Rea
 }
 
 /// An owner entry in present service ([`VolumeEntry::in_service`]) with nothing withheld and no refusal.
-fn usable(entry: &VolumeEntry) -> bool {
+pub(crate) fn usable(entry: &VolumeEntry) -> bool {
     entry.in_service() && !entry.withheld && entry.refusal.is_none()
 }
 
