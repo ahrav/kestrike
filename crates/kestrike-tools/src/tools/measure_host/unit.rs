@@ -297,6 +297,14 @@ pub(super) fn drive_name(kind: &str, serial: &str) -> String {
     volume.map_or(serial.to_owned(), |digits| format!("vol{digits}"))
 }
 
+/// `namespace` extracts the namespace number from a kernel node name of the form
+/// `nvme<controller>n<namespace>`.
+pub(super) fn namespace(node: &str) -> Option<&str> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let (controller, number) = node.strip_prefix("nvme")?.split_once('n')?;
+    (digits(controller) && digits(number)).then_some(number)
+}
+
 fn one_drive(kind: &str, one: &str, other: &str) -> bool {
     drive_name(kind, one) == drive_name(kind, other)
 }

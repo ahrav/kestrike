@@ -186,10 +186,14 @@ impl Series {
         }
         let late = off_time(side, extent(record)?[0]);
         if self.untrusted(side) {
-            let why = "its clock lost a segment, and not each pair's did";
             let own = self.served_fault(record, raw_ran)?;
-            let own = own.is_some_and(|found| found.own);
-            return Ok(Some(fault(UNTRUSTED, why, own)));
+            let own = own.filter(|found| found.own);
+            let why = "its clock lost a segment, and not each pair's did";
+            let why = match &own {
+                Some(found) => format!("{why}; its own fault is {}: {}", found.word, found.why),
+                None => why.to_owned(),
+            };
+            return Ok(Some(fault(UNTRUSTED, why, own.is_some())));
         }
         match late {
             Some(why) => Ok(Some(fault("late", format!("the cache side: {why}"), true))),

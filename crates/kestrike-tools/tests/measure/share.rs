@@ -379,13 +379,13 @@ impl Case {
                 let raw = file(&format!("raw-{at}"), raw).1;
                 let raw_state = file(&format!("raw-state-{at}"), state(raw_slot)).1;
                 let host_state = file(&format!("cache-state-{at}"), state(cache_slot)).1;
-                let (word, phase) = match made.metric {
-                    "fill" => ("FILL-BUSY", "load"),
-                    _ => ("BUSY", "saturation"),
+                let (word, phase, made_ns) = match made.metric {
+                    "fill" => ("FILL-BUSY", "load", ",\\\"made_ns\\\":0"),
+                    _ => ("BUSY", "saturation", ""),
                 };
                 let busy = format!(
                     ", \"busy\": [\"{word} {{\\\"phase\\\":\\\"{phase}\\\",\
-                     \\\"busy_ns\\\":36000000000,\\\"span_us\\\":40000000}}\"]"
+                     \\\"busy_ns\\\":36000000000{made_ns},\\\"span_us\\\":40000000}}\"]"
                 );
                 let first = if raw_first { "raw" } else { "cache" };
                 let raw = side(raw_slot, raw, raw_state, "");
@@ -1708,6 +1708,19 @@ fn a_phase_under_another_name_or_without_an_owner_and_a_rung_of_another_drive_ar
         &["raw-3 holds no one rung for each drive"],
         &edited("hit", "half", rung),
     );
+    let climbed: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"DRIVE0\", \"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2,",
+            "\"DRIVE9\", \"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2,",
+        ),
+        _ => text,
+    };
+    refused(
+        "unread",
+        &["sweep-0 has a rung of no drive it names"],
+        &edited("hit", "half", climbed),
+    );
 }
 
 #[test]
@@ -1847,6 +1860,12 @@ fn a_ceiling_s_point_is_unpaced_of_the_series_burst_even_and_of_its_own_conditio
         };
         let reasons = ["leaves out 5 seconds, unstated bytes and the series 20 seconds"];
         refused("unlike", &reasons, &two("hit", load, burst));
+        let uncounted: Edit = |name, text| match name {
+            "ceiling-point" => raw_settled_null(text),
+            _ => text,
+        };
+        let reasons = ["its raw point holds no five seconds of count"];
+        refused("ceiling", &reasons, &two("hit", load, uncounted));
     }
     let idle: Edit = |name, text| match name {
         "ceiling-point" => stalled(text),
@@ -2083,6 +2102,22 @@ fn whole_pairs_of_one_order_are_refused_and_the_row_counts_the_raw_first_ones() 
     stated(&record, &[("rows.0.builds.0.raw_first", "1")]);
     let (_, record) = judged(&[made("hit", "half")]);
     stated(&record, &[("rows.0.builds.0.raw_first", "5")]);
+    let nine = Made {
+        raw_first: |_| true,
+        edit: |name, text| match name {
+            "cache-3" => swapped(text, "\"failed\": 0", "\"failed\": 101"),
+            _ => text,
+        },
+        ..made("hit", "half")
+    };
+    let (_, record) = judged(&[nine]);
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.pairs", "9"),
+            ("rows.0.builds.0.raw_first", "9"),
+        ],
+    );
 }
 
 #[test]
@@ -2102,22 +2137,6 @@ fn nine_void_pairs_leave_one_whole_pair_of_one_order_and_the_row_names_the_first
     assert!(why.starts_with(first), "{why}");
 }
 
-    let nine = Made {
-        raw_first: |_| true,
-        edit: |name, text| match name {
-            "cache-3" => swapped(text, "\"failed\": 0", "\"failed\": 101"),
-            _ => text,
-        },
-        ..made("hit", "half")
-    };
-    let (_, record) = judged(&[nine]);
-    stated(
-        &record,
-        &[
-            ("rows.0.builds.0.pairs", "9"),
-            ("rows.0.builds.0.raw_first", "9"),
-        ],
-    );
 #[test]
 fn a_fill_s_limit_reads_the_fills_in_flight_and_not_the_workload_s_concurrency() {
     let slow = |edit| {
@@ -2149,6 +2168,52 @@ fn a_fill_s_limit_reads_the_fills_in_flight_and_not_the_workload_s_concurrency()
         let (_, record) = judged(&slow(edit));
         stated(&record, &[("rows.0.builds.0.limit", limit)]);
     }
+    let one: Edit = |_, text| text.replace("\"fills_in_flight\": 64", "\"fills_in_flight\": 1");
+    let most: Edit = |_, text| text.replace("\"fills_in_flight\": 64", "\"fills_in_flight\": 1024");
+    for (edit, limit) in [(one, "in-flight"), (most, "owner-thread")] {
+        let (_, record) = judged(&slow(edit));
+        stated(&record, &[("rows.0.builds.0.limit", limit)]);
+    }
+    let zero: Edit = |_, text| text.replace("\"fills_in_flight\": 64", "\"fills_in_flight\": 0");
+    let above: Edit =
+        |_, text| text.replace("\"fills_in_flight\": 64", "\"fills_in_flight\": 1025");
+    for (edit, count) in [(zero, 0), (above, 1025)] {
+        let reason =
+            format!("the owners' records state {count} fills in flight, outside 1 to 1024");
+        refused("unread", &[&reason], &slow(edit));
+    }
+}
+
+#[test]
+fn a_fill_s_owner_is_busy_for_its_turns_less_the_time_in_which_its_fills_are_made() {
+    let slow = |edit| {
+        [Made {
+            rates: vec![0.9; 10],
+            edit,
+            ..made("fill", "saturation")
+        }]
+    };
+    macro_rules! made_ns {
+        ($to:literal) => {
+            |name, text| match name {
+                "series" => swapped(text, ",\\\"made_ns\\\":0", $to),
+                _ => text,
+            }
+        };
+    }
+    let rows: [(Edit, &str); 4] = [
+        (same, "owner-thread"),
+        (made_ns!(",\\\"made_ns\\\":32000000000"), "unknown"),
+        (made_ns!(",\\\"made_ns\\\":null"), "unstated"),
+        (made_ns!(""), "unstated"),
+    ];
+    for (edit, limit) in rows {
+        let (_, record) = judged(&slow(edit));
+        stated(&record, &[("rows.0.builds.0.limit", limit)]);
+    }
+    let over: Edit = made_ns!(",\\\"made_ns\\\":36000000001");
+    let reasons = ["made fills for longer than it is busy"];
+    refused("unread", &reasons, &slow(over));
 }
 
 #[test]
@@ -2542,10 +2607,23 @@ fn a_ceiling_from_a_sweep_alone_stands_behind_the_burst_that_the_pairs_leave_out
         ),
         _ => text,
     };
+    let behind: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2, \
+             \"payload_bytes_per_s\": 6553600000}]}]",
+            "\"load_ahead_s\": 19, \"depth\": 32, \"queues\": 2, \
+             \"payload_bytes_per_s\": 6553600000}, {\"road\": \"spdk\", \
+             \"serial\": \"DRIVE0\", \"load_ahead_s\": 20, \"depth\": 16, \"queues\": 2, \
+             \"payload_bytes_per_s\": 6553600000}]}]",
+        ),
+        _ => text,
+    };
     for load in ["saturation", "half"] {
         judged(&[made("hit", load)]);
         let reasons = ["stands 19 seconds into the load", "under the 20"];
         refused("ceiling", &reasons, &edited("hit", load, early));
+        refused("ceiling", &reasons, &edited("hit", load, behind));
         judged(&edited("hit", load, another));
         judged(&two("hit", load, |name, text| match name {
             "sweep-0" | "sweep-1" => text.replace("\"load_ahead_s\": 20", "\"load_ahead_s\": 19"),
@@ -2565,7 +2643,7 @@ fn a_drive_named_twice_throughout_a_series_is_no_second_drive() {
 }
 
 #[test]
-fn a_length_or_a_cutoff_of_two_forms_and_rungs_that_count_other_seconds_are_unread() {
+fn a_length_of_no_or_two_forms_and_other_seconds_are_unread_and_a_cutoff_of_two_forms_unlike() {
     let two_lengths: Edit = |name, text| match name {
         "raw-3" => swapped(text, "\"length\": {", "\"length\": {\"bytes\": 7, "),
         _ => text,
@@ -2574,6 +2652,15 @@ fn a_length_or_a_cutoff_of_two_forms_and_rungs_that_count_other_seconds_are_unre
         "unread",
         &["raw-3 states two lengths"],
         &edited("hit", "half", two_lengths),
+    );
+    let no_length: Edit = |name, text| match name {
+        "raw-3" => swapped(text, "\"length\": {\"seconds\": 30}", "\"length\": {}"),
+        _ => text,
+    };
+    refused(
+        "unread",
+        &["raw-3 states no length"],
+        &edited("hit", "half", no_length),
     );
     let mistyped: Edit = |name, text| match name {
         "raw-3" => swapped(text, "\"length\": {", "\"length\": {\"bytes\": \"7\", "),
@@ -2607,23 +2694,10 @@ fn a_length_or_a_cutoff_of_two_forms_and_rungs_that_count_other_seconds_are_unre
             &["they count other seconds"],
             &two("hit", load, whole),
         );
-    let behind: Edit = |name, text| match name {
-        "sweep-0" => swapped(
-            text,
-            "\"load_ahead_s\": 20, \"depth\": 32, \"queues\": 2, \
-             \"payload_bytes_per_s\": 6553600000}]}]",
-            "\"load_ahead_s\": 19, \"depth\": 32, \"queues\": 2, \
-             \"payload_bytes_per_s\": 6553600000}, {\"road\": \"spdk\", \
-             \"serial\": \"DRIVE0\", \"load_ahead_s\": 20, \"depth\": 16, \"queues\": 2, \
-             \"payload_bytes_per_s\": 6553600000}]}]",
-        ),
-        _ => text,
-    };
     }
 }
 
 #[test]
-        refused("ceiling", &reasons, &edited("hit", load, behind));
 fn a_ceiling_point_s_payload_rate_that_its_rungs_do_not_sum_to_is_unread() {
     fn apart(text: String) -> String {
         let rung = "\"bytes_per_s\": 6553600000, \"payload_bytes_per_s\": 6553600000";
@@ -2685,6 +2759,19 @@ fn a_sweep_s_ceiling_that_its_held_rung_did_not_give_is_unread() {
         "its held rung gave 6553600000",
     ];
     refused("unread", &reasons, &edited("hit", "saturation", sweep));
+    let under: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"ceiling\": {\"payload_bytes_per_s\": 6553600000}",
+            "\"ceiling\": {\"payload_bytes_per_s\": 6553599999}",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "sweep-0: its random-read climb states a ceiling of 6553599999",
+        "its held rung gave 6553600000",
+    ];
+    refused("unread", &reasons, &edited("hit", "saturation", under));
 }
 
 #[test]
@@ -2714,7 +2801,7 @@ fn a_ceiling_of_other_sizes_than_the_series_workload_is_unlike_though_each_cache
 }
 
 #[test]
-fn a_sweep_of_another_workload_s_sizes_is_unlike_its_series_though_every_side_was_cut() {
+fn a_sweep_of_other_sizes_or_another_condition_is_unlike_its_series_though_every_side_was_cut() {
     fn cut(name: &str, text: String) -> String {
         match name.split_once('-') {
             Some((_, at)) if at.starts_with("state") => text,
@@ -2748,6 +2835,20 @@ fn a_sweep_of_another_workload_s_sizes_is_unlike_its_series_though_every_side_wa
         &climbed,
     ];
     refused("unlike", &reasons, &edited("hit", "saturation", other));
+    let made: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"condition\": {\"name\": \"fresh\"}",
+            "\"condition\": {\"name\": \"preconditioned\"}",
+        ),
+        _ => cut(name, text),
+    };
+    let reasons = [
+        "the settings differ in condition: the series has condition: fresh",
+        "the ceiling sweep-0 has",
+        "condition: preconditioned",
+    ];
+    refused("unlike", &reasons, &edited("hit", "saturation", made));
 }
 
 #[test]
@@ -2759,23 +2860,34 @@ fn a_rung_over_device_queues_of_one_half_is_unlike_one_over_both() {
         _ => text,
     };
     let reasons = [
-    let under: Edit = |name, text| match name {
-        "sweep-0" => swapped(
-            text,
-            "\"ceiling\": {\"payload_bytes_per_s\": 6553600000}",
-            "\"ceiling\": {\"payload_bytes_per_s\": 6553599999}",
-        ),
-        _ => text,
-    };
-    let reasons = [
-        "sweep-0: its random-read climb states a ceiling of 6553599999",
-        "its held rung gave 6553600000",
-    ];
-    refused("unread", &reasons, &edited("hit", "saturation", under));
         "queue spread: 2 device queues, 1 of them odd",
         "2 device queues, 2 of them odd",
     ];
     refused("unlike", &reasons, &edited("hit", "half", one_half));
+    let one_queue: Edit = |name, text| match name.split_once('-') {
+        Some(("raw", at)) if !at.starts_with("state") => {
+            swapped(text, "[[8, 9], [9, 10],", "[[8, 9], [9, 9],")
+        }
+        _ => text,
+    };
+    let reasons = [
+        "queue spread: 2 device queues, 1 of them odd",
+        "1 device queues, 1 of them odd",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", one_queue));
+    let slice: Edit = |name, text| match name.split_once('-') {
+        Some(("raw" | "ceiling", at)) if !at.starts_with("state") => swapped(
+            text,
+            "\"DRIVE1\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 10],",
+            "\"DRIVE1\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 11],",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "the settings differ in queue spread: the ceiling sweep-0 has",
+        "queue spread: 2 device queues, 1 of them odd, 2 device queues, 2 of them odd",
+    ];
+    refused("unlike", &reasons, &two("hit", "half", slice));
     judged(&edited("hit", "half", |name, text| {
         match name.split_once('-') {
             Some(("raw", at)) if !at.starts_with("state") => {
@@ -2801,6 +2913,19 @@ fn a_condition_that_ended_at_another_instant_than_the_series_states_is_refused()
         "states 1401000000",
     ];
     refused("order", &reasons, &edited("hit", "half", again));
+    let own: Edit = |name, text| match name {
+        "ceiling-state" => swapped(
+            text,
+            "\"conditioned_us\": 1000000",
+            "\"conditioned_us\": 999999",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "ceiling-state ended its condition at 999999",
+        "states 1000000",
+    ];
+    refused("order", &reasons, &two("hit", "half", own));
 }
 
 #[test]
@@ -2864,30 +2989,6 @@ fn a_mix_at_saturation_takes_no_raw_side_that_was_paced_at_the_cache_s_own_rate(
         _ => text,
     };
     let reasons = ["110000 requests a second, where a mix at saturation asks unpaced"];
-    let one_queue: Edit = |name, text| match name.split_once('-') {
-        Some(("raw", at)) if !at.starts_with("state") => {
-            swapped(text, "[[8, 9], [9, 10],", "[[8, 9], [9, 9],")
-        }
-        _ => text,
-    };
-    let reasons = [
-        "queue spread: 2 device queues, 1 of them odd",
-        "1 device queues, 1 of them odd",
-    ];
-    refused("unlike", &reasons, &edited("hit", "half", one_queue));
-    let slice: Edit = |name, text| match name.split_once('-') {
-        Some(("raw" | "ceiling", at)) if !at.starts_with("state") => swapped(
-            text,
-            "\"DRIVE1\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 10],",
-            "\"DRIVE1\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 11],",
-        ),
-        _ => text,
-    };
-    let reasons = [
-        "the settings differ in queue spread: the ceiling sweep-0 has",
-        "queue spread: 2 device queues, 1 of them odd, 2 device queues, 2 of them odd",
-    ];
-    refused("unlike", &reasons, &two("hit", "half", slice));
     refused("unlike", &reasons, &edited("mixed", "saturation", paced));
 }
 
@@ -3080,7 +3181,33 @@ fn a_void_pair_is_the_cache_s_own_fault_where_its_side_alone_failed() {
         }
         let judged = states(&record, 0, 0).iter().all(|state| state == "met");
         assert_eq!(judged, !own, "{word} {own}: {record:?}");
+        if word == "segment-untrusted" {
+            let (reason, failed) = (void(0, "reason"), "; its own fault is failed: ");
+            assert_eq!(reason.contains(failed), own, "{reason}");
+        }
     }
+    let late: Edit = |name, text| match name {
+        "cache-3" | "cache-4" => swapped(
+            text,
+            "\"clock\": \"segment\"",
+            "\"clock\": \"segment-untrusted\"",
+        ),
+        "series" => {
+            let text = swapped(text, "\"first_us\": 1261000900", "\"first_us\": 1271000001");
+            swapped(text, "\"first_us\": 1861000900", "\"first_us\": 1871000001")
+        }
+        _ => text,
+    };
+    let (_, record) = judged(&twelve("hit", "half", late));
+    assert_eq!(states(&record, 0, 0), ["met", "met"]);
+    stated(
+        &record,
+        &[
+            ("series.0.voids.0.word", "segment-untrusted"),
+            ("series.0.voids.0.cache", "false"),
+            ("series.0.voids.1.cache", "false"),
+        ],
+    );
 }
 
 #[test]
@@ -3265,6 +3392,24 @@ fn a_refused_side_with_no_clock_leaves_a_series_of_untrusted_clocks_whole() {
             ("series.0.voids.0.word", "apart"),
         ],
     );
+    let kept: Edit = |name, text| match name.split_once('-') {
+        Some(("cache", "state-3")) => swapped(text, "\"exit\": 0", "\"exit\": 1"),
+        Some(("cache", "3")) => text,
+        Some(("cache", at)) if !at.starts_with("state") => swapped(
+            text,
+            "\"clock\": \"segment\"",
+            "\"clock\": \"segment-untrusted\"",
+        ),
+        _ => text,
+    };
+    let (_, record) = judged(&twelve("hit", "half", kept));
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.pairs", "11"),
+            ("series.0.voids.0.word", "cut"),
+        ],
+    );
 }
 
 #[test]
@@ -3286,6 +3431,15 @@ fn a_settled_part_that_leaves_out_an_owner_is_unread() {
     };
     let reasons = ["cache-3: phases.2.settled is not of each owner"];
     refused("unread", &reasons, &two("hit", "saturation", short));
+    let renamed: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "{\"serial\": \"DRIVE1\", \"bytes\": ",
+            "{\"serial\": \"DRIVE9\", \"bytes\": ",
+        ),
+        _ => text,
+    };
+    refused("unread", &reasons, &two("hit", "saturation", renamed));
 }
 
 #[test]
@@ -3311,21 +3465,3 @@ fn a_side_of_another_condition_than_the_series_states_is_refused_with_both_print
     ];
     refused("unlike", &reasons, &edited("hit", "half", cache));
 }
-    let kept: Edit = |name, text| match name.split_once('-') {
-        Some(("cache", "state-3")) => swapped(text, "\"exit\": 0", "\"exit\": 1"),
-        Some(("cache", "3")) => text,
-        Some(("cache", at)) if !at.starts_with("state") => swapped(
-            text,
-            "\"clock\": \"segment\"",
-            "\"clock\": \"segment-untrusted\"",
-        ),
-        _ => text,
-    };
-    let (_, record) = judged(&twelve("hit", "half", kept));
-    stated(
-        &record,
-        &[
-            ("rows.0.builds.0.pairs", "11"),
-            ("series.0.voids.0.word", "cut"),
-        ],
-    );

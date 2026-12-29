@@ -101,7 +101,15 @@ pub(super) fn made_when_stated(side: &Side) -> Result<(), Refusal> {
     Err(refusal("order", why))
 }
 
-pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<(String, f64), Refusal> {
+/// `path` names a sweep's climb of a metric's load over the workload's sizes and `rung` the rung
+/// that holds its ceiling of `payload_per_s` payload bytes a second.
+pub(in super::super) struct Climbed {
+    pub(in super::super) path: String,
+    pub(in super::super) rung: String,
+    pub(in super::super) payload_per_s: f64,
+}
+
+pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Refusal> {
     let load = settings::pattern(metric);
     let count = sweep.count("climbs").map_err(unread)?;
     let own = (0..count).map(|at| format!("climbs.{at}")).find(|climb| {
@@ -109,24 +117,29 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<(String, f6
             && sweep.text(&format!("{climb}.size")) == Ok("workload")
     });
     let refused = |why: String| refusal("ceiling", format!("{}: {why}", sweep.name));
-    let climb = own.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
-    let bound = sweep.text(&format!("{climb}.bound")).map_err(unread)?;
+    let path = own.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
+    let bound = sweep.text(&format!("{path}.bound")).map_err(unread)?;
     if bound != "drive" {
         return Err(refused(format!("its {load} climb reads {bound}")));
     }
-    let rate = |of: &str| sweep.number(&format!("{climb}.{of}.payload_bytes_per_s"));
-    let held = sweep.number(&format!("{climb}.held_rung"));
-    let rung = rate(&format!("rungs.{}", held.map_err(unread)?)).map_err(unread)?;
-    let stated = rate("ceiling").map_err(unread)?;
-    if stated != rung {
+    let held = sweep.number(&format!("{path}.held_rung"));
+    let rung = format!("{path}.rungs.{}", held.map_err(unread)?);
+    let rate = |of: &str| sweep.number(&format!("{of}.payload_bytes_per_s"));
+    let gave = rate(&rung).map_err(unread)?;
+    let stated = rate(&format!("{path}.ceiling")).map_err(unread)?;
+    if stated != gave {
         return Err(unread(format!(
             "{}: its {load} climb states a ceiling of {stated} payload bytes a second and its \
-             held rung gave {rung}",
+             held rung gave {gave}",
             sweep.name
         )));
     }
-    let held = sweep.figure(&format!("{climb}.ceiling.payload_bytes_per_s"));
-    Ok((climb, held.map_err(unread)?))
+    let held = sweep.figure(&format!("{path}.ceiling.payload_bytes_per_s"));
+    Ok(Climbed {
+        path,
+        rung,
+        payload_per_s: held.map_err(unread)?,
+    })
 }
 
 pub(in super::super) fn ceiling_per_s(series: &Path) -> Result<f64, String> {
@@ -141,22 +154,21 @@ impl Series {
         let refused = |why: &str| refusal("ceiling", why.to_owned());
         let mut climbs = Vec::new();
         for sweep in &self.sweeps {
-            let (climb, payload) = climb(self.metric, sweep)?;
-            let held = sweep
-                .number(&format!("{climb}.held_rung"))
-                .map_err(unread)?;
-            let rung = format!("{climb}.rungs.{held}");
+            let climbed = climb(self.metric, sweep)?;
             let of = format!("the ceiling {}", sweep.name);
-            let settings = settings::climbed((of, sweep, &rung), self).map_err(unread)?;
+            let settings = settings::climbed((of, sweep, &climbed.rung), self).map_err(unread)?;
             if settings.get("count of drives") != "1" {
                 return Err(refused(&format!("{} is of several drives", sweep.name)));
             }
-            climbs.push((payload, climb, sweep, settings));
+            climbs.push((climbed, sweep, settings));
         }
-        let least = climbs.iter().min_by(|one, other| one.0.total_cmp(&other.0));
-        let (payload, climb, sweep, least) = least.ok_or(refused("no sweep is named"))?;
+        let least = climbs.iter().min_by(|one, other| {
+            let rates = [one, other].map(|climb| climb.0.payload_per_s);
+            rates[0].total_cmp(&rates[1])
+        });
+        let (climbed, sweep, least) = least.ok_or(refused("no sweep is named"))?;
         let mut one_queue_per_s = None;
-        let rungs = format!("{climb}.rungs");
+        let rungs = format!("{}.rungs", climbed.path);
         for at in 0..sweep.count(&rungs).map_err(unread)? {
             let number = |member: &str| sweep.number(&format!("{rungs}.{at}.{member}"));
             if number("queues").map_err(unread)? == 1 {
@@ -165,14 +177,14 @@ impl Series {
             }
         }
         let mut in_flight = 0;
-        for (_, climb, sweep, _) in &climbs {
-            let own = sweep.number(&format!("{climb}.least_in_flight"));
+        for (climbed, sweep, _) in &climbs {
+            let own = sweep.number(&format!("{}.least_in_flight", climbed.path));
             in_flight = in_flight.max(own.map_err(unread)?);
         }
-        let shapes = climbs.iter().map(|(_, _, _, own)| own.get("rung"));
+        let shapes = climbs.iter().map(|(_, _, own)| own.get("rung"));
         let mut ceiling = Ceiling {
             settings: least.clone(),
-            payload_per_s: *payload,
+            payload_per_s: climbed.payload_per_s,
             one_queue_per_s,
             in_flight,
             shapes: shapes.collect::<Vec<_>>().join(", "),
@@ -181,8 +193,7 @@ impl Series {
             if climbs.len() > 1 {
                 return Err(refused("several drives have no raw point over them all"));
             }
-            let held = sweep.number(&format!("{climb}.held_rung"));
-            let held = format!("{climb}.rungs.{}.load_ahead_s", held.map_err(unread)?);
+            let held = format!("{}.load_ahead_s", climbed.rung);
             let ahead_s = sweep.number(&held).map_err(unread)?;
             if ahead_s < self.burst_s {
                 return Err(refused(&format!(
@@ -226,7 +237,7 @@ impl Series {
             .without(&["boot", "count of drives", "drives"])
             .alike(&settings)?;
         let mut swept = Vec::new();
-        for (_, _, sweep, own) in &climbs {
+        for (_, sweep, own) in &climbs {
             own.without(&[
                 "boot",
                 "count of drives",

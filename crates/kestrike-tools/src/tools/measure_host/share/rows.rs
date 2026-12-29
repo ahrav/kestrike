@@ -4,6 +4,7 @@ use super::bound::{Interval, mean};
 use super::pairs::{Judged, summed, unread};
 use super::series::{Cache, Doc, Load, Metric, Series, Side};
 use crate::measure::tape::quoted;
+use crate::measure::workload::CONCURRENCY_MAX;
 use crate::tools::measure_pair::object;
 
 const RATE_BARS: [(&str, f64); 2] = [("0.90", 0.90), ("0.95", 0.95)];
@@ -168,6 +169,7 @@ impl Judged {
     }
 
     fn owner_bound(&self) -> Result<Option<bool>, String> {
+        let fill = self.series.metric == Metric::Fill;
         let (mut busy, mut span) = (0.0, 0.0);
         for at in &self.whole {
             let cache = self.sides(*at).1;
@@ -182,6 +184,16 @@ impl Judged {
                 if own as f64 > own_span {
                     return Err(format!("{} is busy for longer than its span", line.name));
                 }
+                let made = match (fill, line.number("made_ns")) {
+                    (false, _) => 0,
+                    (true, Ok(made)) => made,
+                    (true, Err(_)) => return Ok(None),
+                };
+                let own = own.checked_sub(made);
+                let own = own.ok_or(format!(
+                    "{} made fills for longer than it is busy",
+                    line.name
+                ))?;
                 busy += own as f64;
                 span += own_span;
             }
@@ -218,8 +230,21 @@ impl Judged {
         };
         let held = match self.series.metric {
             Metric::Fill => {
-                let build = self.build.as_ref();
-                build.and_then(|build| build.get("fills in flight").parse().ok())
+                let stated = self
+                    .build
+                    .as_ref()
+                    .map(|build| build.get("fills in flight"));
+                match stated.filter(|stated| *stated != "unstated") {
+                    None => None,
+                    Some(stated) => {
+                        let count = stated.parse().ok();
+                        let count = count.filter(|count| (1..=CONCURRENCY_MAX).contains(count));
+                        Some(count.ok_or(format!(
+                            "the owners' records state {stated} fills in flight, outside 1 to \
+                             {CONCURRENCY_MAX}"
+                        ))?)
+                    }
+                }
             }
             Metric::Hit | Metric::Mixed => Some(self.series.workload.concurrency()),
         };

@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::share::{Doc, Load, Metric, climb};
+use super::super::share::{Climbed, Doc, Load, Metric, climb};
 use super::super::start;
 use super::call::Call;
 use super::plan::{Asked, Ceiling, Plan};
@@ -38,11 +38,12 @@ pub(super) struct Swept {
 
 fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept, String> {
     let (bytes, sweep) = document(path)?;
-    let (climb, per_s) = climb(metric, &sweep).map_err(|refusal| refusal.why)?;
-    let rung = format!(
-        "{climb}.rungs.{}",
-        sweep.number(&format!("{climb}.held_rung"))?
-    );
+    let climbed = climb(metric, &sweep).map_err(|refusal| refusal.why)?;
+    let Climbed {
+        path: climb,
+        rung,
+        payload_per_s: per_s,
+    } = climbed;
     let refused = |why: String| Err(format!("{path:?}: {why}"));
     if (sweep.number("form")?, sweep.text("word")?) != (1, "sweep") {
         return refused("it is no record of measure-raw sweep".to_owned());

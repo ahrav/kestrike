@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
-use super::super::unit::{Refusal, drive_name, refusal};
+use super::super::unit::{Refusal, drive_name, namespace, refusal};
 use super::series::{Doc, Load, Metric, Series, Side};
 use crate::measure::reader::Value;
+use crate::measure::samples::PHASES;
 use crate::measure::tape::Tape;
 use crate::measure::workload::Workload;
 
@@ -16,7 +17,6 @@ const UNSTATED: &str = "unstated";
 pub(super) const UNPACED: &str = "unpaced";
 pub(super) const OFFERED: &str = "offered rate";
 pub(super) const SPREAD: &str = "queue spread";
-const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
 #[derive(Clone)]
 pub(super) struct Settings {
@@ -349,14 +349,10 @@ fn planned(workload: &Workload, series: &Series, seed: u64) -> Result<String, St
 pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings, String> {
     let (record, workload) = (&side.record, &series.workload);
     let kind = workload.kind();
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     let named = drives((record, kind), "owners", |path| {
         let node = record.text(&format!("{path}.namespace"))?;
-        let parts = node
-            .strip_prefix("nvme")
-            .and_then(|rest| rest.split_once('n'));
-        let parts = parts.filter(|(controller, number)| digits(controller) && digits(number));
-        let (_, number) = parts.ok_or(format!("{} names the node {node}", record.name))?;
+        let number = namespace(node);
+        let number = number.ok_or(format!("{} names the node {node}", record.name))?;
         Ok(format!(" namespace {number}"))
     })?;
     let (phase, word) = series.phase();
@@ -417,7 +413,7 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
     }
     let phases = |value: &Value| match value {
         Value::Array(phases) => phases.iter().all(|phase| match phase {
-            Value::Text(phase) => PHASES.contains(&phase.as_str()),
+            Value::Text(phase) => PHASES.iter().any(|known| known.word() == phase),
             _ => false,
         }),
         value => *value == Value::Text("unstated".to_owned()),
