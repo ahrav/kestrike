@@ -117,7 +117,7 @@
 //!   on each tick whose row omits an attachment its step lists loses its mark at each survey and yields on none
 //!   of those ticks.
 //!   While the mark and the survey both read the correlated hold due, the mark stands on the receipt's request alone.
-//! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
+//! - CALL-ROTATION: `ZoneLoop::order` permutes the `Attach` and `Detach` steps among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then a fresh need's
 //!   retry and every detach that was never requested; then every other attach, every detach the loop requested
 //!   before, and each fresh need's retry that the loop sent after the last request of a detach of the plan that
@@ -1204,6 +1204,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
+        let mut unreserved: BTreeSet<Shard> = BTreeSet::new();
         let mut overdue: BTreeMap<(Shard, Host), usize> = BTreeMap::new();
         let mut raced = BTreeSet::new();
         let steps = &survey.plan().steps;
@@ -1289,7 +1290,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let own = lane(&step).is_some_and(|(_, own)| own == host);
                 of == shard && own && first < at
             };
-            let stops = stopped.get(&shard).is_some_and(|&first| first < at);
+            let enrolls = matches!(
+                step,
+                Step::RecordAttach { .. } | Step::Attach { .. } | Step::Designate { .. }
+            );
+            let stops = stopped.get(&shard).is_some_and(|&first| first < at)
+                || (enrolls && unreserved.contains(&shard));
             let held = !holds && (stops || overdue.iter().any(behind));
             let ran = !held && !spent;
             let (verdict, reply, reclaim, replaced) = if held {
@@ -1327,6 +1333,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if let Step::RecordAttach { shard, host, .. } | Step::Attach { shard, host, .. } = step
             {
                 self.survey.slots.stepped(shard, host, verdict);
+            }
+            if matches!(step, Step::Reserve { .. }) && verdict != Verdict::Advance {
+                unreserved.insert(shard);
             }
             let mismatched = verdict == Verdict::Alarm(Reason::RowMismatch);
             if matches!(step, Step::Replace { .. }) && mismatched && self.loss_overdue(&tick, shard)
@@ -1716,6 +1725,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         last.sort_by_key(|&(turn, _)| turn);
         run.extend(last.into_iter().map(|(_, turn)| turn));
+        let reserves = |turn: &Turn, shard: Shard| match *turn {
+            Turn::Step(at) => matches!(steps[at], Step::Reserve { shard: of, .. } if of == shard),
+            Turn::Retire(..) => false,
+        };
+        let mut at = 0;
+        while at < run.len() {
+            let reserve = match run[at] {
+                Turn::Step(step) => match steps[step] {
+                    Step::Attach { shard, .. } => run.iter().position(|turn| reserves(turn, shard)),
+                    _ => None,
+                },
+                Turn::Retire(..) => None,
+            };
+            match reserve.filter(|&reserve| reserve > at) {
+                Some(reserve) => {
+                    let attach = run.remove(at);
+                    run.insert(reserve, attach);
+                }
+                None => at += 1,
+            }
+        }
         run.extend(released.into_iter().map(Turn::Step));
         run
     }
