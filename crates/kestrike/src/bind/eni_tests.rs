@@ -14,7 +14,7 @@ use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
 use super::fake_routes::{self, Hop, READ6, Route, Rule};
 use super::fixture::{
     ENI, ENI_BDF, ENI_MAC, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
-    NET_DEV_HEADER, hold_readers, make_fifo, mountinfo, neighbor_entry, net_dev_line,
+    NET_DEV_HEADER, OpenWatch, hold_readers, make_fifo, mountinfo, neighbor_entry, net_dev_line,
     rename_listed, tmpfs_or_temp_dir,
 };
 use super::host::{Census, Fed, Host, Kernel, Started, SysfsKernel};
@@ -3789,11 +3789,13 @@ fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
 /// A capture judges the mounts over the route census ahead of each reading's open. A mount that covers
 /// `rt6_stats` from the IPv6 program's run on, behind the reading its feed took, refuses the capture with `ip`:
 /// the file behind such a mount holds counts that are not the kernel's, here the same still counts, which a
-/// capture that judged the mounts at its first reading alone would take. The census is scripted read by read, six
-/// reads of the same counts: four around the two listings of the address table, the reading the IPv6 program's
-/// feed takes and the reading behind its run. The covered census stays unopened: the capture leaves the sixth
-/// read untaken, where a capture that opened the census ahead of its judgment of the mounts would take it and
-/// refuse with the same word. The same change with the mount at another path passes and takes all six.
+/// capture that judged the mounts at its first reading alone would take. The census is the fixture's file of
+/// still counts, under a watch of its opens. The readings ahead of the mount open it, the four around the two
+/// listings of the address table and the one the IPv6 program's feed takes, and the step that places the mount
+/// reads those opens off the watch. Behind the mount the covered census stays unopened: the watch shows no open,
+/// where a capture that opened the census ahead of its judgment of the mounts would show one, whether or not it
+/// read the file, and refuse with the same word. The same change with the mount at another path passes, and the
+/// watch shows the open of the reading behind the run.
 #[test]
 fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() {
     const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
@@ -3802,27 +3804,30 @@ fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() 
          fe80{}5 03 40 20 80     ens6\n",
         "0".repeat(27)
     );
-    let still = rt6_stats(2, 0);
-    for (over, answer, untaken) in [
+    for (over, answer, opened) in [
         (
             "/proc/self/net/rt6_stats",
             Err(EniError::Unverifiable("ip")),
-            1,
+            false,
         ),
-        ("/proc/self/net/other", Ok(()), 0),
+        ("/proc/self/net/other", Ok(()), true),
     ] {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         fixture.mounts(MOUNTS);
         fixture.file("proc/thread-self/net/if_inet6", &addresses);
-        let stats = table_reads(
-            &fixture,
-            "proc/thread-self/net/rt6_stats",
-            &[still.as_str(); 6],
-        );
+        let census = fixture.root.join("proc/thread-self/net/rt6_stats");
+        let watch = std::rc::Rc::new(OpenWatch::on(&census));
+        let ahead = std::rc::Rc::clone(&watch);
         let table = fixture.root.join("proc/thread-self/mountinfo");
         let mounted = mountinfo(&format!("{MOUNTS}tmpfs {over} tmpfs rw 0 0\n"), "/");
-        let mount = Box::new(move || fs::write(table, mounted).unwrap());
+        let mount = Box::new(move || {
+            assert!(
+                ahead.opened(),
+                "premise: the readings ahead of the mount open the census"
+            );
+            fs::write(table, mounted).unwrap();
+        });
         kernel.during_run.replace(Some((READ6[1].into(), mount)));
         assert_eq!(
             fixture.host.net_state(&kernel, "ens6").map(drop),
@@ -3834,9 +3839,9 @@ fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() 
             "premise: the mount at {over} was placed"
         );
         assert_eq!(
-            stats.left(),
-            untaken,
-            "the census reads left untaken beside a mount at {over}"
+            watch.opened(),
+            opened,
+            "an open of the census behind a mount at {over}"
         );
     }
 }
