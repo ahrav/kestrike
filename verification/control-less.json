@@ -129,7 +129,6 @@
   "readiness-machine-opens-fills-only-at-live",
   "reconciler-status-codec-bounded-labelled-and-authenticated",
   "record-generation-column-names-every-record-s-writer",
-  "recovery-ancestry-codec-verified",
   "recovery-arms-the-watchdog-before-every-blocking-stage",
   "recovery-helper-cancellation-adopts-no-stale-terminal",
   "recovery-status-maps-each-refusal-to-its-label-store-class-and-next-step",
