@@ -3002,6 +3002,64 @@ fn a_full_ask_behind_a_throttled_ask_takes_a_deadline_of_its_own() {
 }
 
 #[test]
+fn a_pause_that_would_reach_a_throttled_ask_s_deadline_is_refused_with_no_sleep() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(200);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    let inside = Instant::now();
+    assert!(
+        table.pause(10_000).is_some(),
+        "a pause that ends inside the deadline is taken"
+    );
+    assert!(inside.elapsed() >= Duration::from_millis(10));
+    let refused = Instant::now();
+    assert_eq!(
+        table.pause(400_000),
+        None,
+        "the wrong form sleeps 400 ms, past a deadline of 200 ms"
+    );
+    assert!(refused.elapsed() < Duration::from_millis(100));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    assert_eq!(limits.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_pause_behind_a_committed_ask_is_taken_whole_and_a_zero_pause_reads_the_clock() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(40);
+    let (fake, _, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    let committed = table.write_asked(&asked, Ask::Full);
+    assert_eq!(committed.0, [Ok(Version::new(5).unwrap())]);
+    let whole = Instant::now();
+    assert!(
+        table.pause(60_000).is_some(),
+        "the wrong form bounds a pause by the last ask's start whatever its reply"
+    );
+    assert!(whole.elapsed() >= Duration::from_millis(60));
+    let again = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let throttled = table.write_asked(&again, Ask::Full);
+    assert!(
+        matches!(&throttled.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(short + Duration::from_millis(10));
+    assert!(
+        table.pause(0).is_some(),
+        "a zero pause behind a spent deadline returns the clock"
+    );
+}
+
+#[test]
 fn a_full_ask_takes_the_service_deadline_and_reads_brisk_only_where_it_commits() {
     use kestrike::storage::store::{Ask, Pace};
     let (fake, limits, mut table) = limited(DEADLINE);

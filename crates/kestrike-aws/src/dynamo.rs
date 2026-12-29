@@ -433,8 +433,19 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         budget(key).unwrap_or(0)
     }
 
+    /// `pause` returns `None` before sleeping if `asked` is set and the requested nonzero delay would reach or
+    /// exceed the `Ask::Rest` deadline measured from `asked`.
     fn pause(&mut self, us: u64) -> Option<u64> {
-        std::thread::sleep(Duration::from_micros(us));
+        let pause = Duration::from_micros(us);
+        let now = Instant::now();
+        let full = self.client.deadline_from_now();
+        let spent = (self.asked).is_some_and(|asked| {
+            (now.checked_add(pause)).is_none_or(|end| end >= asked + (full - now))
+        });
+        if us > 0 && spent {
+            return None;
+        }
+        std::thread::sleep(pause);
         Some(micros(self.opened.elapsed()))
     }
 

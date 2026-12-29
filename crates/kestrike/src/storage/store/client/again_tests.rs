@@ -1,5 +1,5 @@
 use crate::failover::records::{CoveragePage, Record, ShardRecord};
-use crate::storage::store::sim::{Arm, Asking, MemLog, Shared};
+use crate::storage::store::sim::{Arm, Asking, FULL_US, MemLog, Shared};
 use crate::storage::store::{
     Ask, Client, Key, Pace, Read, RecordClass, StoreError, Tallied, Version, Write,
 };
@@ -161,7 +161,7 @@ fn a_write_throttled_at_every_ask_ends_unknown_after_the_longest_hold() {
 }
 
 #[test]
-fn the_first_ask_s_deadline_ends_the_asks_with_no_request_past_it() {
+fn a_pause_that_would_reach_the_first_ask_s_deadline_is_not_taken_and_the_asks_end() {
     let (store, asking, mut client) = clocked();
     let before = version(&store);
     asking.every.set(Some(Arm::Throttled { commit: false }));
@@ -172,12 +172,52 @@ fn the_first_ask_s_deadline_ends_the_asks_with_no_request_past_it() {
     );
     assert_eq!(
         asks(&asking),
-        [Ask::Full, Ask::Rest, Ask::Rest, Ask::Rest],
-        "asks at 0, 250 and 750 ms, and one at 1,750 ms that the store does not send"
+        [Ask::Full, Ask::Rest, Ask::Rest],
+        "asks at 0, 250 and 750 ms; the wrong form pauses 1,000 ms more and asks at 1,750 ms"
+    );
+    assert_eq!(
+        asking.clock.get(),
+        Some(750_000),
+        "the call ends inside the first ask's deadline of 1 s"
     );
     let read = 1;
     assert_eq!(store.0.borrow().requests(&key()), sent + read + 3);
+    assert_eq!(unknown(&client), 3);
     assert_eq!(version(&store), before);
+}
+
+#[test]
+fn a_pause_is_taken_where_it_ends_ahead_of_the_deadline_and_refused_where_it_ends_at_it() {
+    for (hold, asked, clock) in [
+        (FULL_US - 1, vec![Ask::Full, Ask::Rest], FULL_US - 1),
+        (FULL_US, vec![Ask::Full], 0),
+    ] {
+        let (_, asking, mut client) = clocked();
+        asking.every.set(Some(Arm::Throttled { commit: false }));
+        assert_eq!(
+            written(&mut client, (hold, hold)).err(),
+            Some(StoreError::Unknown)
+        );
+        assert_eq!(asks(&asking), asked, "a pause of {hold} us");
+        assert_eq!(asking.clock.get(), Some(clock), "a pause of {hold} us");
+    }
+}
+
+#[test]
+fn an_ask_whose_turn_comes_at_the_first_ask_s_deadline_is_not_sent() {
+    let (store, asking, mut client) = clocked();
+    asking.every.set(Some(Arm::Throttled { commit: false }));
+    let sent = store.0.borrow().requests(&key());
+    let clock = asking.clock.clone();
+    *asking.rest.borrow_mut() = Some(Box::new(move || clock.set(Some(FULL_US))));
+    assert_eq!(written(&mut client, HOLDS).err(), Some(StoreError::Unknown));
+    assert_eq!(asks(&asking), [Ask::Full, Ask::Rest]);
+    let read = 1;
+    assert_eq!(
+        store.0.borrow().requests(&key()),
+        sent + read + 1,
+        "the store sends the first ask alone"
+    );
 }
 
 #[test]
