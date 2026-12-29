@@ -1323,8 +1323,8 @@ impl FileLog {
         self.table = None;
         let (owner, mark) = (owner()?, Watermark::default());
         let (slots, create) = (mark.doubled(), Published::Create);
-        self.table = Some(written(&self.dir, &self.name, &mark, slots, create, owner)?);
-        Ok(())
+        let table = written(&self.dir, &self.name, &mark, slots, create, owner)?;
+        self.kept(table)
     }
 
     pub(crate) fn pinned(&self) -> io::Result<File> {
@@ -1437,15 +1437,9 @@ impl WatermarkLog for FileLog {
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
         let owner = owner()?;
-        self.table = Some(written(
-            &self.dir,
-            &self.name,
-            mark,
-            mark.doubled(),
-            Published::Replace,
-            owner,
-        )?);
-        Ok(())
+        let (slots, replace) = (mark.doubled(), Published::Replace);
+        let table = written(&self.dir, &self.name, mark, slots, replace, owner)?;
+        self.kept(table)
     }
 
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
@@ -1590,11 +1584,27 @@ impl FileLog {
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
             }
         };
+        self.kept(table)?;
+        Ok(mark)
+    }
+
+    /// Keeps `table`, the file of a whole write of the log, as the log's open file only where the log's name
+    /// links that file behind the write's return, which `links_placed` reads on the entry at the name and on
+    /// the file's link count. A file the name does not link holds marks that no load of the name reads, and a
+    /// write that returned success over it would let the client admit a watermark the log does not hold
+    /// (WATERMARK). Each caller clears the open file ahead of its write, so the log holds none behind a
+    /// refusal, and the next raise records whole.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where the name links another file than `table`'s; the look's own error otherwise, which is
+    /// `NotFound` where the name links nothing.
+    fn kept(&mut self, table: Table) -> io::Result<()> {
         if !self.dir.links_placed(&self.name, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.table = Some(table);
-        Ok(mark)
+        Ok(())
     }
 }
 
