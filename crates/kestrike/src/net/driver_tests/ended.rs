@@ -4,12 +4,12 @@ use crate::net::OwnerConfig;
 use crate::net::driver::{OperationId, Outcome, Request, Standing, Taken, Terminal};
 use crate::net::frame::{Kind, Status};
 use crate::net::link::Faults;
-use crate::net::owner_tests::{FOUR_SLOTS, key, payload};
+use crate::net::owner_tests::{FOUR_SLOTS, client_config, key, payload};
 use crate::net::requests::RequestId;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::storage::CacheVersion;
 
-use super::{SIZES, Scene, Sizes, scene_sized, scene_with, slot_zero};
+use super::{ROUND_US, SIZES, Scene, Sizes, scene_sized, scene_with, slot_zero};
 
 const WAIT_US: u64 = 1_000_000;
 
@@ -690,5 +690,176 @@ fn puts_behind_an_upload_whose_replies_one_dead_flow_lost_take_another_wire_slot
                 "the session stands throughout"
             );
         },
+    );
+}
+
+/// What a put whose resends ran out left: its terminal, the time of the round whose turn first left its PUT BEGIN on the link, the gets that completed beside it, the PUT CANCELs that reached the owner, the owner's count of the puts it began, cancelled and published, and the session policy's standing behind the round that wrote the terminal.
+struct Spent {
+    terminal: Terminal,
+    began_us: u64,
+    gets: u32,
+    cancels: usize,
+    puts: (u64, u64, u64),
+    standing: Standing,
+}
+
+/// A put of `fresh` in a scene of `sizes` over a link under `rules`, rounded until it ends, with a get of a stored object in flight beside it from the round behind its submit: each get that ends is complete, and the next is asked in the round that took it.
+fn put_beside_gets(sizes: Sizes, rules: Vec<Rule>, fresh: &[u8]) -> Spent {
+    let stored = payload(200_000, 0xB0B);
+    let mut spent = None;
+    scene_sized(
+        0x1055,
+        slot_zero,
+        &[(key(1), 40, &stored[..])],
+        sizes,
+        |mut scene| {
+            scene.open(1);
+            install(&scene, rules);
+            let put = scene.submit(key(3), put_of(7, fresh), fresh, WAIT_US);
+            let submitted = scene.turn;
+            let (mut began_us, mut get, mut gets) = (None, None, 0);
+            let terminal = loop {
+                assert!(
+                    scene.turn <= submitted + WAIT_US / ROUND_US,
+                    "the put ends by its deadline"
+                );
+                let now = scene.now();
+                scene.round();
+                if !scene.begins.is_empty() {
+                    began_us.get_or_insert(now);
+                }
+                if let Some(Taken::Done(terminal)) = get.map(|get| scene.take(get)) {
+                    assert_eq!(
+                        (terminal.outcome, terminal.status),
+                        (Outcome::Complete, None),
+                        "a get beside the put"
+                    );
+                    (get, gets) = (None, gets + 1);
+                }
+                if get.is_none() {
+                    get = Some(scene.submit(key(1), Request::Get, &[], WAIT_US));
+                }
+                if let Taken::Done(terminal) = scene.take(put) {
+                    break terminal;
+                }
+            };
+            let puts = scene.owner.as_ref().expect("an owner stands").put_report();
+            spent = Some(Spent {
+                terminal,
+                began_us: began_us.expect("a PUT BEGIN left ahead of the put's ending"),
+                gets,
+                cancels: put_cancels(&scene),
+                puts: (puts.begun, puts.cancelled, puts.published),
+                standing: scene.driver.record().standing,
+            });
+        },
+    );
+    spent.expect("the scene ran")
+}
+
+/// Every frame of `kind` toward the client.
+fn toward_the_client(kind: Kind) -> Selector {
+    Selector::All(vec![Selector::Kind(kind), Selector::Toward(0)])
+}
+
+/// The upload retry interval of the fixtures' client, and the time from an upload's first PUT BEGIN to the turn that finds the resends of that BEGIN spent: the first send and each of the `attempts` resends waits one interval for its reply.
+fn resends_spent_us() -> (u64, u64) {
+    let upload = client_config(0).upload;
+    (
+        upload.retry_us,
+        (u64::from(upload.attempts) + 1) * upload.retry_us,
+    )
+}
+
+/// Holds `spent`'s terminal to `ending`, its outcome, status and endpoint, and the owner's side to `owner`: the PUT CANCELs that reached it and the puts it began, cancelled and published.
+fn ended_as(
+    spent: &Spent,
+    ending: (Outcome, Option<Status>, Option<u32>),
+    owner: (usize, (u64, u64, u64)),
+) {
+    let terminal = &spent.terminal;
+    assert_eq!(
+        (terminal.outcome, terminal.status, terminal.endpoint),
+        ending,
+        "the put's terminal"
+    );
+    assert_eq!(
+        (spent.cancels, spent.puts),
+        owner,
+        "the PUT CANCELs that reached the owner, and the puts it began, cancelled and published"
+    );
+}
+
+/// The link loses each PUT AUTHORITY toward the client, so the upload's BEGINs spend its resends while the owner holds it, and a datagram of a get beside it draws its PUT CANCEL. The owner ends the upload at that PUT CANCEL and answers status 18, which the terminal carries with the owner's endpoint. A driver that ends the put in the turn that finds its resends spent writes `Unknown` ahead of that answer.
+#[test]
+fn a_put_whose_resends_ran_out_ends_failed_on_the_owner_s_answer_to_its_put_cancel() {
+    let fresh = payload(1_000, 0xB0C);
+    let authority = Rule::new(toward_the_client(Kind::PutAuthority), Effect::Drop);
+    let spent = put_beside_gets(SIZES, vec![authority], &fresh);
+    assert!(spent.gets > 0, "gets completed beside the put");
+    ended_as(
+        &spent,
+        (Outcome::Failed, Some(Status::Cancelled), Some(0)),
+        (1, (1, 1, 0)),
+    );
+}
+
+/// The link loses the PUT RESULT of the publication and of each PREPARE the client sends again for it, the first resend and each of the `attempts` behind it, so the upload's resends run out behind an object the owner published. The owner answers the upload's PUT CANCEL with that PUT RESULT once more, which the link delivers. A driver that ends the put in the turn that finds its resends spent writes `Unknown` ahead of that answer.
+#[test]
+fn a_put_whose_resends_ran_out_ends_published_on_the_owner_s_answer_to_its_put_cancel() {
+    let fresh = payload(1_000, 0xB0C);
+    let lost = client_config(0).upload.attempts + 2;
+    let result = Rule::new(toward_the_client(Kind::PutResult), Effect::Drop).window(0, lost);
+    let spent = put_beside_gets(SIZES, vec![result], &fresh);
+    assert!(spent.gets > 0, "gets completed beside the put");
+    ended_as(&spent, (Outcome::Published, None, Some(0)), (1, (1, 0, 1)));
+}
+
+/// As the case of the failed put, with the owner's PUT ERROR lost as well: the owner ends the upload at the PUT CANCEL and no answer reaches the client. The put ends `Unknown` one upload retry interval behind the turn that found its resends spent, give or take a round. It rejects a driver that waits for the answer to the put's deadline, and one that writes `Failed` for a PUT CANCEL that left with no answer read. The scene's fetch retry interval is a third of its upload's, so the case also rejects a wait of the lesser of the client's two retry intervals.
+#[test]
+fn a_put_whose_put_cancel_draws_no_answer_ends_unknown_one_retry_interval_behind_its_spent_resends()
+{
+    let fresh = payload(1_000, 0xB0C);
+    let (retry_us, spent_us) = resends_spent_us();
+    let sizes = Sizes {
+        retries: Some((retry_us / 3, retry_us)),
+        ..SIZES
+    };
+    let lost = [Kind::PutAuthority, Kind::PutError];
+    let rules = lost.map(|kind| Rule::new(toward_the_client(kind), Effect::Drop));
+    let spent = put_beside_gets(sizes, rules.into(), &fresh);
+    assert!(spent.gets > 0, "gets completed beside the put");
+    ended_as(&spent, (Outcome::Unknown, None, None), (1, (1, 1, 0)));
+    let (waited_us, due_us) = (
+        spent.terminal.decided_us - spent.began_us,
+        spent_us + retry_us,
+    );
+    assert!(
+        waited_us.abs_diff(due_us) <= ROUND_US,
+        "the put ends {waited_us} us behind its first BEGIN, and its ending is due {due_us} us behind it"
+    );
+}
+
+/// No datagram reaches the client from the put's submit on, so nothing draws a PUT CANCEL and no answer can come. The put ends `Unknown` in the turn that finds its resends spent, and its silence opens a session in that turn. It rejects a driver that waits for an answer under an owner the client has not heard since the put's admission.
+#[test]
+fn a_put_that_heard_nothing_since_its_admission_ends_unknown_where_its_resends_are_spent_and_shows_its_silence()
+ {
+    let fresh = payload(1_000, 0xB0C);
+    let silence = Rule::new(Selector::Toward(0), Effect::Drop);
+    let spent = put_beside_gets(SIZES, vec![silence], &fresh);
+    assert_eq!(spent.gets, 0, "no reply of a get reached the client");
+    ended_as(&spent, (Outcome::Unknown, None, None), (0, (1, 0, 0)));
+    let (_, due_us) = resends_spent_us();
+    let waited_us = spent.terminal.decided_us - spent.began_us;
+    assert!(
+        waited_us.abs_diff(due_us) <= ROUND_US,
+        "the put ends {waited_us} us behind its first BEGIN, and its ending is due {due_us} us behind it"
+    );
+    assert_eq!(
+        spent.standing,
+        Standing::Opening {
+            began_us: spent.terminal.decided_us
+        },
+        "the put's silence opened a session in the turn that ended it"
     );
 }
