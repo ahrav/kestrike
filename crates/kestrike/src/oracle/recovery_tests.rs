@@ -1433,7 +1433,10 @@ fn with_no_witness_an_entry_is_owed_under_the_attempt_that_lands() {
 ///
 /// A cover that T1 acknowledges across its restore of A can only follow the
 /// restore, so A is a member of the account, and one that T1 never served
-/// fails it. Where T1 restores nothing the same cover removes A.
+/// fails it. Where T1 restores nothing the same cover removes A. A
+/// publication of B that overlaps the attempts in T0 may have superseded A
+/// ahead of the restore, which T1 may still make from its cut. So it keeps A
+/// out of the account, and one that timed out leaves the exclusion unknown.
 #[test]
 fn an_effect_excuses_an_omission_only_beside_the_landed_publication() {
     use super::preservation::{NEVER_SERVED, preserved};
@@ -1511,6 +1514,29 @@ fn an_effect_excuses_an_omission_only_beside_the_landed_publication() {
         };
         assert_eq!((failed.rule.text(), failed.op), (NEVER_SERVED, captured));
         assert_eq!(account(false).0, Ok(0), "{}", name("nothing restored"));
+
+        let superseded = |acknowledged: bool| {
+            let mut s = Script::new();
+            let mut other = s.begin_publish(K, B, BODY, None);
+            other.set_version(8);
+            attempts(&mut s, witnessed);
+            if acknowledged {
+                s.close(other, Some(ACK));
+            } else {
+                s.close_custody(other, TIMED_OUT);
+            }
+            let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            RESTORES(&mut s);
+            let history = s.finish();
+            judges(&name("B across A, A restored"), &history, Due::Passes);
+            let members = preserved(&history).map(|accounts| accounts[0].members);
+            (members, captured)
+        };
+        assert_eq!(superseded(true).0, Ok(0), "{}", name("superseded"));
+        let (exclusion, op) = superseded(false);
+        let unknown = Verdict::Inconclusive(Inconclusive::UnknownExclusion { op });
+        assert_eq!(exclusion, Err(unknown), "{}", name("may be superseded"));
     }
 }
 
