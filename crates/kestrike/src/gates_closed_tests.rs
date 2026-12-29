@@ -383,7 +383,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 22] = [
+const LAB_SOURCES: [&str; 23] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
@@ -400,6 +400,7 @@ const LAB_SOURCES: [&str; 22] = [
     "crates/kestrike/src/native/pci.rs",
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
+    ACCEPTANCE,
     DEVICE_MOD,
     PORTABLE,
     SCRIPTED,
@@ -410,6 +411,7 @@ const LAB_SOURCES: [&str; 22] = [
 
 /// This file.
 const RULE: &str = "crates/kestrike/src/gates_closed_tests.rs";
+const ACCEPTANCE: &str = "crates/kestrike/src/storage/device/acceptance.rs";
 const BIND_MOD: &str = "crates/kestrike/src/bind/mod.rs";
 const CONFIG: &str = "crates/kestrike/src/host/config.rs";
 const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
@@ -553,6 +555,36 @@ const GUARD: &str = concat!(
     "    \"kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER\"\n",
     ");\n",
 );
+
+const SELECTED: &str = r#"#[cfg(any(test, all(feature = "measure", kestrike_lab)))]
+pub(super) fn serving_selected(kind: DeviceKind) -> bool {
+    assumed(kind)
+}
+
+#[cfg(not(any(test, all(feature = "measure", kestrike_lab))))]
+pub(super) const fn serving_selected(_: DeviceKind) -> bool {
+    false
+}
+
+#[cfg(not(any(test, all(feature = "measure", kestrike_lab))))]
+const _: () = assert!(
+    !serving_selected(DeviceKind::Ebs)
+        && !serving_selected(DeviceKind::Nvme)
+        && !serving_selected(DeviceKind::Hdd),
+    "only the crate's tests and a lab build of the measuring program select a single-reach kind that a serving admission accepts"
+);
+"#;
+
+const JOINED: [&str; 2] = [
+    r#"all(feature="measure",kestrike_lab"#,
+    r#"all(kestrike_lab,feature="measure""#,
+];
+
+const MEASURING: [&str; 3] = ["assume_label", "assume_supplies", "device::measure"];
+
+const LAB_COMMANDS: [&str; 2] = ["\"${lab[@]}\"", "\"${lab_rustdoc[@]}\""];
+
+const WIDER: [&str; 5] = ["--all-features", "--features", "-F", "--workspace", "--all"];
 
 /// The text that opens a build script's directive for a cfg, in either spelling of Cargo's prefix.
 const EMITS: &str = "rustc-cfg=";
@@ -2840,6 +2872,58 @@ fn item_findings(files: &Reading) -> Vec<String> {
     found
 }
 
+fn selection_findings(files: &Reading) -> Vec<String> {
+    static ALONE: Kept<bool> = Kept::new();
+    static JOINS: Kept<usize> = Kept::new();
+    let map = files.files;
+    let text = |path: &str| map.get(path).map(String::as_str).unwrap_or_default();
+    let mut found = Vec::new();
+    let held = text(ACCEPTANCE).matches(SELECTED).count() == 1
+        && files.kept(&ALONE, "", ACCEPTANCE, text(ACCEPTANCE), || {
+            stands_alone(text(ACCEPTANCE), SELECTED)
+        });
+    if !held {
+        found.push(format!(
+            "clause 8: {ACCEPTANCE} holds the serving selection otherwise than once, at the file's top level, with the text the rule lists"
+        ));
+    }
+    for (path, source) in files.holding(LAB) {
+        let joins = || {
+            let packed: String = source.split_whitespace().collect();
+            JOINED.iter().map(|join| packed.matches(join).count()).sum()
+        };
+        let listed = if path == ACCEPTANCE { 3 } else { 0 };
+        if path != RULE && files.kept(&JOINS, "", path, source, joins) > listed {
+            found.push(format!(
+                "clause 8: {path} joins the feature measure and {LAB} in a further predicate"
+            ));
+        }
+    }
+    for name in MEASURING {
+        for (path, _) in files.holding(name) {
+            if path.starts_with("crates/kestrike-aws/") {
+                found.push(format!("clause 8: {path} names {name}"));
+            }
+        }
+    }
+    for (path, manifest) in map.iter().filter(|(path, _)| path.ends_with("Cargo.toml")) {
+        if path != "crates/kestrike/Cargo.toml" && manifest.contains("\"measure\"") {
+            found.push(format!("clause 8: {path} turns on the feature measure"));
+        }
+    }
+    let measures = |line: &str| {
+        let lab = LAB_COMMANDS.iter().any(|command| line.contains(command));
+        lab && (line.contains("measure")
+            || line.split_whitespace().any(|word| WIDER.contains(&word)))
+    };
+    if text(LANE).lines().any(measures) {
+        found.push(format!(
+            "clause 8: {LANE} can turn on the feature measure in a command of its lab step"
+        ));
+    }
+    found
+}
+
 /// Each finding of the rule over `files`. Where a text stands outside its kind's closed form, the findings are
 /// those of the forms alone, each opening with the row of the module's table that refuses the text
 /// ([`form_findings`]): the readers behind the forms read no such text as the compiler or Cargo does.
@@ -2857,6 +2941,7 @@ fn findings(files: &Files) -> Vec<String> {
     found.extend(marker_findings(files));
     found.extend(unsafe_findings(files));
     found.extend(item_findings(files));
+    found.extend(selection_findings(files));
     found
 }
 
@@ -4126,6 +4211,76 @@ fn each_planted_opening_fails_its_own_clause() {
         (GATE, GUARD, &nested, UNDER),
         (GATE, GUARD, &decoyed, UNDER),
     ];
+    const SELECTION: &str = "clause 8: crates/kestrike/src/storage/device/acceptance.rs holds the serving selection otherwise than once, at the file's top level, with the text the rule lists";
+    const SWITCHES: &str = "#[cfg(any(test, all(feature = \"measure\", kestrike_lab)))]\npub(super) fn serving_selected(";
+    let selected: [(&str, &str, &str, &str); 11] = [
+        (
+            ACCEPTANCE,
+            SWITCHES,
+            "#[cfg(any(test, feature = \"measure\"))]\npub(super) fn serving_selected(",
+            SELECTION,
+        ),
+        (
+            ACCEPTANCE,
+            SWITCHES,
+            "#[cfg(any(test, kestrike_lab))]\npub(super) fn serving_selected(",
+            SELECTION,
+        ),
+        (
+            ACCEPTANCE,
+            "pub(super) fn serving_selected(kind: DeviceKind) -> bool {\n    assumed(kind)\n",
+            "pub(super) fn serving_selected(_: DeviceKind) -> bool {\n    true\n",
+            SELECTION,
+        ),
+        (
+            SPDK_MOD,
+            "#[cfg(any(test, kestrike_lab))]\nmod marked_start;",
+            "#[cfg(any(test, all(kestrike_lab, feature = \"measure\")))]\nmod marked_start;",
+            "clause 8: crates/kestrike/src/storage/device/spdk/mod.rs joins the feature measure and kestrike_lab in a further predicate",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    kestrike::storage::device::measure();",
+            "clause 8: crates/kestrike-aws/src/bin/kestrike-owner/main.rs names device::measure",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _selected = assume_label(kind);",
+            "clause 8: crates/kestrike-aws/src/bin/kestrike-owner/main.rs names assume_label",
+        ),
+        (
+            AWS,
+            "\n[dependencies]\n",
+            "\n[dependencies]\nspare = { path = \"../kestrike\", features = [\"measure\"] }\n",
+            "clause 8: crates/kestrike-aws/Cargo.toml turns on the feature measure",
+        ),
+        (
+            LANE,
+            "\"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner",
+            "\"${lab[@]}\" build --locked -p kestrike-aws --features kestrike/measure --bin kestrike-owner",
+            "clause 8: scripts/rust-lane.sh can turn on the feature measure in a command of its lab step",
+        ),
+        (
+            LANE,
+            "\"${lab_rustdoc[@]}\" test --locked -p kestrike --doc",
+            "\"${lab_rustdoc[@]}\" test --locked -p kestrike --features measure --doc",
+            "clause 8: scripts/rust-lane.sh can turn on the feature measure in a command of its lab step",
+        ),
+        (
+            LANE,
+            "\"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner",
+            "\"${lab[@]}\" build --locked -p kestrike-aws --all-features --bin kestrike-owner",
+            "clause 8: scripts/rust-lane.sh can turn on the feature measure in a command of its lab step",
+        ),
+        (
+            LANE,
+            "\"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner",
+            "\"${lab[@]}\" build --locked -p kestrike-aws --workspace --bin kestrike-owner",
+            "clause 8: scripts/rust-lane.sh can turn on the feature measure in a command of its lab step",
+        ),
+    ];
     // The rows of the closed forms, a table of their own beside the two above: each plants one text that
     // stands outside a form, or that a reading of the forms counts, and draws the one finding of its row. The
     // last two rows plant in a gate type's field list, which clause 1 compares whole, and in the workspace's
@@ -4446,7 +4601,8 @@ fn each_planted_opening_fails_its_own_clause() {
     ];
     let mut files = tree().clone();
     let mut passed = Vec::new();
-    for (path, from, to, finding) in plants.into_iter().chain(marked).chain(outside) {
+    let rows = plants.into_iter().chain(marked).chain(selected);
+    for (path, from, to, finding) in rows.chain(outside) {
         let original = files[path].clone();
         assert!(original.contains(from), "{path}: {from}");
         files = edited(files, path, |text| text.replacen(from, to, 1));
