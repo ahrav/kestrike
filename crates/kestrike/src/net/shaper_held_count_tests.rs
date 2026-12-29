@@ -1,5 +1,5 @@
-//! "A new shaper admits everything. Each [`Shaper::CONTROL_US`] the endpoint reports the device's exceeded
-//! count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers
+//! "A new shaper admits everything. Each [`Shaper::CONTROL_US`], or each [`Shaper::HELD_US`] while an unshaped
+//! shaper's count has held that long, the endpoint reports the device's exceeded count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers
 //! the rate by an eighth, and a count that held raises it by [`Shaper::STEP`], so the rate saws just below the share
 //! whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket
 //! holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the
