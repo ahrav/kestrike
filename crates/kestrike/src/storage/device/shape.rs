@@ -204,8 +204,6 @@ pub(crate) struct KindFacts {
     pub(crate) best_fit: bool,
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
-    /// When `ring_each` is true, each submit of the kind's driver rings the submission doorbell.
-    pub(crate) ring_each: bool,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
     pub(crate) classes: bool,
@@ -603,18 +601,6 @@ impl AttachShape {
         DeviceKind::parse(kind).map(Self::facts)
     }
 
-    #[cfg(not(test))]
-    const NVME_RING_EACH: bool = true;
-    /// A test build under `KESTRIKE_MEASURE_BELL=poll` keeps the delayed doorbell on `nvme`.
-    #[cfg(test)]
-    const NVME_RING_EACH: bool = match option_env!("KESTRIKE_MEASURE_BELL") {
-        None => true,
-        Some(value) => match value.as_bytes() {
-            b"poll" => false,
-            _ => panic!("KESTRIKE_MEASURE_BELL takes one value, poll"),
-        },
-    };
-
     pub(crate) const fn facts(kind: DeviceKind) -> KindFacts {
         match kind {
             DeviceKind::Ebs => KindFacts {
@@ -627,7 +613,6 @@ impl AttachShape {
                 best_fit: true,
                 hold_full: true,
                 write_join: 262_144,
-                ring_each: false,
                 whole_unit: false,
                 classes: true,
                 one_copy: false,
@@ -644,7 +629,6 @@ impl AttachShape {
                 best_fit: false,
                 hold_full: false,
                 write_join: 0,
-                ring_each: Self::NVME_RING_EACH,
                 whole_unit: true,
                 classes: false,
                 one_copy: true,
@@ -661,7 +645,6 @@ impl AttachShape {
                 best_fit: false,
                 hold_full: false,
                 write_join: 262_144,
-                ring_each: false,
                 whole_unit: false,
                 classes: true,
                 one_copy: true,

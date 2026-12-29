@@ -3151,17 +3151,11 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
         .unwrap_or_else(|error| panic!("{why}: {error}"));
         let disk = inspected.into_disk();
         let (connected, allocated) = SCRIPT.with_borrow(|script| {
-            let allocated = script
-                .allocated
-                .map(|(entries, _, delayed)| (entries, delayed));
+            let allocated = script.allocated.map(|(entries, ..)| entries);
             (script.connected_queue_size, allocated)
         });
         assert_eq!(connected, Some(asked), "{why}: the connect's ask");
-        assert_eq!(
-            allocated,
-            Some((entries, row != 1)),
-            "{why}: the qpair's entries, and its doorbell rung by each submit on nvme and by the poll elsewhere"
-        );
+        assert_eq!(allocated, Some(entries), "{why}: the qpair's entries");
         let granted = QueueGrant {
             entries,
             commands,
