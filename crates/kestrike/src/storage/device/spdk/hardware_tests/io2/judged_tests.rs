@@ -1482,7 +1482,9 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         body: 1,
     };
     let pattern = Pattern::new(6, 1, vec![class], &[1]).unwrap();
-    let header = Header::new("made-run-1", 1, pattern.seed, pattern.keys);
+    // A cycle past the first: a form that states the first whatever it is asked with fails here.
+    let asked = ("made-run-1", 7);
+    let header = Header::new(asked.0, asked.1, pattern.seed, pattern.keys);
     let own = resulted(&WHOLE, ("made-run-1", 1), "made").unwrap();
     let _live = crate::bind::fixture::Live::enter();
     let mut book = Book::create(dir.path(), &header).unwrap();
@@ -1490,11 +1492,11 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         header,
         lines: Vec::new(),
     };
-    let open = super::cell_form::refused_open(("made-run-1", 1), "made");
+    let open = super::cell_form::refused_open(asked, "made");
     let refused = (open.open, open.generation, open.session, open.owner_file);
     assert_eq!(refused, (Opened::Refused, None, None, false));
     let named = (open.run.as_str(), open.cycle, open.reason_code.as_str());
-    assert_eq!(named, ("made-run-1", 1, "made"));
+    assert_eq!(named, ("made-run-1", 7, "made"));
     assert_eq!(open.composition, Composition::Fixture);
     let scene = Scene {
         pattern: &pattern,
