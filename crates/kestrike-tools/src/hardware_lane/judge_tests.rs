@@ -8,7 +8,7 @@
 //! [`judge`] credits a receipt only beside the files of its run, which the script never read. Each
 //! writer of a receipt here therefore plants them with [`planted`]: the two transcripts of each
 //! recorded case beside the receipt, and the exit event the case records under `end` and the role's
-//! `end` event of the status 0 in the
+//! `end` event of the status 0, which names the last of those exit events, in the
 //! observer's log beside the receipt's directory. The stopped owner's receipt was recorded from a
 //! run with no observer directory and records no exit event; a case that asks a credit of it writes
 //! it with the events [`ended`] gives. No row of `judge` records a credit, since the script credited
@@ -131,8 +131,9 @@ fn transcripts(run: &Path, receipt: &Value) {
 /// in the directory `run`: the two transcripts [`transcripts`] lays, and, in
 /// `observer/<episode>.jsonl` of the directory that holds `run`, the exit event the case records
 /// under `end`, where it records one, and behind them the role's `end` event, of the section's
-/// `episode`, `profile` and `role`, with the status 0. A receipt with no object `hardware`, no
-/// array `cases` or no text `episode` gets no file.
+/// `episode`, `profile` and `role`, with the status 0 and, as `last_exit`, the `ordinal` of the
+/// exit event the last case records, where that event holds one. A receipt with no object
+/// `hardware`, no array `cases` or no text `episode` gets no file.
 fn planted(run: &Path, receipt: &Value) {
     let Value::Object(top) = receipt else { return };
     let Some(Value::Object(section)) = top.get("hardware") else {
@@ -157,6 +158,12 @@ fn planted(run: &Path, receipt: &Value) {
         end.insert(key, section.get(key).cloned().unwrap_or(Value::Null));
     }
     end.insert("status", Value::Integer(0_u64.into()));
+    let last = cases.last().and_then(|case| object(case).get("end"));
+    if let Some(Value::Object(exit)) = last
+        && let Some(ordinal) = exit.get("ordinal")
+    {
+        end.insert("last_exit", ordinal.clone());
+    }
     events.push_str(&json::line_sorted(&Value::Object(end)));
     events.push('\n');
     let observer = run.parent().expect("a run directory has a parent");
@@ -4622,6 +4629,153 @@ fn the_recorded_exit_events_stand_in_the_receipt_s_order_within_one_run_of_the_r
         split(&mixed),
         "the earlier run's receipt with the later run's last exit event"
     );
+}
+
+/// The judge's line for the stopped owner whose log, as the judge's line names it by `log`,
+/// holds behind its last case's exit event an `end` event that does not name that exit event.
+fn unnamed(log: &str) -> (u8, String, String) {
+    stopped_refused(&format!(
+        "the observer's log {log} holds an end event of the role behind its last case's exit \
+         event that does not name that exit event"
+    ))
+}
+
+/// The first `end` event behind a role's last recorded exit event must name that exit event:
+/// its `last_exit` and the exit event's `ordinal` are integers of one value. The stopped
+/// owner's receipt credits beside the log its run left, whose `end` event holds the ordinal of
+/// the second case's exit event. It is refused, by a reason that names the log, where that
+/// `end` event holds no `last_exit`, a null, the first case's ordinal, the ordinal as a float,
+/// as a text or as `true` where the ordinal is 1, and an ordinal one higher; and it is refused
+/// so with the status 5 as well, since the link is read ahead of the status. A receipt whose
+/// exit events hold no `ordinal` is refused beside an `end` event with no `last_exit` and
+/// beside one with a null: an absent ordinal names nothing. A judge that credits an `end`
+/// event by its place and status alone credits each of these but the status 5; one that
+/// compares the two by Python's `==` credits the float, and `true` beside 1; one that takes an
+/// absent link for an absent ordinal credits the receipt without ordinals; and one that reads
+/// the status first names the status 5.
+#[test]
+fn the_end_event_behind_a_role_s_last_case_names_that_case_s_exit_event() {
+    let mut written = Written::new();
+    let args = stopped_args(&mut written, receipt("stopped-owner"));
+    let section = object(member(object(receipt("stopped-owner")), "hardware"));
+    let episode = string(member(section, "episode"));
+    let log = resolved(&written.scratch.0).join(format!("../observer/{episode}.jsonl"));
+    let whole = planted_log(&log);
+    let [first, last, end] = whole.lines().collect::<Vec<_>>()[..] else {
+        panic!("the planted log holds two exit events and the role's end event: {whole}")
+    };
+    let judged = |args: &[OsString]| {
+        let judged = run_judge(args, |_: &Value| Ok(()), "", &Cell::new(0));
+        (judged.code, judged.out, judged.err)
+    };
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(judged(&args), credited, "the log as the run left it");
+    let ordinal = |line: &str| json::text(member(object(&parsed(line)), "ordinal"));
+    assert_eq!((ordinal(first), ordinal(last)), ("1".into(), "2".into()));
+    let link = r#""last_exit": 2, "#;
+    assert!(
+        end.contains(link),
+        "the end event names the last exit: {end}"
+    );
+    let at = shown(&log);
+    for (what, linked) in [
+        ("no link", ""),
+        ("a null", r#""last_exit": null, "#),
+        ("the first case's ordinal", r#""last_exit": 1, "#),
+        ("an ordinal one higher", r#""last_exit": 3, "#),
+        ("the ordinal as a float", r#""last_exit": 2.0, "#),
+        ("the ordinal as a text", r#""last_exit": "2", "#),
+    ] {
+        let told = end.replacen(link, linked, 1);
+        fs::write(&log, format!("{first}\n{last}\n{told}\n")).expect("the log is written");
+        assert_eq!(judged(&args), unnamed(&at), "{what}");
+        let five = told.replacen(r#""status": 0"#, r#""status": 5"#, 1);
+        assert_ne!(five, told, "the end event holds the status 0");
+        fs::write(&log, format!("{first}\n{last}\n{five}\n")).expect("the log is written");
+        assert_eq!(judged(&args), unnamed(&at), "{what}, with the status 5");
+    }
+    let mut lower = Written::new();
+    let numbered = retold(&ended(receipt("stopped-owner")), "ordinal", &|ordinal| {
+        let ordinal: u64 = json::text(ordinal).parse().expect("an ordinal is a count");
+        Value::Integer((ordinal - 1).into())
+    });
+    let args = stopped_args(&mut lower, &numbered);
+    let log = resolved(&lower.scratch.0).join(format!("../observer/{episode}.jsonl"));
+    let whole = planted_log(&log);
+    assert_eq!(
+        judged(&args),
+        credited,
+        "the exit events of the ordinals 0 and 1"
+    );
+    let truth = whole.replacen(r#""last_exit": 1, "#, r#""last_exit": true, "#, 1);
+    assert_ne!(truth, whole, "the end event names the ordinal 1");
+    fs::write(&log, truth).expect("the log is written");
+    assert_eq!(
+        judged(&args),
+        unnamed(&shown(&log)),
+        "true beside the ordinal 1"
+    );
+    let mut bare = Written::new();
+    let unnumbered = unstamped(&ended(receipt("stopped-owner")), &["ordinal"]);
+    let args = stopped_args(&mut bare, &unnumbered);
+    let log = resolved(&bare.scratch.0).join(format!("../observer/{episode}.jsonl"));
+    let whole = planted_log(&log);
+    let end = whole.lines().last().expect("the role's end event");
+    assert!(
+        !whole.contains("ordinal") && !end.contains("last_exit"),
+        "{whole}"
+    );
+    let at = shown(&log);
+    assert_eq!(judged(&args), unnamed(&at), "no ordinal and no link");
+    let null = end.replacen(r#""profile""#, r#""last_exit": null, "profile""#, 1);
+    assert_ne!(null, end, "the end event names its profile");
+    let exits = whole
+        .strip_suffix(&format!("{end}\n"))
+        .expect("the end line");
+    fs::write(&log, format!("{exits}{null}\n")).expect("the log is written");
+    assert_eq!(judged(&args), unnamed(&at), "no ordinal and a null link");
+}
+
+/// Two attempts of the stopped owner append to one log at the same time under one episode, the
+/// second ten ordinals on: both have recorded their first exit event ahead of the judged
+/// attempt's last one, and the other attempt's `end` event of the status 0 stands first behind
+/// it. The judged attempt ended with the status 5, behind that event, or left no `end` event
+/// at all. Its receipt is refused in both forms, by the reason that the `end` event behind its
+/// last exit event does not name that exit event: the event names the other attempt's last
+/// exit event. The other attempt's own receipt credits beside both logs, since that `end`
+/// event names its last exit event and stands first behind it. A judge that takes the first
+/// `end` event of the role behind a receipt's last exit event by its place credits the failed
+/// attempt by the other attempt's end.
+#[test]
+fn an_end_event_of_another_attempt_earns_a_run_that_ended_otherwise_no_credit() {
+    let earlier = ended(receipt("stopped-owner"));
+    let later = a_later_attempt(&earlier);
+    let runs = two_runs(&earlier, &later);
+    let [[first, last, end], [first_again, last_again, end_again]] = &runs.lines;
+    let [own, again] = &runs.receipts;
+    let judged = |log: String, receipt: &Path| {
+        fs::write(&runs.log, log).expect("the log is written");
+        judged_over(&runs.head, [receipt])
+    };
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    let five = end.replacen(r#""status": 0"#, r#""status": 5"#, 1);
+    assert_ne!(&five, end, "the end event holds the status 0");
+    let overlapped = format!("{first}\n{first_again}\n{last_again}\n{last}\n{end_again}\n");
+    for (what, ended) in [
+        (
+            "the judged attempt ended with the status 5",
+            format!("{five}\n"),
+        ),
+        ("the judged attempt left no end event", String::new()),
+    ] {
+        let log = format!("{overlapped}{ended}");
+        assert_eq!(
+            judged(log.clone(), own),
+            unnamed(&runs.log_of(own)),
+            "{what}"
+        );
+        assert_eq!(judged(log, again), credited, "{what}: the other attempt");
+    }
 }
 
 /// The stopped owner's receipt as a run that starts at the clock reading `base` leaves it: each

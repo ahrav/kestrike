@@ -1548,3 +1548,67 @@ fn a_receipt_whose_role_s_end_event_was_cut_from_the_observer_s_log_or_changed_t
         "the log as the run left it"
     );
 }
+
+/// A role's `end` event names the run it ends. The lane writes into it, as `last_exit`, the
+/// `ordinal` of the exit event that the role's last case records, which its observer gave that
+/// event under the log's lock: an integer, and the ordinal of the log's last exit event and of
+/// the receipt's copy alike. The judge credits the receipt beside that log. With the member
+/// cut from the event's line, and with it set to the next ordinal, the judge refuses the
+/// receipt by a reason that names the log, and with the log put back as the run left it the
+/// receipt credits again. A lane that writes no such member fails the first comparison, and a
+/// judge that takes the first `end` event behind the last exit event by its place credits
+/// both changed logs.
+#[test]
+fn a_credited_role_s_end_event_names_its_last_exit_event_and_the_judge_holds_it_to_that() {
+    let (mut state, profile, _, receipt) = credited();
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let of_kind = |kind: &str| {
+        let each = events.lines().map(parsed);
+        let last = each
+            .filter(|event| member(event, "kind") == text(kind))
+            .last();
+        last.unwrap_or_else(|| panic!("the log holds an event of kind {kind}: {events}"))
+    };
+    let (exit, end) = (of_kind("exit"), of_kind("end"));
+    let ordinal = member(&exit, "ordinal");
+    assert!(matches!(ordinal, Value::Integer(_)), "{exit:?}");
+    assert_eq!(
+        member(&end, "last_exit"),
+        ordinal,
+        "the end event names the last exit event: {end:?}"
+    );
+    let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    let recorded = at(first_case(&mut whole), "end");
+    assert_eq!(member(recorded, "ordinal"), ordinal, "the receipt's copy");
+    let Value::Integer(named) = &ordinal else {
+        unreachable!("the ordinal is an integer")
+    };
+    let link = format!(r#""last_exit": {named}, "#);
+    let next: u64 = named.to_string().parse().expect("an ordinal is a count");
+    let next = format!(r#""last_exit": {}, "#, next + 1);
+    let at = Text::from_os(log.as_os_str()).repr();
+    let reason = format!(
+        "the observer's log {at} holds an end event of the role behind its last case's exit event \
+         that does not name that exit event"
+    );
+    for (what, linked) in [
+        ("the link is cut from the end event", ""),
+        ("the end event names the next ordinal", next.as_str()),
+    ] {
+        let changed = events.replacen(&link, linked, 1);
+        assert_ne!(changed, events, "the log holds {link}");
+        fs::write(&log, changed).expect("the log is written");
+        assert_eq!(
+            state.judge(profile, &[&receipt]),
+            refused_by_its_files(profile, &reason),
+            "{what}"
+        );
+    }
+    fs::write(&log, &events).expect("the log is written");
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        (0, format!("{profile}: credited on platform row {ROW}\n")),
+        "the log as the run left it"
+    );
+}

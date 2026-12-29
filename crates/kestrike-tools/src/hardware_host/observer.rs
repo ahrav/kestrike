@@ -219,6 +219,14 @@ impl Observer {
         self.log.as_ref().map(|log| log.path.as_path())
     }
 
+    /// This observer with `unlock` in the place of [`File::unlock`], for a case of another module
+    /// that makes an unlock fail behind an append's write.
+    #[cfg(test)]
+    pub(crate) fn unlocking(mut self, unlock: fn(&File) -> io::Result<()>) -> Self {
+        self.unlock = unlock;
+        self
+    }
+
     /// Every event of the log, in order, from one read under the shared lock: the nonempty lines, split
     /// at Python's line boundaries once `\r\n` and `\r` read as `\n`. No log and an absent file give none.
     /// Behind the read, whatever it gave, this function unlocks through the log's descriptor, then
