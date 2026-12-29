@@ -305,6 +305,36 @@ const ATTEMPT_CASES: &[Further] = &[
     ),
 ];
 
+/// The handoff mutants whose `transfer` writes the record otherwise. The last member of a row is the one assignment that
+/// departs from the kept record.
+const TRANSFER_CASES: &[Further] = &[
+    ("moves-cut", "HandoffCutIsExact", 16, &["cut' = lsnHead"]),
+    (
+        "moves-cut-at-transfer",
+        "TransferKeepsRecord",
+        15,
+        &["cut' = lsnHead"],
+    ),
+    (
+        "drops-checkpoint",
+        "HandoffCutIsExact",
+        16,
+        &["base' = Set()"],
+    ),
+    (
+        "drops-checkpoint-at-transfer",
+        "TransferKeepsRecord",
+        15,
+        &["base' = Set()"],
+    ),
+    (
+        "lowers-standing-cut",
+        "TransferKeepsRecord",
+        11,
+        &["cut' = if (origin > 0 and not(drainPublished)) start else cut"],
+    ),
+];
+
 fn changed(tree: &str, copy: &str) -> Vec<String> {
     assert_eq!(tree.lines().count(), copy.lines().count());
     let differs = tree
@@ -427,6 +457,52 @@ fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case
         } else {
             assert_eq!(*argv, searched(f), "{name}");
         }
+    }
+}
+
+#[test]
+fn each_transfer_case_writes_one_member_of_the_record_otherwise_and_keeps_every_other() {
+    let whole = standing();
+    let found = further("suffix-mutant-transfer-");
+    let listed = cases(None).unwrap();
+    let drained = &named(&listed, "suffix-run-handoffCutExact").recipe;
+    let standing_road = [
+        "lose",
+        "recover",
+        "fill(1, 1, false)",
+        "seal",
+        "nondet b = pending.oneOf() complete(b)",
+        "certify",
+        "publish",
+        "stopFills",
+        "stopMutations",
+        "transfer",
+    ]
+    .map(String::from);
+    for &(name, invariant, count, departs) in TRANSFER_CASES {
+        let own = format!("suffix-mutant-transfer-{name}");
+        let (f, texts, argv, states) = found.iter().find(|case| case.0.name == own).expect(name);
+        assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
+        assert_eq!(*states, count, "{name}");
+        assert_eq!(*argv, searched(f), "{name}");
+        let recipe = if name == "lowers-standing-cut" {
+            &standing_road[..]
+        } else {
+            &drained[..count - 1]
+        };
+        assert_eq!(f.recipe, recipe, "{name}");
+        let lines = changed(&whole, &texts[0].1);
+        let [line] = &lines[..] else {
+            panic!("{name}: one line of the model changes")
+        };
+        let written = line.strip_suffix(", sameLive,").expect(name).split(", ");
+        let written: Vec<&str> = written
+            .filter(|write| {
+                let (variable, value) = write.split_once("' = ").expect(name);
+                variable != value
+            })
+            .collect();
+        assert_eq!(written, departs, "{name}");
     }
 }
 

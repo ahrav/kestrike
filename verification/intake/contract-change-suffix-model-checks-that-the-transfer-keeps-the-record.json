@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-suffix-model-checks-that-the-transfer-keeps-the-record",
+  "kind": "contract-change",
+  "changed": "quint/suffix.qnt gains the ghost sealedRecord, which holds the record's cut, checkpoint, chain and name at the last stop of all mutations, and the invariant TransferKeepsRecord, a conjunct of safety, which holds the record to that ghost from the stop to the recovery behind the transfer. Before this change no property compared the record at a transfer with the record at that stop: a transfer that wrote the tenure's start as the cut of a standing checkpoint behind a recovery passed safety behind each root of drainStep. No action takes another step. quint/joins.qnt and quint/attempt.qnt keep the ghost in their frames. No invariant of a standing record changes; the references of suffix-handoff-cut-model and tenure-planned-transfer-model name the new record where they said that no Quint case checks the kept record.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/suffix.qnt",
+    "reference": "TransferKeepsRecord",
+    "reason": "Three searches check it within safety, and five mutants of transfer break it or HandoffCutIsExact, one of them a write that every other conjunct of safety passes."
+  }
+}

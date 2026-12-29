@@ -386,6 +386,34 @@ const RECOVERED_DAMAGE: &str = "recovered' = loaded.map(p => p._2), damage' = da
 
 const STOPPED: &[&str] = &["stopFills", "stopMutations"];
 
+/// The line of `transfer` that keeps the record, which stands once in the first module.
+const KEEPS_RECORD: &str = "      sameRecord, sameLive,";
+/// That line written out with one cut and one checkpoint in place of the record's own.
+macro_rules! transfer_writes {
+    ($cut:literal, $base:literal) => {
+        concat!(
+            "      chain' = chain, owed' = owed, applied' = applied, departed' = departed, cut' = ",
+            $cut,
+            ", base' = ",
+            $base,
+            ", passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage, ",
+            "conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, ",
+            "droppedIds' = droppedIds, session' = session, named' = named, ",
+            "drainPublished' = drainPublished, sameLive,"
+        )
+    };
+}
+const MOVES_CUT: Pairs = &[(KEEPS_RECORD, transfer_writes!("lsnHead", "base"))];
+const DROPS_CHECKPOINT: Pairs = &[(KEEPS_RECORD, transfer_writes!("cut", "Set()"))];
+/// Wrong on the road of a standing checkpoint alone, and there only behind a recovery.
+const LOWERS_STANDING_CUT: Pairs = &[(
+    KEEPS_RECORD,
+    transfer_writes!(
+        "if (origin > 0 and not(drainPublished)) start else cut",
+        "base"
+    ),
+)];
+
 #[rustfmt::skip]
 const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("transfer-before-certify", "HandoffCutIsExact", &[PENDING_REMOVE, &["transfer", "recover"]], &[SKIPS_CERTIFY]),
@@ -413,6 +441,13 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[PUBLISHED_X, &["certify", EVICT_X], STOPPED, &["transfer", "recover"]], &[SEALS_OPEN]),
     ("standing-leaves-pass", "TransferNamesOwnCheckpoint",
      &[PUBLISHED_X, &[FILL_Y, "seal", COMPLETE, "certify", "startPass"], STOPPED, &["transfer"]], &[LEAVES_PASS]),
+    ("transfer-moves-cut", "HandoffCutIsExact", &[DRAINED, &["transfer", "recover"]], MOVES_CUT),
+    ("transfer-moves-cut-at-transfer", "TransferKeepsRecord", &[DRAINED, &["transfer"]], MOVES_CUT),
+    ("transfer-drops-checkpoint", "HandoffCutIsExact", &[DRAINED, &["transfer", "recover"]], DROPS_CHECKPOINT),
+    ("transfer-drops-checkpoint-at-transfer", "TransferKeepsRecord", &[DRAINED, &["transfer"]], DROPS_CHECKPOINT),
+    ("transfer-lowers-standing-cut", "TransferKeepsRecord",
+     &[&["lose", "recover", FILL_X, "seal", COMPLETE, "certify", "publish"], STOPPED, &["transfer"]],
+     LOWERS_STANDING_CUT),
 ];
 
 const CHAIN: &str = "suffix-chain-";
