@@ -203,6 +203,7 @@ fn publishes_every_fill_behind_the_first_second(seconds: &[Second]) {
 #[test]
 fn four_sizes_behind_one_unit_objects_whose_keys_were_read_are_each_published_from_their_second_second_on()
  {
+    let _turn = super::one_of_two_at_400_mib();
     publishes_every_fill_behind_the_first_second(&four_sizes_behind(1_024, 100_000, 4));
 }
 
@@ -210,5 +211,6 @@ fn four_sizes_behind_one_unit_objects_whose_keys_were_read_are_each_published_fr
 #[test]
 fn four_sizes_behind_two_unit_objects_whose_keys_were_read_are_each_published_from_their_second_second_on()
  {
+    let _turn = super::one_of_two_at_400_mib();
     publishes_every_fill_behind_the_first_second(&four_sizes_behind(8_076, 150_000, 1));
 }

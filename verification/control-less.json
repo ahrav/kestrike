@@ -137,7 +137,6 @@
   "soak-each-read-has-bounded-verdict",
   "soak-missing-has-removal-evidence",
   "soak-receipt-preserves-first-failure",
-  "soak-stop-proved-before-unregister-and-drain",
   "source-slot-construction-refuses-a-count-past-the-slot-index-width",
   "source-slots-free-after-retention-and-device-access-end",
   "staging-certification-verified",

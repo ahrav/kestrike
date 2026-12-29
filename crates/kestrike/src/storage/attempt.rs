@@ -710,6 +710,26 @@ pub(super) fn scan(
     })
 }
 
+#[inline(always)]
+pub(super) fn association(
+    hold: &FillHold<'_, '_>,
+    fingerprint: u64,
+    key: Option<&Key>,
+    associations: Associations,
+    budget: &mut WorkBudget,
+) -> Result<Option<(usize, FillSerial)>, Refusal> {
+    let records = hold.view.control.top.load(Ordering::Relaxed);
+    let carried = (hold.fingerprints[..records].iter())
+        .fold(false, |any, &print| any | (print == fingerprint));
+    if !carried && budget.remaining() >= records {
+        budget
+            .debit_n(WorkKind::Comparison, records)
+            .expect("the allowance covers one comparison a record");
+        return Ok(None);
+    }
+    Ok(scan(hold, fingerprint, key, associations, budget)?.association)
+}
+
 /// Records the scan reads together behind the first Free one.
 const FREE_RUN: usize = 4;
 
@@ -944,6 +964,11 @@ fn grant<'v, P: Platform>(
     hold.versions[record] = version.0;
     let state = &hold.view.states[record];
     state.store(fill::occupied(next_serial), Ordering::Relaxed);
+    let top = &hold.view.control.top;
+    top.store(
+        top.load(Ordering::Relaxed).max(record + 1),
+        Ordering::Relaxed,
+    );
     hold.view.control.next_serial.advance(next_serial);
     Ok((state, row, next_serial))
 }
@@ -1119,6 +1144,12 @@ fn pass(
         refund(at)?;
         probe::note(Primitive::Store);
         fill::release(state);
+        if view.control.top.load(Ordering::Relaxed) == at + 1 {
+            let occupied = |state: &AtomicU64| state.load(Ordering::Relaxed) != fill::FREE;
+            let below = states[..at].iter().rposition(occupied);
+            let top = below.map_or(0, |last| last + 1);
+            view.control.top.store(top, Ordering::Relaxed);
+        }
         Ok(true)
     };
     // With a bundle for every record the bound stays at the table's length

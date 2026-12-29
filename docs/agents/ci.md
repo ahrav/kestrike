@@ -929,7 +929,9 @@ Pull requests and pushes to `main` run, in dependency order:
    since a refused build leaves the kernel library to build again. The
    lab step's directory is the run's own: the lane makes it under the
    checkout's `target` and removes it at its end, so no lane of another
-   checkout builds a binary there or holds its build lock.
+   checkout builds a binary there or holds its build lock. A lane that
+   is killed with no handler run leaves its directory under `target`,
+   which a clean of the checkout takes.
 
    The step's limits. Under the cfg clippy lints the targets of that
    one package and the library of each workspace crate it depends on,
@@ -2181,7 +2183,10 @@ when the step's test selection or the nightly pin changes.
   `member_drain_seconds`, the longest the member's two output pipes hold the
   guest case after the member ends. The guest needs a Linux 5.14 or later
   kernel, an `ip` of iproute2 6.2.0 or newer as the first `ip` of
-  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, with
+  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, which
+  prints the kernel's own message for a request the kernel refuses, as
+  `Error: Proxy neighbour entry not found.` for an absent proxy entry, which
+  its version line does not show, with
   the `ip` on `PATH` printing the same version line, `unshare`, `mount`,
   `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
@@ -2197,7 +2202,13 @@ when the step's test selection or the nightly pin changes.
   prints `guest-binder: ip version <line>`, and fails where the `ip` on its
   `PATH` prints another line, so the lane's console shows the version of the
   tool a capture starts. The cases of the workspace lane are scripted and
-  run no `ip`; the read of the tool below 6.10.0 rests on the upstream
+  run no `ip`, but for
+  `bind::proxy_lookup_tests::the_host_s_own_ip_tells_a_not_found_from_a_device_the_host_lacks`,
+  which runs the first `ip` of those four directories where a bind admits its
+  version, it prints the kernel's message for an absent entry, no proxy entry
+  of 198.51.100.1 or 198.51.100.2 stands on `lo` or on no device and no device
+  is named `ks-no-device`, and runs no body on any other host; the read of
+  the tool below 6.10.0 rests on the upstream
   source at the tags `v6.1.0`, `v6.2.0` and `v6.10.0` and on the reader's
   refusals, and no distribution's package was read. A measured run over 360
   seconds needs a separately reviewed
@@ -2256,14 +2267,14 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,647 cases comes to 38,214 case-seconds in shard 0, with
-  1,816 cases, and to 34,138 in shard 1, with 1,831, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,660 of the cases ran there. The
+  The registry of 3,672 cases comes to 38,452 case-seconds in shard 0, with
+  1,828 cases, and to 34,860 in shard 1, with 1,844, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,685 of the cases ran there. The
   other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
   seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 531 and 475 minutes on it. The longer one ends at 89
+  shards come to about 535 and 485 minutes on it. The longer one ends at 89
   percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
@@ -2447,11 +2458,11 @@ when the step's test selection or the nightly pin changes.
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
   and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
-  the 50 tail cases, which took 938 case-seconds at eight workers on eight CPUs,
+  the 75 tail cases, which took 1,898 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
-  `tail-broad-any-role-two-fills-safety` 213 seconds for 6,566,507 distinct states
-  and `tail-broad-any-role-third-tenure-safety` 143 for 4,555,416,
+  `tail-broad-any-role-two-fills-safety` 285 seconds for 6,566,507 distinct states
+  and `tail-broad-later-version-third-tenure-safety` 270 for 6,780,217,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -5870,7 +5881,9 @@ group can write, as one made under a umask of 002, a case of such a row that
 takes the scratch root panics until that write bit is cleared. A target
 directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
-in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build,
+in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build
+(the lab step's is a directory that each run makes under the checkout's
+`target` and removes),
 and on a host where `$HOME/.cache` did not exist before that build Cargo
 makes that directory too, with the same mode. So on a host whose lanes run
 under a umask of 002, run

@@ -64,6 +64,21 @@ impl Flying {
             self.head += 1;
         }
     }
+
+    /// The block that the removal of the `nth` run on its way stands in, counted from the earliest; `None` where fewer
+    /// runs are on their way.
+    fn block_of(&self, nth: u64) -> Option<u64> {
+        if nth == 0 || nth > self.runs {
+            return None;
+        }
+        let mut left = nth;
+        (self.head..self.head + BLOCKS as u64).find(|block| {
+            let runs = u64::from(self.blocks[(block % BLOCKS as u64) as usize]);
+            let here = left <= runs;
+            left = left.saturating_sub(runs);
+            here
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -148,6 +163,12 @@ pub(super) struct Ahead {
     /// `base` starts at zero and records [`Reading::loose`] from the latest reading with `wanted == 1` or
     /// `missing == 0`.
     base: u64,
+    /// The free runs at the last [`read`](Self::read).
+    free: u64,
+    /// The first position behind the last removal record of an eviction that made room for a run, 0 before one.
+    made: u64,
+    /// The first block behind the last one that the log was asked to seal early, 0 before one.
+    hastened: u64,
 }
 
 impl Ahead {
@@ -173,6 +194,9 @@ impl Ahead {
             },
             lacks: 0,
             base: 0,
+            free: 0,
+            made: 0,
+            hastened: 0,
         }
     }
 
@@ -188,6 +212,7 @@ impl Ahead {
     pub(super) fn read(&mut self, at: &Reading) -> (u64, u64) {
         self.flying.land(at.under);
         self.goal.read(at);
+        self.free = at.free;
         let (out, wanted) = self.stand(at);
         let missing = wanted.saturating_sub(at.free + out);
         if wanted == 1 || missing == 0 {
@@ -209,5 +234,24 @@ impl Ahead {
             self.flying.push(position >> LSN_SHIFT);
             self.lacks = self.lacks.saturating_sub(1);
         }
+    }
+
+    pub(super) fn made(&mut self, tail: u64) {
+        self.made = tail;
+    }
+
+    /// The block that holds the last removal record of the run that the last of `waiting` uploads waits for, where the
+    /// log was not asked for that block yet. The uploads take the free runs first, then the named runs in the order
+    /// of their removals; the run of an upload past those is the one that the last eviction made room for.
+    pub(super) fn awaited(&self, waiting: u64) -> Option<u64> {
+        let short = waiting.saturating_sub(self.free);
+        let made = (self.made.checked_sub(1)).filter(|_| short > 0);
+        (self.flying.block_of(short))
+            .or(made.map(|position| position >> LSN_SHIFT))
+            .filter(|block| *block >= self.hastened)
+    }
+
+    pub(super) fn hastened(&mut self, block: u64) {
+        self.hastened = block + 1;
     }
 }
