@@ -346,7 +346,6 @@ pub struct OwnerCharges {
     pub(crate) wire_slots: usize,
     pub(crate) serve: usize,
     pub(crate) put: usize,
-    pub(crate) hit_checks: usize,
 }
 
 impl OwnerCharges {
@@ -361,10 +360,6 @@ impl OwnerCharges {
         ]
         .into_iter()
         .try_fold(self.keys, usize::checked_add)
-    }
-
-    pub fn total_checking_hits(&self) -> Option<usize> {
-        self.total()?.checked_add(self.hit_checks)
     }
 }
 
@@ -2193,7 +2188,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?.checked_add(
                 Checker::<NicHold<'a>, Place>::charge(checks_capacity(&config.put), peer_count)?,
             )?,
-            hit_checks: shape.hit_checks().unwrap_or(0),
         })
     }
 
@@ -2748,6 +2742,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         {
             self.turn_stages.1 += 1;
         }
+        self.volume.uploads_owe(self.checks.owes());
         {
             let Self {
                 volume,
@@ -4209,6 +4204,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.handed > 0 {
             step(Step::Handed);
         }
+        self.checks.hits_owe(self.volume.hit_bytes_owed());
         for at in (0..std::mem::take(&mut self.handed)).rev() {
             let Some((place, hold, peer)) = self.handing[at].take() else {
                 continue;
@@ -6040,10 +6036,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn start_bytes(&self) -> Option<usize> {
         let peers = u16::try_from(self.ownership.len()).ok()?;
-        let charges = Self::charges(&self.config, &self.volume, peers)?;
+        let owner = Self::charges(&self.config, &self.volume, peers)?.total()?;
         match self.checks.threads() {
-            0 => charges.total(),
-            _ => charges.total_checking_hits(),
+            0 => Some(owner),
+            threads => {
+                let hits = self.volume.read_shape().hit_checks(threads);
+                owner.checked_add(hits.unwrap_or(0))
+            }
         }
     }
 
@@ -6872,6 +6871,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(super) fn hits_hashed_by_thread(&self) -> Vec<u64> {
+        self.hits_told.iter().map(|told| told.read().1).collect()
+    }
+
+    #[cfg(test)]
     pub(super) fn body_verdicts(&self) -> u32 {
         self.checks.taken()
     }
@@ -6887,8 +6891,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let capacity = checks_capacity(&self.config.put);
         let hits = match cpus {
             [] => None,
-            _ => match self.volume.check_hits_apart(budget) {
-                Ok(taker) => Some(Hits::new(taker, self.crc)),
+            _ => match self.volume.check_hits_apart(cpus.len(), budget) {
+                Ok(takers) => Some(takers.into_iter().map(|taker| Hits::new(taker, self.crc))),
                 Err(ChecksApartRefusal::Given) => None,
                 Err(refusal) => {
                     let refused = format!("a hit's checks on the checking thread: {refusal:?}");
@@ -6897,9 +6901,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             },
         };
         self.hits_apart = hits.is_some();
-        self.hits_told.extend(hits.as_ref().map(Hits::hashed));
         let started = match hits {
-            Some(hits) => BodyCheckers::start_with(capacity, cpus, &self.ring, hits)?,
+            Some(hits) => {
+                let hits: Vec<Hits> = hits.collect();
+                self.hits_told.extend(hits.iter().map(Hits::hashed));
+                BodyCheckers::start_with(capacity, cpus, &self.ring, hits)?
+            }
             None => BodyCheckers::start(capacity, cpus, &self.ring)?,
         };
         drop(std::mem::replace(&mut self.checks, started).end());
