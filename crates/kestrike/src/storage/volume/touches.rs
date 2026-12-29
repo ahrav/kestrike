@@ -36,6 +36,10 @@ pub struct ReadCount {
     /// Whether `bytes` is at least `HIT_BYTES` times `blocks`.
     pub eligible: bool,
     pub due: u64,
+    pub rewrites: u64,
+    pub rewritten_bytes: u64,
+    pub given_up: u64,
+    pub failed: u64,
     /// Blocks touched before this tenure: `Some(0)` if the tenure started with an empty index; `None` if a warm load left the count unknown.
     pub earlier: Option<u64>,
 }
@@ -47,6 +51,10 @@ pub(super) struct Touches {
     bytes: u64,
     past_bar: u64,
     due: u64,
+    rewrites: u64,
+    rewritten_bytes: u64,
+    given_up: u64,
+    failed: u64,
     warm: bool,
 }
 
@@ -65,6 +73,10 @@ impl Touches {
             bytes: 0,
             past_bar: 0,
             due: 0,
+            rewrites: 0,
+            rewritten_bytes: 0,
+            given_up: 0,
+            failed: 0,
             warm: false,
         }
     }
@@ -92,14 +104,21 @@ impl Touches {
             .saturating_add(crossed)
             .min(u64::from(MOST)) as u16;
         *word = (*word & FIRST) | count;
-        let bar = bar(units);
-        let draw = match *word & FIRST {
-            0 => 0,
-            _ => drawn(session, slot, bar),
-        };
-        let due = count >= bar - draw;
+        let due = count >= first_bar(*word, slot, units, session);
         self.past_bar += u64::from(due);
         due
+    }
+
+    pub(super) fn due_now(
+        &self,
+        (slot, units): (usize, u32),
+        session: u64,
+        whole: bool,
+        len: u32,
+    ) -> bool {
+        let at_bar = (self.slots.get(slot))
+            .is_some_and(|word| (word & MOST) >= first_bar(*word, slot, units, session));
+        at_bar && whole && len > UNIT && self.eligible()
     }
 
     pub(super) fn laid(&mut self, slot: usize) {
@@ -116,6 +135,30 @@ impl Touches {
         let due = at_bar && whole && len > UNIT && self.eligible();
         self.due += u64::from(due);
         due
+    }
+
+    pub(super) fn rewritten(&mut self, slot: usize, len: u32) {
+        if let Some(word) = self.slots.get_mut(slot) {
+            *word = 0;
+        }
+        self.rewrites += 1;
+        self.rewritten_bytes = self.rewritten_bytes.saturating_add(u64::from(len));
+    }
+
+    pub(super) fn gave_up(&mut self) {
+        self.given_up += 1;
+    }
+
+    pub(super) fn failed(&mut self) {
+        self.failed += 1;
+    }
+
+    pub(super) fn set_back(&mut self, slot: usize, units: u32, session: u64) {
+        let Some(word) = self.slots.get_mut(slot) else {
+            return;
+        };
+        let back = first_bar(*word, slot, units, session).saturating_sub((bar(units) / 8).max(1));
+        *word = (*word & FIRST) | (*word & MOST).min(back);
     }
 
     pub(super) fn loaded(&mut self) {
@@ -135,6 +178,10 @@ impl Touches {
             bytes: self.bytes,
             eligible: self.eligible(),
             due: self.due,
+            rewrites: self.rewrites,
+            rewritten_bytes: self.rewritten_bytes,
+            given_up: self.given_up,
+            failed: self.failed,
             earlier: (!self.warm).then_some(0),
         }
     }
@@ -156,6 +203,14 @@ pub(super) fn bar(units: u32) -> u16 {
         .max(1)
         .saturating_mul(PAGE_TOUCHES)
         .min(u32::from(MOST)) as u16
+}
+
+fn first_bar(word: u16, slot: usize, units: u32, session: u64) -> u16 {
+    let bar = bar(units);
+    match word & FIRST {
+        0 => bar,
+        _ => bar - drawn(session, slot, bar),
+    }
 }
 
 fn drawn(session: u64, slot: usize, bar: u16) -> u16 {
