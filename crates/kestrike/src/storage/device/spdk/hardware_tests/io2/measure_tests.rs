@@ -3610,7 +3610,9 @@ pub(super) fn node_shown(host: &Host) {
 /// The entry of the measure case holds the volume at the device's name to the serial its caller admitted, inside the admission's probe: another serial refuses the run by the device's variable, with the lock files as the state directory's only entries, so ahead of the identity record and of the bind. The volume's own serial and an unset variable admit it, and the admission then writes the identity record.
 #[test]
 fn the_measure_entry_refuses_a_volume_of_another_serial_and_admits_one_where_none_is_named() {
+    use super::super::cell::record::IDENTITY;
     use super::measure::{entered_with, unmarked};
+    use super::tenure_tests::names;
     use std::ffi::OsString;
     device_dir_listed();
     for (serial, admits) in ADMITTED_SERIALS {
@@ -3629,15 +3631,18 @@ fn the_measure_entry_refuses_a_volume_of_another_serial_and_admits_one_where_non
                 super::cell_form::device(admitted.as_deref(), &inputs, &steps, lock)
             });
             let probe = probing(&var, &inputs, &held, read);
-            entered_with(&var, &inputs, user, probe).map(drop)
+            entered_with(&var, &inputs, user, probe)
+                .map(|(_, admission)| (admission.device.serial, admission.left))
         };
         let entry = once_free(entry, lock_busy);
-        assert_eq!(entry, admits.map_err(str::to_owned), "{serial:?}");
+        let wanted = admits.map(|()| (SHOWN.to_owned(), Unsynced::Nothing));
+        assert_eq!(entry, wanted.map_err(str::to_owned), "{serial:?}");
         assert_eq!(held.get(), None, "premise: no input is refused");
-        let left = entries(state.path());
-        let locks = |name: &Path| name.extension().is_some_and(|end| end == "lock");
-        let others = left.iter().filter(|(name, ..)| !locks(name)).count();
-        assert_eq!(others, usize::from(admits.is_ok()), "{serial:?}: {left:?}");
+        let mut left = vec!["bind.lock", "cell-lifecycle.lock"];
+        if admits.is_ok() {
+            left.insert(1, IDENTITY);
+        }
+        assert_eq!(names(state.path()), left, "{serial:?}");
     }
 }
 
