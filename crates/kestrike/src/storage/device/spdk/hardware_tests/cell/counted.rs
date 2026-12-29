@@ -10,7 +10,7 @@ use super::commands::Var;
 use super::device::{Bound, noted};
 use super::inputs::{Reader, volume_rates};
 use super::loads::{
-    self, Answer, Ask, Beside, Flags, Life, Load, Pace, Planned, Running, SENDS_MOST, Said, Stated,
+    self, Answer, Ask, Begins, Beside, Flags, Life, Load, Pace, Planned, Running, SENDS_MOST, Said, Stated,
     Tenure, Waits,
 };
 use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, samples};
@@ -294,7 +294,7 @@ pub(super) struct Seated {
 
 const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once";
 const OWNERS_RULE: &str =
-    "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS and YOUNG_KEYS";
+    "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS";
 const WATCHERS_RULE: &str =
     "none or second beside several owners, and unset where OWNERS_SEATS names each owner's watcher";
 
@@ -372,10 +372,7 @@ impl Several {
             return Ok(None);
         }
         let owners = processor(&count).filter(|owners| (2..=8).contains(owners));
-        let apart = [PLAYS, YOUNG]
-            .iter()
-            .all(|name| var(&Reader::name(name)).is_none());
-        let owners = owners.filter(|_| apart);
+        let owners = owners.filter(|_| var(&Reader::name(PLAYS)).is_none());
         let owners = owners.ok_or_else(|| refused(OWNERS, &count, OWNERS_RULE))?;
         let word = reader.text(OWNERS_SEATS)?;
         let seats: Option<Vec<Seated>> = word.split(';').map(Seated::worded).collect();
@@ -696,8 +693,8 @@ impl loads::Peer for Dialed<'_, '_> {
         Ok(ready && self.control.journal.load(Ordering::Acquire))
     }
 
-    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
-        self.peer()?.offer(sends)
+    fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
+        self.peer()?.offer_from(sends, begins)
     }
 
     fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {

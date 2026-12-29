@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::loads::{Answer, Ask, End, Flags, Pace, Peer, Planned};
+use super::loads::{Answer, Ask, Begins, End, Flags, Pace, Peer, Planned};
 use super::ops::{Class, Op, Outcome, Request, key_bytes};
 use super::samples::Samples;
 use super::tape::{Header, Tape};
@@ -222,9 +222,9 @@ impl<F: Flags, P: Peer> Peer for Played<'_, '_, F, P> {
         self.peer.ready()
     }
 
-    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
+    fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
         if !self.keep {
-            return self.peer.offer(sends);
+            return self.peer.offer_from(sends, begins);
         }
         let short = |_| "the tape's rounds: no memory for the sends".to_owned();
         let (mut kept, mut answers) = (Vec::new(), Vec::new());
@@ -232,7 +232,7 @@ impl<F: Flags, P: Peer> Peer for Played<'_, '_, F, P> {
         answers.try_reserve_exact(sends.len()).map_err(short)?;
         self.rounds.try_reserve(1).map_err(short)?;
         kept.extend_from_slice(sends);
-        let begin = self.peer.offer(sends)?;
+        let begin = self.peer.offer_from(sends, begins)?;
         self.rounds.push(Round {
             phase: self.marked.phase.load(Ordering::Acquire),
             begin,

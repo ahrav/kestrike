@@ -967,6 +967,7 @@ pub(super) fn phase(name: &str, paced: bool, owners: &[Offered<'_>]) -> Result<V
     let unheld = || format!("{name}: no memory for the phase's times");
     Ok(json!({
         "phase": name,
+        "first_ns": owners.iter().map(|owner| owner.begin).collect::<Vec<_>>(),
         "window": {"begin_ns": window.0, "end_ns": window.1},
         "hits": shared(Op::Get, paced, window, owners).ok_or_else(unheld)?,
         "fills": shared(Op::Fill, paced, window, owners).ok_or_else(unheld)?,

@@ -497,6 +497,15 @@ fn owners_are_served(owners: u8) {
         2,
         "the phases of gets alone are summed: {record:#}"
     );
+    for phase in phases {
+        let first = phase["first_ns"].as_array().unwrap();
+        let first: Vec<u64> = first.iter().map(|ns| ns.as_u64().unwrap()).collect();
+        assert_eq!(
+            first,
+            vec![first[0]; usize::from(owners)],
+            "closed: {phase:#}"
+        );
+    }
     let whole = u64::from(owners) * THEIRS;
     for (at, (foreign, part)) in (record["foreign"].as_array().unwrap().iter())
         .zip(record["owners"].as_array().unwrap())
@@ -840,6 +849,7 @@ fn a_paced_phase_times_a_send_from_its_planned_instant_and_a_refused_fill_is_no_
         stated["window"],
         serde_json::json!({"begin_ns": 2_000, "end_ns": 5_000})
     );
+    assert_eq!(stated["first_ns"], serde_json::json!([1_000, 2_000]));
     let fills = &stated["fills"];
     let counts = |of: &serde_json::Value| (of["count"].clone(), of["per_second"].clone());
     assert_eq!(counts(&fills["owners"][0]), (1.into(), 333_333.into()));
@@ -1086,6 +1096,47 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert!(beside.starts_with("KESTRIKE_CELL_OWNERS: "), "{beside}");
     let alone = worded(&[("OWNERS_STATE", "/var/lib/owners")]).expect_err("no count");
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
+}
+
+/// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.
+#[test]
+fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {
+    let product = [
+        ("OWNER", "product"),
+        ("SINCE_TRIM_BYTES", "0"),
+        ("BESIDE_RELEASE", "{}"),
+        ("YOUNG_KEYS", "3"),
+    ];
+    let words: std::collections::HashMap<String, std::ffi::OsString> = (product.into_iter())
+        .chain(TWO)
+        .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), word.into()))
+        .collect();
+    let turned = asked_of(&|name| words.get(name).cloned());
+    let turned = turned.expect("two owners take the word").unwrap();
+    assert_eq!(turned.several.as_ref().unwrap().seats.len(), 2);
+    let rows = |op| (0..8).map(move |key| row(op, key)).collect::<Vec<_>>();
+    let (laid, open) = (rows(Op::Fill), rows(Op::Get));
+    let keys = |sends: &[Planned]| {
+        let keys = sends.iter().map(|send| send.key);
+        keys.collect::<std::collections::BTreeSet<_>>()
+    };
+    let named = |keys: std::ops::Range<u64>| keys.map(super::ops::key_bytes).collect();
+    for seed in [7, 8] {
+        let of = (DeviceKind::Nvme, seed);
+        let mut load = load_of(&turned, (&laid, &open), (&[CLASS], None), of).unwrap();
+        load.phase(Ask::Standing).unwrap();
+        let hits = Ask::Hits {
+            pace: Pace::Closed,
+            sends: 64,
+        };
+        assert_eq!(keys(&load.phase(hits).unwrap().sends), named(5..8));
+        let own = load.phase(Ask::Own).unwrap().sends;
+        assert_eq!(
+            keys(&own),
+            named(0..8),
+            "the read of an owner's own keys asks each"
+        );
+    }
 }
 
 /// Two watchers on one processor hand each other's frames over late, so each owner's has a place of its own.

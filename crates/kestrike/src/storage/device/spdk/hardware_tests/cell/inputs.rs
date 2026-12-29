@@ -405,7 +405,7 @@ words of a run under product:
                                     the raw program's hits a second as gets. The fill of a new key begins
                                     behind its get's miss, and a tape whose open section asks no laid key plays
                                     its fills alone; the record counts those gets as gets_left_out
-    KESTRIKE_CELL_YOUNG_KEYS        the gets ask the last so many keys laid, every laid key where unset
+    KESTRIKE_CELL_YOUNG_KEYS        the gets of each owner ask the last so many keys laid, every laid key where unset
     KESTRIKE_CELL_KEYS_ABOVE        the keys that the plan holds above the population, 0 where unset
     KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory, 268435456 where unset
     KESTRIKE_CELL_PEER              ahead, which an unset variable reads, where the peer lays each body ahead of
@@ -421,7 +421,7 @@ words of a run under product:
     KESTRIKE_CELL_OWNERS_SEATS      each owner's processors, <turn>/<lane, recovery and checks>/<peers>, parted by
                                     semicolons, and
     KESTRIKE_CELL_OWNERS_RECORD     the file of the process's record, which the line cell-owners prints too. PLAYS
-                                    and YOUNG_KEYS are refused beside several owners
+                                    is refused beside several owners
     KESTRIKE_CELL_ANSWERS           an existing directory with no entry life-1 or life-2: each life makes its
                                     own there and writes one file of answers a phase
     KESTRIKE_CELL_ZEROED            a count that the record repeats as zeroed_prefix_bytes
