@@ -1031,3 +1031,6 @@ fn a_restart_under_a_refused_clock_halts_the_wave_on_its_omitted_entries_whateve
         assert_eq!(waved.last, (State::Halted, Some(Reason::LoadDamage)));
     }
 }
+
+#[path = "agent_bad_plan_tests.rs"]
+mod bad_plan;
