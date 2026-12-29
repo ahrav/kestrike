@@ -355,7 +355,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "withinBound",
         ],
     ),
-    ("overtaken.qnt", &["OwnerAboveSeal"]),
+    ("overtaken.qnt", &[]),
     (
         "parked.qnt",
         &[
