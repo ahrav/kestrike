@@ -780,7 +780,8 @@ fn a_gated_tenure_s_puts_are_its_width_within_the_least_and_the_plan_s_and_a_pla
     let command = include_str!("commands.rs");
     let taken = "    let puts = sizing::puts_in_flight(width).map_err(|why| {\n";
     assert_eq!(command.matches(taken).count(), 1);
-    let handed = "    let wide = Wide {\n        shape: &shape,\n        width: puts,\n    };\n";
+    let handed = "    let wide = Wide {\n        shape: &shape,\n        width: puts,\n        cut: \
+                  cut.map(|(_, fills)| fills),\n    };\n";
     assert_eq!(command.matches(handed).count(), 1);
     assert_eq!(command.matches("    Ok((pattern, puts))\n").count(), 1);
 }
