@@ -151,7 +151,7 @@ pub enum BootMarkRefusal {
     /// The mark's name links an entry at a lay, which stands as it stood.
     Taken,
     /// The mark's name links another file than the one a removal names or a lay laid; what stands there
-    /// stays.
+    /// stays. A lay also gives it where the file it laid has no link left at its look's comparison.
     Displaced,
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
@@ -433,12 +433,13 @@ impl OwnerLock {
     /// the directory's mount does not hold: one on another mount, as a file mounted over the name is, also
     /// where that file is the one the lay laid; one whose mount ID the kernel does not give; and one whose
     /// mount does not read. Behind a look that found the entry on another mount the lay makes no removal, and
-    /// the name stays as it stands, with the mounted file and the entry under it. Behind every other refusal
-    /// of the look, as behind the failed directory sync, the lay removes its own mark where that still
-    /// stands. That cleanup is a removal: it looks at the name by device and inode, through a mount, and
-    /// renames the entry to the process's name, and the kernel refuses the rename of a mount point only in
-    /// the calling thread's mount namespace. Behind a return of its that failed, the entry at the process's
-    /// name can be another writer's mark, which the mark's name no longer links.
+    /// the name stays as it stands, with the mounted file and the entry under it. Where the entry under the
+    /// mount is the mark the lay laid, that mark refuses the boot's later starts once the mount is gone.
+    /// Behind every other refusal of the look, as behind the failed directory sync, the lay removes its own
+    /// mark where that still stands. That cleanup is a removal: it looks at the name by device and inode,
+    /// through a mount, and renames the entry to the process's name, and the kernel refuses the rename of a
+    /// mount point only in the calling thread's mount namespace. Behind a return of its that failed, the
+    /// entry at the process's name can be another writer's mark, which the mark's name no longer links.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
             return Err(BootMarkRefusal::Unformed);
