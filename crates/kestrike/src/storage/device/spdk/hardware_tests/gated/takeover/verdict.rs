@@ -7,12 +7,14 @@
 //! `check:2` are told without them: each is a finding of wrong bytes. Behind the three, a record of any start of the
 //! cycle with a named extent that is not equal to its verified block, by a failed command or by another byte, fails a
 //! verdict that holds, as `check:overwrite` or `check:readback`. Where none does, a readback that began ahead of its
-//! asked wait withholds it: that record is no evidence of the time it was asked to let pass.
+//! asked wait withholds it: that record is no evidence of the time it was asked to let pass. So does a readback with no
+//! standing overwrite record of its start under the number that it names: a further overwrite took the record's place, or
+//! none stands, and nothing shows then which blocks the readback was held to.
 //!
 //! The arm `control` is one tenure with no successor, and takes one of these rules: a record with an unequal extent fails a
 //! verdict that holds, by the same two names and with no prerequisite ahead of it. The check asks no fence record, no
-//! pending record and no asked wait there, and a record that is refused withholds nothing. The arm is the word that the
-//! check was given, and no rule holds it to the starts of the cycle.
+//! pending record, no asked wait and no named overwrite there, and a record that is refused withholds nothing. The arm is
+//! the word that the check was given, and no rule holds it to the starts of the cycle.
 //!
 //! A record is evidence for the start at whose name it stands only where it is of the session that this start's accepted
 //! open states, states the digest of this start's own record and states the four named extents. A record that is none, or
@@ -35,7 +37,7 @@ use super::block::ranges;
 use super::commands::former;
 use super::fence::Fence;
 use super::form::Form;
-use super::records::{Answer, Overwrite, Pending, Readback};
+use super::records::{Answer, Of, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
 /// The records of one kind that the starts of the cycle left, up to the judged one and in their order, each with its
@@ -160,9 +162,10 @@ impl Taken {
     /// `ruled` applies the takeover's rules behind the crash's, whose report and verdict it takes. An unequal extent fails
     /// a verdict that holds, also beside a record that was refused: in the arm `event` behind the takeover's own
     /// prerequisites ([`Taken::placed`]), and in the arm `control` behind none. `control` takes no other rule. In `event` a
-    /// missing prerequisite, and elsewhere a refused record or an early readback ([`Taken::early`]), withholds the
-    /// verdict, but for a standing failure of rule 1 or 2, which stands ahead of a refusal here as it does ahead of the
-    /// crash's own. The report states the refusal beside a verdict under `refused`, where the crash's rules stated none. A
+    /// missing prerequisite, and elsewhere a refused record, an early readback ([`Taken::early`]) or one with no overwrite of
+    /// its own ([`Taken::unpaired`]), withholds the verdict, but for a standing failure of rule 1 or 2, which stands ahead
+    /// of a refusal here as it does ahead of the crash's own. The report states the refusal beside a verdict under
+    /// `refused`, where the crash's rules stated none. A
     /// report whose verdict is withheld here loses the member `missed_carried`, which counts for a verdict alone, and keeps
     /// a `refused` of the crash's.
     pub(crate) fn ruled(&self, mut report: Value, verdict: Verdict) -> (Value, Verdict) {
@@ -183,6 +186,7 @@ impl Taken {
                 .or(refusal(&self.readback))
                 .cloned()
                 .or_else(|| self.early())
+                .or_else(|| self.unpaired())
         };
         let Some(why) = unplaced.or_else(unread).filter(|_| event) else {
             return (report, Ok((result, clock)));
@@ -243,6 +247,25 @@ impl Taken {
     fn early(&self) -> Option<String> {
         let mut readbacks = self.readback.iter().flatten().flatten();
         readbacks.find_map(Readback::early)
+    }
+
+    /// The refusal of the first readback, of any start, with no overwrite record of the same start, session and start
+    /// record under the number that it names. Another start's overwrite counts for nothing, also under that number.
+    fn unpaired(&self) -> Option<String> {
+        let alone = |readback: &&Readback| {
+            let named = Of {
+                ask: readback.overwrite_ask,
+                ..readback.of.clone()
+            };
+            let mut overwrites = self.overwrite.iter().flatten().flatten();
+            !overwrites.any(|overwrite| overwrite.of == named)
+        };
+        let mut readbacks = self.readback.iter().flatten().flatten();
+        let readback = readbacks.find(alone)?;
+        Some(format!(
+            "the readback of start {} names the overwrite of ask {}, and no record of that one stands",
+            readback.of.ordinal, readback.overwrite_ask
+        ))
     }
 
     /// The rule of the first kind with a record that is evidence of an unequal extent.

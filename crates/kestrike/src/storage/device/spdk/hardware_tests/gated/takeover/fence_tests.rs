@@ -35,7 +35,7 @@ use super::disk_tests::{
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
 use super::form_tests::{accepted, enters};
-use super::records::{ASK, Act, Of, Pending, Raw, Readback};
+use super::records::{ASK, Act, Of, Overwrite, Pending, Raw, Readback};
 use super::verdict::{Taken, Taking};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::evidence::{Pair, Registrant};
@@ -692,12 +692,14 @@ fn closing(cycle: &Cycle, taken: usize) -> String {
 /// that states another start record than the one at its ordinal, for each kind, also where a later launch's start record
 /// took that name, and one whose start record is gone or does not read, which other readers of the check refuse ahead of
 /// these rules. A readback of any start that began ahead of its asked wait withholds it too, where no extent of it
-/// differs.
+/// differs. So does one that names another overwrite than its start's standing one, behind a further overwrite, with no
+/// overwrite record, and beside another start's of that number; a further readback behind the further overwrite mends
+/// the cycle.
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
     // The rows below that the arm `event` withholds. It judges the last four.
-    const WITHHELD: usize = 25;
+    const WITHHELD: usize = 28;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -766,25 +768,33 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         let fenced = succeeded(exercise);
         let number = tagged(&fenced.1, "SUCCESSOR").map(|fence| fence["ask"].clone());
         assert_eq!(number, Some(json!(2)), "an ask above the fence that stands");
-        let written = ran(|timing, out| {
-            overwrite(
-                exercise,
-                (own_euid(), Form::Own),
-                shape().bytes,
-                timing,
-                out,
-            )
-        });
-        let reread = ran(|timing, out| {
-            readback(
-                exercise,
-                (own_euid(), Form::Own),
-                (shape().bytes, 0),
-                timing,
-                out,
-            )
-        });
-        assert_eq!((fenced.0, written.0, reread.0), (0, 0, 0), "{fenced:?}");
+        let writes = || {
+            ran(|timing, out| {
+                overwrite(
+                    exercise,
+                    (own_euid(), Form::Own),
+                    shape().bytes,
+                    timing,
+                    out,
+                )
+            })
+        };
+        let reads = || {
+            ran(|timing, out| {
+                readback(
+                    exercise,
+                    (own_euid(), Form::Own),
+                    (shape().bytes, 0),
+                    timing,
+                    out,
+                )
+            })
+        };
+        let once = [writes().0, reads().0, writes().0];
+        // The readback stands behind the first overwrite, and the record of the second one took that one's place.
+        let behind = checked(exercise, Arm::Event, OWN.takeover, 2);
+        let reread = reads();
+        assert_eq!((fenced.0, once, reread.0), (0, [0; 3], 0), "{fenced:?}");
         let session = |kind: &str, ordinal| {
             let record = standing(dir, kind, ordinal).expect("the record");
             format!("\"session\":{}", record["session"])
@@ -836,6 +846,16 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             Some(line(&record))
         };
         let unasked = |text: &str| Some(lacking(text, "asked_wait_us"));
+        let renamed = |text: &str| {
+            let mut record: Readback = serde_json::from_str(text).unwrap();
+            record.overwrite_ask += 1;
+            Some(line(&record))
+        };
+        let further = |text: &str| {
+            let mut record: Overwrite = serde_json::from_str(text).unwrap();
+            record.of.ask += 2;
+            Some(line(&record))
+        };
         let relaunched = |text: &str| {
             let stated = digests.iter().find(|digest| text.contains(*digest));
             let zeros = format!("\"started\":\"{}\"", "0".repeat(64));
@@ -872,6 +892,9 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             (("readback", 2), &relaunched),
             (("fence", 2), &unstarted),
             (("start", 1), &later),
+            (("readback", 2), &renamed),
+            (("overwrite", 2), &further),
+            (("overwrite", 2), &gone),
             (("overwrite", 2), &unequal),
             (("readback", 2), &unequal),
             (("readback", 2), &gone),
@@ -939,18 +962,30 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         );
         let before = check(Arm::Event);
         std::fs::remove_file(dir.join(record_name("readback", 1))).unwrap();
+        let differs_apart = |text: &str| renamed(&unequal(text).unwrap());
+        let differs_apart = without(dir, ("readback", 2), &differs_apart, || check(Arm::Event));
+        laid(
+            "overwrite",
+            1,
+            as_start(text("overwrite", 2).unwrap(), 2, 1),
+        );
+        let elsewhere = without(dir, ("overwrite", 2), &gone, || check(Arm::Event));
+        std::fs::remove_file(dir.join(record_name("overwrite", 1))).unwrap();
         let short = (differs, before);
+        let apart = (behind, differs_apart, elsewhere);
         (
             fenced.1,
             whole,
             judged,
             both,
-            (earlier, beside, vanished, short),
+            (earlier, beside, vanished, short, apart),
         )
     };
     let rigs = (&mut rig, &mut doubled);
     let (second, done, _) = tenure_over(&cycle, rigs, (2, &OWN), untouched(), commands);
-    let (fenced, whole, judged, both, (earlier, beside, vanished, (differs, before))) = done;
+    let (fenced, whole, judged, both, records) = done;
+    let (earlier, beside, vanished, (differs, before), apart) = records;
+    let (behind, differs_apart, elsewhere) = apart;
     assert_eq!(
         (second.open, &second.stopped),
         (Opened::Warm, &Stopped::Clean),
@@ -1024,6 +1059,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         (&beside[0], "check:overwrite", "cell-readback.2"),
         (&beside[1], "check:readback", "cell-overwrite.2"),
         (&differs, "check:readback", "the readback of start 2 waited"),
+        (
+            &differs_apart,
+            "check:readback",
+            "the readback of start 2 names the overwrite",
+        ),
     ] {
         assert_eq!(read(given), (0, rule.to_owned()));
         let told = given.2["refused"].as_str().unwrap();
@@ -1033,6 +1073,15 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     assert_eq!(read(&before), (1, withheld.clone()));
     let why = before.2["no_result"].as_str().unwrap();
     assert!(why.starts_with("the readback of start 1 waited"), "{why}");
+    for (given, row) in [
+        (&behind, "behind a second overwrite"),
+        (&elsewhere, "beside another start's overwrite"),
+    ] {
+        assert_eq!(read(given), (1, withheld.clone()), "{row}");
+        let why = given.2["no_result"].as_str().unwrap();
+        let names = "the readback of start 2 names the overwrite of ask ";
+        assert!(why.starts_with(names), "{row}: {why}");
+    }
     let reasons =
         std::array::from_fn::<_, WITHHELD, _>(|at| judged[at][0].2["no_result"].as_str().unwrap());
     let gone = vanished.2["no_result"].as_str().unwrap();
@@ -1063,6 +1112,9 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         "cell-readback.2 does not state the start record",
         "cell-fence.2 holds other members",
         "cell-pending.1 does not state the start record",
+        "the readback of start 2 names the overwrite of ask",
+        "the readback of start 2 names the overwrite of ask",
+        "the readback of start 2 names the overwrite of ask",
     ];
     for (reason, name) in reasons.into_iter().zip(named) {
         assert!(reason.contains(name), "{name}: {reason}");

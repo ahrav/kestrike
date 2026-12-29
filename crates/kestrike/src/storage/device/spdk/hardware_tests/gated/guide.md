@@ -557,6 +557,8 @@ The standing rules judge the keys. Behind them, in the arm `event`:
   verdict `check:1` or `check:2` is a finding of wrong bytes: it stands ahead of that and is printed.
 - a readback record of any start whose `waited_us` is below its `asked_wait_us` gives no pass: exit 1 with no `RESULT`,
   where no extent of a record differs.
+- a readback record of any start gives no pass in the same way where no overwrite record of that start and tenure stands
+  under the `ask` that its `overwrite_ask` names: behind a further `overwrite`, a further `readback` mends the cycle.
 - an overwrite record with an unequal extent fails a verdict that holds as `check:overwrite`, and a readback
   record with one as `check:readback`, also beside another record of the two kinds that is no evidence. The records of
   every start up to the judged one count, so a later start
@@ -567,7 +569,7 @@ In the arm `control` the cycle is one tenure with no successor, in any form. The
 that on an unequal extent: an overwrite record with one fails a verdict that holds as `check:overwrite`, and a readback
 record with one as `check:readback`. A failed command leaves an extent unequal there too, so a control cycle whose
 overwrite or readback command failed fails by this rule. The other rules stay with `event`: in `control` the check asks
-no fence record, no pending record and no asked wait, and a record that is no evidence counts for nothing in the
+no fence record, no pending record, no asked wait and no named overwrite, and a record that is no evidence counts for nothing in the
 verdict. The check takes its arm from `KESTRIKE_CELL_ARM` and holds that word to no start of the cycle: a cycle with a
 restart that is checked under `control` is judged by the standing rules and this one rule, and the report states the
 arm that judged it. In both arms the check's one report,
