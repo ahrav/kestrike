@@ -219,7 +219,12 @@ the least. One run each; no device ran for these figures.
   evicts down to the lesser of the two. Size a volume by both: `keys_max` for the
   count of its objects and `volume_bytes` for their bytes. A volume sized by
   its bytes alone runs out of slots where its objects are smaller than that
-  sizing took them to be, and the units past the last slot stay empty. A
+  sizing took them to be, and the units past the last slot stay empty. The
+  host report shows such a volume: `entries.holdings` states its members,
+  its free slots and its free units, and the alarm `volume-slot-bound` tells
+  one whose free slots stand at their floor while a tenth or more of its
+  units is free ([RB-route-device](runbooks/failover/RB-route-device.md)).
+  Its next format takes a larger `keys_max`. A
   restart reads by the slots as well, in both of its parts: the checkpoint
   grows with the objects that rest and the delta blocks with `keys_max`, up
   to 16,387 blocks, whatever the volume's bytes

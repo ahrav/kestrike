@@ -2504,12 +2504,16 @@
    ],
    "alarms": [
     "block-disputed",
+    "holds-refused",
     "owner-report-stale",
     "read-defect",
     "read-failed",
+    "read-failed-byte",
     "unit-disputed",
     "volume-lost",
-    "write-failed"
+    "volume-slot-bound",
+    "write-failed",
+    "write-failed-byte"
    ],
    "status": "DRAFT",
    "verified_sha256": null,

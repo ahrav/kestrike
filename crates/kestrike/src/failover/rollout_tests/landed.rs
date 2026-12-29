@@ -43,7 +43,7 @@ const LANDED: &[Row] = &[
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (2, u32::MAX), (2, 2)),
+    ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
     ("SuffixRun", (0, 3), (2, 2)),
     ("SuffixBound", (1, 2), (2, 2)),
@@ -69,8 +69,8 @@ const TABLE: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 14), (13, 13)),
-    ("Report", (9, 13), (12, 12)),
+    ("Link", (10, 14), (14, 14)),
+    ("Report", (9, 13), (13, 13)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -170,7 +170,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 37] = [
+const BREAKS: [Break; 39] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -488,6 +488,36 @@ const BREAKS: [Break; 37] = [
         },
     },
     Break {
+        family: "Link",
+        change: "volume-counts-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (10, 14),
+                writes: (13, 13),
+            },
+            after: Versions {
+                reads: (10, 14),
+                writes: (14, 14),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "volume-counts-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (9, 13),
+                writes: (12, 12),
+            },
+            after: Versions {
+                reads: (9, 13),
+                writes: (13, 13),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
         family: "CheckpointUnit",
         change: "index-key-pair-in-the-checkpoint",
         migration: Migration::Owed {
@@ -698,23 +728,24 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     };
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
-    assert_eq!(
-        current.versions(link),
-        reads(written - 3, written + 1, written)
-    );
-    assert_eq!(current.versions(report), reads(9, 13, 12));
+    assert_eq!(current.versions(link), reads(written - 4, written, written));
+    assert_eq!(current.versions(report), reads(9, 13, 13));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let one_form = with(Versions::one(written - 3), Versions::one(9));
-    let readers = with(Versions::one(written - 3), reads(9, 10, 9));
+    let one_form = with(Versions::one(written - 4), Versions::one(9));
+    let readers = with(Versions::one(written - 4), reads(9, 10, 9));
     let writers = with(
-        reads(written - 3, written - 2, written - 2),
+        reads(written - 4, written - 3, written - 3),
         reads(9, 10, 10),
     );
+    // Both builds write Report schema 12. The current build writes Report schema 13, which only `reading_13`
+    // can read.
+    let sealing_12 = with(reads(10, 13, 13), reads(9, 12, 12));
+    let reading_13 = with(reads(10, 14, 13), reads(9, 13, 12));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
         (&readers, &one_form, true),
@@ -723,7 +754,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     ] {
         assert_eq!(compatible(present, target, rollback), Ok(()));
     }
-    for earlier in [&one_form, &readers, &writers] {
+    for earlier in [&one_form, &readers, &writers, &sealing_12] {
         assert_eq!(
             compatible(earlier, &current, false),
             Err(FormatRefusal::PresentReads(report)),
@@ -734,7 +765,11 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
             Err(FormatRefusal::TargetReads(report))
         );
     }
-    for earlier in [Versions::one(written - 3), writers.versions(link)] {
+    for rollback in [false, true] {
+        assert_eq!(compatible(&reading_13, &current, rollback), Ok(()));
+        assert_eq!(compatible(&current, &reading_13, rollback), Ok(()));
+    }
+    for earlier in [Versions::one(written - 4), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
         assert_eq!(compatible(&level, &current, false), Ok(()));
         assert_eq!(compatible(&current, &level, true), Ok(()));
@@ -749,7 +784,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
             "a rollback onto this build, under the earlier build's agent"
         );
     }
-    let apart = with(Versions::one(written + 2), current.versions(report));
+    let apart = with(Versions::one(written + 1), current.versions(report));
     let neither = FormatRefusal::PresentReads(link);
     assert_eq!(compatible(&current, &apart, false), Err(neither));
     assert_eq!(compatible(&apart, &current, false), Err(neither));
@@ -1056,13 +1091,15 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         ["WaveGrade 4 to 3 is refused with no break that holds its two rows"]
     );
     let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
-    assert_eq!(landed.map(versions), Some(rule(2)), "the landed grade");
+    assert_eq!(landed.map(versions), Some(rule(3)), "the landed grade");
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "WaveGrade")
         .collect();
     assert_eq!(unrecorded(LANDED, &BREAKS), [""; 0]);
+    assert_eq!(unrecorded(LANDED, &without), [""; 0]);
+    assert_eq!(unrecorded(&moved("WaveGrade", 2), &BREAKS), [""; 0]);
     assert_eq!(
-        unrecorded(LANDED, &without),
+        unrecorded(&moved("WaveGrade", 2), &without),
         ["WaveGrade 2 to 3 is refused with no break that holds its two rows"]
     );
     assert_eq!(
