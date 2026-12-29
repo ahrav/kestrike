@@ -2873,10 +2873,13 @@ from the service manager; the record with no `ring`, `start`, `cut_client` with 
 `prepare`, the record with `tell`, `start`; `cut_client` with `CONTROL`; behind its steady time, and once the
 load's log holds the acknowledgment of each invalidation it sent, which with `CONTROL` are the keys 3 modulo 8
 each once, two copies of the former's store a second apart, which must be equal; the successor's `wipe`,
-`successor_prepare`, the
-store's copy, the record with `hold`, `successor_start`; `cut_client` with `VERIFY` against the successor;
-`cut_check`; both stops. The successor's hold tells the client, the client's burst fills the former's table,
-the former tells the successor, and the successor's preempt follows.
+`successor_prepare`, the store's copy, the record with `hold`, `successor_start`; `cut_client` with `VERIFY`
+against the successor; `cut_check`; both stops; the clear of the volume's reservation; the former's `stop`
+once more. The successor's hold tells the client, the client's burst fills the former's table, the former
+tells the successor, and the successor's preempt follows. The former's first `stop` ends with 1, since its
+read of the device through the kernel meets the successor's reservation, and it leaves the mappings record
+that the next cycle's `wipe` on that host refuses; the second `stop`, behind the clear, reads the device and
+removes it.
 
 Each run takes a run name of its own that holds the first eight digits of the head it runs: the service
 manager names the owner's unit by the run and keeps an earlier run's lines under the same name. Its load
@@ -2895,5 +2898,8 @@ the takeover's one act against the former owner is the preempt. The Report that 
 registration runs each 100 ms, which is its period and no bound on a retired owner's wait. The judge holds a
 takeover's invalidations to the burst's line and not to the copy, which the caller times. The readback's fill
 of version 1 shows the fence where the owner refuses it, and the judge does not read that refusal's status.
-The owner's gates and platform are the test build's. The caller clears the volume's reservation and zeroes its head between cycles; no case here
-does.
+A displaced former owner hands its device back to the kernel's driver, and that driver's probe can wait for
+the device's first answer for minutes while another host holds the reservation: the former's process then ends
+that much later than its stop and its kill, and the run is judged as every other. The owner's gates and
+platform are the test build's. The caller clears the volume's reservation and zeroes its head between cycles;
+no case here does.
