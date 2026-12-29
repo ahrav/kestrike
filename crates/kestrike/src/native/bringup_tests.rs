@@ -3074,6 +3074,15 @@ const RECEIVE_32: [PoolSpec; 3] = [
     POOLS[2],
 ];
 
+const RECEIVE_8: [PoolSpec; 3] = [
+    POOLS[0],
+    PoolSpec {
+        count: 8,
+        ..POOLS[1]
+    },
+    POOLS[2],
+];
+
 fn start_under(
     process: &mut Process,
     config: &DataplaneConfig<'_>,
@@ -3217,7 +3226,10 @@ fn the_value_check_takes_the_reserve_s_bound_from_the_arena_s_receive_pool() {
 #[test]
 fn a_reserve_above_the_arena_s_receive_count_is_refused_under_a_larger_stated_receive() {
     refused_by_its_value(&mut Process::new(), ValueError::Reserve, |stated| {
-        stated.arena = config().arena;
+        stated.arena = BufferConfig {
+            pools: &RECEIVE_8,
+            ..config().arena
+        };
         stated.reserve = 31;
     });
 }
