@@ -424,6 +424,12 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
         fills_held(&plan)?;
         plan.shape = plan.storing();
     }
+    if bodies == arrival::Word::Fragments
+        && let Some(packets) = arrival::packets(&plan.shape.classes, RUN_BYTES)
+    {
+        let record = plan.shape.record.take();
+        plan.shape.record = Some(Record::lending(record, plan.shape.concurrency, packets));
+    }
     composed.spared(fills, plan.shape.filling())?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
@@ -884,7 +890,7 @@ fn measured(var: Var<'_>) -> i32 {
                 let pool = pooled(compare, tape.header().seed, &plan, RUN_BYTES)
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
-                let stride = plan.shape.values().buffer_bytes as usize;
+                let stride = super::cell::owner::BUFFER_BYTES as usize;
                 let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
                     .map_err(Untenured::refused)?;
                 let of = Tenures {

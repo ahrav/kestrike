@@ -488,10 +488,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         let seed = tape.header().seed;
+        let arena = rig.arena();
         let Some(mut local) = Local::new(rig, &mut tenure, seed, &plan.shape.classes) else {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
         local.pool = self.pool;
+        let recovery = plan.shape.cpus.map(|cpus| cpus.recovery());
+        if let Err(why) = local.lay(arena, recovery) {
+            drop(local);
+            return Err(halt(rig, tenure, Cut::new(why)));
+        }
         let mut journals = std::mem::take(&mut self.journals);
         local.journal = journals.open.as_mut();
         local.again = self.lines.is_none() && mode == Mode::Closed;

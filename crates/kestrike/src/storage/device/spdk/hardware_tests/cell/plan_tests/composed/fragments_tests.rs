@@ -5,10 +5,11 @@ use serde_json::Value;
 use super::cell::arrival::{self, AT_OFFER, FRAGMENT, IN_TURN, Turn, Word};
 use super::cell::binding::OwnerTurn;
 use super::cell::ops::{BLOCK, BLOCKS, Class, Local, Op, Ops, Outcome, Pool, Request};
-use super::cell::owner::{ENGINE_BUDGET, Storages, open, stop};
+use super::cell::owner::{BUFFER_BYTES, ENGINE_BUDGET, Storages, open, stop};
 use super::cell::owner_tests::{Scratch, shape};
 use super::cell::phases::{End, Plan};
 use super::cell::phases_tests::FIRST_US;
+use super::cell::shape::Record;
 use super::cell::sim::Sim;
 use super::input::Fills;
 use super::ops::{Counted, Ended};
@@ -20,7 +21,6 @@ use super::run_tests::{
     full_workload, phased, ruled,
 };
 use super::tape::Taped;
-use crate::net::HEADER_LEN;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 
@@ -31,7 +31,7 @@ const TURN: Turn = Turn {
     threaded: false,
     edged: [true, true],
 };
-const STRIDE: usize = HEADER_LEN + FRAGMENT;
+const STRIDE: usize = BUFFER_BYTES as usize;
 /// `FRAGMENTS` gives the number of fragments per record, indexed by full-workload class.
 const FRAGMENTS: [u64; 4] = [2, 2, 30, 1];
 const PHASES: [&str; 7] = [
@@ -43,6 +43,12 @@ const PHASES: [&str; 7] = [
     "restart",
     "refill",
 ];
+
+/// `record` with the packets that fills of `classes` in fragments lend from.
+fn lending(record: Option<Record>, classes: &[Class], concurrency: u32) -> Option<Record> {
+    let packets = arrival::packets(classes, BLOCKS * FRAGMENT).expect("the packets");
+    Some(Record::lending(record, concurrency, packets))
+}
 
 fn laid(seed: u64, classes: &[Class]) -> Pool {
     let longest = classes.iter().map(Class::staged).max().unwrap();
@@ -73,10 +79,10 @@ const NO_FILLS: Fills = Fills {
     reads: false,
     seconds: 0,
 };
-const TWO_SECONDS: Fills = Fills {
+const FOUR_SECONDS: Fills = Fills {
     load: true,
     reads: true,
-    seconds: 2,
+    seconds: 4,
 };
 const FIVE_PHASES: Asked = Asked {
     population: 0,
@@ -97,7 +103,9 @@ fn laid_run(asked: Asked) -> Laid {
         turned,
     } = asked;
     let text = full_workload(population, retired_units, 8);
-    let (mut composed, plan) = full_plan(population, retired_units, 8);
+    let (mut composed, mut plan) = full_plan(population, retired_units, 8);
+    let record = plan.shape.record.take();
+    plan.shape.record = lending(record, &plan.shape.classes, plan.shape.concurrency);
     composed.spared(fills, 8).unwrap();
     let tape = Taped::read(&full_tape(&text, population), None).unwrap();
     let plan = composed.sized(&plan, &tape).unwrap();
@@ -155,7 +163,7 @@ fn a_run_in_fragments_evicts_in_its_phases_of_fills_refills_and_every_get_that_c
     let population = ruled(531, 8);
     let asked = Asked {
         population,
-        fills: TWO_SECONDS,
+        fills: FOUR_SECONDS,
         ..FIVE_PHASES
     };
     let Laid {
@@ -319,12 +327,12 @@ fn a_refused_fill_in_fragments_of_the_load_and_of_a_phase_of_fills_is_offered_ag
     let ended = ["acked", "refused"].map(|word| count(&load["ended"]["fill"][word]));
     assert_eq!(ended, [3_000, 0], "{load}");
     let passed = count(&overfilled.fragments["load"]["bodies"]);
-    assert_eq!(passed, 3_000 + refusals, "each start offers the body once");
+    assert_eq!(passed, 3_000, "each fill that began is checked once");
 
     let pressed = laid_run(Asked {
         population: 952,
         retired_units: 59,
-        fills: TWO_SECONDS,
+        fills: FOUR_SECONDS,
         end: End::Saturation,
         ..FIVE_PHASES
     });
@@ -346,8 +354,8 @@ fn a_refused_fill_in_fragments_of_the_load_and_of_a_phase_of_fills_is_offered_ag
         let passed = count(&pressed.fragments[phase]["bodies"]);
         assert_eq!(
             passed,
-            offers(&line),
-            "{phase}: each start offers the body once"
+            ended("acked"),
+            "{phase}: each fill that began is checked once"
         );
     }
 }
@@ -404,7 +412,8 @@ fn with_the_word_unset_the_run_lays_no_fragment_and_the_fixture_s_run_writes_the
 #[test]
 fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_record_held_stays_in_flight_and_is_acknowledged()
  {
-    let (shape, scratch) = (shape(), Scratch::new());
+    let (mut shape, scratch) = (shape(), Scratch::new());
+    shape.record = lending(shape.record.take(), &shape.classes, shape.concurrency);
     let turn = OwnerTurn {
         maintain: 1,
         rest_us: 1_000,
@@ -434,6 +443,7 @@ fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_recor
     let words = Ended::default();
     let mut local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
     local.pool = Some(&pool);
+    local.lay(&arena, None).unwrap();
     let of = (storage, shape.classes.as_slice(), u64::MAX);
     let ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
     let mut ops = ops.under(Some(turn));
@@ -466,7 +476,7 @@ fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_recor
     );
     assert!(ops.tally.refused.is_empty(), "{:?}", ops.tally.refused);
     let counts = pool.arrival.as_ref().expect("an arrival").counts();
-    assert_eq!(counts.bodies, 3 + waits, "each start offers the body once");
+    assert_eq!(counts.bodies, 3, "each fill that began is checked once");
     drop(ops);
     stop(&mut sim, tenure).unwrap();
 }

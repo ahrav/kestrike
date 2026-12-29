@@ -944,8 +944,8 @@ fn a_run_that_ends_behind_its_fills_writes_the_filled_files_and_the_run_of_five_
     assert_eq!(short.cell.samples.text(), FILLED_SAMPLES);
     let commands = [
         ("load", [0, 964]),
-        ("steady", [997, 643]),
-        ("saturation", [2275, 527]),
+        ("steady", [998, 642]),
+        ("saturation", [2276, 526]),
         ("fills-reads", [0, 3514]),
     ];
     assert_eq!(short.commands, commands);

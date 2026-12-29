@@ -976,7 +976,6 @@ super::cell::binding::head_form! {
     use super::input::Member;
     use super::cell::arrival::{self, FRAGMENT, Turn};
     use super::cell::ops::{BLOCKS, Pool};
-    use crate::net::HEADER_LEN;
 
     /// What one turn of an owner shows of its maintenance stage and its run waits.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1112,7 +1111,7 @@ super::cell::binding::head_form! {
 
     /// When `pool` is `Some`, fills draw their bodies from that pool.
     fn cell_history(pool: Option<&Pool>) -> (Vec<Seen>, Vec<(u64, Outcome)>) {
-        let shape = Shape {
+        let mut shape = Shape {
             bytes: 8 << 20,
             keys: 80,
             classes: history_classes(),
@@ -1120,6 +1119,10 @@ super::cell::binding::head_form! {
             record: None,
             cpus: None,
         };
+        if pool.is_some() {
+            let packets = arrival::packets(&shape.classes, BLOCKS * FRAGMENT).expect("the packets");
+            shape.record = Some(super::cell::shape::Record::lending(None, shape.concurrency, packets));
+        }
         let turn = OwnerTurn {
             maintain: 1,
             rest_us: 1_000,
@@ -1153,6 +1156,9 @@ super::cell::binding::head_form! {
         let words = Ended::default();
         let mut local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
         local.pool = pool;
+        if pool.is_some() {
+            local.lay(&arena, None).unwrap();
+        }
         let of = (storage, shape.classes.as_slice(), u64::MAX);
         let ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
         let mut ops = ops.under(Some(turn));
@@ -1273,7 +1279,7 @@ super::cell::binding::head_form! {
             threaded: false,
             edged: [true, true],
         };
-        let stride = HEADER_LEN + FRAGMENT;
+        let stride = super::cell::owner::BUFFER_BYTES as usize;
         let pool = arrival::over(Some(pool), &classes, stride, Some((turn, 0)));
         let pool = pool.unwrap().expect("a pool");
         let (whole, mut whole_ended) = cell_history(None);

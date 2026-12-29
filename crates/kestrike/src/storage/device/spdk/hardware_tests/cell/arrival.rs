@@ -690,7 +690,8 @@ impl Arrival {
                 break;
             }
             state.due.pop();
-            let Some(inbound) = state.inbound[slot].as_mut() else {
+            let named = state.inbound[slot].as_mut();
+            let Some(inbound) = named.filter(|inbound| inbound.seq == seq) else {
                 continue;
             };
             let (at, class) = (inbound.passed.len(), inbound.object.2);
