@@ -523,6 +523,19 @@ fn a_call_that_leaves_out_one_rate_or_a_word_of_the_volume_is_refused_by_name() 
 }
 
 #[test]
+fn a_call_states_the_bound_of_a_late_send_or_takes_the_one_of_its_kind() {
+    let late = |word: &str| {
+        let turned = asked(&words(&called(&[("LATE_NS", word)])))?;
+        Ok(turned.expect("the product's owner is named").late_ns(KIND))
+    };
+    assert_eq!((late(""), late("5000")), (Ok(1_000), Ok(5_000)));
+    let none = "KESTRIKE_CELL_LATE_NS: a count of 1 or more";
+    assert_eq!(late("0"), Err(none.to_owned()));
+    let count = "KESTRIKE_CELL_LATE_NS: a count";
+    assert_eq!(late("5 us"), Err(count.to_owned()));
+}
+
+#[test]
 fn a_volume_of_another_serial_size_or_kind_than_the_call_states_is_refused_by_name() {
     let held = |other: &[(&'static str, &str)], volume: NvmeBinding| {
         let turned = asked(&words(&called(other))).expect("the words read");

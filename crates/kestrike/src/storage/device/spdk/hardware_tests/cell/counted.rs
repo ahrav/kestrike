@@ -56,7 +56,15 @@ pub(crate) struct Turned {
     turn_cpu: Option<u32>,
     commit: Option<String>,
     rates: Option<(u64, u64)>,
+    late_ns: Option<u64>,
     pub(super) called: Called,
+}
+
+impl Turned {
+    /// The nanoseconds behind its planned instant past which a send of this run over a drive of `kind` is late.
+    pub(super) fn late_ns(&self, kind: DeviceKind) -> u64 {
+        self.late_ns.unwrap_or(late_ns(kind))
+    }
 }
 
 /// What the call states of its volume. A volume that several hosts reach needs each of the three.
@@ -152,6 +160,7 @@ const TRIMMED: &str = "SINCE_TRIM_BYTES";
 const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
+const LATE: &str = "LATE_NS";
 const SERIAL: &str = "ADMITTED_SERIAL";
 const CAPACITY: &str = "CAPACITY_BYTES";
 const HOSTS: &str = "ATTACHED_HOSTS";
@@ -171,6 +180,10 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     let count = |name: &str| {
         let digits = word(name).map(|digits| digits.parse::<u64>());
         digits.transpose().map_err(|_| refused(name, "a count"))
+    };
+    let some = |name: &str| match count(name)? {
+        Some(0) => Err(refused(name, "a count of 1 or more")),
+        stated => Ok(stated),
     };
     let trimmed = count(TRIMMED)?.ok_or_else(|| {
         refused(
@@ -209,13 +222,11 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         turn_cpu: turn_cpu(var)?,
         commit: word("COMMIT"),
         rates: volume_rates(var)?,
+        late_ns: some(LATE)?,
         called: Called {
             serial: word(SERIAL),
             capacity: count(CAPACITY)?,
-            hosts: match count(HOSTS)? {
-                Some(0) => return Err(refused(HOSTS, "a count of 1 or more")),
-                hosts => hosts,
-            },
+            hosts: some(HOSTS)?,
         },
     }))
 }
@@ -582,7 +593,7 @@ fn turn(
         classes,
         pool,
         turned.compare,
-        late_ns(plan.mapped().kind),
+        turned.late_ns(plan.mapped().kind),
     )?;
     let mut load = match turned.young_keys {
         Some(keys) => load.youngest(keys)?,
