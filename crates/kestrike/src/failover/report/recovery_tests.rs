@@ -573,7 +573,7 @@ fn each_check_variant_reads_the_label_of_its_name() {
                 &mut labels,
             ),
         ];
-        assert_eq!(carriers, [3, 3, 6], "rows carrying a store error");
+        assert_eq!(carriers, [4, 3, 6], "rows carrying a store error");
     }
     for (check, _) in crate::failover::single_reach::tests::single_exit_samples() {
         let refused = crate::failover::single_reach::Refused {
@@ -584,6 +584,20 @@ fn each_check_variant_reads_the_label_of_its_name() {
     }
     for label in super::super::CHECKS {
         assert!(labels.contains(label), "{label:?} has no producing check");
+    }
+    // One value of the driver check reads a label of its own in the restart and in the takeover, and the other
+    // values read `Driver`.
+    for (driver, label) in [
+        (Driver::GeometryMismatch, RecoveryCheck::GeometryMismatch),
+        (Driver::LiveQueues, RecoveryCheck::Driver),
+        (Driver::KernelBinding, RecoveryCheck::Driver),
+        (Driver::StaleRecord, RecoveryCheck::Driver),
+    ] {
+        let read = [
+            RecoveryCheck::from(&restart::Check::Driver(driver)),
+            RecoveryCheck::from(&takeover::Check::Driver(driver)),
+        ];
+        assert_eq!(read, [label; 2], "{driver:?}");
     }
     // The `Reach` of the restart and of the fresh first acquisition reads `Records` and carries no store class.
     let reach = crate::failover::records::Reach::Instance;
@@ -714,6 +728,7 @@ fn restart_checks(
             restart::Check::NotSole(crate::failover::evidence::NotSole::Excess),
             None,
         ),
+        (restart::Check::Confirm(store), Some(class)),
         (
             restart::Check::Coverage(FenceRefused::Fence(Withdraw::Store(fence))),
             Some(fenced),
@@ -1005,6 +1020,9 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
             C::Persist(_) => (RecoveryCheck::Persist, None),
             C::EnrollRefused(_) => (RecoveryCheck::EnrollRefused, None),
             C::EnrollWrite(_) => (RecoveryCheck::EnrollWrite, Some(StoreClass::Unknown)),
+            // One value of the driver check has a label of its own; an attach error outside the driver type, as
+            // the samples' `Attach` rows carry, reads `driver` with the other driver values.
+            C::Driver(Driver::GeometryMismatch) => (RecoveryCheck::GeometryMismatch, None),
             C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => {
                 (RecoveryCheck::Driver, None)
             }

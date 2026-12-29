@@ -1,5 +1,5 @@
-//! "A new shaper admits everything. Each [`Shaper::CONTROL_US`] the endpoint reports the device's exceeded
-//! count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers
+//! "A new shaper admits everything. Each [`Shaper::CONTROL_US`], or each [`Shaper::HELD_US`] while an unshaped
+//! shaper's count has held that long, the endpoint reports the device's exceeded count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers
 //! the rate by an eighth, and a count that held raises it by [`Shaper::STEP`], so the rate saws just below the share
 //! whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket
 //! holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the
@@ -157,7 +157,7 @@ fn stepped(rise: bool, between: Between) -> Seen {
 /// The rate R that one interval of the loaded core's egress is cut to. Every test of the core shares it.
 fn cut_rate() -> u64 {
     let wire = |carried: u64| (FRAME_OVERHEAD + HEADER_LEN) as u64 + carried;
-    first_cut(2 * (wire(0) + u64::from(FRAGMENTS) * wire(8192)))
+    first_cut(2 * u64::from(FRAGMENTS) * wire(8192))
 }
 
 /// After one rise shapes the core at R, strictly inside the floor and the ceiling, a count that

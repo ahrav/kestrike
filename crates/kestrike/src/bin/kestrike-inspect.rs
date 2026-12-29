@@ -19,7 +19,8 @@
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
-//! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor.
+//! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor,
+//! and each ended owner whose start's files stand.
 //! `formats` reads files of the sets `format-set` prints, as the `formats` module states its two words.
 //! The image scan is the default after the version check and first-argument command dispatch.
 //!
@@ -1164,7 +1165,7 @@ mod format_words {
 
     const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
-  --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
+  --command names the direction the answer is for, start where it is not given, and for a command that names a gate's installed release it is the word of the command that installed that release: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
@@ -1350,33 +1351,39 @@ mod owners_word {
     use std::path::PathBuf;
     use std::process::ExitCode;
 
-    use kestrike::bind::{DEVICE_LOCKS, OwnerBudgets, Running};
+    use kestrike::bind::{Counted, DEVICE_LOCKS, OwnerBudgets};
 
     use super::bind_words::{options, refused};
     use super::format_words::put;
 
     const OWNERS: &str = "give owners [--locks <dir>]
   reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
-  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; then one line owners, with count and sum_bytes
-  an entry whose owner ended is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
+  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners and ended and ended_bytes of the ended ones, whose bytes a start counts for the node of their processor
+  an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
   exit 0: the lines are printed
   exit 1: the table does not read
   exit 2: an argument, or an answer that cannot be written";
 
-    fn listed(running: &[Running]) -> String {
+    fn listed(counted: &[Counted]) -> String {
         let mut text = String::new();
-        let mut sum = 0_u128;
-        for owner in running {
+        let (mut running, mut ended) = ((0_usize, 0_u128), (0_usize, 0_u128));
+        for owner in counted {
             let processor = owner.processor.map(|processor| processor.to_string());
             let processor = processor.unwrap_or_else(|| "unknown".to_owned());
             let (bytes, name) = (owner.bytes, &owner.name);
+            let (word, tally) = match owner.ended {
+                true => ("ended", &mut ended),
+                false => ("owner", &mut running),
+            };
             text.push_str(&format!(
-                "owner bytes={bytes} processor={processor} name={name}\n"
+                "{word} bytes={bytes} processor={processor} name={name}\n"
             ));
-            sum += u128::from(bytes);
+            *tally = (tally.0 + 1, tally.1 + u128::from(bytes));
         }
-        let count = running.len();
-        text.push_str(&format!("owners count={count} sum_bytes={sum}\n"));
+        let ((count, sum), (gone, held)) = (running, ended);
+        text.push_str(&format!(
+            "owners count={count} sum_bytes={sum} ended={gone} ended_bytes={held}\n"
+        ));
         text
     }
 
@@ -1389,8 +1396,8 @@ mod owners_word {
             Err(message) => return refused("owners", &format!("{message}; {OWNERS}")),
         };
         let locks = locks.map_or_else(|| PathBuf::from(DEVICE_LOCKS), PathBuf::from);
-        match OwnerBudgets::running(&locks) {
-            Ok(running) => put("owners", &listed(&running), 0),
+        match OwnerBudgets::counted(&locks) {
+            Ok(counted) => put("owners", &listed(&counted), 0),
             Err(unread) => {
                 let _ = writeln!(io::stderr(), "kestrike-inspect: owners: {unread}");
                 ExitCode::from(1)

@@ -1401,7 +1401,7 @@ fn a_refusal_of_another_kind_than_a_missing_entry_keeps_its_one_line() {
 fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_wrote_it() {
     for (name, first, stated) in [
         ("below", "format=3\n", Some(3)),
-        ("above", "format=5\n", Some(5)),
+        ("above", "format=6\n", Some(6)),
         ("unstated", "", None),
         ("zero", "format=0\n", None),
         ("second-line", "boot=b\nformat=3\n", Some(3)),
@@ -1437,7 +1437,7 @@ fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_w
         .unwrap();
     let own = String::from_utf8_lossy(&own.stdout);
     assert!(
-        own.lines().any(|line| line == "family=Mappings reads=4-4"),
+        own.lines().any(|line| line == "family=Mappings reads=4-5"),
         "this build's own answer names the format the remedy states: {own}"
     );
 }
@@ -1485,6 +1485,7 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
             pci: (0x1d0f, 0x8061),
         }),
         eni: None,
+        marks: kestrike::bind::Marks::default(),
     };
     for (case, instance) in [
         ("boot", instance.clone()),
@@ -1526,12 +1527,50 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
             let release = format!(": kestrike-bind --release --state-dir {state}");
             assert!(printed[1].ends_with(&release), "{stderr}");
         } else {
-            assert_eq!(printed, ["kestrike-soak: mappings: Instance"]);
+            let record = fs::canonicalize(&*dir).unwrap().join("mappings");
+            let record = record.display();
+            let expected = [
+                "kestrike-soak: mappings: Instance".to_owned(),
+                format!(
+                    "kestrike-soak: cause: the record {record} holds another instance ID than \
+                     /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+                     written on another instance does"
+                ),
+                format!(
+                    "kestrike-soak: remedy: where the binding meant belongs to another directory, \
+                     give KESTRIKE_MAPPINGS the mappings path of that one; otherwise escalate with \
+                     this output to the owner of the host's bindings, and leave the record {record} \
+                     in place"
+                ),
+            ];
+            assert_eq!(printed, expected);
         }
         assert_eq!(fs::read(&mappings).unwrap(), bytes, "{case}");
         assert!(
             !dir.join("soak-store").exists(),
             "{case}: the refusal stands ahead of the soak store"
+        );
+        let text = String::from_utf8(bytes).unwrap();
+        let rest = text
+            .strip_prefix("format=4\n")
+            .expect("the writer's format line");
+        fs::write(&mappings, format!("format=5\n{rest}nvme.mark=4711\n")).unwrap();
+        let marked = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(
+            (
+                marked.status.code(),
+                after_inputs(&String::from_utf8_lossy(&marked.stderr))
+            ),
+            (Some(2), after_inputs(&stderr)),
+            "{case}: the same record in format 5"
+        );
+        fs::write(&mappings, format!("format=5\n{rest}")).unwrap();
+        let unmarked = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(unmarked.status.code(), Some(2), "{case}: {unmarked:?}");
+        assert_eq!(
+            after_inputs(&String::from_utf8_lossy(&unmarked.stderr)),
+            "kestrike-soak: mappings: Format(\"nvme.mark\")\n",
+            "{case}: format 5 without the controller's mark"
         );
     }
 }
@@ -2237,8 +2276,13 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
-    /// The manifest must contain exactly one `[[bin]]` table, matching `MEASURE_TABLE` verbatim.
+    /// Beside the binaries under `src/bin`, the manifest must contain exactly one `[[bin]]` table,
+    /// matching `MEASURE_TABLE` verbatim.
     const MEASURE_TABLE: &str = "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\nrequired-features = [\"measure\"]\ntest = false\n";
+
+    /// The one table more that the census admits, verbatim and once: the end-to-end
+    /// benchmark's program, whose root stands with its files outside `src`.
+    const END_TO_END_TABLE: &str = "[[bin]]\nname = \"kestrike-end-to-end\"\npath = \"benches/end_to_end/kestrike-end-to-end.rs\"\n";
 
     /// Cargo builds each scanned binary without `cfg(test)`. The test fails for a
     /// binary whose bytes hold the chaos catalog's mark or the simulated worlds'
@@ -2260,6 +2304,7 @@ mod chaos {
         let scanned = [
             env!("CARGO_BIN_EXE_kestrike-bind"),
             env!("CARGO_BIN_EXE_kestrike-client"),
+            env!("CARGO_BIN_EXE_kestrike-end-to-end"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
             env!("CARGO_BIN_EXE_kestrike-record"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
@@ -2274,7 +2319,7 @@ mod chaos {
             .iter()
             .filter(|name| *name == "kestrike-measure")
             .count();
-        let sources: Vec<String> = sources
+        let mut sources: Vec<String> = sources
             .into_iter()
             .filter(|name| name != "kestrike-measure")
             .collect();
@@ -2285,14 +2330,19 @@ mod chaos {
             "the manifest declares the measure binary's source once, in its one table"
         );
         let manifest = manifest.replacen(MEASURE_TABLE, "", 1);
+        let admitted = manifest.matches(END_TO_END_TABLE).count();
+        let manifest = manifest.replacen(END_TO_END_TABLE, "", 1);
         assert!(
-            !declares_bin(&manifest)
+            admitted == 1
+                && !declares_bin(&manifest)
                 && !Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).exists(),
-            "every binary of the crate is a source under src/bin"
+            "every binary of the crate is a source under src/bin, but for the one table of the end-to-end program"
         );
+        sources.push("kestrike-end-to-end".to_owned());
+        sources.sort();
         assert_eq!(
             sources, names,
-            "the scan reads {names:?}, one binary per source under src/bin"
+            "the scan reads {names:?}, one binary per source under src/bin and one for the admitted table"
         );
         for binary in scanned {
             let bytes = artifact(Path::new(binary)).unwrap();
@@ -2575,9 +2625,9 @@ fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that
 fn other_format_refusal(state: &std::path::Path, format: u32) -> String {
     let state = fs::canonicalize(state).unwrap();
     format!(
-        "kestrike-soak: mappings: OtherVersion {{ record: {format}, build: 4 }}\n\
+        "kestrike-soak: mappings: OtherVersion {{ record: {format}, build: 5 }}\n\
          kestrike-soak: remedy: the record holds mappings format {format} in its format= line, and this build \
-         reads and writes format 4 alone; this line clears no release and no bind: run no reset and take no \
+         reads formats 4 to 5 and writes format 5; this line clears no release and no bind: run no reset and take no \
          other state directory to get past it; step 9 of RB-wave states when a host crosses and when it is \
          withheld, a host on which a hosted client ran on this boot and a host whose record names a network \
          interface among them; this build did not write the record, and that step withholds a host whose \

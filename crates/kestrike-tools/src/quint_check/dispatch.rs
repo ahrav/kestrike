@@ -69,6 +69,12 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["binder"],
     &["overlap"],
     &["starting"],
+    &["siblings"],
+    &["reopen"],
+    &["payload"],
+    &["rewrite"],
+    &["tail"],
+    &["displaced"],
 ];
 
 pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
@@ -124,6 +130,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("creation", &super::creation::FAMILY),
     ("custody", &super::custody::FAMILY),
     ("detect", &super::detect_route::FAMILY),
+    ("displaced", &super::displaced::FAMILY),
     ("endbind", &super::endbind::FAMILY),
     ("episode", &super::episode::FAMILY),
     ("escrow", &super::escrow::FAMILY),
@@ -141,6 +148,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("mint", &super::mint::FAMILY),
     ("overlap", &super::overlap::FAMILY),
     ("parked", &super::parked::FAMILY),
+    ("payload", &super::payload::FAMILY),
     ("pool", &super::pool::FAMILY),
     ("prefix", &super::prefix::FAMILY),
     ("preserve", &super::preserve::FAMILY),
@@ -148,14 +156,18 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("read", &super::read::READ),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
+    ("reopen", &super::overlap::REOPEN),
     ("report", &super::report::FAMILY),
+    ("rewrite", &super::rewrite::FAMILY),
     ("route", &super::detect_route::FAMILY),
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
+    ("siblings", &super::siblings::FAMILY),
     ("standbys", &super::standbys::FAMILY),
     ("starting", &super::starting::FAMILY),
     ("suffix", &suffix::SUFFIX),
+    ("tail", &super::tail::FAMILY),
     ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
@@ -233,9 +245,8 @@ impl Dispatch {
     }
 
     /// The member of a case's result and of its receipt that states what the case ran under, with its name:
-    /// `constants`, the case's [`Dispatch::stated_constants`]. Those of the suffix replay describe its own case text and
-    /// not the thirty traces, so that replay states `trace_bounds`, each trace's own from the declaration that binds
-    /// the fixtures.
+    /// `constants`, the case's [`Dispatch::stated_constants`]. The suffix replay reports each trace's bounds in
+    /// `trace_bounds`. The fixture declaration supplies those bounds.
     ///
     /// # Errors
     ///
@@ -313,7 +324,8 @@ impl Dispatch {
     ///
     /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
     /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
-    /// a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
+    /// a setting, a mutation, a recipe or extra text, declares a violation, a depth or a lasso, or names an invariant,
+    /// a temporal property or a step.
     pub fn command(
         &self,
         case: &Case,

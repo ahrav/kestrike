@@ -32,6 +32,22 @@ the cell's start recipe by blob, and files of both differ from those blobs in th
 tree. The freeze stage refuses the unit until it is enrolled anew. An enrollment needs a
 measured run on the unit's cell.
 
+**The driver and the check are shared.** The contract `campaign-perf/nvme/` of the units
+`nvme-hit-path` and `nvme-fill-path` runs them on its own inputs. A unit's run file names
+its directory of inputs as `inputs`, a path of plain names from the root of the checkout,
+and the correctness command names it as `--inputs`; both read the device kind from the
+workload there. For the kind `ebs` the check starts the measure's word `measure`. The
+driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, on either
+kind, and this unit's row reads the first. A change of the shared driver or check makes
+this unit's records stale, since they bind those files.
+
+**A session that a provider's stop ended.** The agent command of a run exits non-zero
+whenever a provider's filter or a safety classifier ended its session, also where a
+result file stands. With `retries = 0` under `[budgets]` the task's row then stays
+stalled, and nobody grants such a task again: a request that such a stop ended is not
+sent again. A case of the check holds `retries` at 0 in this contract's file and in that
+of `campaign-perf/nvme/`.
+
 **The surveys ran another executable.** The three surveys under `campaign-perf/survey/`
 and the record of the oracle mutant ran the release test executable that `check build`
 built at their commits. `check build` now publishes the binary `kestrike-measure`, which
@@ -69,8 +85,10 @@ byte for byte: each merge of `main` into the contract's branch sets the list aga
 the merged sealed file. A case of the check compares the two files whole and admits the
 five values alone as their difference.
 
-A harness task changes none of `campaign-perf/bench/check/`, the source that the check
-includes from the driver (`campaign-perf/bench/src/sha256.rs`),
+A harness task changes none of `campaign-perf/bench/check/`, the four sources that the
+check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
+`campaign-perf/bench/src/json.rs`, `campaign-perf/bench/src/record.rs` and
+`campaign-perf/bench/src/sha256.rs`),
 `campaign-perf/bench/workload.json` and `campaign-perf/bench/shape.json`. They are the
 contract's correctness check and the unit's two inputs, and they stand under
 `campaign-perf/bench/` because the campaign's judge keeps that directory alone of the
@@ -85,15 +103,40 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
 
 - The measure counts the turns and prints the count. Beside exit 0 it prints one line
   of its standard output, `BUSY` followed by a JSON object, behind its `MEASURE` lines
-  and ahead of `RECORD`. The object holds `busy_ns`, `busy_turns`, `idle_turns`, `hits`,
-  `span_us`, `cpu_ns` and `owner_cpu_ns` of the saturation phase. The driver reads
-  `busy_ns` and `hits` from that line and divides.
+  and ahead of `RECORD`, and behind it one line `FILL-BUSY` with the load's count. The
+  `BUSY` object holds `phase`, which reads `saturation`, and `busy_ns`, `busy_turns`,
+  `idle_turns`, `hits`, `span_us`, `cpu_ns` and `owner_cpu_ns` of that phase. The driver
+  reads `busy_ns` and `hits` from that line and divides. This unit's row reads nothing of
+  `FILL-BUSY`. The driver ends at 128 where a run does not print exactly one valid line of
+  each word, or where one of them disagrees with the samples file.
 - A turn of the timed loop (`timed.rs` under
   `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`) runs from the loop's
   clock reading ahead of one poll of the volume to its reading ahead of the next poll,
-  or to the loop's last reading. A turn is busy where its poll hands the loop a read
-  event, which is a verified chunk or a read's end, and idle otherwise. `busy_ns` is the
-  summed length of the busy turns.
+  or to the loop's last reading. A turn of the saturation is busy where its poll hands the
+  loop a read event, which is a verified chunk or a read's end, and idle otherwise.
+  `busy_ns` is the summed length of the busy turns. The load has a wider rule, which
+  `campaign-perf/nvme/policy.md` states under "nvme-fill-path".
+- The check hands the measure `KESTRIKE_CELL_CLOCK` as `scripted`, the clock that the
+  surveys ran under, so the number leaves out what a shipped owner spends on its clock
+  provider and on its storage's tick.
+- The driver prints no figure and names the generator where the run's `cell-record` gives a
+  `generator.share_ppm` of 250,000 or more, or none: the harness's own compare then takes
+  too much of the saturation. It prints none either for a generator whose `pattern_us` is
+  0, whose `pattern_bytes` are another count than 67,108,864, whose `hit_bytes` are another
+  count than the bytes of the saturation's hits in the samples file, or whose
+  `compared_bytes` are fewer than the compare of the run reads at the least: the bytes of
+  the saturation's hits under `whole`, which this unit runs, and 128 for each hit under
+  `edges`. The
+  check and the driver each hold the record's `executable_sha256` to the SHA-256 of the
+  program that stands published at `target/campaign-perf/measure`, and end at 128 for
+  another. The compare shows that the record states the digest of the published program,
+  so it ends a record that a program of another build wrote with its own digest. The
+  writer of a record states that digest itself, so the compare does not show which program
+  wrote the record. It shows nothing
+  of the tree that the program was built from: a driver that is started with no new build
+  behind a change of the surface prints a figure of the earlier build. No run of this unit on its cell has stated that share for
+  the present compare. The enrollment reads it, and a share at the bound is a finding for
+  the head lead and no reason to lift the bound.
 - A busy turn holds the poll that found the work. That poll is the volume's tick, which
   applies the device's terminals, verifies the arrived bytes by their checksums and
   submits the next commands, so the turn holds the execution of the surface on the
@@ -211,7 +254,10 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
 - Slow control: under `CAMPAIGN_SLOW=f`, the driver spends `f` times the run's
   `busy_ns` of processor time on one thread of its own process, after the measure
   returns. It measures that spend by `CLOCK_PROCESS_CPUTIME_ID` and adds it to
-  `busy_ns` before it divides. An ordinary run prints the measured figure unchanged.
+  `busy_ns` before it divides. It stretches the time behind `busy_ns_per_fill` the same
+  way with a spend of its own, so it does not show which of the two numbers the row
+  reads: the audit compares the metric's name in the row with the unit's. An ordinary run
+  prints the measured figures unchanged.
 - Guardrail `hit_throughput`, higher is better: the body bytes a second of the
   saturation phase's get rows that read `hit`, as the measure's judge computes its line
   `ebs.hit-throughput` (the sum of those rows' bytes over the phase's span from its
@@ -241,7 +287,10 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   `mismatched`, where a get row of the saturation phase reads `error`, or where that
   phase holds no hit; it exits 128, an unknown outcome that the
   campaign's judge reads as no assertion, where it starts no measure, where the run's
-  samples file cannot be read whole in the writer's five phases, or where it cannot write
+  `cell-record` is of another form, exit, run, kind, seed, workload, shape, compare or
+  measure executable, where its samples file states another run, kind, seed or workload
+  on its first line, cannot be read whole in the writer's five phases or holds other
+  bytes than the record states, or where it cannot write
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
   before any measure starts, or on the last behind a verified run. Status 101 means a

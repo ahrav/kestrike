@@ -3300,8 +3300,8 @@ fn single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_w
         assert_eq!(refused.check, check, "{at}");
         assert_eq!(
             crate::host::recover::single_exit(&refused, Role::Fresh).0,
-            Exit::Refused(crate::host::Refusal::SingleReach(check)),
-            "{at}: the incarnation parks"
+            Exit::Rerun(crate::host::Rerun::Unactivated),
+            "{at}: the incarnation reruns before judging the name"
         );
         assert_eq!(fences(&store), fenced, "{at}: no page fenced");
         assert!(shard_now(&store).checkpoint.is_some(), "{at}");
@@ -3623,6 +3623,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         ),
         (SingleReachCheck::EnrollWrite(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Driver(Driver::LiveQueues), "reruns"),
+        (SingleReachCheck::Driver(Driver::GeometryMismatch), "reruns"),
         (SingleReachCheck::Attach(SpdkAttachError::Config), "parks"),
         (SingleReachCheck::Attach(SpdkAttachError::Connect), "reruns"),
         (SingleReachCheck::Ready(Failed(None)), "reruns"),
@@ -3631,7 +3632,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Bump(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Mint, "reruns"),
         (SingleReachCheck::Confirm(StoreError::Unknown), "reruns"),
-        (SingleReachCheck::Reread(StoreError::Unavailable), "parks"),
+        (SingleReachCheck::Reread(StoreError::Unavailable), "reruns"),
         (SingleReachCheck::Unsupplied, "parks"),
         (SingleReachCheck::Superseded, "deposed"),
         (SingleReachCheck::Named, "parks"),

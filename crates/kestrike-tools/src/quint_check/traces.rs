@@ -199,7 +199,7 @@ impl Dispatch {
     /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
     /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`. A replay that
     /// binds committed traces gives the refusal of `unaltered` where it carries a setting, a mutation, a recipe or extra
-    /// text, or declares a violation, a depth or a lasso.
+    /// text, declares a violation, a depth or a lasso, or names an invariant, a temporal property or a step.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
@@ -239,10 +239,11 @@ impl Dispatch {
     }
 }
 
-/// Refuses a replay of committed traces that carries a setting, a mutation, a recipe or extra text, or that declares a
-/// violation, a depth or a lasso. Its test reads the checkout's model and the declared recipes and would apply none of
-/// the first four, and its verdict is the agreement of every trace, which shows none of the last three. A setting is
-/// refused first, with the sentence of `Dispatch::inputs`.
+/// Refuses a replay of committed traces that carries a setting, a mutation, a recipe or extra text, that declares a
+/// violation, a depth or a lasso, or that names an invariant, a temporal property or a step. Its test reads the
+/// checkout's model and the declared recipes and would apply none of the first four, and its verdict is the agreement
+/// of every trace, which shows none of the next three and checks no property or step. A setting is refused first, with
+/// the sentence of `Dispatch::inputs`.
 pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
     let f = replay.fields();
     if !f.settings.entries().is_empty() {
@@ -260,7 +261,18 @@ pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
             f.name
         )));
     }
+    if names_a_property_or_step(replay) {
+        return Err(Refusal(format!(
+            "{}: a replay of committed traces checks no invariant, temporal property or step",
+            f.name
+        )));
+    }
     Ok(())
+}
+
+pub(super) fn names_a_property_or_step(case: &Case) -> bool {
+    let f = case.fields();
+    f.invariant.is_some() || f.temporal.is_some() || f.step.is_some()
 }
 
 /// Holds where `case` declares an outcome that an agreement of traces does not show: a violation, a depth or a lasso.
@@ -273,7 +285,8 @@ pub(super) fn declares_more_than_agreement(case: &Case) -> bool {
 /// each trace's `#meta[key]` object. An empty `directory` lists the current directory. A trace binds when
 /// each declared member other than `model_sha256` equals, by Python's `==`, the recorded member of that
 /// name, an absent recorded member reading as null; when the recorded `model_sha256` equals the SHA-256
-/// of its model's bytes, whatever the declaration holds under that name; and when the length of
+/// of the model byte prefix ending at the exclusive offset returned by `forms::opening_end`; and when the
+/// length of
 /// `states` is the declared steps plus one. `verify_fixtures` accepts additional recorded members.
 ///
 /// # Errors
@@ -315,14 +328,20 @@ pub fn verify_fixtures(
     let mut digests = BTreeMap::new();
     for trace in declared {
         if !digests.contains_key(trace.model.as_str()) {
-            let bytes = read(&super::forms::pure_joined(source, &trace.model))?;
-            digests.insert(trace.model.as_str(), python::hexdigest(&bytes));
+            let module = first_module(source, &trace.model)?;
+            digests.insert(trace.model.as_str(), python::hexdigest(&module));
         }
     }
     for trace in declared {
         check(directory, key, trace, &digests[trace.model.as_str()])?;
     }
     Ok(())
+}
+
+pub(crate) fn first_module(source: &Path, model: &str) -> Result<Vec<u8>, Refusal> {
+    let mut bytes = read(&super::forms::pure_joined(source, model))?;
+    bytes.truncate(super::forms::opening_end(&bytes));
+    Ok(bytes)
 }
 
 fn unique(traces: &[Trace]) -> Result<BTreeSet<&str>, Refusal> {

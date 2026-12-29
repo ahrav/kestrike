@@ -969,12 +969,22 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         self.kernel.start(program, args)
     }
 
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start_listing(program, args, stdout)
+    }
+
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<crate::bind::Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.kernel.start_settled_listing(program, args)
+        self.kernel.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
@@ -1196,13 +1206,13 @@ fn stop() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide with KESTRIKE_CELL_SERIAL for nvme; the exercise's step prepare runs it once a cycle, ahead of the first start"]
+#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_KIND, KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide with KESTRIKE_CELL_SERIAL for nvme; the exercise's step prepare runs it once a cycle, ahead of the first start"]
 fn gated_prepare() {
     gated::run("prepare", gated::prepare_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, a state directory whose host-local record holds the fixture pair, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, a state directory whose host-local record holds the fixture pair, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn gated_start() {
     gated::run("start", gated::start_command);
 }

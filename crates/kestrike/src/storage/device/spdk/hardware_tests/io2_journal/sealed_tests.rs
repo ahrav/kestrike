@@ -15,10 +15,15 @@ struct Input {
     sha256: String,
 }
 
+/// The SHA-256 of the whole list `workload-io2.json`. The list keeps the bytes of the kind's standing seal. An append
+/// that adds target rows alone leaves the list and this digest as they are. The list changes only in the commit of a new
+/// seal of the kind or of an append that restates or adds its inputs, and that commit changes this digest.
+const SEALED_LIST: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f500da88e60e37";
+
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
-const LATER: [(&str, &str); 14] = [
+const LATER: [(&str, &str); 16] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
         "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
@@ -64,16 +69,24 @@ const LATER: [(&str, &str); 14] = [
         "d8fac90e672e3a84ab3a09e313d5fba3ba1328322a002dbb2250964cf48bdcd7",
     ),
     (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
+        "57806c12d68cc331a2a69887dee7aed7baea931a59cba1762aef3471ebd2fd5c",
+    ),
+    (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",
+        "3d03cadbe5693275e0d762ce0204ea0ad3b1cc3f43a188912616e47f5754b159",
+    ),
+    (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",
-        "b29bd19ab88fd4d08f7ef5fad57db298e9a31998900f2c44f9367bdec9d33749",
+        "4488df278d9ac1b769bf18a6fa16532b0535667739683e075122797230df2a6b",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
-        "4c069a37733af4b6c8418a8b69ce8ddf0870a789a14fd622cdac312849a0ce17",
+        "94bf9b79dd22d61c9aaee3c6a9dadc8b2c9616d2c857cc08eead25b91794b8cc",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
-        "ae9a2071e9d28e557a12ce484826377e5382a017de9b3ee0f6e2468078143756",
+        "d9b2a89b2b0fb3309fda7b7fe756136f1bac51417a5cf9f2332bf1138fc1ae6e",
     ),
 ];
 
@@ -99,6 +112,7 @@ fn each_input_the_io2_workload_s_seal_pins_holds_its_pinned_digest() {
         bytes
     };
     let sealed = bounded(SEAL);
+    assert_eq!(sha256_of(&sealed), SEALED_LIST, "{SEAL}");
     let sealed = std::str::from_utf8(&sealed).expect("a seal of UTF-8 text");
     let seal: Seal = serde_json::from_str(sealed).expect("a seal of a kind and its inputs");
     assert_eq!(seal.kind, "io2");

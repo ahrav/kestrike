@@ -17,6 +17,7 @@ use super::lookup::LookupError;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
 use super::owner_fixture::write_tokens;
+use super::placed_claim_hint_tests::logged;
 use super::publish_tests::{
     RETRIES, TRIES, budget, candidates, install_seam, key, one_chain, one_fingerprint, report,
 };
@@ -26,7 +27,7 @@ use super::register::Registration;
 use super::reserve::ReserveError;
 use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
-use super::test_platform::{TestPlatform, finalize};
+use super::test_platform::{Op, TestPlatform, finalize};
 use super::volume_fixture::{
     BUFFER, DEPTH, Device, TICK, ample_io, arena, arena_with, bootstrap, device_with, drive,
     extent, place, record_bytes, settle, step,
@@ -453,6 +454,38 @@ fn key_read_holds_its_lookup_s_right(entry: Entry) {
     );
 }
 
+#[test]
+fn the_terminal_of_a_read_s_command_hints_its_object_s_slot_record_for_a_store() {
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let k = key(1);
+    let publisher = published(&storage, &mut dev, &k, 5, &bytes(1000, 4));
+    let slot = publisher.id().slot_index();
+    drop(publisher);
+    let record = std::ptr::from_ref(&storage.live_pool().unwrap().records()[slot]).addr();
+    let mut reader = storage.register().unwrap();
+    let read = dev
+        .volume
+        .read_key(&mut reader, &k, RETRIES, &mut budget(), u64::MAX);
+    read.unwrap();
+    let mut out = Vec::with_capacity(4);
+    let stores_at_the_record =
+        |hints: &[(usize, bool)]| hints.iter().filter(|hint| **hint == (record, true)).count();
+    let (_, idle) = logged(|| dev.volume.poll_storage(0, &mut out));
+    assert_eq!(stores_at_the_record(&idle), 0, "no terminal arrived");
+    dev.control.tick(64);
+    let (_, arrived) = logged(|| dev.volume.poll_storage(0, &mut out));
+    assert_eq!(stores_at_the_record(&arrived), 1, "the read's terminal");
+    assert!(matches!(
+        out.last(),
+        Some(ReadEvent::Done {
+            status: ReadStatus::Complete,
+            ..
+        })
+    ));
+}
+
 /// A key read of `k` through `reader` by `entry`, and its refusal if any.
 fn key_read<'s>(
     entry: Entry,
@@ -628,6 +661,7 @@ fn an_integrity_failure_on_a_resident_hit_is_a_typed_outcome_and_changes_no_inde
         let rights = refs(&storage, slot);
         let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
         let delivered = drive(&mut dev.volume, &dev.control, op);
+        settle(&mut dev.volume, &dev.control);
         match damage {
             Damage::None => {
                 assert_eq!(delivered.status, ReadStatus::Complete);
@@ -673,6 +707,7 @@ fn an_integrity_failure_on_a_resident_hit_is_a_typed_outcome_and_changes_no_inde
             // the lookup's lease.
             let op = dev.volume.read(hit.duplicate(), u64::MAX).unwrap();
             let delivered = drive(&mut dev.volume, &dev.control, op);
+            settle(&mut dev.volume, &dev.control);
             assert!(
                 matches!(
                     delivered.status,
@@ -1495,7 +1530,8 @@ fn a_volume_dropped_before_quiescence_frees_nothing() {
                 (PoolKind::Maintenance, 0),
                 (PoolKind::PacketReceive, 0),
                 (PoolKind::PacketHeader, 0),
-                (PoolKind::Reservation, 0)
+                (PoolKind::Reservation, 0),
+                (PoolKind::ReceiveSmall, 0)
             ],
             "dropped {dropped}, closes {closes}"
         );
@@ -1521,6 +1557,21 @@ fn a_volume_dropped_before_quiescence_frees_nothing() {
                 "dropped {dropped}, closes {closes}: finalization stays blocked on the two slots"
             );
         }
+        let log = storage.platform.log();
+        let open = super::CloseBlockers {
+            held_slots: 2,
+            ..super::CloseBlockers::default()
+        };
+        assert_eq!(
+            storage.close_out(),
+            Err(super::CloseRefusal::Held(open)),
+            "dropped {dropped}, closes {closes}: the close ends on the two operations' slots"
+        );
+        assert_eq!(
+            (storage.mapped_bytes(), log.ranges(Op::Unmap).len()),
+            (log.live_bytes(), 0),
+            "dropped {dropped}, closes {closes}: the refused close keeps and counts every mapping"
+        );
     }
 }
 

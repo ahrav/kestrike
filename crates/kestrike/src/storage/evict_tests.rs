@@ -149,6 +149,9 @@ struct Sieve {
     /// Visits, visited-bit clears and visits to retained members during the
     /// last `evict` call.
     counts: (usize, usize, usize),
+    steps: BTreeMap<usize, u64>,
+    clock: u64,
+    sweep: (u64, usize),
 }
 
 impl Sieve {
@@ -162,12 +165,17 @@ impl Sieve {
             credit_failed: false,
             take_newest: false,
             counts: (0, 0, 0),
+            steps: BTreeMap::new(),
+            clock: 0,
+            sweep: (0, 0),
         }
     }
 
     fn insert(&mut self, slot: usize) {
         self.list.insert(0, slot);
         self.visited.remove(&slot);
+        self.clock += 1;
+        self.steps.insert(slot, self.clock);
     }
 
     fn hit(&mut self, slot: usize) {
@@ -207,18 +215,22 @@ impl Sieve {
         }
         self.list.retain(|&s| s != slot);
         self.visited.remove(&slot);
+        self.steps.remove(&slot);
     }
 
     fn evict(&mut self, retained: &BTreeSet<usize>) -> Option<usize> {
         self.counts = (0, 0, 0);
         let tail = *self.list.last()?;
-        let pass = self.list.len();
+        if self.hand.is_none() {
+            self.sweep = (self.clock, 0);
+        }
         let mut at = self.hand.unwrap_or(tail);
-        let (mut in_pass, mut passes, mut cleared) = (0, 0, false);
+        let newest = (self.list.len() as u64 / 10).max(1);
+        let (mut whole, mut wholes, mut moved) = (at == tail, 0, false);
         loop {
-            in_pass += 1;
             self.counts.0 += 1;
-            let next = self.head_side(at).unwrap_or(tail);
+            let next = self.head_side(at);
+            let mut turned = false;
             if retained.contains(&at) {
                 self.counts.2 += 1;
                 if self.clear_retained {
@@ -226,23 +238,36 @@ impl Sieve {
                 }
             } else if self.visited.remove(&at) {
                 self.counts.1 += 1;
-                cleared = true;
-            } else if at == self.list[0] && pass > 1 && !self.take_newest {
-                // When `pass > 1`, eviction skips the newest member on this visit.
+                moved = true;
             } else {
-                self.hand = self.head_side(at);
-                self.list.retain(|&s| s != at);
-                return Some(at);
-            }
-            at = next;
-            if in_pass == pass {
-                passes += 1;
-                in_pass = 0;
-                if passes == 2 || !cleared {
-                    self.hand = Some(at);
-                    return None;
+                let step = self.steps[&at];
+                let kept = at != tail
+                    && (at == self.list[0] || step > self.clock.saturating_sub(newest))
+                    && !self.take_newest;
+                let spent = self.sweep.1 >= 4 * self.list.len();
+                if kept || (spent && at != tail && step > self.sweep.0) {
+                    moved |= !kept;
+                    turned = true;
+                } else {
+                    self.sweep.1 += usize::from(at != tail && step > self.sweep.0);
+                    self.hand = next;
+                    self.list.retain(|&s| s != at);
+                    self.steps.remove(&at);
+                    return Some(at);
                 }
-                cleared = false;
+            }
+            match next.filter(|_| !turned) {
+                Some(next) => at = next,
+                None => {
+                    wholes += usize::from(whole);
+                    self.sweep = (self.clock, 0);
+                    at = tail;
+                    if whole && (!moved || wholes == 2) {
+                        self.hand = Some(at);
+                        return None;
+                    }
+                    (whole, moved) = (true, false);
+                }
             }
         }
     }
@@ -1264,7 +1289,7 @@ fn a_debit_refusal_mid_walk_leaves_the_pair_intact() {
     loop {
         let mut short = WorkBudget::new(allowance);
         let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
-        match storage.remove_exact(fingerprint, id, true, COMMIT_TRIES, &mut short) {
+        match storage.remove_exact(fingerprint, id, (true, None), COMMIT_TRIES, &mut short) {
             Err(RemoveError::BudgetExhausted) => {
                 hit(&storage, 1);
                 assert_eq!(domain(&storage).0, [slot], "{allowance}");
@@ -1559,7 +1584,7 @@ fn a_commit_of_a_victim_nobody_replaced_evicts_it() {
 }
 
 /// A held shard gate makes the commit `Contended`: the candidate stays
-/// linked and visible, and the hand has moved past it.
+/// linked and visible, and the hand is on it.
 #[test]
 fn a_held_shard_gate_leaves_the_candidate_linked() {
     let storage = ready(8);
@@ -1572,10 +1597,9 @@ fn a_held_shard_gate_leaves_the_candidate_linked() {
     assert_eq!(report.commit, Some(Commit::Contended));
     let (members, hand, _, _) = domain(&storage);
     assert_eq!(members, [third, second, first]);
-    assert_eq!(hand, second as u32);
-    // Revisited next lap: the hand's member first, then the refused one.
-    assert_eq!(victim(&evict(&storage)), Some(second));
+    assert_eq!(hand, first as u32);
     assert_eq!(victim(&evict(&storage)), Some(first));
+    assert_eq!(victim(&evict(&storage)), Some(second));
 }
 
 /// A bind at the head between the selection hold and the mark hold of one
@@ -1887,7 +1911,7 @@ fn a_four_way_race_on_one_key_retires_the_incumbent_once() {
                 barrier.wait();
                 let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
                 storage
-                    .remove_exact(fingerprint, id, false, 64, &mut generous())
+                    .remove_exact(fingerprint, id, (false, None), 64, &mut generous())
                     .map(|retirement| retirement.record())
             });
             (

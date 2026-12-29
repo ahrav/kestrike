@@ -893,6 +893,7 @@ fn sized(exercise: &Exercise, layout: &Layout) -> Result<Storage<TestPlatform>, 
     let wide = Wide {
         shape: &shape,
         width,
+        cut: None,
     };
     sizing::storage(&wide, pattern, layout)
 }

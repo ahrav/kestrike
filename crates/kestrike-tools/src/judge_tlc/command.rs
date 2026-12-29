@@ -336,7 +336,8 @@ fn choice(word: &OsStr) -> String {
 
 fn revision(top: &Path, environ: &Environ, limit: Duration) -> Result<Option<Text>, Error> {
     refuse_ignored_sigchld().map_err(tool_failure)?;
-    let child = git_spawned(environ, |git| {
+    let environ = crate::kani::top::bounded(top, environ).map_err(tool_failure)?;
+    let child = git_spawned(&environ, |git| {
         git.arg("-C")
             .arg(top)
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
