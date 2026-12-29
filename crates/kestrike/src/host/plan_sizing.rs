@@ -3,13 +3,14 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
-use super::{Plan, Refused};
+use super::{Form, Plan, Refused, carried, unit_ns};
+use crate::bind::DeviceKind;
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
 use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
-use crate::storage::{CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
+use crate::storage::{AttachShape, CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
 
 /// The capacity figures of one plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub struct Sizing {
     pub placed_bytes: u64,
     /// The most objects of `placed_bytes` at rest.
     pub rest: u64,
+    /// `journal` gives the pressed journal rate in blocks per second for each `DeviceKind`.
+    pub journal: [(DeviceKind, u64); 3],
 }
 
 impl Sizing {
@@ -46,6 +49,23 @@ impl Sizing {
                 "the plan lacks an engine charge or watermarks".to_owned(),
             ));
         };
+        let journal = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(|kind| {
+            let most = AttachShape::delta_region(kind);
+            let layout = Plan::laid(
+                &config,
+                Form {
+                    most,
+                    ..plan.region.0
+                },
+            )?;
+            let (paced, pressed) = AttachShape::pass_share(kind);
+            Some((kind, carried(&layout, (unit_ns(paced), unit_ns(pressed)))?))
+        });
+        let [Some(ebs), Some(nvme), Some(hdd)] = journal else {
+            return Err(unkeyed(
+                "a kind's journal blocks a second pass their type".to_owned(),
+            ));
+        };
         let first = plan.storage.largest_geometry().coverage(0);
         Ok(Self {
             layout: plan.layout,
@@ -57,6 +77,7 @@ impl Sizing {
             budgets: plan.budgets,
             placed_bytes: first.end - first.start,
             rest,
+            journal: [ebs, nvme, hdd],
         })
     }
 }

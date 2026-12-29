@@ -596,6 +596,19 @@ fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
     }
 }
 
+fn carried(layout: &Layout, (paced, fast): (u64, u64)) -> Option<u64> {
+    let region = delta_blocks(layout);
+    let filled = |blocks: u64, interval: u64| {
+        let pass_ns = u64::from(layout.slot_units).checked_mul(interval)?;
+        blocks.checked_mul(1_000_000_000)?.checked_div(pass_ns)
+    };
+    let middle = fast.checked_mul(2)?;
+    match middle < paced {
+        true => filled(region / 4, middle)?.checked_add(filled(region / 4, fast)?),
+        false => filled(region / 2, fast),
+    }
+}
+
 /// The read windows the plan funds for a warm load at the attach shape's `buffer_bytes`: those of one
 /// [`READ_LEN`], and no fewer than [`WARM_READS`]. A warm load reads its checkpoint and its suffixes in windows
 /// of one maintenance buffer and keeps a read outstanding for each funded window.
@@ -1649,21 +1662,10 @@ impl Plan {
         self.headroom
     }
 
-    /// The pressed journal rate, in blocks per second, sums two whole-slot rate budgets, each based on a quarter
-    /// of the delta region: one at twice the fast unit interval and one at the fast unit interval. Returns `None`
-    /// when the fast unit interval is at least half the paced one.
+    /// The plan's pressed journal rate in blocks per second. `None` if the arithmetic overflows.
     pub fn pressed_blocks_a_second(&self) -> Option<u64> {
-        let (paced, fast) = (self.capture.paced_unit_ns, self.capture.fast_unit_ns);
-        let middle = fast.checked_mul(2).filter(|middle| *middle < paced)?;
-        let quarter = delta_blocks(&self.layout) / 4;
-        let units = u64::from(self.layout.slot_units);
-        let carried = |interval: u64| {
-            let pass_ns = units.checked_mul(interval).filter(|pass_ns| *pass_ns > 0)?;
-            quarter
-                .checked_mul(1_000_000_000)
-                .map(|blocks| blocks / pass_ns)
-        };
-        carried(middle)?.checked_add(carried(fast)?)
+        let interval = (self.capture.paced_unit_ns, self.capture.fast_unit_ns);
+        carried(&self.layout, interval)
     }
 
     /// The most journal blocks a second that the rates stated of the volume carry, each block one command of
