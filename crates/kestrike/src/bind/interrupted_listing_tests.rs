@@ -58,8 +58,8 @@
 //!
 //! The proxy listing of a bind's neighbor read is one JSON array on one
 //! line, and the kernel flags no listing of proxy entries either. The
-//! case of that listing puts it through a [`TORN`] stand-in with a fourth
-//! argument, which
+//! case of that listing puts it through a [`TORN6`] stand-in, fed the
+//! command the read feeds `ip`, which
 //! prints another array in that line's place on its first run.
 
 use std::cell::{Cell, RefCell};
@@ -119,36 +119,26 @@ const STAND_IN: &str = "cat; [ -z \"$1\" ] || printf '%s\\n' \"$1\" >&2";
 /// `ticking-first` the first run. For `linkdown` the first run alone
 /// prints the word `linkdown` behind each route of metric 1003, as `ip`
 /// prints a route whose device has no carrier.
-///
-/// With a fourth argument a torn run prints that text in the place of
-/// each line that holds the second argument. A proxy listing is one JSON
-/// array on one line. The kernel resumes that
-/// listing within a bucket by a count of the entries it has passed, so an
-/// entry that leaves the bucket between two replies makes it pass over a
-/// later entry, which stood throughout: `ip` then prints an array that
-/// holds the entry that left and lacks the later one, and nothing on its
-/// standard error.
 const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
      moved() { case \"$1:$runs\" in \
      ticking*) sed \"s/expires 3000sec/expires $((3000 - runs))sec/g\" ;; \
      linkdown:0) sed 's/ metric 1003 $/ metric 1003 linkdown /' ;; \
      *) cat ;; esac; }; \
-     torn() { [ \"$#\" = 1 ] && { grep -v -F -- \"$1\"; return; }; \
-     while IFS= read -r line; do case \"$line\" in \
-     *\"$1\"*) printf '%s\\n' \"$2\" ;; *) printf '%s\\n' \"$line\" ;; esac; done; }; \
      case \"$3:$((runs % 2)):$runs\" in \
      first:0:0 | odd:0:* | ticking-odd:0:* | ticking-first:0:0 | later:*:[!0]* \
      | second-fourth:1:[13] | not-second:0:* | not-second:1:[!1]*) \
-     torn \"$2\" ${4+\"$4\"} ;; \
+     grep -v -F -- \"$2\" ;; \
      *) cat ;; esac | moved \"$3\"";
 
-/// The stand-in for the `ip` of a capture's IPv6 program, whose output is
-/// one array of the tool's JSON for each command, as `sh` runs it. It
+/// The stand-in for an `ip` whose output is one array of the tool's JSON
+/// for each command, a capture's IPv6 program or a listing of a bind's
+/// neighbor read, as `sh` runs it. It
 /// notes its run as one line of the file its first argument names and
 /// reads its input, the commands, to their end, as `ip` does. It then
 /// prints the file its second argument names, the arrays whole, or, on a
-/// torn run, the file its third argument names, the same arrays without
-/// one element. Its fourth argument names the torn runs as the third
+/// torn run, the file its third argument names: the same arrays without
+/// one element, or with another array in the place of one. Its fourth
+/// argument names the torn runs as the third
 /// argument of [`TORN`] does: `first`, `later`, `ticking-odd` and
 /// `ticking-first` tear the runs they tear there, `twice` tears the first
 /// and the second run alone and `every` every run, and any other word
@@ -318,17 +308,19 @@ struct StoodIn {
     ended: RefCell<Vec<(Read, Ended)>>,
 }
 
-/// A listing run of the binder that goes through a [`TORN`] stand-in which
+/// A listing run of the binder that goes through a [`TORN`] or a
+/// [`TORN6`] stand-in which
 /// the tool runner starts itself: once for a plain listing run, and once
 /// for each run of a settled one.
 struct Torn {
     /// The listing run the stand-in stands in for.
     read: Read,
-    /// The line a torn run leaves out, or, for a capture's IPv6 program,
-    /// the element of one of its arrays.
+    /// The line a torn run leaves out, or, for a stand-in that prints
+    /// arrays, the element a torn run leaves out of one of them or the
+    /// text that tells the line it prints `other` in the place of.
     line: &'static str,
-    /// The text a torn run prints in the place of each line it leaves
-    /// out, the stand-in's fourth argument; none for a stand-in
+    /// The array a torn run of a stand-in that prints arrays prints in
+    /// the place of each line that holds `line`; none for a stand-in
     /// whose torn runs print nothing in that place.
     other: Option<&'static str>,
     /// The torn runs of one start, as the stand-in names them.
@@ -356,9 +348,14 @@ impl Torn {
         }
     }
 
-    /// The stand-in of `read` under `fixture`'s root, which prints `other`
-    /// in the place of each line that holds `line` on the runs `runs`
-    /// names.
+    /// The stand-in of `read`, a listing run that prints arrays, under
+    /// `fixture`'s root, which prints the array `other` in the place of
+    /// each line that holds `line` on the runs `runs` names. The kernel
+    /// resumes a listing of proxy entries within a bucket by a count of
+    /// the entries it has passed, so an entry that leaves the bucket
+    /// between two replies makes it pass over a later entry, which stood
+    /// throughout: `ip` then prints an array that holds the entry that
+    /// left and lacks the later one, and nothing on its standard error.
     fn swapping(
         fixture: &Fixture,
         read: Read,
@@ -372,30 +369,41 @@ impl Torn {
         }
     }
 
-    /// Starts the stand-in for the next listing run: through the runner's
+    /// Starts the stand-in for the next listing run of printed lines, a
+    /// capture's IPv4 program or the route listings of a restore's route
+    /// read: through the runner's
     /// settled listing run where the binder asked for one, and through its
-    /// plain listing run where it did not. The binder holds no such run
+    /// plain listing run where it did not. The stand-in is fed the fake's
+    /// listing, which it prints, so the runner's input is that listing
+    /// and not the run's commands. The binder holds no such run
     /// to a census.
     fn start(&self, settled: bool) -> io::Result<Box<dyn Started>> {
         crate::exact_child::child_only();
+        assert!(
+            self.other.is_none(),
+            "premise: a stand-in that is fed the fake's listing prints nothing in the place of a \
+             line it leaves out"
+        );
         let at = self.starts.replace(self.starts.get() + 1);
         let noted = self.noted.join(at.to_string());
         let noted = noted
             .to_str()
             .expect("premise: the fixture's path is UTF-8");
-        let mut args = vec!["-c", TORN, "ip", noted, self.line, self.runs];
-        args.extend(self.other);
+        let args = ["-c", TORN, "ip", noted, self.line, self.runs];
         match settled {
             true => RUNNER.start_settled_listing("sh", &args, None),
             false => RUNNER.start_listing("sh", &args, None),
         }
     }
 
-    /// Starts the stand-in of a capture's IPv6 program for the next
-    /// listing run, as [`start`](Self::start) starts one of printed
-    /// lines: a [`TORN6`] stand-in that prints `listing`, the arrays the
-    /// fake printed for the run, and on a torn run the same arrays
-    /// without the element `line`. The stand-in is fed the run's
+    /// Starts the stand-in of a listing run that prints arrays, a
+    /// capture's IPv6 program or a listing of a bind's neighbor read, for
+    /// the next listing run, as [`start`](Self::start) starts one of
+    /// printed lines: a [`TORN6`] stand-in that prints `listing`, the
+    /// arrays the fake printed for the run, and on a torn run the same
+    /// arrays without the element `line`, or, for a stand-in that holds
+    /// `other`, with that array in the place of each line that holds
+    /// `line`. The stand-in is fed the run's
     /// commands, since a settled listing run reads the count and the
     /// kind of its arrays from them, and takes the readings of `census`,
     /// the census the binder holds that run to, by that input.
@@ -420,8 +428,16 @@ impl Torn {
         };
         let (noted, whole, torn) = (file(""), file(".whole"), file(".torn"));
         fs::write(&whole, listing).expect("premise: the whole arrays are written");
-        fs::write(&torn, without(listing, self.line))
-            .expect("premise: the torn arrays are written");
+        let replaced: String = match self.other {
+            Some(other) => (listing.split_inclusive('\n'))
+                .map(|line| match line.contains(self.line) {
+                    true => format!("{other}\n"),
+                    false => line.to_owned(),
+                })
+                .collect(),
+            None => without(listing, self.line),
+        };
+        fs::write(&torn, replaced).expect("premise: the torn arrays are written");
         let args = ["-c", TORN6, "ip", &noted, &whole, &torn, self.runs];
         match settled {
             true => RUNNER.start_settled_listing("sh", &args, census),
@@ -537,13 +553,16 @@ impl Started for Relisted<'_> {
                 listing,
             }),
             (Ok(listing), None, Some(torn)) => {
-                // A capture's IPv6 program prints arrays: its stand-in is fed the commands, as
-                // `ip` is, and prints the fake's arrays from a file, so the runner takes its
-                // readings of the census by the binder's own input. Every other stand-in is fed
+                // A run that prints arrays, a capture's IPv6 program or a listing of a neighbor
+                // read, has a stand-in that is fed the commands, as `ip` is, and prints the fake's
+                // arrays from a file: the runner compares that run's output by the binder's own
+                // input and takes its readings of the census by it. Every other stand-in is fed
                 // the fake's listing, and the binder holds no such run to a census.
                 let fed = match read {
-                    Read::Capture6 => (torn.start_arrays(self.settled, &listing, self.census))
-                        .map(|stand_in| stand_in.feed(input)),
+                    Read::Capture6 | Read::Neighbors => {
+                        (torn.start_arrays(self.settled, &listing, self.census))
+                            .map(|stand_in| stand_in.feed(input))
+                    }
                     _ => {
                         assert!(
                             self.census.is_none(),
@@ -2335,6 +2354,10 @@ const NONE_LISTED: &str = "[]";
 /// would find no proxy entry of the hop and bind, and one that compared
 /// a listing as its one printed line would hold the first run's line
 /// against every pair and refuse with `"neighbors"` behind six runs.
+/// The stand-in is fed the command the read feeds `ip`, and the runner
+/// reads the form of a run's output from that input: a read that fed the
+/// proxy listing a second line, a blank one among them, would have its
+/// runs compared as printed lines and be refused so.
 ///
 /// The third row is the control: every run prints the hop's entry, the
 /// read settles in two runs, and the bind is refused for the hop itself,
