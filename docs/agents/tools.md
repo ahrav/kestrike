@@ -5130,7 +5130,7 @@ without words prints the rows, the states, the words of a void pair and of a ref
   seconds behind that instant, or where the series' `first_us` or the point's own `fio_start_us` stands ahead of the
   release or over 10 seconds behind it: such a point refuses the call, and such a side voids its pair. A drive's
   namespace is the NSID on the raw side and the number of the node's name on the cache's, since no record of an owner
-  states an NSID. The two agree on a drive of one namespace.
+  states an NSID. The two agree where the namespace's NSID is the number in its node's name.
 - One series holds one build, one shape, one count of queue pairs for each owner's drive, and one value each of
   `compare`, `clock`, `journal`, `fills_in_flight` and `run_phases`. The record names them, `unstated` where the
   host's record has no such member. Its `queue_pairs` holds the distinct counts and does not say which owner's drive
