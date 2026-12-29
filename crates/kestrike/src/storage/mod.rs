@@ -1285,8 +1285,10 @@ pub use portable::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use prepare::{AHEAD, Preparation, PreparedLookup};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use publication::AFTER_BIND;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use publication::FillPublishError;
+pub use publication::{FillPublishError, Kept};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use publish::{PublishError, Replacement};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
