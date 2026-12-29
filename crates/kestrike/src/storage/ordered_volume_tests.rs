@@ -38,7 +38,7 @@ use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
 use super::reserve::Restored;
 use super::seeded::SplitMix64;
-use super::tables::{SlotIndex, Turn};
+use super::tables::SlotIndex;
 use super::test_platform::TestPlatform;
 use super::word;
 use super::{AllocationId, ExtentLease};
@@ -53,6 +53,10 @@ const BODIES: [usize; 4] = [6000, 10_000, 14_000, 239_000];
 const DEADLINE: u64 = u64::MAX;
 
 fn storage() -> Storage<TestPlatform> {
+    joining(false)
+}
+
+fn joining(best_fit: bool) -> Storage<TestPlatform> {
     let mut config = StorageConfig {
         body_cap: BODIES[3],
         lease_limit: 4 * SLOTS,
@@ -61,6 +65,7 @@ fn storage() -> Storage<TestPlatform> {
     };
     config.volume = crate::storage::test_volume(UNITS * IO_UNIT, SLOTS);
     config.volume.write_join = (64 * IO_UNIT) as u32;
+    config.volume.best_fit = best_fit;
     let (limits, fills) = ([SLOTS], [2usize]);
     let index = IndexConfig {
         fills: &fills,
@@ -468,15 +473,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
         lane.install(binding, WRITER).expect("premise: the install");
     }
     let folds = vec![lane.done()];
-    if tables.fold_lanes(
-        live,
-        &capture,
-        folds,
-        Some(Turn {
-            writer: WRITER,
-            hand: None,
-        }),
-    ) {
+    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     drop(capture);
@@ -636,4 +633,39 @@ fn an_object_read_four_fills_behind_its_publication_is_there() {
     });
     assert!(hits >= 1200, "premise: twelve laps read {hits} objects");
     assert_eq!(misses, 0, "of {} reads", hits + misses);
+}
+
+#[test]
+fn a_joining_volume_of_best_fit_passes_a_read_member_and_fills_the_hole_its_victim_left() {
+    for best_fit in [false, true] {
+        let storage = joining(best_fit);
+        let places = {
+            let live = storage.live_pool().expect("a live storage");
+            let mut access = live.lock().expect("the pool gate");
+            let places = access.tables().places();
+            access.release();
+            places
+        };
+        assert_eq!(places, u64::from(!best_fit), "best fit {best_fit}");
+        let mut reader = storage.register().expect("premise: a reader");
+        let mut fills = Fills::new(&storage, 1);
+        for _ in 0..3 {
+            fills.reserve(0, 0);
+            fills.publish_due();
+        }
+        assert_eq!(
+            fills.placed,
+            [(0, 2), (2, 2), (4, 2)],
+            "premise: three objects of two units side by side"
+        );
+        drop(lookup(&mut reader, &key(1), RETRIES).expect("premise: a hit of the oldest"));
+        let victim = fills.evict();
+        let hole = fills.reserve(0, 0);
+        let expected = if best_fit { (2, (2, 2)) } else { (1, (6, 2)) };
+        assert_eq!(
+            (victim, hole),
+            expected,
+            "best fit {best_fit}: the victim beside a read oldest member, and the place of the next two units"
+        );
+    }
 }

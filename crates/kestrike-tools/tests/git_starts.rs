@@ -49,7 +49,6 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/lane_probe/command.rs", "probe"),
     ("src/tools/suite_with_selection/calls.rs", "cargo"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
-    ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
     ("src/chaos_harness/judging.rs", "started"),
@@ -124,6 +123,8 @@ const MAKERS: &[(&str, &str)] = &[
     ),
     // `launch` builds an `/usr/bin/env` command for the executable named by `--fio`.
     ("src/tools/measure_judge.rs", "launch"),
+    ("src/tools/measure_raw/disk/spdk.rs", "bind_once"),
+    ("src/tools/measure_raw/disk/spdk.rs", "release"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
     ("src/tools/measure_trace/linux/trace.rs", "traced"),

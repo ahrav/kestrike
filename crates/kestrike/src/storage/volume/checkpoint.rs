@@ -27,7 +27,6 @@
 //! A capture's whole-cut encode runs as one recovery-helper job ([`Volume::encode`]). The owner thread reserves the
 //! stage's slot in the tenure's possibly-named set before the dispatch, and the job carries that reservation and
 //! the cut alone, so the set stays with the thread that holds it (`PossNamedCoversStore`) while the encode runs.
-//! The same pool frees what an ended pass holds, its side list and its stage's units ([`Volume::discard`]).
 
 use std::sync::atomic::Ordering;
 
@@ -36,13 +35,13 @@ use crate::failover::serving::MetadataKind;
 use crate::net::ownership::Shard;
 
 use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
-use super::super::device::{BlockWrite, DeviceRange, Disk, PoolKind};
+use super::super::device::{AttachShape, BlockWrite, DeviceRange, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::record::Crc32c;
+use super::super::recovery::IoClass;
 use super::super::recovery::checkpoint::{UNIT_LEN, Units};
 use super::super::recovery::io_share::RESERVE;
-use super::super::recovery::{CaptureEntry, IoClass};
 use super::attach::Volume;
 pub(crate) use super::helpers::Panicked;
 use super::helpers::{Charge, Helpers, Job, Output};
@@ -76,8 +75,6 @@ pub(crate) struct Encoded {
 }
 
 impl Encode {
-    /// Runs the encode, then empties the cut on this thread: it frees the side list and the chunks the walk left
-    /// unused, and the terminal returns the chunks the walk filled. A refused stage frees the kept unit buffers here.
     pub(super) fn run(mut self, seal: (Crc32c, BlockWrite)) -> Encoded {
         let mut budget = self.budget;
         let staged = match budget.charge(self.input) {
@@ -92,8 +89,7 @@ impl Encode {
         if staged.is_err() {
             drop(std::mem::take(&mut self.kept));
         }
-        self.cut.trim();
-        drop(self.cut.recycle());
+        self.cut.recycle();
         Encoded {
             staged,
             cut: self.cut,
@@ -102,13 +98,6 @@ impl Encode {
             thread: std::thread::current().name().map(str::to_owned),
         }
     }
-}
-
-/// What a capture pass that ended holds to free: the side list of its cut, the unit buffers its tenure kept, or both.
-#[derive(Debug, Default)]
-pub(crate) struct Leftovers {
-    pub(crate) saved: Vec<CaptureEntry>,
-    pub(crate) units: Vec<Box<[u8; UNIT_LEN]>>,
 }
 
 /// A checkpoint-unit command's result.
@@ -166,10 +155,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `unit_share_holds` checks whether the recovery I/O share covers `units` checkpoint units at the current tick
     /// and preserves the available share. Waiting for `true` before staging keeps the journal cell free for a
     /// suffix block while the share is short.
+    ///
+    /// RETRY-FIRST: `unit_share_holds` returns `false` while `metadata.delta_retry.1 > 0` and `metadata.delta_shut`
+    /// is `false`.
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let bytes = u64::from(units) * UNIT_LEN as u64;
         let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
-        let holds = (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
+        let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
+        let holds = !retried && (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
         if !holds {
             self.metadata.turn = Turn::Journal;
         }
@@ -309,15 +302,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// Frees `leftovers`, what a capture pass that ended holds, on the volume's capture pool, so the owner thread
-    /// pays one dispatch for a side list or a stage of any size. The calling thread frees them while the volume
-    /// admits no encode (lost, closed, a readiness that stops metadata work, or metadata that is not open), when the
-    /// pool cannot start, and when the dispatch would take the last job of the pool's bound, which stays free for
-    /// the tenure's next encode. Returns `true` if the pool accepts the discard job, and
-    /// [`discarded`](Self::discarded) reports the job's completion. Returns `false` if the calling thread drops
-    /// `leftovers`.
-    pub(crate) fn discard(&mut self, leftovers: Leftovers) -> bool {
-        if (leftovers.saved.is_empty() && leftovers.units.is_empty()) || !self.metadata_admits() {
+    pub(crate) fn discard(&mut self, leftovers: Units) -> bool {
+        if leftovers.is_empty() || !self.metadata_admits() {
             return false;
         }
         let Some(helpers) = self.capture_helpers() else {
@@ -325,7 +311,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let taken = helpers.room() >= 2 && helpers.reserve(Charge::default());
         if taken {
-            helpers.dispatch(Charge::default(), Job::Discard(Box::new(leftovers)));
+            helpers.dispatch(Charge::default(), Job::Discard(leftovers));
         }
         taken
     }
@@ -547,6 +533,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.journal_words.strayed() {
             log.strayed();
         }
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let most = kind.map_or(1, AttachShape::suffix_run);
+        log.runs(
+            most.min(u64::from(self.pass_run)) as usize,
+            kind.map_or(0, AttachShape::suffix_wait_ns),
+        );
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
@@ -573,8 +565,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // tested above, so a pending block is of the volume's own log, and its encoding alone is compared here.
         let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
         let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
-        let staging =
-            now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
+        let shut = self.metadata.delta_shut;
+        if shut {
+            retry = u64::MAX;
+        }
+        let staging = now.filter(|&now| {
+            !fatal && !shut && self.metadata.commands[JOURNAL].is_none() && log.ready(now)
+        });
         let staging = match self.metadata.turn {
             Turn::Owed if staging.is_some() => {
                 self.metadata.turn = Turn::Left;
@@ -587,18 +584,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .then(|| self.arena.acquire(PoolKind::Maintenance).ok())
                 .flatten();
             // The block is taken only with a buffer in hand, so a missing buffer leaves it pending for the next
-            // stage; the log charges the block to the recovery I/O share at this tick and encodes its unit into the
-            // buffer's first unit, and a block the share refuses stays queued.
+            // stage; the log charges the block to the recovery I/O share at this tick, and a block the share refuses
+            // stays queued.
             let (share, tick) = (&mut self.recovery_io, self.recovery.now());
             let taken = buffer.and_then(|mut buffer| {
-                let unit = buffer.bytes_mut().first_chunk_mut::<UNIT_LEN>()?;
-                let lsn = log.take_within(share, tick, unit)?;
-                Some((buffer, lsn))
+                let (lsn, count) = log.take_within(share, tick, buffer.bytes_mut())?;
+                Some((buffer, lsn, count))
             });
             match taken {
-                Some((buffer, lsn)) => {
-                    let at = log.unit(lsn);
-                    match at.and_then(|at| Some((at, self.metadata.area.unit_range(at)?))) {
+                Some((buffer, lsn, count)) => {
+                    let area = &self.metadata.area;
+                    let whole = |at: u64| {
+                        let first = area.unit_range(at)?;
+                        for next in 1..count as u64 {
+                            area.unit_range(at.checked_add(next)?)?;
+                        }
+                        let len = u32::try_from(count * UNIT_LEN).ok()?;
+                        DeviceRange::new(first.start(), len).ok()
+                    };
+                    match log.unit(lsn).and_then(|at| Some((at, whole(at)?))) {
                         Some((unit, range)) => {
                             let command = Command::unit(Target::Delta(lsn), unit, range, buffer);
                             self.metadata.stage(JOURNAL, command);

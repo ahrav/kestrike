@@ -883,8 +883,8 @@ fn simulated(
     let mut budget = EngineBudget::new(1 << 20);
     let releases = Releases::new(4, &mut budget).unwrap();
     let faults = [Faults::default(); 2];
-    let first = network(64, 8384, SESSION, faults);
-    let second = network(64, 8384, SESSION + 1, faults);
+    let first = network(64, 8400, SESSION, faults);
+    let second = network(64, 8400, SESSION + 1, faults);
     let ends = vec![first.1, second.1];
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], ends);
     let sources = super::super::memory::sources(&sourced, SOURCES, &mut budget).unwrap();

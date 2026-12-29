@@ -1114,6 +1114,10 @@ pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
     name.strip_suffix(b".tmp")
 }
 
+pub(crate) fn swept(_name: &[u8]) -> bool {
+    false
+}
+
 pub(crate) fn install_refused(_error: &io::Error) -> bool {
     false
 }
@@ -2237,8 +2241,29 @@ pub(crate) fn label(_records: Option<&Records>) -> &'static str {
     "shared"
 }
 
-pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {
-    None
+/// A type with no value: the start commit's crate plans no start, so no start-form run states a rate.
+pub(crate) enum Rated {}
+
+pub(crate) const RATES: &str = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC";
+
+pub(crate) fn granted(
+    _kind: &str,
+    rates: Option<(u64, u64)>,
+    _limits: ReservationLimits,
+) -> Result<Option<Rated>, String> {
+    match rates {
+        None => Ok(None),
+        Some(_) => Err(format!(
+            "{RATES}: the start commit's crate plans no start from a rate"
+        )),
+    }
+}
+
+pub(crate) fn selected(
+    _kind: &str,
+    _rated: Option<&Rated>,
+) -> Result<Option<serde_json::Value>, String> {
+    Ok(None)
 }
 
 pub(crate) fn node_of(_processor: u32) -> Option<u32> {
@@ -2249,16 +2274,23 @@ pub(crate) fn platform_on(_node: Option<u32>) -> TestPlatform {
     TestPlatform::heap(4096)
 }
 
-pub(crate) fn tick(_kind: &str) -> crate::storage::TickConfig {
-    super::super::TICK
+pub(crate) fn tick(
+    _kind: &str,
+    _rated: Option<&Rated>,
+) -> Result<crate::storage::TickConfig, String> {
+    Ok(super::super::TICK)
 }
 
-pub(crate) fn buffers(_kind: &str) -> Option<(u32, u32)> {
-    None
+pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {
+    Ok(None)
 }
 
-pub(crate) fn puts(_kind: &str) -> Option<u32> {
-    None
+pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    Ok(None)
+}
+
+pub(crate) fn keeps(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {
+    Ok(false)
 }
 
 pub(crate) fn events<D: crate::storage::Disk>(
@@ -2269,12 +2301,20 @@ pub(crate) fn events<D: crate::storage::Disk>(
 
 pub(crate) fn bounded<D: crate::storage::Disk>(
     _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _rated: Option<&Rated>,
+) {
+}
+
+pub(crate) fn rebounded<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    _rated: &Rated,
 ) {
 }
 
 pub(crate) fn compared<D: crate::storage::Disk>(
     _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
     _arena: &crate::storage::BufferArena<TestPlatform>,
+    _rated: Option<&Rated>,
 ) -> Option<(serde_json::Value, serde_json::Value)> {
     None
 }
@@ -2284,6 +2324,7 @@ pub(crate) fn shape_admitted<D: crate::storage::Disk>(
     _arena: &crate::storage::BufferArena<TestPlatform>,
     _disk: &D,
     _depth: u16,
+    _rated: Option<&Rated>,
 ) -> Option<bool> {
     None
 }

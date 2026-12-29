@@ -367,3 +367,43 @@ fn the_keeper_s_planned_end_resets_the_streak_and_hands_the_status_over() {
     let wake = Some(Output::Wake { at_us: now_us + S });
     assert_eq!(core.step(taken), wake);
 }
+
+#[test]
+fn a_start_reads_spaced_with_no_start_before_it_and_fifty_seconds_behind_the_start_before_it() {
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
+    let start = |core: &mut Core, now_us| match core.step(tick(now_us)) {
+        Some(Output::Start { incarnation, .. }) => incarnation.get(),
+        other => panic!("the tick at {now_us} starts an incarnation: {other:?}"),
+    };
+    assert!(core.spaced(3 * S), "no start stands before the first");
+    let first = start(&mut core, 3 * S);
+    assert_eq!(
+        first,
+        3 * S,
+        "premise: the incarnation is its tick's reading"
+    );
+    // A planned end of a run of 10 s, the first backoff of 1 s, and the start behind it.
+    let end = |core: &mut Core, child, now_us| core.step(planned_end(child, now_us));
+    assert_eq!(
+        end(&mut core, first, 13 * S),
+        Some(Output::Wake { at_us: 14 * S })
+    );
+    assert!(!core.spaced(14 * S), "11 s behind the start before");
+    assert!(!core.spaced(53 * S - 1), "one microsecond inside the 50 s");
+    assert!(core.spaced(53 * S), "50 s behind the start before");
+    let second = start(&mut core, 14 * S);
+    // The second run lasts 50 s, so its planned end is followed with no wait by a spaced start.
+    assert_eq!(
+        end(&mut core, second, 64 * S),
+        Some(Output::Wake { at_us: 64 * S })
+    );
+    assert!(core.spaced(64 * S), "50 s behind the second start");
+    // A core built with the last incarnation its caller knows reads that start as the one before.
+    let last = Incarnation::new(100 * S);
+    let mut rebuilt = Core::new(policy(), last, &Source::INITIAL).unwrap();
+    assert!(!rebuilt.spaced(150 * S - 1) && rebuilt.spaced(150 * S));
+    // A tick that reads below the last incarnation is numbered one above it, so the start behind it reads
+    // the time between the two short by that much, and never long.
+    assert_eq!(start(&mut rebuilt, 90 * S), 100 * S + 1);
+    assert!(!rebuilt.spaced(150 * S) && rebuilt.spaced(150 * S + 1));
+}

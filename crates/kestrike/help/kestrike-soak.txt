@@ -202,11 +202,24 @@ session tokens (IMDSv2) and a response hop limit that reaches this process
 (HttpPutResponseHopLimit). An attach refused behind a metadata read names no
 answer, a refused session token and another instance apart.
 
+A run claims the recorded device ahead of its environment. Where the
+record states a mark, the function at its address has the recorded PCI
+pair, and that function shows another mark or none that can be read, the
+claim refuses and the run ends
+`kestrike-soak: attach: SpdkAttachError::Identity part=instance` and exits
+2. A second line, which starts `kestrike-soak: attach: `, gives the act:
+keep the record as it is, release nothing by address, and compare the
+attachment with the record by `kestrike-inspect bind-record`.
+
 One host and one state directory serve a volume: a second start's Register
 can end the first soak. The store stays with the volume for its whole life:
 copy `soak-store` with `cp -a` behind each run, and restore only the last
 copy, whole, into an absent `soak-store`. Make and restore a copy with no
 run, bind or owner at work on the state directory.
+
+The store's lock (`bind.lock`) holds only programs that take it: a program that
+ignores the lock, or one that replaces the file, can write the store beside a
+run, and no check of the soak shows it.
 
 A first soak formats the volume and so destroys what the volume holds, and
 `kestrike-bind` checks a volume's use and not its contents. Identify the
@@ -351,7 +364,10 @@ left it, ahead of any run on that run's volume: where that run was killed
 or parked, or ended on an error or on a failure whose act keeps the
 volume, start no run and escalate with the entry; where its act was a
 rerun, or the entry is no run's, move it to another name, which keeps
-what it holds, before the next run at the path. Ahead of its first byte
+what it holds, before the next run at the path. The open refuses such a
+receipt, and one that does not stand yet, whose name ends in `.partial`,
+and makes or changes no entry: a file of such a name can hold the lines of
+another run, which a receipt published there would replace. Ahead of its first byte
 the partial receipt takes the owner, the group, the access ACL and the permission bits of the receipt
 that stood, and no other attribute of that file. A run that is neither root
 nor the receipt's owner cannot give a file that owner and is refused at the
@@ -575,9 +591,14 @@ a first write that then fails is a failed receipt write.
 The bound of a receipt line does not cover the open or this check. The open
 refuses a receipt that names or links a record of the state directory or an
 entry of its `soak-store`, and a new receipt at such a record's name in any
-ASCII case. The open preserves the contents of an existing regular file and
-of a partial receipt beside it. A run refused before its first receipt
-write therefore keeps the
+ASCII case. The open also refuses every name in a directory where
+`watermark` or `shard-1` names anything but a directory, which it reads as
+a soak store of any owner or a copy of one, and such a record's name in a
+directory where `bind.lock` does. The refusal of a store names
+`soak-store/<name>` whatever the directory is called: give the receipt
+another directory. The open preserves the contents of an existing regular
+file and of a partial receipt beside it. A run refused before its first
+receipt write therefore keeps the
 receipt of an earlier run, and what an earlier run left in its partial
 receipt. When the path names no entry,
 the open creates the receipt with `O_TMPFILE` and links it at the name after
@@ -598,6 +619,17 @@ registration requires a memlock limit of at least the arena's extent,
 running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.
+
+On a host with no guest IOMMU both modes need a kernel that moves no huge
+page by itself, since the volume's controller keeps each page's physical
+address: `CmaTotal` of /proc/meminfo at 0 kB, or no such line, and
+`vm.enable_soft_offline` at 0. To get there take `numa_cma=` off the kernel's
+command line, add `cma=0` there, boot the host, and set
+`vm.enable_soft_offline=0`. Without them a run that allows no IOMMU ends at
+exit status 2 ahead of its environment, on a line that starts `kestrike-soak:
+registration: Frames: no IOMMU pins a huge page here` and names what stood. A
+reading that fails refuses the run as well. On a host with a guest IOMMU
+neither is read.
 
 The device acceptance mode:
 

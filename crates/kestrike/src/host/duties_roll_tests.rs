@@ -201,6 +201,8 @@ pub(crate) enum Trigger {
     Abrupt,
     /// An authenticated request to transfer the shard to the standby the tenure's record names.
     Transfer,
+    /// [`Trigger::Transfer`]'s request to a tenure with one failed metadata write. The tenure ends in its own roll.
+    StrayedTransfer,
     /// An authenticated request for a same-host restart.
     Requested,
     /// An authenticated request for a same-host restart, delivered to duties that hold no bound roll once the
@@ -218,6 +220,7 @@ impl Trigger {
             | Self::Closed
             | Self::Abrupt
             | Self::Transfer
+            | Self::StrayedTransfer
             | Self::Requested
             | Self::RequestedClosed => NEVER,
         }
@@ -226,15 +229,15 @@ impl Trigger {
     pub(super) fn plant(self, duties: &mut CaptureDuties<'_>) -> bool {
         match self {
             Self::Handoff | Self::Slot | Self::Closed | Self::Abrupt => true,
-            Self::Transfer | Self::Requested | Self::RequestedClosed => {
+            Self::Transfer | Self::StrayedTransfer | Self::Requested | Self::RequestedClosed => {
                 let Some(record) = duties.read.as_ref().map(|read| *read.value()) else {
                     return false;
                 };
                 let kind = match (self, record.standby) {
-                    (Self::Transfer, Some(target)) => {
+                    (Self::Transfer | Self::StrayedTransfer, Some(target)) => {
                         crate::failover::planned::Kind::Transfer { target }
                     }
-                    (Self::Transfer, None) => return false,
+                    (Self::Transfer | Self::StrayedTransfer, None) => return false,
                     _ => crate::failover::planned::Kind::Restart,
                 };
                 let bytes = super::transfer_tests::sealed(&record, kind, 1);
@@ -452,7 +455,7 @@ fn successor_tenure(
     use crate::host::serve::tests::content;
     use crate::net::{Outcome as Fetched, SessionState};
     use crate::storage::WorkBudget;
-    use crate::storage::warm_sim::{object_key, region};
+    use crate::storage::warm_sim::{layout, object_key, region};
     use std::cell::RefCell;
 
     let c = Identity::standby();
@@ -464,6 +467,7 @@ fn successor_tenure(
         .chain(missing.iter().map(|n| (*n, None)))
         .collect();
     staged_restart_as(c, world.clone(), |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = stage.store.clone();
         left.attempts.0 = shard_record(&store).attempts;
         let mut duties = step_duties_for(&stage, Some(policy_every(NEVER)), c.host)
@@ -666,6 +670,7 @@ fn rolled_after_a_cut_at_the_bound(dropped: Dropped) -> Vec<String> {
     RESUMED.with(|cell| cell.set(None));
     let stalled = Cell::new(false);
     staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&crate::storage::warm_sim::layout());
         let store = stage.store.clone();
         let policy = policy_every(20_000_000);
         let mut duties = step_duties(&stage, Some(policy)).rolling(deadline(), 0);
@@ -1188,6 +1193,7 @@ fn late_tenure(
     reset();
     let (exit, (kinds, resumed, stages, window, suffixed, above), volume) =
         staged_over(volume, |mut stage| {
+            stage.rounds.write_once(&crate::storage::warm_sim::layout());
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
             let armed = std::rc::Rc::clone(&store.armed);
             let short = Deadline::new(LATE_CAP_US).unwrap();
@@ -2458,9 +2464,9 @@ fn two_seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation
 const PINNED: [&str; 3] = [
     "rolling: seed 7 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
      placement 1; early 0; fills 16; removals 17; checks 36; identity 4593002f91fa6782",
-    "rolling: seed 8 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 0; \
-     placement 1; early 0; fills 23; removals 20; checks 36; identity b4d3d3c99bb8d0ca",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 39; removals 37; checks 72",
+    "rolling: seed 8 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 2; slot 0; \
+     placement 0; early 0; fills 31; removals 31; checks 36; identity df3059a9b2de990b",
+    "rolling: 2 seeds of 2 rolls; handoff 2; slot 1; placement 1; early 0; fills 47; removals 48; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required
@@ -2627,7 +2633,7 @@ fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit
     use super::step_tests::Churn;
     use crate::failover::planned::Kind;
     use crate::failover::takeover::tests::designate;
-    use crate::storage::warm_sim::region;
+    use crate::storage::warm_sim::{layout, region};
 
     let volume = warm_volume_certified(0);
     designate(&volume.0, None);
@@ -2640,6 +2646,7 @@ fn restart_request_at_the_bound(next: Option<Box<dyn super::Composes>>) -> (Exit
     reset();
     crate::net::owner_drain_tests::reset_drains();
     let (exit, after, refused) = staged_over(volume, |mut stage| {
+        stage.rounds.write_once(&layout());
         let store = stage.store.clone();
         let storage = stage.storage;
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
@@ -2724,10 +2731,11 @@ fn exit_whose_publish_lands_behind_its_deadline(
     (second_start_above, second_start_busy_turns): (u64, u32),
 ) -> LatePublish {
     use super::capture_tests::Unanswered;
-    use super::step_tests::{Churn, STEP_US, step_duties_on};
+    use super::step_tests::{Churn, STEP_US, plan_reserve_in_small, step_duties_on};
 
     reset();
     let kinds = std::cell::RefCell::new(Vec::new());
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = stage.store.clone();
         let unanswered = Unanswered::over(&store, Arm::Unavailable);
@@ -2971,4 +2979,23 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_re
         "the pass of the resumed try"
     );
     assert_eq!(late.record.owner, target, "the transfer committed");
+}
+
+#[test]
+fn the_line_of_a_roll_behind_a_failed_metadata_write_names_its_cause_and_its_start() {
+    use crate::host::duties::StrayedRoll;
+
+    let at_once = StrayedRoll::AtOnce.to_string();
+    let aged = StrayedRoll::Aged {
+        least_us: 50_000_000,
+    }
+    .to_string();
+    for line in [&at_once, &aged] {
+        assert!(line.contains("(journal-write-failed)"), "{line}");
+    }
+    assert!(
+        at_once.ends_with("it starts with no wait for the tenure's age"),
+        "{at_once}"
+    );
+    assert!(aged.contains("once the tenure is 50 s old"), "{aged}");
 }

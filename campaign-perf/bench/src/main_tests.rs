@@ -6,12 +6,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use crate::inputs::{Kind, SHAPE, WORKLOAD};
+use crate::record_tests::WRITTEN;
 use crate::verify::{self, CHECK};
-use crate::{Call, Ended, STATE_ROOT, WORKLOAD, driven, json, options, seeds, sha256, slow, taken};
+use crate::{
+    Call, Ended, STATE_ROOT, driven, json, options, sha256, slow, taken, unbounded, workload,
+};
+
+const BENCH: &str = "campaign-perf/bench";
 
 const STAND_IN: &str = r#"#!/bin/sh
 run=check-$$-1-000000001
 state=$CAMPAIGN_PERF_STATE_ROOT/$run
+kind=${STAND_IN_KIND-ebs}
+compare=whole
+if [ "$kind" = nvme ]; then compare=edges; fi
+GENERATOR='{"compared_bytes":67108864,"hit_bytes":24576,"pattern_bytes":67108864,"pattern_us":200,"share_ppm":10000,"span_us":20000}'
+workload=$(sha256sum < "$3/workload.json") || exit 128
+workload=${workload%% *}
 mkdir -p "$state" || exit 128
 printf '%s\n' "$@" > "$state/arguments"
 env > "$state/environment"
@@ -20,28 +32,39 @@ if [ -n "${STAND_IN_REPEAT-}" ]; then while echo "verify: run $run: the first li
 if [ "${STAND_IN_SAMPLES-}" = fifo ]; then mkfifo "$state/cell-samples" || exit 128; STAND_IN_SAMPLES=none; fi
 if [ "${STAND_IN_SAMPLES-}" != none ]; then
 cat > "$state/cell-samples" <<EOF
-{"form":1,"kind":"ebs","seed":${STAND_IN_SEED-$5},"workload_sha256":"ab","run":"$run"}
+{"form":1,"kind":"${STAND_IN_HEADER_KIND-$kind}","seed":${STAND_IN_SEED-$7},"workload_sha256":"${STAND_IN_WORKLOAD-$workload}","run":"$run"}
 {"phase":"load","begin_us":1}
-[1,1,2,"fill",$5,8192,"acked"]
-{"phase":"load","end_us":2}
-{"phase":"steady","begin_us":3}
-{"phase":"steady","end_us":5}
-{"phase":"saturation","begin_us":6}
-[6,6,16,"get",$5,8192,"hit"]
-[6,7,10,"get",$5,8192,"hit"]
-[7,8,9,"get",$5,8192,"hit"]
-{"phase":"saturation","end_us":20006}
-{"phase":"restart","begin_us":20007,"command_us":20008}
-{"phase":"restart","end_us":20010}
-{"phase":"refill","begin_us":20011,"command_us":20012}
-[20012,20012,20013,"fill",$5,8192,"acked"]
-{"phase":"refill","end_us":20014}
+[1,1,2,"fill",$7,8192,"${STAND_IN_FILLED-acked}"]
+[2,2,10001,"fill",$7,8192,"${STAND_IN_FILLED-acked}"]
+{"phase":"load","end_us":10001}
+{"phase":"steady","begin_us":10002}
+{"phase":"steady","end_us":10004}
+{"phase":"saturation","begin_us":10005}
+[10005,10005,10015,"get",$7,8192,"hit"]
+[10005,10005,10008,"get",$7,8192,"hit"]
+[10008,10008,10009,"get",$7,8192,"hit"]
+{"phase":"saturation","end_us":30005}
+{"phase":"restart","begin_us":30006,"command_us":30007}
+{"phase":"restart","end_us":30009}
+{"phase":"refill","begin_us":30010,"command_us":30011}
+[30011,30011,30012,"fill",$7,8192,"acked"]
+{"phase":"refill","end_us":30013}
 EOF
 fi
 echo
-echo 'MEASURE {"target": "ebs.hit-throughput", "value": 1052000849, "low": 1, "high": 2, "members": {"warm_install_run": 1048576}}'
-echo 'MEASURE {"target": "ebs.fill-throughput", "value": 880321041, "low": 1, "high": 2, "members": {"warm_install_run": 1048576}}'
-echo "BUSY {\"busy_ns\":20000000,\"busy_turns\":2,\"cpu_ns\":60000000,\"hits\":${STAND_IN_HITS-3},\"idle_turns\":5,\"owner_cpu_ns\":59000000,\"phase\":\"saturation\",\"span_us\":20000}"
+digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
+samples=none
+if [ -f "$state/cell-samples" ]; then samples=$(digest "$state/cell-samples"); fi
+if [ -n "${STAND_IN_LATE_ROW-}" ]; then sed -i 's/,10015,/,10016,/' "$state/cell-samples"; fi
+cat > "$state/cell-record" <<EOF
+{"form":1,"exit":0,"compare":"${STAND_IN_COMPARE-$compare}","kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},"samples_sha256":"$samples","executable_sha256":"${STAND_IN_EXECUTABLE-$(digest "${0%/*}/measure")}","generator":${STAND_IN_GENERATOR-$GENERATOR}}
+EOF
+echo 'MEASURE {"target": "'"$kind"'.hit-throughput", "value": 1052000849, "low": 1049531224, "high": 1053680042, "members": {"warm_install_run": 1048576}}'
+echo 'MEASURE {"target": "'"$kind"'.fill-throughput", "value": 880321041, "low": 872847957, "high": 885643796, "members": {"warm_install_run": 1048576}}'
+echo "BUSY {\"busy_ns\":20000000,\"busy_turns\":2,\"cpu_ns\":60000000,\"hits\":${STAND_IN_HITS-3},\"idle_turns\":5,\"owner_cpu_ns\":59000000,\"phase\":\"saturation\",\"span_us\":${STAND_IN_SPAN-20000}}"
+if [ "${STAND_IN_FILL_BUSY-}" != none ]; then
+echo "FILL-BUSY {\"busy_ns\":9000000,\"busy_turns\":4,\"cpu_ns\":30000000,\"fills\":${STAND_IN_FILLS-2},\"idle_turns\":6,\"made_ns\":${STAND_IN_MADE-2000000},\"owner_cpu_ns\":29000000,\"phase\":\"load\",\"span_us\":${STAND_IN_FILL_SPAN-10000}}"
+fi
 if [ -n "${STAND_IN_BYTES-}" ]; then printf '\377\n'; fi
 if [ -n "${STAND_IN_SIGNAL-}" ]; then kill -s "$STAND_IN_SIGNAL" $$; fi
 if [ -n "${STAND_IN_HOLD-}" ]; then sleep "$STAND_IN_HOLD" & fi
@@ -96,24 +119,39 @@ struct Rig {
     root: PathBuf,
 }
 
-const RUN_FILE: &str = "{\"bytes\": 4096, \"limit_s\": 60}\n";
+const STATED: &str = "{\"kind\": \"ebs\", \"seeds\": [1, 2, 3, 4, 5]}\n";
+
+const RUN_FILE: &str = "{\"inputs\": \"campaign-perf/bench\", \"bytes\": 4096, \"limit_s\": 60}\n";
 
 impl Rig {
     fn new(case: &str) -> Self {
         let scratch = Scratch::new(case);
         let (top, root) = (scratch.0.join("top"), scratch.0.join("state"));
         fs::create_dir_all(top.join("target/campaign-perf")).expect("made");
-        fs::create_dir_all(top.join("campaign-perf/bench")).expect("made");
+        fs::create_dir_all(top.join(BENCH)).expect("made");
         fs::create_dir(&root).expect("made");
         script(&top.join(CHECK), STAND_IN);
-        let workload = "{\"kind\": \"ebs\", \"seeds\": [1, 2, 3, 4, 5]}\n";
-        fs::write(top.join(WORKLOAD), workload).expect("written");
+        fs::write(top.join(crate::MEASURE), "the published measure\n").expect("written");
+        fs::write(top.join(BENCH).join(WORKLOAD), STATED).expect("written");
+        fs::write(top.join(BENCH).join(SHAPE), "{}\n").expect("written");
         fs::write(top.join("run.json"), RUN_FILE).expect("written");
         Self {
             _scratch: scratch,
             top,
             root,
         }
+    }
+
+    fn local(case: &str) -> Self {
+        let rig = Self::new(case);
+        let disk = rig.top.join("campaign-perf/nvme/bench");
+        fs::create_dir_all(&disk).expect("made");
+        let text = "{\"kind\": \"nvme\", \"seeds\": [6, 7]}\n";
+        fs::write(disk.join(WORKLOAD), text).expect("written");
+        fs::write(disk.join(SHAPE), "{\"read_ops\": 8}\n").expect("written");
+        let run_file = RUN_FILE.replace(BENCH, "campaign-perf/nvme/bench");
+        fs::write(rig.top.join("run.json"), run_file).expect("written");
+        rig
     }
 
     fn call(&self, vars: &[(&str, &str)]) -> Call {
@@ -199,23 +237,30 @@ fn work(lines: &[String]) -> &str {
 fn a_verified_run_prints_each_metric_once_and_one_work_line() {
     let rig = Rig::new("verified");
     let lines = rig.printed(&[("CAMPAIGN_SEED", "7"), ("CAMPAIGN_RUN", "4")]);
-    let folded = "judge-seed 7\nkind ebs\nseed 3\nworkload ab\nphase load\nfill 3 8192 acked\n\
-        phase steady\nphase saturation\nget 3 8192 hit\nphase restart\nphase refill\nfill 3 8192 acked\n";
+    let folded = format!(
+        "judge-seed 7\nkind ebs\nseed 3\nworkload {}\nphase load\nfill 3 8192 acked\n\
+         phase steady\nphase saturation\nget 3 8192 hit\nphase restart\nphase refill\nfill 3 8192 acked\n",
+        sha256::hex(STATED.as_bytes())
+    );
     let wanted = [
         "driver: CAMPAIGN_SEED 7 takes seed 3 of campaign-perf/bench/workload.json".to_owned(),
         "METRIC busy_ns_per_hit=6666666.666667".to_owned(),
+        "METRIC busy_ns_per_fill=3500000.000000".to_owned(),
         "METRIC hit_throughput=1052000849".to_owned(),
         "METRIC fill_throughput=880321041".to_owned(),
         "METRIC verified_hits=3".to_owned(),
         "METRIC hit_p99_us=10".to_owned(),
         "METRIC busy_ns=20000000".to_owned(),
+        "METRIC acked_fills=2".to_owned(),
+        "METRIC fill_ns=7000000".to_owned(),
+        "METRIC made_ns=2000000".to_owned(),
         "METRIC cpu_ns=60000000".to_owned(),
         format!("WORK {}", sha256::hex(folded.as_bytes())),
     ];
     assert_eq!(lines, wanted);
     assert_eq!(
         rig.kept("arguments"),
-        "verify\n--bytes\n4096\n--seed\n3\n--limit-s\n60\n"
+        "verify\n--inputs\ncampaign-perf/bench\n--bytes\n4096\n--seed\n3\n--limit-s\n60\n"
     );
     let environment = rig.kept("environment");
     assert!(
@@ -247,7 +292,7 @@ fn one_judge_seed_gives_one_work_line_and_another_seed_another() {
 }
 
 #[test]
-fn a_stretched_run_adds_the_spend_to_busy_ns_and_keeps_every_other_line() {
+fn a_stretched_run_adds_a_spend_to_each_unit_s_time_and_keeps_every_other_line() {
     let rig = Rig::new("stretched");
     let plain = rig.printed(&[("CAMPAIGN_SEED", "7")]);
     let rig = Rig::new("stretched-fake");
@@ -265,13 +310,16 @@ fn a_stretched_run_adds_the_spend_to_busy_ns_and_keeps_every_other_line() {
         .map(str::to_owned)
         .collect();
     assert_eq!(slowed[1], "METRIC busy_ns_per_hit=10000000.000000");
-    assert_eq!(slowed[6], "METRIC busy_ns=30000000");
-    let others = |lines: &[String]| [&lines[..1], &lines[2..6], &lines[7..]].concat();
+    assert_eq!(slowed[2], "METRIC busy_ns_per_fill=5500000.000000");
+    assert_eq!(slowed[7], "METRIC busy_ns=30000000");
+    assert_eq!(slowed[9], "METRIC fill_ns=11000000");
+    let others =
+        |lines: &[String]| [&lines[..1], &lines[3..7], &lines[8..9], &lines[10..]].concat();
     assert_eq!(others(&slowed), others(&plain));
     assert!(!rig.kept("environment").contains("CAMPAIGN_SLOW"));
     let rig = Rig::new("stretched-real");
     let real = rig.printed(&[("CAMPAIGN_SEED", "7"), ("CAMPAIGN_SLOW", "0.9")]);
-    let busy_ns: u64 = (real[6]
+    let busy_ns: u64 = (real[7]
         .strip_prefix("METRIC busy_ns=")
         .and_then(|text| text.parse().ok()))
     .expect("busy_ns");
@@ -280,6 +328,38 @@ fn a_stretched_run_adds_the_spend_to_busy_ns_and_keeps_every_other_line() {
         real[1],
         format!("METRIC busy_ns_per_hit={:.6}", busy_ns as f64 / 3.0)
     );
+}
+
+#[test]
+fn a_run_of_a_local_disk_reads_the_rows_and_the_samples_of_its_own_kind() {
+    let rig = Rig::local("nvme");
+    let (seed, kind) = (("CAMPAIGN_SEED", "1"), ("STAND_IN_KIND", "nvme"));
+    unknown(
+        rig.driven(&[seed]),
+        "no MEASURE line of nvme.hit-throughput",
+    );
+    let header = ("STAND_IN_HEADER_KIND", "ebs");
+    unknown(
+        rig.driven(&[seed, kind, header]),
+        "kind ebs and seed 7, and the check ran",
+    );
+    let whole = ("STAND_IN_COMPARE", "whole");
+    unknown(
+        rig.driven(&[seed, kind, whole]),
+        "cell-record: the record is of another compare than edges",
+    );
+    fs::remove_dir_all(&rig.root).expect("removed");
+    fs::create_dir(&rig.root).expect("made");
+    let lines = rig.printed(&[seed, kind]);
+    let taking = "driver: CAMPAIGN_SEED 1 takes seed 7 of campaign-perf/nvme/bench/workload.json";
+    assert_eq!(lines[0], taking);
+    assert_eq!(lines[2], "METRIC busy_ns_per_fill=3500000.000000");
+    let edges = Rig::new("unmade").printed(&[seed, ("STAND_IN_MADE", "0")]);
+    assert_eq!(edges[2], "METRIC busy_ns_per_fill=4500000.000000");
+    let arguments = rig.kept("arguments");
+    assert!(!arguments.contains("--compare"), "{arguments}");
+    let begins = "verify\n--inputs\ncampaign-perf/nvme/bench\n--bytes\n";
+    assert!(arguments.starts_with(begins), "{arguments}");
 }
 
 #[test]
@@ -370,10 +450,197 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
         Rig::new("fewer").driven(&[seed, fewer]),
         "BUSY states 2 hits",
     );
+    let no_line = ("STAND_IN_FILL_BUSY", "none");
+    unknown(
+        Rig::new("no-fill-line").driven(&[seed, no_line]),
+        "0 FILL-BUSY lines",
+    );
+    for stated in ["3", "1"] {
+        let fault = format!("the load holds 2 acknowledged fills, and FILL-BUSY states {stated}");
+        let other = ("STAND_IN_FILLS", stated);
+        unknown(Rig::new("other-fills").driven(&[seed, other]), &fault);
+    }
+    for (name, value, fault) in [
+        ("STAND_IN_WORKLOAD", "ab", "a workload of SHA-256 ab, and"),
+        (
+            "STAND_IN_SHAPE",
+            "ab",
+            "the record is of another shape than",
+        ),
+        (
+            "STAND_IN_COMPARE",
+            "edges",
+            "cell-record: the record is of another compare than whole",
+        ),
+        (
+            "STAND_IN_EXECUTABLE",
+            "ab",
+            "cell-record: the record is of another executable than",
+        ),
+        (
+            "STAND_IN_LATE_ROW",
+            "1",
+            "cell-samples: other bytes than the record states",
+        ),
+        (
+            "STAND_IN_SPAN",
+            "20001",
+            "the saturation holds 20000 microseconds, and BUSY states 20001",
+        ),
+        (
+            "STAND_IN_FILL_SPAN",
+            "9999",
+            "the load holds 10000 microseconds, and FILL-BUSY states 9999",
+        ),
+    ] {
+        unknown(Rig::new("other").driven(&[seed, (name, value)]), fault);
+    }
+    let none = [("STAND_IN_FILLED", "refused"), ("STAND_IN_FILLS", "0")];
+    unknown(
+        Rig::new("no-fills").driven(&[seed, none[0], none[1]]),
+        "the load holds 0 acknowledged fills in 7000000 ns",
+    );
+    let all = ("STAND_IN_MADE", "9000000");
+    unknown(
+        Rig::new("all-made").driven(&[seed, all]),
+        "2 acknowledged fills in 0 ns",
+    );
     let rig = Rig::new("held");
     let mut call = rig.call(&[seed, ("STAND_IN_HOLD", "3")]);
     call.grace = Duration::from_millis(200);
     unknown(rig.run(&call), "stayed open 0 seconds behind it");
+}
+
+#[test]
+fn a_run_that_the_generator_bounds_or_whose_share_is_unknown_gives_no_figure() {
+    let seed = ("CAMPAIGN_SEED", "7");
+    let stated = |pattern_us: u64, share_ppm: &str, span_us: u64| {
+        format!(
+            "{{\"compared_bytes\":67108864,\"hit_bytes\":24576,\"pattern_bytes\":67108864,\"pattern_us\":{pattern_us},\"share_ppm\":{share_ppm},\"span_us\":{span_us}}}"
+        )
+    };
+    let ran =
+        |generator: &str| Rig::new("generator").driven(&[seed, ("STAND_IN_GENERATOR", generator)]);
+    let (ended, out) = ran(&stated(4_999, "249950", 20_000));
+    assert_eq!(ended, Ok(()));
+    assert!(out.contains("METRIC busy_ns_per_hit="), "{out}");
+    let merge = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs";
+    let bound = crate::GENERATOR_PPM.to_string();
+    let twin = format!(
+        "pub(crate) const BOUND_PPM: u64 = {}_{};",
+        &bound[..3],
+        &bound[3..]
+    );
+    assert!(tracked(merge).contains(&twin), "the cell's own bound");
+    let floor = "pub(crate) const EDGES_BYTES: u64 = 2 * super::ops::BLOCK as u64;";
+    let block = "pub(crate) const BLOCK: usize = 64;";
+    let ops = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs";
+    assert!(tracked(merge).contains(floor) && tracked(ops).contains(block));
+    assert_eq!(crate::HIT_BYTES, 2 * 64, "the cell's own floor");
+    let measure = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/measure.rs";
+    let pattern = "pub(crate) const PATTERN_BYTES: usize = 1 << 26;";
+    assert!(
+        tracked(measure).contains(pattern),
+        "the probe's own pattern"
+    );
+    assert_eq!(crate::PATTERN_BYTES, 67_108_864);
+    let compared = |bytes: u64, pattern_us: u64, share_ppm: &str| {
+        let stated = stated(pattern_us, share_ppm, 20_000);
+        let pattern = "\"compared_bytes\":67108864";
+        stated.replace(pattern, &format!("\"compared_bytes\":{bytes}"))
+    };
+    // The stand-in's saturation holds three hits of 8,192 bytes. A whole compare reads each byte of
+    // them, so its floor is their 24,576 bytes; an edges compare reads 128 bytes of each or more.
+    let (ended, out) = ran(&compared(24_576, 200, "3"));
+    assert_eq!(ended, Ok(()), "a whole compare at its floor: {out}");
+    let local = |generator: &str| {
+        let kind = ("STAND_IN_KIND", "nvme");
+        let generator = ("STAND_IN_GENERATOR", generator);
+        Rig::local("generator-edges").driven(&[("CAMPAIGN_SEED", "1"), kind, generator])
+    };
+    let (ended, out) = local(&compared(384, 200, "0"));
+    assert_eq!(ended, Ok(()), "an edges compare at its floor: {out}");
+    for bytes in [0, 383] {
+        let fault =
+            format!("generator.compared_bytes is {bytes}, and 3 hits take 128 each or more");
+        unknown(local(&compared(bytes, 200, "0")), &fault);
+    }
+    for (generator, fault) in [
+        (
+            compared(24_575, 200, "3"),
+            "generator.compared_bytes is 24575, and a whole compare reads the 24576 bytes of the saturation's hits or more",
+        ),
+        (
+            compared(384, 200, "0"),
+            "generator.compared_bytes is 384, and a whole compare reads the 24576 bytes of the saturation's hits or more",
+        ),
+        (compared(67_108_864, 0, "0"), "generator.pattern_us is 0"),
+        (
+            stated(200, "5000", 20_000)
+                .replace("\"pattern_bytes\":67108864", "\"pattern_bytes\":134217728"),
+            "generator.pattern_bytes is 134217728, and the probe's pattern holds 67108864",
+        ),
+        (
+            stated(200, "10000", 20_000).replace("\"hit_bytes\":24576", "\"hit_bytes\":24575"),
+            "generator.hit_bytes is 24575, and the saturation's hits hold 24576",
+        ),
+    ] {
+        unknown(ran(&generator), fault);
+    }
+    let bounds = "the harness bounds the run: generator.share_ppm is 250000";
+    unknown(ran(&stated(5_000, "250000", 20_000)), bounds);
+    for (generator, fault) in [
+        ("null".to_owned(), "generator is a value that is no object"),
+        ("{}".to_owned(), "members are not exactly"),
+        (
+            stated(5_000, "null", 20_000),
+            "generator.share_ppm is no whole number",
+        ),
+        (
+            stated(5_000, "10000", 20_000),
+            "which its own members do not give",
+        ),
+        (stated(200, "10000", 20_001), "the saturation holds 20000"),
+    ] {
+        unknown(ran(&generator), fault);
+    }
+    let other = ("STAND_IN_RECORD_RUN", "check-1-2-3");
+    unknown(
+        Rig::new("record-run").driven(&[seed, other]),
+        "cell-record: the record is of another run",
+    );
+}
+
+#[test]
+fn the_share_of_a_generator_whose_two_byte_counts_differ_is_the_one_its_members_give() {
+    let generator = |record: &str| {
+        let record = json::parse(record).expect("the record reads");
+        record.member("generator").cloned().expect("a generator")
+    };
+    let saturation = (60_000_366, 1, 168_659_701_190);
+    let written = generator(WRITTEN);
+    assert_eq!(unbounded(Some(&written), "edges", saturation), Ok(()));
+    let refusal = unbounded(Some(&written), "whole", saturation).expect_err("fewer than the hits");
+    let wanted = "generator.compared_bytes is 2932928189, and a whole compare reads the 168659701190 bytes of the saturation's hits or more";
+    assert!(refusal.ends_with(wanted), "{refusal}");
+    for (from, to) in [
+        (
+            r#""compared_bytes":2932928189"#,
+            r#""compared_bytes":67108864"#,
+        ),
+        (
+            r#""pattern_bytes":67108864"#,
+            r#""pattern_bytes":2932928189"#,
+        ),
+    ] {
+        assert_eq!(WRITTEN.matches(from).count(), 1, "{from}");
+        let other = generator(&WRITTEN.replace(from, to));
+        let refusal = unbounded(Some(&other), "edges", saturation).expect_err("another share");
+        assert!(
+            refusal.contains("generator.share_ppm is 10202, which its own members do not give"),
+            "{refusal}"
+        );
+    }
 }
 
 #[test]
@@ -389,9 +656,14 @@ fn a_fifo_in_the_place_of_an_input_ends_as_unknown_with_no_wait_for_a_writer() {
     let ended = driven_bounded(rig.call(&[seed]));
     unknown(ended, "run.json is no regular file");
     let rig = Rig::new("fifo-workload");
-    fifo(&rig.top.join(WORKLOAD));
+    fifo(&rig.top.join(BENCH).join(WORKLOAD));
     let ended = driven_bounded(rig.call(&[seed]));
     unknown(ended, "workload.json is no regular file");
+    let rig = Rig::new("linked-workload");
+    let (bench, kept) = (rig.top.join(BENCH), rig.top.join("kept.json"));
+    fs::rename(bench.join(WORKLOAD), &kept).expect("moved");
+    std::os::unix::fs::symlink(&kept, bench.join(WORKLOAD)).expect("linked");
+    unknown(rig.driven(&[seed]), "workload.json is no regular file");
     let rig = Rig::new("fifo-samples");
     let samples = ("STAND_IN_SAMPLES", "fifo");
     let ended = driven_bounded(rig.call(&[seed, samples]));
@@ -403,6 +675,7 @@ fn a_reader_that_cannot_start_ends_as_unknown_and_the_check_ends_at_its_first_li
     let rig = Rig::new("no-reader");
     let call = rig.call(&[("CAMPAIGN_SEED", "7"), ("STAND_IN_REPEAT", "1")]);
     let options = verify::Options {
+        inputs: BENCH.to_owned(),
         bytes: 4096,
         limit_s: 60,
     };
@@ -410,7 +683,8 @@ fn a_reader_that_cannot_start_ends_as_unknown_and_the_check_ends_at_its_first_li
         drop(stdout);
         Err(std::io::Error::other("no thread"))
     };
-    let ran = bounded(move || verify::ran(&call.top, options, 3, &call.vars, call.grace, refusing));
+    let ran =
+        bounded(move || verify::ran(&call.top, &options, 3, &call.vars, call.grace, refusing));
     let refusal = ran.expect_err("a run with no reader");
     assert!(refusal.contains("cannot start: no thread"), "{refusal}");
     let ends = ["signal: 13", "exit status: 141"];
@@ -436,21 +710,39 @@ fn a_call_with_another_argument_count_run_file_or_state_root_ends_as_unknown() {
     unknown(rig.run(&call), "campaign-perf is no regular file");
     for (text, fault) in [
         (
-            "{\"bytes\": 4096, \"limit_s\": 60, \"seed\": 1}",
+            r#""bytes": 4096, "limit_s": 60, "seed": 1"#,
             "members are not exactly",
         ),
-        ("{\"bytes\": 4096}", "members are not exactly"),
-        ("{\"bytes\": 0, \"limit_s\": 60}", "whole numbers above 0"),
+        (r#""bytes": 4096"#, "members are not exactly"),
+        (r#""bytes": 0, "limit_s": 60"#, "whole numbers above 0"),
+        (r#""bytes": 4096, "limit_s": 60.5"#, "whole numbers above 0"),
         (
-            "{\"bytes\": 4096, \"limit_s\": 60.5}",
-            "whole numbers above 0",
-        ),
-        (
-            "{\"bytes\": 4096, \"bytes\": 4096, \"limit_s\": 60}",
+            r#""bytes": 4096, "bytes": 4096, "limit_s": 60"#,
             "stands twice",
         ),
     ] {
         let rig = Rig::new("run-file");
+        let text = format!(r#"{{"inputs": "{BENCH}", {text}}}"#);
+        fs::write(rig.top.join("run.json"), text).expect("written");
+        unknown(rig.driven(&[seed]), fault);
+    }
+    for (inputs, fault) in [
+        ("", "members are not exactly"),
+        (r#""inputs": 1, "#, "inputs is no string"),
+        (r#""inputs": "../bench", "#, "no path of plain names"),
+        (
+            r#""inputs": "/campaign-perf/bench", "#,
+            "no path of plain names",
+        ),
+        (
+            r#""inputs": "campaign-perf", "#,
+            "campaign-perf/workload.json cannot be read",
+        ),
+        (r#""inputs": "linked", "#, "linked is no directory"),
+    ] {
+        let rig = Rig::new("run-file");
+        std::os::unix::fs::symlink(BENCH, rig.top.join("linked")).expect("linked");
+        let text = format!(r#"{{{inputs}"bytes": 4096, "limit_s": 60}}"#);
         fs::write(rig.top.join("run.json"), text).expect("written");
         unknown(rig.driven(&[seed]), fault);
     }
@@ -465,11 +757,22 @@ fn a_call_with_another_argument_count_run_file_or_state_root_ends_as_unknown() {
         "CAMPAIGN_PERF_STATE_ROOT is no absolute path",
     );
     let rig = Rig::new("workload");
-    fs::write(rig.top.join(WORKLOAD), "{\"seeds\": []}").expect("written");
+    fs::write(
+        rig.top.join(BENCH).join(WORKLOAD),
+        "{\"kind\": \"ebs\", \"seeds\": []}",
+    )
+    .expect("written");
     unknown(
         rig.driven(&[seed]),
         "seeds is no array of one whole number or more",
     );
+    let rig = Rig::new("kind");
+    fs::write(
+        rig.top.join(BENCH).join(WORKLOAD),
+        "{\"kind\": \"hdd\", \"seeds\": [1]}",
+    )
+    .expect("written");
+    unknown(rig.driven(&[seed]), "the workload's kind is \"hdd\"");
     let rig = Rig::new("no-check");
     fs::remove_file(rig.top.join(CHECK)).expect("removed");
     unknown(rig.driven(&[seed]), "check cannot start");
@@ -480,37 +783,56 @@ fn tracked(path: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+const CONTRACTS: [(&str, &str, Kind, &[&str]); 2] = [
+    ("campaign-perf", "ebs-hit-path/run.json", Kind::Ebs, &[]),
+    (
+        "campaign-perf/nvme",
+        "run.json",
+        Kind::Nvme,
+        &["--compare", "whole"],
+    ),
+];
+
 #[test]
-fn the_committed_run_file_holds_the_correctness_command_s_bytes_and_limit() {
-    let project = tracked("campaign-perf/project.toml");
-    let (_, rest) = project
-        .split_once("\ncorrectness = [")
-        .expect("the command stands");
-    let (body, _) = rest.split_once(']').expect("the command closes");
-    let words: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
-    let run =
-        options(&tracked("campaign-perf/bench/ebs-hit-path/run.json")).expect("the run file reads");
-    let wanted = [
-        CHECK.to_owned(),
-        "verify".to_owned(),
-        "--bytes".to_owned(),
-        run.bytes.to_string(),
-        "--seed".to_owned(),
-        "1".to_owned(),
-        "--limit-s".to_owned(),
-        run.limit_s.to_string(),
-    ];
-    assert_eq!(words, wanted);
+fn each_committed_run_file_holds_its_correctness_command_s_inputs_bytes_and_limit() {
+    for (contract, run_file, _, compare) in CONTRACTS {
+        let project = tracked(&format!("{contract}/project.toml"));
+        let (_, rest) = project
+            .split_once("\ncorrectness = [")
+            .expect("the command stands");
+        let (body, _) = rest.split_once(']').expect("the command closes");
+        let words: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+        let run = tracked(&format!("{contract}/bench/{run_file}"));
+        let run = options(&run).expect("the run file reads");
+        assert_eq!(run.inputs, format!("{contract}/bench"));
+        let (bytes, limit_s) = (run.bytes.to_string(), run.limit_s.to_string());
+        let wanted = [
+            CHECK,
+            "verify",
+            "--inputs",
+            &run.inputs,
+            "--bytes",
+            &bytes,
+            "--seed",
+            "1",
+            "--limit-s",
+            &limit_s,
+        ];
+        assert_eq!(words, [&wanted[..], compare].concat(), "{contract}");
+    }
 }
 
 #[test]
-fn the_committed_workload_s_seed_follows_the_judge_s_seed_by_its_remainder() {
-    let seeds = seeds(&tracked(WORKLOAD)).expect("the workload reads");
-    assert_eq!(seeds, [1, 2, 3, 4, 5]);
-    assert_eq!(taken(&seeds, 0), Some(1));
-    assert_eq!(taken(&seeds, 4), Some(5));
-    assert_eq!(taken(&seeds, 5), Some(1));
-    assert_eq!(taken(&seeds, 11_457_830_140_244_447_029), Some(5));
+fn each_committed_workload_s_seed_follows_the_judge_s_seed_by_its_remainder() {
+    for (contract, _, kind, _) in CONTRACTS {
+        let text = tracked(&format!("{contract}/bench/{WORKLOAD}"));
+        let (read, seeds) = workload(&text).expect("the workload reads");
+        assert_eq!((read, &seeds[..]), (kind, &[1, 2, 3, 4, 5][..]));
+        assert_eq!(taken(&seeds, 0), Some(1));
+        assert_eq!(taken(&seeds, 4), Some(5));
+        assert_eq!(taken(&seeds, 5), Some(1));
+        assert_eq!(taken(&seeds, 11_457_830_140_244_447_029), Some(5));
+    }
     assert_eq!(taken(&[], 3), None);
 }
 

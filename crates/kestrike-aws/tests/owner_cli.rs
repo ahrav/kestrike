@@ -81,8 +81,10 @@ mod refusal {
 
     /// A default build asked to serve, to initialize, for its format set or for nothing exits 2 with the
     /// refusal alone on standard error and nothing on standard output, and the empty state directory it was
-    /// started in, and named, stays empty. The ten command lines a lab build answers, `init --config FILE`,
-    /// `reset --config FILE`, `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
+    /// started in, and named, stays empty. The twelve command lines a lab build answers, `init --config FILE`,
+    /// `reset --config FILE`, `retire --config FILE --shard ID --volume ID`,
+    /// `abandon --config FILE --shard ID --volume ID --others N`,
+    /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
     /// `supervise --config FILE`, `status --config FILE`, `format-set`, `start --config FILE -- BIND-PROGRAM`,
     /// `kill --config FILE`, `supervised-restart --config FILE` and `stop --config FILE`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
@@ -103,11 +105,17 @@ mod refusal {
             "--takeover",
             "unsettled",
         ];
-        let invocations: [&[&str]; 17] = [
+        let invocations: [&[&str]; 19] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
+            &[
+                "retire", "--config", named, "--shard", "1", "--volume", "vol-0a",
+            ],
+            &[
+                "abandon", "--config", named, "--shard", "1", "--volume", "vol-0a", "--others", "0",
+            ],
             &["supervise", "--config", named],
             &["status", "--config", named],
             &["format-set"],
