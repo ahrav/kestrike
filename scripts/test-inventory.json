@@ -5117,6 +5117,7 @@
             "host::serve::record_tests::label_tests::a_warm_open_beside_a_root_at_another_layout_s_position_is_refused_with_nothing_loaded",
             "host::serve::record_tests::label_tests::an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_committed_label_reads_as_a_miss",
             "host::serve::record_tests::label_tests::an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states",
+            "host::serve::record_tests::label_tests::an_unanswered_label_write_leaves_the_handle_no_enrolled_read",
             "host::serve::record_tests::label_tests::an_unenrolled_labeled_start_holds_ahead_of_an_issued_facade_and_of_a_refused_shape",
             "host::serve::record_tests::label_tests::an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_commits_its_label",
             "host::serve::record_tests::label_tests::commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read",
