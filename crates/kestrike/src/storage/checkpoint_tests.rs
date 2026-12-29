@@ -1069,6 +1069,28 @@ pub(crate) fn slot_reader(
     .unwrap()
 }
 
+/// The entries of the checkpoint `named` as the slot reader loads them from `image`, the bytes of a volume from its
+/// first, with no suffix behind them; `None` where the slot does not decode whole, the reader withholds an entry for
+/// its session or the load's guard refuses them.
+pub(crate) fn whole_entries(
+    layout: &Layout,
+    named: NamedCheckpoint,
+    limits: LoadLimits,
+    image: &[u8],
+) -> Option<Vec<CaptureEntry>> {
+    let mut reader = slot_reader(layout, named, limits, 1);
+    while let Some(range) = reader.next_read() {
+        let start = range.start() as usize;
+        reader.complete(range, &image[start..start + range.byte_len() as usize]);
+    }
+    let load = reader.load();
+    let whole = load.damage.is_none() && load.slot_withheld == 0;
+    match load.load() {
+        GuardedLoad::Warm(entries) if whole => Some(entries),
+        _ => None,
+    }
+}
+
 /// The load of `entries`, torn in the last unit when `tear`, through a reader over one, four or sixteen destinations
 /// whose reads complete and jobs run in random orders.
 fn streamed(

@@ -761,7 +761,7 @@ pub(crate) fn tenure_replacing(
     )
 }
 
-pub(super) fn checkpointed(
+pub(crate) fn checkpointed(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::super::volume_fixture::TestVolume<'_, '_>,
     control: &SimControl,
