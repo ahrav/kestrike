@@ -1219,6 +1219,51 @@ fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
     assert_eq!((exit, ok), (0, Some(json!(true))), "{whole}");
 }
 
+/// A start that begins behind the check's choice of the open, and that has stated no form yet, is the cycle's last start
+/// and not the judged one. The check holds its word to the start that it judged: with no word it exits 2 over the form
+/// that this start stated meanwhile and publishes no report. With that form's word it judges this start: its report is
+/// this start's and holds the takeover's records, and the crash's rules withhold the verdict, since the later start left
+/// no open record. A check that held its word to no start behind that choice would report on an armed cycle by the
+/// standing rules in the first run, and one that held it to the last start would exit 2 in the second.
+#[test]
+fn a_later_start_that_has_stated_no_form_leaves_the_armed_check_at_the_start_that_it_judged() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+    let (form, start) = (record_name("takeover", 1), record_name("start", 2));
+    let later = start_record(&exercise.base, 2, FIRST_BOOT, (2_000_000, None, None), true);
+    let commands = |_: &AtomicBool| {
+        assert_eq!(fill(exercise, &OWN), (0, String::new()));
+        let stated = state::read(dir, &form).unwrap().unwrap();
+        // While the check runs, the owner of the start 1 states its form and the start 2 begins.
+        let beside = |taking: Option<Form>| {
+            let laid = [
+                (form.clone(), stated.clone()),
+                (start.clone(), later.clone()),
+            ];
+            let state = dir.to_owned();
+            STOOD.set(Some(Box::new(move || {
+                for (name, text) in laid {
+                    state::publish(&state, &name, text.as_bytes()).unwrap();
+                }
+            })));
+            let given = checked(exercise, Arm::Control, taking, 1);
+            std::fs::remove_file(dir.join(&start)).unwrap();
+            given
+        };
+        let unworded = without(dir, ("takeover", 1), &|_| None, || beside(None));
+        (unworded, beside(Some(Form::Own)))
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (tenured, done, _) = tenure_over(&cycle, rigs, (1, &OWN), untouched(), commands);
+    let (unworded, (exit, _, report)) = done;
+    assert_eq!((unworded.0, unworded.2), (2, Value::Null), "{tenured:?}");
+    let judged = [&report["ordinal"], &report["takeover"]["form"]];
+    assert_eq!((exit, judged), (1, [&json!(1), &json!("self")]), "{report}");
+    assert_eq!(report["no_result"], "the last start left no open record");
+}
+
 /// The successor of the forms `foreign` and `refused` is the second host's, and the refusal names the word. The gated
 /// check of the writes record refuses every word, ahead of its other variables.
 #[test]
@@ -1294,4 +1339,32 @@ fn the_gated_check_exits_2_over_a_cycle_whose_form_its_own_seam_finds() {
         assert_eq!(given(&lost, false, true, listens), ends, "a lost record");
     }
     assert_eq!(given(&[None], false, false, true), ends, "no exercise");
+}
+
+/// The gated check looks for a form in the directory that the cell's check holds and hands to its seam. The path that the
+/// exercise configures can name another directory by then: here it names a cycle of no form, and the held one is armed. A
+/// seam that looked under the configured path would go on, and the command would not exit 2.
+#[test]
+fn the_gated_check_finds_a_form_in_the_held_directory_and_not_under_the_configured_path() {
+    let (configured, armed) = (Cycle::new(), Cycle::new());
+    enters(configured.base(), 1, None);
+    enters(armed.base(), 1, Some(Form::Own));
+    let holding = |held: &Path| {
+        let reached = Cell::new(false);
+        let cell = |printed: &mut Vec<u8>, seen: &Witness| {
+            let listening = |_: &Path| {
+                reached.set(true);
+                Ok(true)
+            };
+            let answers = listened(seen, Ok(configured.base().clone()), listening);
+            assert_eq!(answers(held).is_ok(), reached.get());
+            printed.extend_from_slice(b"RESULT {\"ok\":true}\nCLOCK {}\n");
+            0
+        };
+        let mut out = Vec::new();
+        let exit = check_by(&|_| None, own_euid(), cell, &mut out);
+        (reached.get(), exit == 2 && out.is_empty())
+    };
+    assert_eq!(holding(configured.dir()), (true, false));
+    assert_eq!(holding(armed.dir()), (false, true));
 }
