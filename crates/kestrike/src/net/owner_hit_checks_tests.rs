@@ -195,7 +195,9 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
 const PEER: usize = 1;
 const OTHER: usize = 0;
 
+/// The most rounds that a wait takes. Each round sleeps for [`ROUND_WAIT`], so a wait spans 20 seconds and more of the host's time, in which a checking thread that shares its CPU with the threads of other cases gets its turn, and 40 milliseconds of the scene's own time.
 const ROUNDS: u64 = 400_000;
+const ROUND_WAIT: std::time::Duration = std::time::Duration::from_micros(50);
 
 fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
     let mut header: [u8; HEADER_LEN] = *frame.first_chunk().expect("a whole header");
@@ -277,7 +279,7 @@ fn run(scene: &mut Scene<'_, '_>, fills: &mut [Fill<'_>]) {
         if fills.iter().all(Fill::ended) {
             return;
         }
-        std::thread::yield_now();
+        std::thread::sleep(ROUND_WAIT);
     }
     let left: Vec<_> = (fills.iter())
         .map(|fill| (fill.sent, fill.grant, fill.count, fill.results))
@@ -298,7 +300,7 @@ fn hit(scene: &mut Scene<'_, '_>, name: u8) -> (Option<Outcome>, Vec<u8>, usize)
         if outcome.is_some() {
             break;
         }
-        std::thread::yield_now();
+        std::thread::sleep(ROUND_WAIT);
     }
     assert!(scene.clients[OTHER].retire(id), "the ended GET retires");
     for _ in 0..RECEIPT_TURNS {
