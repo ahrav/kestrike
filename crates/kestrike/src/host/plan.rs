@@ -1705,6 +1705,10 @@ impl Plan {
         self.budgets
     }
 
+    pub fn recovery_share(&self) -> HostShare {
+        self.storage.volume().recovery.io
+    }
+
     /// For attach kinds that keep tails, the tuple gives the kept-bytes table capacity followed by the volume
     /// slot count.
     pub fn kept_tails(&self) -> Option<(usize, usize)> {
