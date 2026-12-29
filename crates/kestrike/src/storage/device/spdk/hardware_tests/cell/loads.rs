@@ -577,7 +577,7 @@ fn status(code: u8) -> Option<Status> {
 fn fails(code: u8) -> bool {
     use Status::{
         ConflictingData, ConflictingRequest, CounterExhausted, DeviceError, IntegrityError,
-        InvalidRequest, PermissionDenied, SessionMismatch, Short, TooLarge,
+        InvalidRequest, PermissionDenied, SessionMismatch, Short, TimedOut, TooLarge,
     };
     !status(code).is_some_and(|status| {
         !matches!(
@@ -591,6 +591,7 @@ fn fails(code: u8) -> bool {
                 | InvalidRequest
                 | PermissionDenied
                 | ConflictingData
+                | TimedOut
                 | TooLarge
         )
     })

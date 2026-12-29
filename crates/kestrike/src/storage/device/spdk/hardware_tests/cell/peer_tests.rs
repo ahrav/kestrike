@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::ahead::{Put, Step};
 use super::loads::{self, Answer, End, Peer as _, Planned};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
@@ -10,8 +11,8 @@ use super::peer::{Form, GETS, LARGE as LARGE_PUTS, Peer, Phase, Setup, Watch, Wi
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
-    Bundle, DatagramError, Datagrams, DropReason, HEADER_LEN, Header, KIND_AT, Keys, Kind,
-    Outgoing, Owner, PacketLease, PacketPool, Received, Status, parse,
+    Bundle, DatagramError, Datagrams, DropReason, FRAGMENT_LEN, HEADER_LEN, Header, KIND_AT, Keys,
+    Kind, Outgoing, Owner, PacketLease, PacketPool, Received, Status, parse,
 };
 use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, arena, storage};
 use crate::storage::store::Client as StoreClient;
@@ -291,7 +292,8 @@ fn a_fill_a_hit_and_an_invalidate_cross_the_rings() {
             End::Miss
         );
         let report = scene.owner.report();
-        assert_eq!(report.dropped, 0);
+        // On a host that stands still for the peer's wait, a fragment goes twice and the owner drops the second.
+        assert!(report.dropped <= u64::from(fill.again), "{report:?}");
         assert_eq!(scene.rings.moved(), report.received + report.sent);
     });
 }
@@ -710,6 +712,25 @@ fn a_fragment_that_the_owner_loses_goes_again_alone_and_the_fill_ends() {
             End::Stored
         );
     });
+}
+
+/// Five fragments went. Each step is a receipt's base and mask, its instant in milliseconds, and the fragments that the
+/// peer then owes again. Its last one lies 3 ms behind the first receipt that asked for fragment 1.
+#[test]
+fn a_fragment_that_receipts_leave_out_is_asked_for_once_in_three_milliseconds() {
+    let mut put = Put::new((Step::Ready, 5), FRAGMENT_LEN, None);
+    let steps: [((u32, u64), u64, &[u32]); 6] = [
+        ((1, 0), 10, &[]),
+        ((1, 0b1), 11, &[1]),
+        ((1, 0b11), 12, &[]),
+        ((1, 0b101), 13, &[3]),
+        ((0, 0b111), 13, &[]),
+        ((1, 0b101), 14, &[1]),
+    ];
+    for (at, (receipt, ms, owed)) in steps.into_iter().enumerate() {
+        put.receipt(receipt, ms * 1_000_000);
+        assert_eq!(std::mem::take(&mut put.again), owed, "step {at}");
+    }
 }
 
 /// The product's upload waits 3 ms each time. Five waits that doubled up to 24 ms would take 69 ms.

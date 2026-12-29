@@ -20,8 +20,6 @@ const OWNER: PeerId = PeerId(0);
 const GROUP: usize = 4;
 const TAKES: usize = 4;
 const RETRY_NS: u64 = 3_000_000;
-/// The fragments past a receipt's base that its mask can name, with the base itself: a fill's window holds no more.
-const NAMED: usize = 64;
 const WAIT_NS: u64 = 10_000_000_000;
 /// The wait for the answer of an INVALIDATE, which is sent once.
 const ONCE_NS: u64 = 1_000_000_000;
@@ -50,7 +48,7 @@ struct Part {
 }
 
 /// The fragments of one body from index `from` on, in posted buffers of the owner's pool.
-struct Laid {
+pub(super) struct Laid {
     send: usize,
     cut: u32,
     from: u32,
@@ -58,7 +56,7 @@ struct Laid {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     Begin,
     Prepare,
     Ready,
@@ -78,7 +76,7 @@ struct Get {
     bits: u64,
 }
 
-struct Put {
+pub(super) struct Put {
     step: Step,
     serial: u64,
     cut: u32,
@@ -88,18 +86,34 @@ struct Put {
     laid: Option<Laid>,
     copied: bool,
     /// The fragments to hand over once more, lowest first: each was handed over, and no receipt has passed it.
-    again: Vec<u32>,
-    /// At `index % NAMED`, the instant ahead of which a mask that leaves fragment `index` out asks for nothing.
-    guards: [u64; NAMED],
+    pub(super) again: Vec<u32>,
+    /// Fragments that a mask asked for, each with the instant ahead of which another mask asks for it in vain.
+    guards: Vec<(u32, u64)>,
     /// The instant at which the fill's last control frame is due again.
     retry: u64,
 }
 
 impl Put {
+    pub(super) fn new((step, sent): (Step, u32), cut: u32, laid: Option<Laid>) -> Self {
+        Self {
+            step,
+            serial: 0,
+            cut,
+            grant: 0,
+            base: 0,
+            sent,
+            laid,
+            copied: false,
+            again: Vec::new(),
+            guards: Vec::new(),
+            retry: u64::MAX,
+        }
+    }
+
     /// Takes a receipt of `base` and `mask` at `now`, by the rule of the product's upload: bit `i` of the mask names
     /// fragment `base + 1 + i`. Below the highest fragment named, each one left out is asked for again, and once in
     /// `RETRY_NS`. The base is always left out.
-    fn receipt(&mut self, (base, mask): (u32, u64), now: u64) {
+    pub(super) fn receipt(&mut self, (base, mask): (u32, u64), now: u64) {
         if base > self.sent {
             return;
         }
@@ -117,9 +131,10 @@ impl Put {
         }
         for index in base..(base + named + 1).min(self.sent) {
             let left_out = index == base || mask & 1 << (index - base - 1) == 0;
-            let guard = &mut self.guards[index as usize % NAMED];
-            if left_out && now >= *guard {
-                *guard = now + RETRY_NS;
+            let guarded = (self.guards.iter()).any(|&(of, until)| of == index && now < until);
+            if left_out && !guarded {
+                self.guards.retain(|&(of, _)| of != index);
+                self.guards.push((index, now + RETRY_NS));
                 if let Err(at) = self.again.binary_search(&index) {
                     self.again.insert(at, index);
                 }
@@ -199,10 +214,9 @@ pub(super) struct Ahead<'e> {
     ended: Vec<(usize, Answer)>,
 }
 
-fn status_end(status: u16) -> End {
+pub(super) fn status_end(status: u16) -> End {
     match Status::from_wire(status) {
         Some(Status::Missing | Status::Expired) => End::Miss,
-        Some(Status::TimedOut) => End::Unanswered,
         _ => End::Refused(u8::try_from(status).unwrap_or(u8::MAX)),
     }
 }
@@ -557,19 +571,9 @@ impl<'e> Ahead<'e> {
             Op::Fill => {
                 let here = self.laid.iter().position(|laid| laid.send == send);
                 self.laying = self.laying.max(send + 1);
-                Work::Put(Put {
-                    step: Step::Begin,
-                    serial: 0,
-                    cut: self.cuts[usize::from(planned.class)],
-                    grant: 0,
-                    base: 0,
-                    sent: 0,
-                    laid: here.and_then(|at| self.laid.remove(at)),
-                    copied: false,
-                    again: Vec::new(),
-                    guards: [0; NAMED],
-                    retry: u64::MAX,
-                })
+                let laid = here.and_then(|at| self.laid.remove(at));
+                let cut = self.cuts[usize::from(planned.class)];
+                Work::Put(Put::new((Step::Begin, 0), cut, laid))
             }
             Op::Invalidate => Work::Invalidate,
         };
