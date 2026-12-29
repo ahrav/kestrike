@@ -277,13 +277,13 @@ pub fn connect_lent<'l, N: Native>(
             super::disk::restart_authority(host, lock, record, Some((reach, built)))
         }
     };
-    let unready = |disk, refused| Err(ConnectError::Unready(Box::new(disk), refused));
+    let unready = |disk, refused| Err(ConnectError::Unready(disk, refused));
     let mut disk = match admitted {
         Ok(authority) => match leased.installed(authority) {
             Ok(disk) => disk,
             Err(disk) => return unready(disk, Unready::Install(other())),
         },
-        Err(refused) => return unready(leased.into_disk(), Unready::Install(refused)),
+        Err(refused) => return unready(Box::new(leased.into_disk()), Unready::Install(refused)),
     };
     if !disk.reach_ready() {
         return Err(ConnectError::Controller(Box::new(disk)));
@@ -293,7 +293,7 @@ pub fn connect_lent<'l, N: Native>(
             let pair = disk.own();
             Ok((disk, pair, Compared(())))
         }
-        Err(refused) => unready(disk, Unready::Reservations(refused)),
+        Err(refused) => unready(Box::new(disk), Unready::Reservations(refused)),
     }
 }
 
