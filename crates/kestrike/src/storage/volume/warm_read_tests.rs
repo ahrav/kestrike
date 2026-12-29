@@ -2763,7 +2763,12 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         let (held, budget, control) = attach(&spare, expected - 1);
         let mut volume =
             held.expect("a budget one byte short of the warm plan holds the cold plan");
-        let reads = super::super::metadata::cells(spare.metadata_commands, None);
+        let survey = super::super::metadata::survey_reads(
+            spare.read_commands,
+            spare.metadata_commands,
+            pool,
+        );
+        let reads = super::super::metadata::cells(spare.metadata_commands, survey, None);
         assert_eq!(
             (
                 budget.used(),

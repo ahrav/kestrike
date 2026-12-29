@@ -843,6 +843,10 @@ enum Lent {
     Owed,
     /// Both, and the fill is refuted.
     Refuted,
+    /// The record's one command, which carries its header and its whole payload, with every piece owed.
+    Whole,
+    /// The same command, and the fill is refuted.
+    WholeRefuted,
 }
 
 thread_local! {
@@ -854,6 +858,14 @@ thread_local! {
 const LENT: u8 = 0xC7;
 /// The payload bytes of that fill: two commands of the fixture's write length, in three pieces.
 const LENT_LEN: usize = BUFFER as usize + 6000;
+/// The payload bytes of a lent fill of one command, in two pieces.
+const WHOLE_LEN: usize = 14_000;
+
+impl Lent {
+    fn whole(self) -> bool {
+        matches!(self, Self::Whole | Self::WholeRefuted)
+    }
+}
 
 /// On a volume that sends ahead, a lent fill of [`LENT_LEN`] bytes under key [`LENT`] sends two commands with its
 /// last piece, the later segment's and then the header's, with every piece owed. The device lands what `lent`
@@ -868,21 +880,22 @@ fn lent_at_loss<'s, 'a>(
     use super::super::super::publication_tests::DEADLINE;
     use super::super::super::volume_fixture::{ample_io, step};
     dev.volume.lend_ahead(true);
-    let body: Vec<u8> = (0..LENT_LEN).map(|at| (at % 251) as u8).collect();
+    let len = if lent.whole() { WHOLE_LEN } else { LENT_LEN };
+    let body: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
     let reserved = super::super::super::writable_tests::reserve_at(
         storage,
         &key(LENT),
         CacheVersion(0),
         0,
-        LENT_LEN,
+        len,
     );
     let mut fill = reserved.expect("a reservation");
     let first = fill.lends(&dev.volume).expect("the fill lends");
     let crc = Crc32c::detect();
     let before = write_tokens(&dev.control).len();
     let (mut packets, mut at) = (Vec::new(), 0);
-    while at < LENT_LEN {
-        let end = (at + if at == 0 { first } else { 8192 }).min(LENT_LEN);
+    while at < len {
+        let end = (at + if at == 0 { first } else { 8192 }).min(len);
         let fragment = &body[at..end];
         let mut packet = buffers
             .acquire(super::super::super::device::PoolKind::ReadResponse)
@@ -899,22 +912,23 @@ fn lent_at_loss<'s, 'a>(
         packets.push(packet);
         at = end;
     }
+    let mut out = Vec::with_capacity(16);
+    if lent.whole() {
+        dev.volume.flush_writes();
+    }
     let ours = write_tokens(&dev.control)[before..].to_vec();
-    let [payload_command, page_command] = ours[..] else {
-        panic!("{lent:?}: premise: the last piece sends two commands: {ours:?}");
-    };
-    let out_at_loss = match lent {
-        Lent::Page => {
+    let out_at_loss = match (lent, &ours[..]) {
+        (Lent::Page, &[payload_command, _]) => {
             dev.control.hold(payload_command);
             1
         }
-        Lent::Payload => {
+        (Lent::Payload, &[_, page_command]) => {
             dev.control.hold(page_command);
             1
         }
-        Lent::Owed | Lent::Refuted => 0,
+        (Lent::Owed | Lent::Refuted, &[_, _]) | (Lent::Whole | Lent::WholeRefuted, &[_]) => 0,
+        _ => panic!("{lent:?}: premise: the commands sent with the last piece: {ours:?}"),
     };
-    let mut out = Vec::with_capacity(16);
     for _ in 0..64 {
         if dev.control.outstanding() == out_at_loss {
             break;
@@ -923,7 +937,7 @@ fn lent_at_loss<'s, 'a>(
         out.clear();
     }
     assert_eq!(dev.control.outstanding(), out_at_loss, "{lent:?}");
-    if lent == Lent::Refuted {
+    if matches!(lent, Lent::Refuted | Lent::WholeRefuted) {
         fill.refuted();
     }
     assert!(
@@ -2227,9 +2241,18 @@ fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_pred
 #[test]
 fn a_takeover_behind_a_lent_fill_whose_header_left_with_its_last_payload_command_finds_no_object_under_its_key()
  {
-    for lent in [Lent::Page, Lent::Payload, Lent::Owed, Lent::Refuted] {
+    for lent in [
+        Lent::Page,
+        Lent::Payload,
+        Lent::Owed,
+        Lent::Refuted,
+        Lent::Whole,
+        Lent::WholeRefuted,
+    ] {
         LENT_AT_LOSS.set(Some(lent));
+        WRITE_JOIN.set(if lent.whole() { BUFFER } else { 0 });
         let (store, entries, named, _) = tenure_a(3);
+        WRITE_JOIN.set(0);
         LENT_AT_LOSS.set(None);
         let records = shard_store(named, false);
         let mut card = Card::new(c_pair(), &a_holds_c_registered());

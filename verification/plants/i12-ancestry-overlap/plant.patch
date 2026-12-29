@@ -1,0 +1,13 @@
+diff --git a/crates/kestrike/src/failover/records.rs b/crates/kestrike/src/failover/records.rs
+index 0fd1edad5f..3a406b3800 100644
+--- a/crates/kestrike/src/failover/records.rs
++++ b/crates/kestrike/src/failover/records.rs
+@@ -1134,7 +1134,7 @@ impl<'a> Reader<'a> {
+             let epoch = u64::from(suffix.session as u32);
+             let after = match at.checked_sub(1).map(|prior| chain.suffixes[prior]) {
+                 None => suffix.end > cut,
+-                Some(prior) => suffix.session > prior.session && suffix.start >= prior.end,
++                Some(prior) => suffix.session > prior.session,
+             };
+             let admitted = suffix.session >> 32 == u64::from(generation)
+                 && epoch % 2 == 0

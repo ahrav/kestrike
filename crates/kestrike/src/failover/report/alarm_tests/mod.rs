@@ -2097,6 +2097,7 @@ const PAGING: &[&str] = &[
     "enumeration-foreign",
     "registrant-foreign",
     "owner-report-stale",
+    "holds-refused",
     "replacement-refused",
     "self-suspect-host",
     "replacement-held",
