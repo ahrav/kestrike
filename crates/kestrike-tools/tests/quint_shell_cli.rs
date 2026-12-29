@@ -10,14 +10,11 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::quint_check::tree;
+use crate::quint_endbind_cli::{listed_as_registered, verify};
 use crate::quint_family_cli::member;
-use crate::quint_starting_cli::{RECIPE, SILENT, listed_as, listing, run, verify_in};
+use crate::quint_starting_cli::{RECIPE, SILENT, listing, run};
 
 const MUTANT: &str = "shell-mutant-stop-skips-the-waiters";
-
-fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
-    verify_in("shellCase", case, invariant, step)
-}
 
 fn model() -> String {
     fs::read_to_string(tree().join("quint/shell.qnt")).expect("the model reads")
@@ -64,7 +61,10 @@ fn the_mutant_checks_one_changed_line_of_the_model_under_its_invariant_and_recip
         run.err,
         format!("quint-check: {MUTANT}: expected 'Error: Invariant q_inv is violated.' (exit 0)\n")
     );
-    assert_eq!(argv, Some(verify(MUTANT, "noWaiterAfterStop", &RECIPE)));
+    assert_eq!(
+        argv,
+        Some(verify("shell", MUTANT, "noWaiterAfterStop", &RECIPE))
+    );
     let tracked = model();
     let checked = &run.files[&format!("out/{MUTANT}/shell.qnt")];
     let changed: Vec<(&str, &str)> = (tracked.lines().zip(checked.lines()))
@@ -90,7 +90,7 @@ fn the_mutant_checks_one_changed_line_of_the_model_under_its_invariant_and_recip
     );
 
     let (safety, argv) = self::run(SILENT, "shell-safety");
-    assert_eq!(argv, Some(verify("shell-safety", "safety", &[])));
+    assert_eq!(argv, Some(verify("shell", "shell-safety", "safety", &[])));
     assert_eq!(safety.files["out/shell-safety/shell.qnt"], tracked);
     // The search covers every schedule to its end only at the family's bound: under a smaller one it ends
     // at the bound, at the depth the judge takes for the longest schedule's.
@@ -135,7 +135,7 @@ const CASES: [(&str, &str); 19] = [
 
 #[test]
 fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_registry_give() {
-    listed_as("shell", &CASES);
+    listed_as_registered("shell", &CASES, "displaced-", None);
 }
 
 #[test]

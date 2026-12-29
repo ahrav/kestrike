@@ -53,6 +53,7 @@ use crate::bind::{Host, Mappings, VFIO};
 use crate::net::driver_tests::heap_arena;
 use crate::net::ena_hardware_tests::{self, CLIENT_PORT, OWNER_PORT};
 use crate::net::{PacketPool, Releases};
+use crate::storage::device::AbortOnUnwind;
 use crate::storage::device::connect::{HELD, ahead_of_a_park, hold};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, EngineBudget, HugepageSize, PoolKind};
@@ -79,17 +80,6 @@ const ENDPOINT: &str = "detached-port";
 const PROBED: u16 = 0x0406;
 /// `PROBED` with bus-master enable, bit 2 of the command register, clear.
 const STOPPED: u16 = 0x0402;
-
-/// `AbortOnUnwind` aborts the process when dropped during unwinding to prevent reuse of buffers the device or the controller may still access.
-struct AbortOnUnwind;
-
-impl Drop for AbortOnUnwind {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            std::process::abort();
-        }
-    }
-}
 
 /// A successful release passes the device's stop proof to the next holder; a refusal returns both the pool and the proof.
 type PoolRelease<'a> = fn(

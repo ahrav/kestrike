@@ -14,6 +14,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::quint_check::{Outcome, ended, scratch, start, tool, tree};
+use crate::quint_endbind_cli::listed_as_registered;
 use crate::quint_family_cli::member;
 use crate::restart::{bounded, executable};
 
@@ -374,95 +375,11 @@ pub(super) fn declared(case: &Object) -> String {
 /// The built tool lists the 34 cases of [`CASES`] in order, each with its outcome, and the registry pins
 /// that outcome. The registry's `starting-` names match the names in [`CASES`]. The registry pins state
 /// counts for the four passing model checks. In the full listing, the family and the `starting-` prefix
-/// select the same 34 cases.
+/// select the same 34 cases, which stand as one block behind the `overlap` family and ahead of
+/// `siblings-typecheck`.
 #[test]
 fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_registry_give() {
-    listed_as("starting", &CASES);
-}
-
-/// `listed_as` compares the built tool's listing of `family` and the registry with `cases`, each a case's
-/// name and outcome in slice order.
-pub(super) fn listed_as(family: &str, cases: &[(&str, &str)]) {
-    let pairs: Vec<&str> = (cases.iter())
-        .flat_map(|(name, _)| ["--case", *name])
-        .collect();
-    let (code, out, err) = listing(&pairs);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let Ok(Value::Array(listed)) = json::parse_unique(&out) else {
-        panic!("the listing is an array");
-    };
-    let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
-        .expect("the registry reads");
-    let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
-        panic!("the registry is an object");
-    };
-    let Value::Object(pins) = member(&registry, "cases") else {
-        panic!("the registry holds its cases");
-    };
-    assert_eq!(listed.len(), cases.len());
-    let quoted_family = format!("\"{family}\"");
-    for (case, &(name, outcome)) in listed.iter().zip(cases) {
-        let Value::Object(case) = case else {
-            panic!("a listed case is an object");
-        };
-        assert_eq!(json::text(member(case, "name")), format!("\"{name}\""));
-        assert_eq!(json::text(member(case, "family")), quoted_family, "{name}");
-        assert_eq!(declared(case), outcome, "{name}");
-        let Value::Object(pin) = member(pins, name) else {
-            panic!("the registry pins {name}");
-        };
-        let pinned = format!("\"{outcome}\"");
-        assert_eq!(json::text(member(pin, "outcome")), pinned, "{name}");
-        let counted = outcome.starts_with("ok ");
-        assert_eq!(pin.get("distinct").is_some(), counted, "{name}");
-        assert_eq!(pin.len(), 1 + usize::from(counted), "{name}");
-    }
-    let prefix = format!("{family}-");
-    let prefixed = |name: &&str| name.starts_with(&prefix);
-    let named: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
-    let pinned: Vec<&str> = pins.iter().filter_map(|(name, _)| name.to_str()).collect();
-    let mut sorted = named.clone();
-    sorted.sort_unstable();
-    assert_eq!(
-        pinned.into_iter().filter(prefixed).collect::<Vec<_>>(),
-        sorted
-    );
-    let Value::Array(tests) = member(&registry, "tests") else {
-        panic!("the registry holds its tests");
-    };
-    let tests = tests.iter().filter_map(|name| match name {
-        Value::String(name) => name.to_str(),
-        _ => None,
-    });
-    assert_eq!(tests.filter(prefixed).collect::<Vec<_>>(), named);
-
-    let (code, out, err) = listing(&["--fields"]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let Ok(Value::Array(fields)) = json::parse_unique(&out) else {
-        panic!("the fields are an array");
-    };
-    let own: Vec<String> = (fields.iter())
-        .filter_map(|case| match case {
-            Value::Object(case) => Some(case),
-            _ => None,
-        })
-        .filter(|case| {
-            let name = json::text(member(case, "name"));
-            name.starts_with(&format!("\"{prefix}"))
-                || json::text(member(case, "family")) == quoted_family
-        })
-        .map(|case| json::text(member(case, "name")))
-        .collect();
-    let quoted: Vec<String> = named.iter().map(|name| format!("\"{name}\"")).collect();
-    assert_eq!(own, quoted);
-
-    let absent = format!("{family}-absent");
-    let (code, out, err) = listing(&["--case", named[0], "--case", &absent]);
-    assert_eq!((code, out.as_str()), (Some(2), ""));
-    assert_eq!(
-        err,
-        format!("quint-check: error: unknown cases: ['{absent}']\n")
-    );
+    listed_as_registered("starting", &CASES, "overlap-", Some("siblings-typecheck"));
 }
 
 /// What the family declares for each directed run and each mutant, stated here apart from the family's
