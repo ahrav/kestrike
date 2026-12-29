@@ -587,6 +587,35 @@ fn the_input_check_reads_the_bodies_word_and_the_pace_and_asks_the_kind_s_turn_f
     assert_eq!(asked(&nvme), Some((turn, 0)));
     let paced = [&nvme[..], &[("ARRIVAL_US", "250")]].concat();
     assert_eq!(asked(&paced), Some((turn, 250)));
+    let counts = |changes: &[(&str, &str)]| {
+        let read = check(changes).unwrap_or_else(|why| panic!("{changes:?}: {why}"));
+        (read.plan.shape.values().gets, read.plan.fills)
+    };
+    let gets = binding::gets("nvme", None).unwrap();
+    let puts = binding::puts("nvme", None).unwrap();
+    assert!(
+        gets.is_some() && puts.is_some(),
+        "premise: the host plans both for nvme"
+    );
+    assert_eq!(
+        counts(&nvme),
+        (gets, puts),
+        "under fragments the unset counts are the plan's"
+    );
+    let whole_bodies: Vec<_> = (nvme.iter().copied())
+        .filter(|change| *change != fragments)
+        .collect();
+    assert_eq!(
+        counts(&whole_bodies).0,
+        None,
+        "a whole body leaves the unset count of gets unset"
+    );
+    let stated = [
+        &nvme[..],
+        &[("GETS_IN_FLIGHT", "4"), ("FILLS_IN_FLIGHT", "3")],
+    ]
+    .concat();
+    assert_eq!(counts(&stated), (Some(4), Some(3)), "a stated count stays");
 
     let refused = |changes: &[(&str, &str)]| check(changes).map(drop).unwrap_err();
     let named = |rule: &str| format!("KESTRIKE_CELL_BODIES: fragments: {rule}");

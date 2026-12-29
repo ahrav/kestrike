@@ -51,7 +51,8 @@ KESTRIKE_CELL_BODIES and KESTRIKE_CELL_ARRIVAL_US among them: under fragments ea
 its body in fragments, a replace and a fill of a phase of fills among them, the owner's turn checks them and
 hands them to the storage as that text states, and RECORD states bodies and fragments as that command's RECORD
 does, each phase of fills under its own name. A fill that starts again is offered again with the same body and
-its fragments are checked again. It reads KESTRIKE_CELL_FILLS_IN_FLIGHT and
+its fragments are checked again. Under fragments an unset KESTRIKE_CELL_FILLS_IN_FLIGHT and an unset
+KESTRIKE_CELL_GETS_IN_FLIGHT read plan. It reads KESTRIKE_CELL_FILLS_IN_FLIGHT and
 KESTRIKE_CELL_GETS_IN_FLIGHT as that
 text states them, with three differences. With both unset every phase holds rates.concurrency requests in
 flight and each tenure's storage is planned for that many fills. A set variable is refused where
@@ -477,6 +478,12 @@ pub(super) fn checked_over(
     }
     let read = inputs.shape.as_ref().and(plan.shape.record.as_ref());
     let shape = read.map(Record::json);
+    let arrival = binding::arrival_turn(kind, rated.as_ref())
+        .and_then(|planned| arrival::asked(var, bodies, compare == Compare::Edges, planned));
+    let (gets, filling) = match &arrival {
+        Ok(Some(_)) => (gets.or(Some(Asked::Plan)), filling.or(Some(Asked::Plan))),
+        _ => (gets, filling),
+    };
     if gets.is_some() || filling.is_some() {
         let counted = |asked: Option<Asked>, name, planned| {
             let count = asked.map(|asked: Asked| asked.count(name, planned));
@@ -499,8 +506,7 @@ pub(super) fn checked_over(
     composed.planned(&plan)?;
     let spare = composed.member.spare_slots;
     let turn = (turn.map(|turn| turn::marked(&plan, turn, spare))).transpose()?;
-    let planned = binding::arrival_turn(&composed.workload.kind, rated.as_ref())?;
-    let arrival = arrival::asked(var, bodies, compare == Compare::Edges, planned)?;
+    let arrival = arrival?;
     let tools = match Tools::pinned(&inputs.tools) {
         Ok(tools) => Ok(tools),
         Err(Unpinned::File) => return Err("KESTRIKE_CELL_TOOLS".to_owned()),
