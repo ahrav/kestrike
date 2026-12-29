@@ -2254,17 +2254,16 @@ pub(crate) struct ByteBound<'p> {
 }
 
 impl ByteBound<'_> {
-    /// For a sequence, each extent preceding the final extent contributes [`EXTENT_PAYLOAD`] to the bound. When `look` is true and [`Pool::sequence_hint`] returns a locator with at least one unit, the final extent contributes the locator's [`record_end`](ExtentLocator::record_end). Otherwise, the final extent contributes [`EXTENT_PAYLOAD`]. For other locators, `bytes` returns `locator.record_end()`.
+    /// Each sequence extent contributes [`EXTENT_PAYLOAD`] to the byte bound by default; a direct extent uses `locator.record_end()`. When `look` is true and [`Pool::payload_hint`] returns the last record's payload length, a direct extent uses that length, and the final sequence extent contributes the lesser of that length and [`EXTENT_PAYLOAD`].
     #[inline]
     pub(crate) fn bytes(&self, look: bool) -> u64 {
+        let last = look.then(|| self.pool.payload_hint(self.id)).flatten();
         match Held::decode(self.locator) {
             Some(Held::Sequence { count, .. }) => {
-                let hint = look.then(|| self.pool.sequence_hint(self.id, count - 1));
-                let last = hint.flatten().filter(|last| last.len_units() != 0);
-                let tail = last.map_or(EXTENT_PAYLOAD, ExtentLocator::record_end);
+                let tail = last.unwrap_or(EXTENT_PAYLOAD);
                 u64::from(count - 1) * EXTENT_PAYLOAD + tail.min(EXTENT_PAYLOAD)
             }
-            _ => self.locator.record_end(),
+            _ => last.unwrap_or_else(|| self.locator.record_end()),
         }
     }
 }

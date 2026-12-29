@@ -1114,20 +1114,28 @@ impl Pool {
         Some(ExtentLocator::from_bits(bits))
     }
 
-    /// `sequence_hint` returns the locator at `index` of the prefix that `id`'s slot names, read under one [`try_lock_quiet`](Self::try_lock_quiet).
-    /// It returns `None` if `try_lock_quiet` fails, the slot's locator does not decode as `Held::Sequence`, `prefix(block, id, count)` fails, or `index` falls outside the returned prefix.
-    pub(super) fn sequence_hint(&self, id: AllocationId, index: u32) -> Option<ExtentLocator> {
+    /// `payload_hint` returns the last record's payload length in bytes. It reads the last extent and the slot's tail under one [`try_lock_quiet`](Self::try_lock_quiet) guard.
+    /// `payload_hint` returns `None` on lock or locator decode failure, on a sequence prefix error, on an empty prefix or one whose length differs from `count`, on a zero-unit last extent, or when `payload_of` returns `None` for the record length.
+    pub(super) fn payload_hint(&self, id: AllocationId) -> Option<u64> {
         let mut access = self.try_lock_quiet().ok()?;
         let mut tables = access.tables();
-        let bits = match Held::decode(tables.held_locator(id.slot().0)) {
+        let slot = id.slot().0;
+        let tail = tables.tails[slot];
+        let last = match Held::decode(tables.held_locator(slot)) {
+            Some(Held::Direct(extent)) => Some(extent),
             Some(Held::Sequence { block, count }) => {
                 (tables.blocks().prefix(block, id, count).ok())
-                    .and_then(|prefix| prefix.get(index as usize).copied())
+                    .filter(|prefix| prefix.len() == count as usize)
+                    .and_then(|prefix| prefix.last().copied())
+                    .map(ExtentLocator::from_bits)
             }
-            _ => None,
+            None => None,
         };
         access.release();
-        bits.map(ExtentLocator::from_bits)
+        let units = last
+            .map(ExtentLocator::len_units)
+            .filter(|&units| units != 0)?;
+        (self.image.record).payload_of(super::layout::record_len(units, tail))
     }
 
     /// The headroom watermarks, or `None` for a storage configured without
