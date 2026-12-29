@@ -253,6 +253,41 @@ fn a_ready_with_the_flag_keeps_the_fragment_and_one_without_it_sends_it_again_at
 }
 
 #[test]
+fn the_last_free_slot_takes_a_fragment_behind_its_ready_alone() {
+    bench(1, |mut bench| {
+        assert_eq!(bench.lengths(), Ok(()));
+        assert_eq!(bench.fragment(), Ok(LEN as usize));
+        let first = bench.id;
+        bench.id = bench
+            .core
+            .put(
+                bench.requests,
+                SESSION,
+                key(6),
+                CacheVersion(0),
+                0,
+                1_000_000,
+            )
+            .unwrap();
+        assert_eq!(bench.lengths(), Ok(()));
+        assert_eq!(bench.fragment(), Err(SupplyRefused::Slots));
+        bench.round(0, 8);
+        assert!(bench.reply(Kind::PutAuthority, 10, |_| {}));
+        assert_eq!(bench.fragment(), Err(SupplyRefused::Slots));
+        assert!(bench.reply(Kind::PutReady, 20, |header| {
+            header.flags = PUT_AHEAD;
+            header.grant = 1;
+        }));
+        assert_eq!(bench.fragment(), Ok(LEN as usize));
+        assert_eq!(bench.round(20, 8), (vec![], vec![DATA_NAMED]));
+        assert!(bench.reply(Kind::PutAck, 30, |ack| ack.index = 1));
+        assert!(bench.reply(Kind::PutResult, 40, |_| {}));
+        assert_eq!(bench.outcome(), Some(UploadOutcome::Published));
+        assert_eq!(bench.core.outcome(bench.requests, first), None);
+    });
+}
+
+#[test]
 fn a_ready_of_another_cut_is_dropped() {
     bench(1, |mut bench| {
         assert_eq!(bench.lengths(), Ok(()));
