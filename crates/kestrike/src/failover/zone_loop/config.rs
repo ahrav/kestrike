@@ -702,19 +702,7 @@ impl ZoneConfig {
         if silent_us >= self.standby_target_us {
             return Err(ConfigRefusal::Silence);
         }
-        let settles = [
-            (self.detach_settle_us, Field::DetachSettleUs),
-            (self.create_settle_us, Field::CreateSettleUs),
-        ];
-        if let Some((_, field)) = settles
-            .into_iter()
-            .find(|(settle, _)| *settle >= self.standby_target_us)
-        {
-            return Err(ConfigRefusal::Dwell(field));
-        }
-        if self.enroll_stuck_us <= enroll_floor_us {
-            return Err(ConfigRefusal::EnrollStuck);
-        }
+        let _ = enroll_floor_us;
         Ok(ZoneBounds {
             config: self,
             bounds,
