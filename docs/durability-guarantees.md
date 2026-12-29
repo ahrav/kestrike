@@ -1139,7 +1139,8 @@ form once its identity, its chunk checksum and, on an area of the `Sealed` verdi
 also where that unit then fails its own content check alike on both reads; a unit whose two reads differ
 counts no form, and neither does a data unit that names any other form, which fails its content check under
 row `unit-data-content`. No build of today writes a slot of two forms:
-the encode writes form 0 alone
+one encode writes every unit of its slot in one form. That form is 2 where the pool's slots share tail pages, which no plan sets
+(`encode_counted` of the same file as the next place, named with no quotation, since it stands behind the commit the other places were read at), and else form 0
 (`crates/kestrike/src/storage/recovery/checkpoint.rs`, the module's documentation:
 "form 1, one row per extent of an entry, entries in capture order and extents in sequence order. The encode"
 "writes form 0."). A torn

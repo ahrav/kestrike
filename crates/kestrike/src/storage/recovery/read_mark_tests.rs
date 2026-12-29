@@ -1,6 +1,6 @@
 //! A checkpoint whose unit 0 states the eviction hand carries each member's read mark in the member's first row.
 
-use super::capture::CaptureEntry;
+use super::capture::{CaptureEntry, Captured};
 use super::checkpoint::{
     Checkpoint, Cut, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode_counted, layout, run,
 };
@@ -28,7 +28,12 @@ pub(crate) fn encoded(
 ) -> Units {
     let (mut cut, budget) = (Cut::new(), EngineBudget::unlimited());
     for (at, entry) in entries.iter().enumerate() {
-        (cut.push_marked(entry, third(at), &budget)).expect("an unlimited budget");
+        let visited = third(at);
+        let captured = Captured {
+            visited,
+            ..Captured::default()
+        };
+        (cut.push_captured(entry, captured, &budget)).expect("an unlimited budget");
     }
     if let Some(pair) = pair {
         cut.key(pair);

@@ -2812,6 +2812,9 @@ mod apart_sim_tests;
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
 #[cfg(test)]
+#[path = "warm_placed_tests.rs"]
+mod placed_tests;
+#[cfg(test)]
 #[path = "warm_read_tests.rs"]
 mod read_tests;
 #[cfg(test)]

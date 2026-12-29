@@ -63,7 +63,7 @@ use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::LoadLimits;
-use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted};
+use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted, placed_rows_decode};
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, ReadEnd, Reread,
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
@@ -457,6 +457,7 @@ pub struct StagedCheckpoint {
     slot: u32,
     units: Vec<Box<[u8; UNIT_LEN]>>,
     write: BlockWrite,
+    places: Option<u64>,
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
@@ -545,6 +546,7 @@ impl StagedCheckpoint {
                 checkpoint,
                 slot,
                 write: seal.1,
+                places: cut.places(),
                 verified,
                 units,
                 exposed: false,
@@ -615,6 +617,7 @@ impl StagedCheckpoint {
             checkpoint,
             slot,
             write: seal.1,
+            places: members.places(),
             verified,
             units,
             exposed: false,
@@ -652,6 +655,7 @@ impl StagedCheckpoint {
             checkpoint,
             slot,
             write: first.unwrap_or(BlockWrite::Atomic),
+            places: None,
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -698,13 +702,12 @@ impl StagedCheckpoint {
         self.out = false;
     }
 
-    /// Takes the read-back of unit `unit` of slot `slot`, which returned `read`: a unit of this stage's slot is
-    /// verified when `read` equals its staged bytes and unverified otherwise.
     pub(crate) fn read_back(&mut self, (slot, unit): (u32, u32), read: &[u8; UNIT_LEN]) {
         if slot == self.slot
             && let Some(staged) = self.units.get(unit as usize)
         {
-            self.verified[unit as usize] = **staged == *read;
+            let decodes = |payload| unit == 0 || placed_rows_decode(self.write, read, payload);
+            self.verified[unit as usize] = **staged == *read && self.places.is_none_or(decodes);
         }
     }
 

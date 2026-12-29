@@ -142,7 +142,7 @@ fn only_eviction_the_return_the_capture_and_the_restored_install_name_the_visite
     assert_eq!(
         uses,
         [
-            "capture.rs: Ok(ident & word::VISITED != 0)",
+            "capture.rs: visited: ident & word::VISITED != 0,",
             "evict.rs: 1 if current & VISITED != 0 => Visit::Clear,",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set",

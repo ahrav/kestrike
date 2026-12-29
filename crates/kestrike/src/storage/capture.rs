@@ -24,7 +24,7 @@ use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::{SuffixRefusal, SuffixShort};
 use super::recovery::{
-    Attachment, Capture, CaptureEntry, CaptureError, SideList, SideMark, Unvisited,
+    Attachment, Capture, CaptureEntry, CaptureError, Captured, SideList, SideMark, Unvisited,
 };
 use super::reserve::ReserveError;
 use super::tables::{SlotIndex, Tables};
@@ -244,14 +244,12 @@ impl Pool {
         &self,
         tables: &mut Tables<'_>,
         slot: usize,
-    ) -> Result<CaptureEntry, CaptureError> {
+    ) -> Result<(CaptureEntry, Captured), CaptureError> {
         let mut entry = CaptureEntry::default();
-        self.capture_entry_into(tables, slot, &mut entry)?;
-        Ok(entry)
+        let captured = self.capture_entry_into(tables, slot, &mut entry)?;
+        Ok((entry, captured))
     }
     /// On success, `capture_entry_into` stores `capture_entry`'s result in `entry`, reusing `entry.extents`' allocation when its capacity suffices.
-    ///
-    /// The return value indicates whether the slot word has `VISITED` set.
     ///
     /// # Panics
     ///
@@ -262,7 +260,7 @@ impl Pool {
         tables: &mut Tables<'_>,
         slot: usize,
         entry: &mut CaptureEntry,
-    ) -> Result<bool, CaptureError> {
+    ) -> Result<Captured, CaptureError> {
         let ident = self.records()[slot].ident.load(Ordering::Relaxed);
         word::state(ident);
         let id = AllocationId::new(SlotIndex(slot), word::incarnation(ident));
@@ -298,7 +296,10 @@ impl Pool {
         entry.deadline_ns = expiry.deadline_ns;
         entry.lifetime_ms = expiry.lifetime_ms;
         entry.tail = tables.tail(slot);
-        Ok(ident & word::VISITED != 0)
+        Ok(Captured {
+            visited: ident & word::VISITED != 0,
+            place: self.tail_places().get(slot),
+        })
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
     #[inline(always)]
@@ -459,7 +460,7 @@ impl Pool {
         step: u64,
     ) {
         match self.capture_entry(tables, slot) {
-            Ok(entry) => capture.removed(step, entry),
+            Ok((entry, captured)) => capture.removed(step, entry, captured.place),
             Err(_) => capture.abandon(),
         }
     }
@@ -624,7 +625,7 @@ impl<P: Platform> Storage<P> {
         &self,
         counter: u32,
         max: usize,
-        mut sink: impl FnMut(&CaptureEntry, bool),
+        mut sink: impl FnMut(&CaptureEntry, Captured),
     ) -> Result<usize, Unvisited> {
         let unread = |error| Unvisited {
             error,
@@ -651,9 +652,9 @@ impl<P: Platform> Storage<P> {
             for (slot, step) in slots.clone().zip(&pool.steps()[slots]) {
                 // The wrapping comparison accepts step values in `1..=t0`.
                 if step.load(Ordering::Relaxed).wrapping_sub(1) < t0 {
-                    let visited = pool.capture_entry_into(&mut tables, slot, &mut entry)?;
+                    let captured = pool.capture_entry_into(&mut tables, slot, &mut entry)?;
                     in_sink.set(true);
-                    sink(&entry, visited);
+                    sink(&entry, captured);
                     in_sink.set(false);
                 }
             }

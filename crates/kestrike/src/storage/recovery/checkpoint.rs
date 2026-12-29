@@ -10,8 +10,8 @@
 //! - Unit 0 carries the row, entry and unit counts and its form. Each later unit carries its form and up to
 //!   [`UNIT_ENTRIES`] rows of [`ROW_LEN`] bytes under form 0, or up to the capacity its mask gives under the compact
 //!   form 1, one row per extent of an entry, entries in capture order and extents in sequence order. The encode
-//!   writes form 0. When an entry needs more rows than remain in the slot, the encode skips that entry and continues
-//!   with the next.
+//!   writes form 2 for a cut that states places and form 0 for every other. When an entry needs more rows than remain
+//!   in the slot, the encode skips that entry and continues with the next.
 //! - A slot's entries are returned only after every unit the checkpoint names arrived or failed, the rows of the
 //!   decoded units regrouped into whole entries, and the load guard, checked by destination jobs that each own one
 //!   shard of the keys, slots and payload units, judged those entries. A unit that fails its identity or crc check,
@@ -87,7 +87,7 @@ use super::super::record::{
     verify_header,
 };
 use super::super::tail_page::{ReadPlaces, TailPlace};
-use super::capture::CaptureEntry;
+use super::capture::{CaptureEntry, Captured};
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
@@ -478,6 +478,7 @@ pub(crate) struct Member<'a> {
     extents: &'a [u64],
     /// `visited` carries the member's read mark.
     visited: bool,
+    place: Option<TailPlace>,
 }
 
 #[cfg(any(test, fuzzing))]
@@ -564,6 +565,10 @@ pub(crate) trait Members {
     fn states_marks(&self) -> bool {
         false
     }
+
+    fn places(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl Members for [CaptureEntry] {
@@ -576,6 +581,7 @@ impl Members for [CaptureEntry] {
                 fields: &fields(entry),
                 extents: &entry.extents,
                 visited: false,
+                place: None,
             })
         })
     }
@@ -587,6 +593,11 @@ const HEAD: usize = FIELDS + 1;
 /// Bit 63 of a [`Cut`] member's count word carries the member's read mark.
 const CUT_MARK: u64 = 1 << 63;
 
+const CUT_COUNT: u64 = (1 << PLACE_SHIFT) - 1;
+
+const _: () = assert!(EXTENT_LIMIT <= CUT_COUNT);
+const _: () = assert!(LOCATOR_START_LIMIT <= CUT_MARK >> PLACE_SHIFT);
+
 /// The words of one [`Cut`] chunk: 64 KiB, which holds the 4,510 words of the one-extent members of a walk turn of
 /// 410 slots. A member larger than a chunk gets a chunk of its own size.
 const CHUNK: usize = 8192;
@@ -597,17 +608,18 @@ const MEMBER: usize = HEAD + 1;
 /// `pack` appends `entry`'s fields, extent count, and extents to `words`. The count carries `CUT_MARK` when `visited`
 /// is true.
 #[inline]
-fn pack(words: &mut Vec<u64>, entry: &CaptureEntry, visited: bool) {
+fn pack(words: &mut Vec<u64>, entry: &CaptureEntry, Captured { visited, place }: Captured) {
     let extents = &entry.extents[..];
     let [f0, f1, f2, f3, f4, f5, f6, f7, f8] = fields(entry);
     let mark = if visited { CUT_MARK } else { 0 };
+    let beside = mark | place.map_or(0, |place| place.unit() << PLACE_SHIFT);
     // The single-extent branch appends the entire member in one fixed-size copy.
     match extents {
         [extent] => {
-            words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, 1 | mark, *extent]);
+            words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, 1 | beside, *extent]);
         }
         _ => {
-            let count = extents.len() as u64 | mark;
+            let count = extents.len() as u64 | beside;
             words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, count]);
             words.extend_from_slice(extents);
         }
@@ -622,11 +634,12 @@ fn unpack(
     let mut rest = words;
     while let Some((head, after)) = rest.split_first_chunk::<HEAD>() {
         let [fields @ .., count] = head;
-        let (extents, after) = after.split_at((*count & !CUT_MARK) as usize);
+        let (extents, after) = after.split_at((*count & CUT_COUNT) as usize);
         each(Member {
             fields,
             extents,
             visited: *count & CUT_MARK != 0,
+            place: TailPlace::new((*count & !CUT_MARK) >> PLACE_SHIFT),
         })?;
         rest = after;
     }
@@ -666,9 +679,14 @@ impl SideList {
     /// # Errors
     ///
     /// `push` returns [`EncodeRefusal::Memory`] if the word reservation fails, and leaves the list unchanged.
-    pub(super) fn push(&mut self, entry: &CaptureEntry) -> Result<(), EncodeRefusal> {
+    pub(super) fn push(
+        &mut self,
+        entry: &CaptureEntry,
+        place: Option<TailPlace>,
+    ) -> Result<(), EncodeRefusal> {
         (self.words.try_reserve(HEAD + entry.extents.len())).map_err(|_| EncodeRefusal::Memory)?;
-        pack(&mut self.words, entry, false);
+        let visited = false;
+        pack(&mut self.words, entry, Captured { visited, place });
         self.counted.add(entry.allocation, entry.extents.len());
         Ok(())
     }
@@ -714,7 +732,7 @@ impl From<Vec<CaptureEntry>> for SideList {
     fn from(entries: Vec<CaptureEntry>) -> Self {
         let mut list = Self::default();
         for entry in &entries {
-            list.push(entry).expect("the allocator serves the case");
+            (list.push(entry, None)).expect("the allocator serves the case");
         }
         list
     }
@@ -735,6 +753,7 @@ pub struct Cut {
     chunked: usize,
     pair: Option<KeyPair>,
     marks: bool,
+    places: Option<u64>,
 }
 
 impl Cut {
@@ -778,19 +797,19 @@ impl Cut {
         entry: &CaptureEntry,
         budget: &EngineBudget,
     ) -> Result<(), EncodeRefusal> {
-        self.push_marked(entry, false, budget)
+        self.push_captured(entry, Captured::default(), budget)
     }
 
-    /// `visited` sets the copied member's read mark.
+    /// `captured` sets the copied member's read mark and its tail unit.
     ///
     /// # Errors
     ///
     /// As [`push`](Self::push).
     #[inline]
-    pub fn push_marked(
+    pub fn push_captured(
         &mut self,
         entry: &CaptureEntry,
-        visited: bool,
+        captured: Captured,
         budget: &EngineBudget,
     ) -> Result<(), EncodeRefusal> {
         let words = HEAD + entry.extents.len();
@@ -799,7 +818,7 @@ impl Cut {
         if room < words {
             self.advance(words, budget)?;
         }
-        pack(&mut self.chunks[self.used - 1], entry, visited);
+        pack(&mut self.chunks[self.used - 1], entry, captured);
         self.members += 1;
         self.counted.add(entry.allocation, entry.extents.len());
         Ok(())
@@ -851,7 +870,7 @@ impl Cut {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
-        (self.pair, self.marks) = (None, false);
+        (self.pair, self.marks, self.places) = (None, false, None);
         self.saved.clear();
     }
 
@@ -861,6 +880,10 @@ impl Cut {
 
     pub(crate) fn state_marks(&mut self) {
         self.marks = true;
+    }
+
+    pub(crate) fn state_places(&mut self, payload_units: u64) {
+        self.places = Some(payload_units);
     }
 
     /// The most bytes one walk turn reserves when each member it copies takes fewer words than a chunk and the turn's
@@ -914,6 +937,10 @@ impl Members for Cut {
 
     fn states_marks(&self) -> bool {
         self.marks
+    }
+
+    fn places(&self) -> Option<u64> {
+        self.places
     }
 }
 
@@ -976,6 +1003,10 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     let (mut rows, mut entries) = (0u64, 0u64);
     let mut filled = ROWS;
     let (pair, marks) = (members.pair(), members.states_marks());
+    let form = match members.places() {
+        Some(_) => PLACED_FORM,
+        None => WRITTEN_FORM,
+    };
     members.members(|member| {
         let extents = member.extents.len() as u64;
         if extents > room - rows {
@@ -991,7 +1022,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
                 }
                 next_unit(&mut out, &mut used)?;
                 let unit = &mut out[used - 1];
-                unit[start + 4..start + ROWS_AT].fill(0);
+                unit[start + 4..start + ROWS_AT].copy_from_slice(&form.to_le_bytes());
                 filled = 0;
             }
             let unit = &mut out[used - 1];
@@ -1021,11 +1052,11 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     first[start..start + 8].copy_from_slice(&rows.to_le_bytes());
     first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
     first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
-    let mut written = FORM_AT;
+    first[start + FORM_AT..start + KEYED_AT].copy_from_slice(&form.to_le_bytes());
+    let mut written = KEYED_AT;
     if pair.is_some() || marks {
         let stated = pair.map_or(0, |_| STATES_PAIR) | if marks { STATES_HAND } else { 0 };
         let [k0, k1] = pair.map_or([0, 0], KeyPair::words);
-        first[start + FORM_AT..start + KEYED_AT].fill(0);
         first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&stated.to_le_bytes());
         first[start + PAIR_AT..start + PAIR_AT + 8].copy_from_slice(&k0.to_le_bytes());
         first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
@@ -1041,6 +1072,27 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
         seal(last, &mut out[last], rows_end(filled));
     }
     Ok(out)
+}
+
+pub(crate) fn placed_rows_decode(
+    write: BlockWrite,
+    bytes: &[u8; UNIT_LEN],
+    payload_units: u64,
+) -> bool {
+    let start = layout().1.header_bytes();
+    let mut whole = *bytes;
+    if write == BlockWrite::Sealed {
+        sector::gather(&mut whole);
+    }
+    let filled = u32::from_le_bytes(whole[start..start + 4].try_into().unwrap()) as usize;
+    let stride = row_stride(write);
+    let rows = whole[start + ROWS_AT..].chunks_exact(stride).take(filled);
+    rows.map(|packed| {
+        let mut whole = [0; ROW_LEN];
+        whole[..stride].copy_from_slice(packed);
+        row(&whole, true, Some((0, payload_units)))
+    })
+    .all(|row| row.is_some())
 }
 
 /// Makes the buffer behind the first `used` of `out` the encode's next unit: the kept buffer there, or a fresh zeroed
@@ -1087,6 +1139,7 @@ fn put_row(row: &mut [u8], member: &Member<'_>, (index, marked): (u16, bool), ex
     let [f0, f1, f2, f3, f4, f5, f6, f7, expiry] = *member.fields;
     let count = member.extents.len() as u16;
     let mark = if marked { ROW_MARK } else { 0 };
+    let place = (member.place).map_or(0, |place| place.unit() << PLACE_SHIFT);
     #[cfg(test)]
     let tail = u64::from(ROW_TAIL.with(std::cell::Cell::get));
     #[cfg(not(test))]
@@ -1101,7 +1154,7 @@ fn put_row(row: &mut [u8], member: &Member<'_>, (index, marked): (u16, bool), ex
         f6,
         f7,
         expiry | (u64::from(index) << 48),
-        u64::from(count) | mark,
+        u64::from(count) | mark | place,
         extent,
         tail,
     ];
@@ -4324,6 +4377,7 @@ mod verification {
             fields: &fields(&entry),
             extents: &entry.extents,
             visited: decoded.visited,
+            place: None,
         };
         let place = (decoded.index, decoded.visited);
         put_row(&mut written, &member, place, decoded.extent);

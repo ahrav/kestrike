@@ -453,6 +453,12 @@ impl Drop for TailPromise<'_> {
 }
 
 impl<P: Platform> Storage<P> {
+    pub(crate) fn tail_payload(&self) -> Option<u64> {
+        let pool = self.pool();
+        let units = pool.descriptor().geometry.payload_units();
+        pool.image.tables.shares_tails().then_some(units)
+    }
+
     fn claims_tail<R>(
         &self,
         budget: &mut WorkBudget,
