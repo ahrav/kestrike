@@ -555,10 +555,9 @@ impl SuffixLog {
         end.saturating_sub(self.head).saturating_sub(1) / widest_span()
     }
 
-    /// Whether an open log has room, ahead of its capacity and its reserved end, for the records of `puts` PUTs that
-    /// hold a place: a record of the widest body for each ([`widest_left`](Self::widest_left)), which holds a
-    /// publication's record of any shape and, in the blocks it leaves of that span, the removals that an eviction
-    /// for the PUT's units appends. A required log gates PUT admission until it opens.
+    /// `widest_left` measures the remaining capacity in widest records; each reserved PUT requires one. When
+    /// admission is open and `0 < puts <= widest_left()`, the queue needs room for one widest record regardless of
+    /// `puts`. A required log gates PUT admission until it opens.
     pub fn admits_puts(&mut self, puts: u64) -> bool {
         if self.open.is_none() && self.required {
             return false;
@@ -567,7 +566,7 @@ impl SuffixLog {
             return true;
         };
         if self.widest_left() >= puts {
-            return true;
+            return puts == 0 || self.queue_holds_widest(limits);
         }
         let blocks = puts.saturating_mul(widest_span()).saturating_add(1);
         if self.reserved < self.capacity && blocks <= limits.uncertified {
@@ -575,6 +574,15 @@ impl SuffixLog {
             self.asked = self.asked.max(blocks);
         }
         false
+    }
+
+    fn queue_holds_widest(&self, limits: SuffixLimits) -> bool {
+        let bound = limits.queue_blocks as u64;
+        let span = widest_span().min(bound.saturating_sub(1));
+        (self.sealed.len() as u64)
+            .saturating_add(1)
+            .saturating_add(span)
+            <= bound
     }
 
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.

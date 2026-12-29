@@ -1096,7 +1096,7 @@ pub(crate) struct Native {
     log: Option<KeptLog>,
     /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,
-    /// When `held` is `Some`, the arena uses `held` and the native environment uses `held.path()` as its hugepage directory.
+    /// When `held` is `Some`, the arena maps its file in the start's directory and the native environment takes that directory as its hugepage directory.
     held: Option<Arc<HeldStart>>,
 }
 

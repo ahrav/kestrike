@@ -2296,6 +2296,81 @@ fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end_an
     assert!(!unopened.admits_puts(1), "a required log that never opened");
 }
 
+/// The count for PUTs reads the queue beside the two ends. A record of the widest body ends five blocks past an
+/// open block that 35 INSERTs fill, so under a queue of 8 blocks the log takes it from every fill while at most
+/// two blocks await their write: three pending blocks, the open one and five more are nine. From the third
+/// pending block a PUT is refused ahead of its grant, where the log refuses that record `Queue`, and the next
+/// written block admits it again. The refusal asks no store step. A count that reads the ends alone answers
+/// `true` over the three pending blocks.
+#[test]
+fn a_put_is_refused_ahead_of_its_grant_where_the_queue_refuses_a_widest_record_and_admitted_behind_the_next_written_block()
+ {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 1 << 40,
+    };
+    let (step, margin) = (256, 128);
+    let pending = |log: &mut SuffixLog, lsn: u64| {
+        assert_eq!(
+            log.append(0, &insert(lsn as usize, 8 * lsn)),
+            Ok(position(lsn, 0))
+        );
+        log.seal();
+    };
+    assert_eq!(widest_span(), 5);
+    let mut log = opened((limits, 1_027), (0, 1_024), 0);
+    for lsn in 0..3 {
+        assert!(
+            log.admits_puts(1) && log.admits_puts(22),
+            "{lsn} blocks pending"
+        );
+        pending(&mut log, lsn);
+    }
+    assert_eq!(
+        log.widest_left(),
+        204,
+        "the ends hold 204 records past head 3"
+    );
+    let stamp = log.ends_stamp();
+    assert!(!log.admits_puts(1), "three blocks pending");
+    assert_eq!(
+        (log.extension(step, margin), log.ends_stamp()),
+        (None, stamp),
+        "a full queue asks no step"
+    );
+    let filled = appended(&mut log, 35, |n| insert(100 + n as usize, 800 + 8 * n));
+    assert_eq!((filled, log.head()), (35, 3), "35 INSERTs share block 3");
+    assert!(
+        !log.admits_puts(1),
+        "three blocks pending behind a fuller open block"
+    );
+    refused(&mut log, 1, &widest(), SuffixRefusal::Queue);
+    let (lsn, _) = take(&mut log).expect("the oldest pending block");
+    log.written(lsn);
+    assert!(log.admits_puts(1), "two blocks pending");
+    assert_eq!(log.append(1, &widest()), Ok(position(8, 0)));
+    assert!(!log.admits_puts(1), "seven blocks pending");
+    assert!(log.admits_puts(0), "no PUT asks nothing of the queue");
+    // A queue of three blocks takes a record that ends two blocks past the open one and no wider, with no block
+    // pending. The count asks that span of it.
+    let narrow = SuffixLimits {
+        queue_blocks: 3,
+        ..limits
+    };
+    let mut log = opened((narrow, 1_027), (0, 1_024), 0);
+    assert!(
+        log.admits_puts(1),
+        "no block pending under a queue of three"
+    );
+    pending(&mut log, 0);
+    assert!(
+        !log.admits_puts(1),
+        "one block pending under a queue of three"
+    );
+}
+
 /// The step's rule reads what a PUT asked. The wrong form leaves the step to the margin alone: twelve PUTs that
 /// lack one block of their 61 then wait while the head stands 28 blocks ahead of the margin, and no step comes.
 #[test]
