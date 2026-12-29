@@ -12966,14 +12966,18 @@ the place ended in a success that the device posted.
   that block lies below a settled cut and ended with a posted success. A cut can
   settle over a block that is still out, and it gives no room there until that
   success. `SecondUseIsGated` reads both gates at that grant and again where the
-  later block goes out.
+  later block goes out. The history keeps the end of the room that it saw
+  granted, and a new record needs an LSN below that end.
 - **A bad end** is an error status or an end that the driver made up. The first
-  one in the metadata area stops every later second use of a block or a slot in
-  that tenure, whatever place it was on: each new record needs an LSN in the
-  tenure's first region, each slot is used once, and a slot in its second use is
-  not published. The journal keeps the room that it had, and no new record gets
-  it. A block that was sealed ahead of the bad end still goes out, over a unit
-  whose earlier write ended well. The tenure ends at its bound by its roll.
+  one in the metadata area stops every later grant of room over a block of that
+  tenure, whatever place it was on. The room that was granted ahead of it stays
+  usable for blocks, since each place in it passed both gates at its grant. A
+  grant reaches one region past the durable end at most, and a block that ends
+  badly behind the grant lies at or above that end, so the next LSN on its unit
+  lies past the room. Behind a bad end a settled cut gives room up to the end of
+  the tenure's first region and no further. A slot gets no such exception: each
+  slot is used once, and a slot in its second use is not published. The tenure
+  ends at the end of its room by its roll.
 - **The stop is the metadata area's.** A payload write that ends badly stops no
   second use of a block, of a slot or of another payload unit, since a payload
   place has a rule of its own, which the last point of this list states.
@@ -13075,7 +13079,7 @@ rules that hold with every switch off.
 
 | Rule of `checksHold` | What it says |
 |---|---|
-| `SecondUseIsGated` | Each block, slot and payload unit is taken behind its gates, as the history has them. The room over a block, each new record and each publication of a slot in its second use stand behind the same gates, a bad end anywhere in the metadata area among them. No place has two commands without a terminal. |
+| `SecondUseIsGated` | Each block, slot and payload unit is taken behind its gates, as the history has them. Each grant of room over a block and each publication of a slot in its second use stand behind the same gates, a bad end anywhere in the metadata area among them, and each new record lies in the room that was granted. No place has two commands without a terminal. |
 | `ResendHoldsTheSameBytes` | A block that goes out again holds the bytes of each attempt of it that can still land. |
 | `HitIsOwn` | A GET answers with the bytes of the entry's own PUT, or it misses. |
 | `LoadTakesItsOwn` | Each record and each row that a load took is the one that its owner wrote for that place. |
@@ -13117,8 +13121,7 @@ publication's among them.
 |---|---|---|
 | `slot-across`, `slot-across-no-end` | 3, 1, 1, 3 | A tenure leaves a slot write open, the next one takes the slot, finishes and names it, and a third loads it. |
 | `slot-within`, `slot-within-no-end` | 2, 1, 1, 4 | A tenure takes each of its two slots again. One unseen attempt. |
-| `slot-bad-end` | 2, 1, 1, 3 | A slot in its second use ahead of a bad end and behind one, on the slot itself and on a block. One resend. |
-| `bad-end` | 2, 4, 2, 2 | One bad end, a queue of two blocks and one resend. |
+| `bad-end`, `bad-end-no-end` | 2, 4, 2, 3 | One bad end, of a slot or a block in its first use or its second one, ahead of a grant and behind one. A queue of two blocks and one resend. Records in the room that was granted ahead of the bad end, and each road to the next start. In the second every attempt can still land behind that start. |
 | `attempts`, `attempts-no-end` | 2, 3, 2, 2 | One unseen attempt, one bad end and one resend, and a journal unit taken again in the same tenure. |
 | `payload`, `payload-no-end` | 2, 2, 2, 1 | A payload of a header and a chunk with a command each, taken again behind its object's durable REMOVE. One bad end and one unseen attempt. In the second a unit whose write ended badly can go back into the pool. |
 | `four-blocks-no-end` | 2, 4, 2, 2 | A hole at the certified end, with a whole block behind it and with none. An INVALIDATE beside the second use of a journal unit and of a payload unit. |
@@ -13129,23 +13132,33 @@ publication's among them.
 | `restart-by-disable`, `takeover-by-detach`, `attached-by-end-foreign` | 2, 3, 1, 2 | `safety` with the end of that road alone, beside `DISABLE` for the starting host's own writes. One bad end and one resend. |
 | `restart-by-end-self` | 2, 3, 1, 2 | `safety` would hold with `END_SELF` in the place of `DISABLE`. |
 
-With eight workers on eight CPUs, every search but `cleared-no-end` took 733
-seconds together. A change of the model runs those searches and the directed
-cases, 536 seconds more, ahead of its push. `cleared-no-end` is left to the
-lane's scheduled run, which runs every case: over the bounds of its row it has
-54,914,131 states and took 1,994 seconds, past the 1,100 that the runner gives
-a case, so it sets a deadline of 5,400.
+With eight workers on eight CPUs, every search but `bad-end-no-end` and
+`cleared-no-end` took 853 seconds together. A change of the model runs those
+searches and the directed cases, 564 seconds more, ahead of its push. The two
+others are left to the lane's scheduled run, which runs every case. Over the
+bounds of their rows `bad-end-no-end` has 10,935,008 states and took 325
+seconds. `cleared-no-end` has 54,914,131 and took 2,019, past the 1,100 that the
+runner gives a case, so it sets a deadline of 5,400.
 
-Each `reach-` case is a run inside the bounds of a root: `turned`,
+Each `reach-` case but one is a run inside the bounds of a root: `turned`,
 `slot-across`, `slot-across-late-unit`, `slot-within`,
 `slot-behind-a-bad-end`, `block-again-beside-an-unseen-attempt`,
 `payload-again-behind-a-durable-remove`, `invalidation-beside-a-second-use`,
-`queued-block-behind-a-bad-end`, `bound-and-roll`,
+`granted-room-behind-the-bad-end-of-an-earlier-block`,
+`granted-room-behind-the-bad-end-of-a-slot`, `bound-and-roll`,
 `stop-ahead-of-the-own-suffix`, `late-return`, `late-return-misses`,
 `payload-refused-hit`, `damaged-unit-left-out`,
 `clear-refused-then-taken`, `hole-ahead-of-a-whole-block` and
-`hole-at-the-tail`. In `bound-and-roll` a tenure meets a bad end, reaches the
-bound of its first region and rolls, and the next one takes unit 0 again.
+`hole-at-the-tail`. In `bound-and-roll` a tenure meets a bad end with no room
+granted past its first region, reaches that bound and rolls, and the next one
+takes unit 0 again.
+
+The one outside is `granted-room-over-an-earlier-tenure-s-place`, over 3, 5, 3, 3
+and restarts alone. The second tenure turns and gets room for LSN 4. Its block 3
+ends in a posted error and goes out again. Behind that end the tenure records
+LSN 4 on unit 0, which held block 0 of the first tenure. The block is durable
+and stands whole on the medium, the journal has no room for LSN 5, and the next
+start loads every record.
 
 The controls break one rule each, at the last step of a run. Those of the first
 two groups change a switch. They run under wider bounds than any root has, so
@@ -13167,12 +13180,13 @@ violation of `LoadTakesItsOwn`.
 
 | Mutant | Root | Breaks |
 |---|---|---|
-| `slot-behind-a-made-up-completion`, `slot-behind-an-error-status` | `slot-bad-end` | `SecondUseIsGated`: a slot is taken again behind a bad end of its own write. |
-| `slot-past-the-bad-end-of-a-block` | `slot-bad-end` | `SecondUseIsGated`: a pass asks for a bad end of that slot alone, and a block of the tenure ended badly. |
-| `slot-published-behind-a-bad-end` | `slot-bad-end` | `SecondUseIsGated`: a slot in its second use is published once a block ended badly. |
+| `slot-behind-a-made-up-completion`, `slot-behind-an-error-status` | `bad-end` | `SecondUseIsGated`: a slot is taken again behind a bad end of its own write. |
+| `slot-past-the-bad-end-of-a-block` | `bad-end` | `SecondUseIsGated`: a pass asks for a bad end of that slot alone, and a block of the tenure ended badly. |
+| `slot-published-behind-a-bad-end` | `bad-end` | `SecondUseIsGated`: a slot in its second use is published once a block ended badly. |
 | `slot-with-a-child-open`, `slot-of-an-unanswered-publication` | `slot-within` | `SecondUseIsGated`: a slot is taken with one of its gates open. |
-| `block-past-the-bad-end-of-another` | `bad-end` | `SecondUseIsGated`: a new record asks for a bad end of that unit alone, and the block of the other unit ended badly. |
-| `resend-clears-the-bad-end` | `bad-end` | `SecondUseIsGated`: second uses go on behind the resend's success. |
+| `room-behind-the-bad-end-of-another-block` | `bad-end` | `SecondUseIsGated`: a settled cut gives the room over a block that ended well, and the block behind that one ended badly ahead of the grant. |
+| `room-over-a-block-that-ended-badly` | `bad-end` | `SecondUseIsGated`: a posted error counts as the end of a block, and the settled cut gives the room over it. |
+| `resend-clears-the-bad-end` | `bad-end` | `SecondUseIsGated`: grants go on behind the resend's success. |
 | `room-over-a-block-still-out` | `bad-end` | `SecondUseIsGated`: a settled cut alone gives the room over a block that is still out. |
 | `block-ahead-of-the-cut`, `unanswered-publication-gives-room` | `bad-end` | `SecondUseIsGated`: the journal takes a block's unit, or gets the room over it, at or above the settled cut. |
 | `payload-ahead-of-the-durable-remove`, `payload-over-a-live-entry` | `payload` | `SecondUseIsGated`: a fill takes the unit of an entry that a load may give. |
@@ -13201,7 +13215,7 @@ the item that carries it, or says that none does.
 
 | Model | Code |
 |---|---|
-| `granted`, `roomFor` | `SuffixLog::covered` and the bound that `SuffixLog::record` asks (`SuffixLog::bound`), of `crates/kestrike/src/storage/recovery/suffix.rs`. `covered` counts the room from the settled cut alone, over a block that is still out too: open. A record gets that room only behind the block's posted success, since `record` asks the queue's bound and, behind a bad end, `bound`. |
+| `granted`, `roomFor` | `SuffixLog::covered`, which raises the capacity, and the two ends that `SuffixLog::record` asks: that capacity and `SuffixLog::bound`, of `crates/kestrike/src/storage/recovery/suffix.rs`. |
 | `QUEUE` | `SuffixLog::turns`, which takes second uses only where the region holds the whole queue |
 | `freeSlot`, `reuses`, `abandonPass` | `PossiblyNamed::reuses`, `PossiblyNamed::admits`, under which `publish` refuses a slot in its second use behind a bad end as `Superseded`, and the release of a stage with a command out, of `crates/kestrike/src/storage/checkpoint.rs` |
 | `fails`, `stopsReuse` | `SuffixLog::failed`, `SuffixLog::strayed` and `JournalWords::stray`, for a write of the metadata area |
@@ -13233,15 +13247,17 @@ that is being filled out of the model.
 The three searches of one road each take a journal unit again, and no slot and
 no payload unit.
 
-Two larger instances were searched outside the cases, each to its end:
+Three larger instances were searched outside the cases, each to its end:
 
+- `safety` over the bounds of `granted-room-over-an-earlier-tenure-s-place`,
+  with one bad end and one resend: 60,779,255 states.
 - `safety` over three tenures, three blocks, two PUTs and two stages, with an
   INVALIDATE, one bad end, one resend and a cut offered below an inherited end:
-  3,110,555 states.
+  3,112,667 states.
 - `safety` over three tenures, two blocks, two PUTs and three stages, with one bad
   end, one resend and one unseen attempt: 42,777,350 states.
 
-One history lies in no root and in neither of these: a named slot's unit is
+One history lies in no root and in none of these: a named slot's unit is
 damaged at one load and whole again at a later one, by the unseen attempt of its
 own write, so its rows come back while the record names that checkpoint. A
 directed run of it over four tenures, outside the cases, keeps every rule of

@@ -95,15 +95,15 @@ fn a_case_binds_each_switch_and_bound_that_its_row_states() {
              RETRIES = 0, SPLIT = true, HOLDS_GRANTED = false, EARLY_CUTS = false, COUNTED = false",
         ),
         (
-            "displaced-mutant-block-past-the-bad-end-of-another",
+            "displaced-mutant-room-behind-the-bad-end-of-another-block",
             "END_FOREIGN = true, DETACH = true, DISABLE = true, STAYS_LANDED = true",
-            "TENURES = 2, BLOCKS = 4, FILLS = 2, STAGES = 2, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 0, QUEUE = 2, \
+            "TENURES = 2, BLOCKS = 4, FILLS = 2, STAGES = 3, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 0, QUEUE = 2, \
              RETRIES = 1, SPLIT = false, HOLDS_GRANTED = true, EARLY_CUTS = false, COUNTED = true",
         ),
         (
             "displaced-reach-bound-and-roll",
             "END_FOREIGN = true, DETACH = true, DISABLE = true, STAYS_LANDED = true",
-            "TENURES = 2, BLOCKS = 4, FILLS = 2, STAGES = 2, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 0, QUEUE = 2, \
+            "TENURES = 2, BLOCKS = 4, FILLS = 2, STAGES = 3, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 0, QUEUE = 2, \
              RETRIES = 1, SPLIT = false, HOLDS_GRANTED = true, EARLY_CUTS = false, COUNTED = true",
         ),
         (

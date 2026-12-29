@@ -9,14 +9,14 @@ use crate::quint_family_cli::member;
 use crate::quint_starting_cli::{SILENT, declared, listing, run};
 
 #[rustfmt::skip]
-const CASES: [(&str, &str); 91] = [
+const CASES: [(&str, &str); 94] = [
     ("displaced-typecheck", "ok"),
     ("displaced-slot-across", "ok safety"),
     ("displaced-slot-across-no-end", "ok checksHold"),
     ("displaced-slot-within", "ok safety"),
     ("displaced-slot-within-no-end", "ok checksHold"),
-    ("displaced-slot-bad-end", "ok safety"),
     ("displaced-bad-end", "ok safety"),
+    ("displaced-bad-end-no-end", "ok checksHold"),
     ("displaced-attempts", "ok safety"),
     ("displaced-attempts-no-end", "ok checksHold"),
     ("displaced-payload", "ok safety"),
@@ -39,7 +39,9 @@ const CASES: [(&str, &str); 91] = [
     ("displaced-reach-block-again-beside-an-unseen-attempt", "violation unreached"),
     ("displaced-reach-payload-again-behind-a-durable-remove", "violation unreached"),
     ("displaced-reach-invalidation-beside-a-second-use", "violation unreached"),
-    ("displaced-reach-queued-block-behind-a-bad-end", "violation unreached"),
+    ("displaced-reach-granted-room-behind-the-bad-end-of-an-earlier-block", "violation unreached"),
+    ("displaced-reach-granted-room-behind-the-bad-end-of-a-slot", "violation unreached"),
+    ("displaced-reach-granted-room-over-an-earlier-tenure-s-place", "violation unreached"),
     ("displaced-reach-bound-and-roll", "violation unreached"),
     ("displaced-reach-stop-ahead-of-the-own-suffix", "violation unreached"),
     ("displaced-reach-late-return", "violation unreached"),
@@ -74,7 +76,8 @@ const CASES: [(&str, &str); 91] = [
     ("displaced-mutant-slot-published-behind-a-bad-end", "violation SecondUseIsGated"),
     ("displaced-mutant-slot-with-a-child-open", "violation SecondUseIsGated"),
     ("displaced-mutant-slot-of-an-unanswered-publication", "violation SecondUseIsGated"),
-    ("displaced-mutant-block-past-the-bad-end-of-another", "violation SecondUseIsGated"),
+    ("displaced-mutant-room-behind-the-bad-end-of-another-block", "violation SecondUseIsGated"),
+    ("displaced-mutant-room-over-a-block-that-ended-badly", "violation SecondUseIsGated"),
     ("displaced-mutant-resend-clears-the-bad-end", "violation SecondUseIsGated"),
     ("displaced-mutant-room-over-a-block-still-out", "violation SecondUseIsGated"),
     ("displaced-mutant-block-ahead-of-the-cut", "violation SecondUseIsGated"),

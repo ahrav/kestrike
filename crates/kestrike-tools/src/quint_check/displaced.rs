@@ -51,10 +51,9 @@ const RECIPE_BOUNDS: Pairs = &[
 #[rustfmt::skip]
 const SLOT_ACROSS: Pairs = &[("TENURES", "3"), ("STAGES", "3")];
 const SLOT_WITHIN: Pairs = &[("STAGES", "4"), ("HIDDEN", "1")];
-const SLOT_BAD_END: Pairs = &[("STAGES", "3"), ("BAD_ENDS", "1"), ("RETRIES", "1")];
 #[rustfmt::skip]
 const BAD_END: Pairs = &[
-    ("BLOCKS", "4"), ("FILLS", "2"), ("STAGES", "2"), ("BAD_ENDS", "1"), ("QUEUE", "2"), ("RETRIES", "1"),
+    ("BLOCKS", "4"), ("FILLS", "2"), ("STAGES", "3"), ("BAD_ENDS", "1"), ("QUEUE", "2"), ("RETRIES", "1"),
 ];
 #[rustfmt::skip]
 const ATTEMPTS: Pairs = &[
@@ -64,6 +63,11 @@ const ATTEMPTS: Pairs = &[
 const PAYLOAD: Pairs = &[("BLOCKS", "2"), ("FILLS", "2"), ("BAD_ENDS", "1"), ("HIDDEN", "1"), ("SPLIT", "true")];
 #[rustfmt::skip]
 const FOUR_BLOCKS: Pairs = &[("BLOCKS", "4"), ("FILLS", "2"), ("STAGES", "2"), ("INVALIDATES", "1"), ("HIDDEN", "1")];
+#[rustfmt::skip]
+const FIVE_BLOCKS: Pairs = &[
+    ("TENURES", "3"), ("BLOCKS", "5"), ("FILLS", "3"), ("STAGES", "3"), ("BAD_ENDS", "1"), ("RETRIES", "1"),
+    ("ROADS", r#"Set("restart")"#),
+];
 const LATE_RETURN: Pairs = &[("TENURES", "3"), ("FILLS", "2")];
 #[rustfmt::skip]
 const TWO_WRITES: Pairs = &[
@@ -101,8 +105,8 @@ const SEARCHES: &[(&str, &str, &[Pairs])] = &[
     ("slot-across-no-end", "checksHold", &[SLOT_ACROSS, NOTHING_ENDS]),
     ("slot-within", "safety", &[SLOT_WITHIN]),
     ("slot-within-no-end", "checksHold", &[SLOT_WITHIN, NOTHING_ENDS]),
-    ("slot-bad-end", "safety", &[SLOT_BAD_END]),
     ("bad-end", "safety", &[BAD_END]),
+    ("bad-end-no-end", "checksHold", &[BAD_END, NOTHING_ENDS]),
     ("attempts", "safety", &[ATTEMPTS]),
     ("attempts-no-end", "checksHold", &[ATTEMPTS, NOTHING_ENDS]),
     ("payload", "safety", &[PAYLOAD]),
@@ -161,6 +165,10 @@ const SPLIT_FILL_1: &[&str] = &[
 const INVALIDATED: &[&str] = &["nondet e = book.puts.oneOf() invalidate(e)"];
 const BLOCK_ERROR: &[&str] = &[r#"fails("block", 1, "error", true)"#];
 const RESENT: &[&str] = &["resends"];
+const BOUND: &[&str] = &[
+    "all { not(roomFor(log.top)), disk.out == Set(), ends }",
+    RESTART,
+];
 
 #[rustfmt::skip]
 const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
@@ -174,7 +182,7 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
      r#"store.named.n == 3 and owner.phase == "held""#),
     ("slot-within", &[SLOT_WITHIN], &[FILL_1, DURABLE, PASS_2, PASS_1, PASS_2, TAKEN_OVER],
      "store.named.n == 4 and book.load.kept and work.live != Set()"),
-    ("slot-behind-a-bad-end", &[SLOT_BAD_END],
+    ("slot-behind-a-bad-end", &[BAD_END],
      &[FILL_1, PASS_2, PASS_1_OUT, UNITS, BLOCK_ERROR, &["all { not(reuses(work.pass.slot)), abandonPass }"]],
      "store.named.slot == 2 and SLOTS.forall(s => not(freeSlot(s)))"),
     ("block-again-beside-an-unseen-attempt", &[ATTEMPTS, NOTHING_ENDS],
@@ -187,13 +195,20 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
     ("invalidation-beside-a-second-use", &[FOUR_BLOCKS, NOTHING_ENDS],
      &[FILL_1, UNSEEN, DURABLE, PASS_2, INVALIDATED, DURABLE, FILL_1_KEY_2, DURABLE, BLOCK_LANDS, RESTARTED],
      "book.acked != Set() and book.load.whole and not(book.load.kept) and work.live == Set()"),
-    ("queued-block-behind-a-bad-end", &[BAD_END],
-     &[FILL_1, DURABLE, PASS_2, &["startFill(2, 2, 1)", POSTED], REMOVED_1, &["insert"], BLOCK_ERROR, RESENT, DURABLE,
-       &["sendNext"]],
-     "not(log.turns) and log.durable == J and log.sent == 1 and not(roomFor(log.top))"),
+    ("granted-room-behind-the-bad-end-of-an-earlier-block", &[BAD_END],
+     &[FILL_1, DURABLE, PASS_2, FILL_2, BLOCK_ERROR, RESENT, DURABLE, REMOVED_1, DURABLE, BOUND],
+     "log.top == J + 1 and book.load.whole and book.load.kept and work.live != Set()"),
+    ("granted-room-behind-the-bad-end-of-a-slot", &[BAD_END],
+     &[FILL_1, DURABLE, PASS_2, PASS_1_OUT, &[UNITS[1], r#"fails("slot", 1, "error", true)"#], FILL_2, DURABLE,
+       REMOVED_1, DURABLE, BOUND],
+     "log.top == J + 1 and book.load.whole and book.load.kept and work.live != Set()"),
+    ("granted-room-over-an-earlier-tenure-s-place", &[FIVE_BLOCKS],
+     &[FILL_1, DURABLE, RESTARTED, &["raises"], OPENED, REMOVED_1, DURABLE, PASS_2, FILL_1_KEY_2, DURABLE, PASS_1,
+       REMOVED_1, BLOCK_ERROR, RESENT, DURABLE, &["startFill(2, 1, 2)", POSTED, "insert"], DURABLE, BOUND],
+     "owner.session == 3 and log.top == 2 * J + 1 and blockStands(2, 2 * J) and book.load.whole and book.load.kept
+        and work.live != Set()"),
     ("bound-and-roll", &[BAD_END],
-     &[FILL_1, BLOCK_ERROR, RESENT, DURABLE, REMOVED_1, DURABLE, PASS_2,
-       &["all { not(roomFor(log.top)), disk.out == Set(), ends }", RESTART], OPENED, FILL_1_KEY_2, DURABLE],
+     &[FILL_1, BLOCK_ERROR, RESENT, DURABLE, REMOVED_1, DURABLE, PASS_2, BOUND, OPENED, FILL_1_KEY_2, DURABLE],
      "owner.session == 2 and log.durable == J + 1 and log.turns"),
     ("stop-ahead-of-the-own-suffix", &[TWO_WRITES], &[FILL_1, DURABLE, TAKEN_OVER, &["raises"], RESTARTED],
      "store.chain.length() == 1 and store.chain[0].certified == 1 and book.load.kept and work.live != Set()"),
@@ -301,33 +316,34 @@ const UNANSWERED: &[&str] = &[
     r#"publish("taken")"#,
 ];
 const EARLY_CUT: &[&str] = &["startPass(2, 0)", UNITS[0], UNITS[1], ANSWERED[0]];
-#[rustfmt::skip]
-const BEHIND_A_RESEND: Recipe = &[FILL_1, DURABLE, PASS_2, FILL_2, BLOCK_ERROR, RESENT, DURABLE, REMOVED_1];
+const GRANT: &str = "if (l.turns) l.durable else owner.start";
 
 /// A mutant's history runs under the bounds and the switches of the search that its third field names.
 #[rustfmt::skip]
 const MUTANTS: &[(&str, &str, &str, Recipe, forms::Mutation)] = &[
-    ("slot-behind-a-made-up-completion", GATED, "slot-bad-end", &[MISTAKEN, PASS_OUT],
+    ("slot-behind-a-made-up-completion", GATED, "bad-end", &[MISTAKEN, PASS_OUT],
      (STOPS, r#"pure def stopsReuse(end: str): bool = end != "made up""#)),
-    ("slot-behind-an-error-status", GATED, "slot-bad-end", &[FAILED, PASS_OUT],
+    ("slot-behind-an-error-status", GATED, "bad-end", &[FAILED, PASS_OUT],
      (STOPS, r#"pure def stopsReuse(end: str): bool = end != "error""#)),
-    ("slot-past-the-bad-end-of-a-block", GATED, "slot-bad-end", &[FILL_1, BLOCK_ERROR, PASS_2, PASS_1_OUT],
+    ("slot-past-the-bad-end-of-a-block", GATED, "bad-end", &[FILL_1, BLOCK_ERROR, PASS_2, PASS_1_OUT],
      ("log.turns or not(work.wrote.contains(s))", "log.turns or PARTS.forall(p => book.doubt.get(slotAt(s, p)) == 0)")),
-    ("slot-published-behind-a-bad-end", GATED, "slot-bad-end",
+    ("slot-published-behind-a-bad-end", GATED, "bad-end",
      &[FILL_1, PASS_2, PASS_1_OUT, UNITS, BLOCK_ERROR, ANSWERED],
      ("admits(cut), reuses(work.pass.slot), tick", "admits(cut), tick")),
     ("slot-with-a-child-open", GATED, "slot-within", &[ONE_CHILD, PASS_OUT],
      (r#"log.turns and not(outOn("slot", work.pass.slot))"#, "log.turns")),
     ("slot-of-an-unanswered-publication", GATED, "slot-within", &[UNANSWERED, PASS_OUT],
      ("else work.possible.union(Set(work.pass.slot))", "else work.possible")),
-    ("block-past-the-bad-end-of-another", GATED, "bad-end", BEHIND_A_RESEND,
-     ("log.turns or lsn < owner.start + J", "log.turns or book.doubt.get(blockAt(lsn)) == 0")),
-    ("resend-clears-the-bad-end", GATED, "bad-end", BEHIND_A_RESEND,
+    ("room-behind-the-bad-end-of-another-block", GATED, "bad-end",
+     &[FILL_1, DURABLE, PASS_OUT, UNITS, FILL_2, BLOCK_ERROR, ANSWERED], (GRANT, "l.durable")),
+    ("room-over-a-block-that-ended-badly", GATED, "bad-end", &[FILL_1, BLOCK_ERROR, PASS_2],
+     (GRANT, "if (l.turns) l.durable else if (l.again) l.durable + 1 else owner.start")),
+    ("resend-clears-the-bad-end", GATED, "bad-end", &[FILL_1, BLOCK_ERROR, RESENT, DURABLE, PASS_2],
      ("queue: log.queue.tail(), sent: 0 }", "queue: log.queue.tail(), sent: 0, turns: true }")),
     ("room-over-a-block-still-out", GATED, "bad-end", &[FILL_1, PASS_2],
-     ("if (l.turns) l.durable else owner.start", "if (l.turns) l.cut else owner.start")),
+     (GRANT, "if (l.turns) l.cut else owner.start")),
     ("block-ahead-of-the-cut", GATED, "bad-end", &[FILL_1, DURABLE, REMOVED_1, DURABLE, FILL_1_KEY_2],
-     ("lsn < log.given and", "")),
+     ("def roomFor(lsn: int): bool = lsn < log.given", "def roomFor(lsn: int): bool = true")),
     ("unanswered-publication-gives-room", GATED, "bad-end", &[FILL_1, DURABLE, NEVER_TAKEN],
      ("if (answered) granted({ ...log, cut: cut }) else log", "granted({ ...log, cut: cut })")),
     ("payload-ahead-of-the-durable-remove", GATED, "payload", &[SPLIT_FILL_1, DURABLE, REMOVED_1, FILL_1_KEY_2_OUT],
