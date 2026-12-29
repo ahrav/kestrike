@@ -651,7 +651,15 @@ fn cancelled_read(terminal_taken: bool) {
     let offset = buffer.offset();
     let unit = DeviceRange::new(0, 4096).unwrap();
     let token = table.submit_read(buffer, unit).unwrap();
+    // The view names a command by its slot. A view of attached commands alone would lose this one at its cancel.
+    let owed = |table: &CommandTable<'_, SimDisk>| table.owed().collect::<Vec<_>>();
+    assert_eq!(owed(&table), [Some(token), None, None, None]);
     assert_eq!(table.cancel(token), Ok(()));
+    assert_eq!(
+        owed(&table),
+        [Some(token), None, None, None],
+        "the device still owes a detached command its answer"
+    );
     if terminal_taken {
         control.post(token);
         assert_eq!(events(&mut table, 1).len(), 1);
@@ -684,6 +692,7 @@ fn cancelled_read(terminal_taken: bool) {
     let pool = arena.report(PoolKind::Maintenance);
     assert_eq!((pool.free, pool.quarantined), (1, 0));
     assert_eq!(table.report().abandoned, 0);
+    assert_eq!(owed(&table), [None; 4], "the late answer ends the debt");
     assert_eq!(table.cancel(token), Err(Stale));
     let again = arena.acquire(PoolKind::Maintenance).unwrap();
     assert_eq!(again.offset(), offset);
@@ -1029,6 +1038,9 @@ fn a_panicking_driver_submit_leaves_the_record_pending_and_admission_lost() {
         (1, 3, Admission::Lost)
     );
     assert_eq!(arena.report(PoolKind::ReadResponse).storage, 1);
+    // The device may never have had the command, so the view of owed commands leaves it out. A view of every
+    // record that holds a command, which the report counts as pending, would name it.
+    assert_eq!(table.owed().collect::<Vec<_>>(), [None; 4]);
     // The reserved command was never accepted: its token cannot cancel it.
     assert_eq!(table.cancel(CommandToken::from_raw(1 << 16)), Err(Stale));
     assert_eq!(table.report(), report);

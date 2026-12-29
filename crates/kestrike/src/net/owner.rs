@@ -3370,6 +3370,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.loss_word()
     }
 
+    /// The commands the volume's device owes an answer, by token in slot order, and whether the turn's tick proved
+    /// the device's completion queue empty; see [`Volume::owed`](crate::storage::Volume::owed) and
+    /// [`Volume::queue_empty`](crate::storage::Volume::queue_empty). The serving duties age the tokens at their
+    /// status turn.
+    pub(crate) fn owed_commands(
+        &self,
+    ) -> (
+        impl ExactSizeIterator<Item = Option<crate::storage::CommandToken>> + '_,
+        bool,
+    ) {
+        (self.volume.owed(), self.volume.queue_empty())
+    }
+
     pub(crate) fn closing(&self) -> bool {
         self.admission == Admission::Closed || self.volume.is_closed()
     }

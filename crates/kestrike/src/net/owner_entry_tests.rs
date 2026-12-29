@@ -98,6 +98,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             roll_due: Some(true),
             roll_active: Some(false),
             spent: true,
+            unanswered: Some(3),
         };
         let full = entry(&scene, now, &observed);
         let parts = |entry: &VolumeEntry| {

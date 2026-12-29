@@ -62,6 +62,10 @@ pub struct Observed {
     /// leaves no LSN for a suffix of the tenure: on `WriteRefused::Spent`, or on a stop that followed a certification
     /// write that failed under that decision.
     pub spent: bool,
+    /// The commands of the tenure's table that its device held with no answer for the bound of a command or
+    /// longer, each counted once by the driver's status turns: a known zero from the first of them, and `None`
+    /// for a driver that takes none.
+    pub unanswered: Option<u32>,
 }
 
 impl Observed {
@@ -80,6 +84,7 @@ impl Observed {
         roll_due: None,
         roll_active: None,
         spent: false,
+        unanswered: None,
     };
 }
 

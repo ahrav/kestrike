@@ -18,7 +18,7 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, SessionState};
 use crate::storage::checkpoint::SuffixDue;
 use crate::storage::device::sim::{Fault, Media};
-use crate::storage::device::{RefusalReason, SubmitRefusal};
+use crate::storage::device::{Operation, RefusalReason, SubmitRefusal};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
@@ -199,6 +199,97 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
         let flat = vec![sealed; window + 1];
         assert_eq!(fired_on_entries("owner-stalled", &flat), 1);
         assert_eq!(fired_on_entries("owner-stalled", &flat[..window]), 0);
+    });
+}
+
+/// The rounds the device has held its commands when the clock steps: four status periods, so a status turn saw
+/// them.
+const SEEN_ROUNDS: u64 = 4 * VIEW_US / ROUND_US;
+/// Thirty seconds of the turn clock, written out.
+const THIRTY_S: u64 = 30_000_000;
+
+/// One tenure whose duties capture, over the simulated device. Its client sends GET 1. Where `held`, the device
+/// drops the read command of that GET and the first write command it is handed, so it answers neither; every other
+/// command it answers in the round behind its submit. [`SEEN_ROUNDS`] behind the drops, or behind the GET's
+/// answer, the clock steps 30 s, and the tenure stops at the first status behind the step. Returns what each
+/// status turn left as the duties' count of unanswered commands, with the count of the turns ahead of the step,
+/// and the operations the device dropped.
+fn unanswered_at_each_status(held: bool) -> (Vec<Option<u32>>, usize, Vec<Operation>) {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
+        let counts = RefCell::new(Vec::new());
+        let (mut sent, mut settled, mut ahead) = (None, None, None);
+        let mut dropped = Vec::new();
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                if sent.is_none() && rounds.client.borrow().state() == SessionState::Active {
+                    sent = Some(rounds.get(1));
+                }
+                let Some(get) = sent else { return };
+                for command in rounds.control.held() {
+                    let wanted = held && !command.moved && !dropped.contains(&command.operation);
+                    let fault = Fault::DropCommand;
+                    if wanted && rounds.control.try_fault(command.token, fault).is_ok() {
+                        dropped.push(command.operation);
+                    }
+                }
+                let ready = match held {
+                    true => dropped.len() == 2,
+                    false => rounds.fetched(get, &mut Vec::new()) == Some(Fetched::Complete),
+                };
+                if ready && settled.is_none() {
+                    settled = Some(turn);
+                }
+                if settled.is_some_and(|at| turn == at + SEEN_ROUNDS) {
+                    ahead = Some(counts.borrow().len());
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                }
+                if ahead.is_some_and(|ahead| counts.borrow().len() > ahead) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if link.status.take().is_some() {
+                    counts.borrow_mut().push(duties.observed().unanswered);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        (counts.into_inner(), ahead.unwrap(), dropped)
+    })
+}
+
+/// A device that never answers a read and a write shows in the duties' part of the entry. Each status turn ahead
+/// of the clock's step reads a known zero, since neither command is 30 s old, and the first status turn 30 s
+/// behind the turn that first saw them reads 2, one for each. Duties that take no status turn over the table, or
+/// that read commands of one operation alone, fail here.
+#[test]
+fn a_read_and_a_write_the_device_never_answers_count_in_the_first_status_thirty_seconds_on() {
+    let (counts, ahead, dropped) = unanswered_at_each_status(true);
+    assert_eq!(dropped.len(), 2, "{dropped:?}");
+    assert!(dropped.contains(&Operation::Read) && dropped.contains(&Operation::Write));
+    assert!(ahead >= 4, "status turns saw the held commands: {ahead}");
+    assert_eq!(counts[..ahead], vec![Some(0); ahead]);
+    assert_eq!(counts[ahead..], [Some(2)]);
+}
+
+/// The twin: the device answers every command, the clock steps the same 30 s, and each status reads a known zero.
+#[test]
+fn a_device_that_answers_every_command_counts_none_unanswered_across_thirty_seconds() {
+    let (counts, ahead, dropped) = unanswered_at_each_status(false);
+    assert_eq!(dropped, []);
+    assert!(ahead >= 4, "{ahead}");
+    assert_eq!(counts, vec![Some(0); ahead + 1]);
+}
+
+/// Duties with no link take no status turn, so their part of the entry reads no count.
+#[test]
+fn duties_with_no_link_read_no_count_of_unanswered_commands() {
+    staged_over(warm_volume_certified(0), |stage| {
+        assert_eq!(unlinked_duties(&stage).observed().unanswered, None);
     });
 }
 
