@@ -597,3 +597,57 @@ fn a_pass_starved_behind_idle_ceilings_fires_checkpoint_stale_once() {
     assert_eq!(aged.busy, Some(0), "{aged:?}");
     assert_eq!(aged.published, 2, "{aged:?}");
 }
+
+/// The case reads each pass's first and last turn off the pass itself: the turn it leaves [`Pass::Idle`] and the turn
+/// it returns there.
+#[test]
+fn the_tenure_counts_each_pass_it_begins_and_ends_and_times_the_last_one_by_the_turn_clock() {
+    let policy = super::policy_paced(NEVER, (1 << 12, 1 << 12), 1 << 12, 9 * ROUND_US * 1_000);
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_on(&stage, stage.store.clone(), Some(policy), 2 * ROUND_US);
+        duties.period_only = true;
+        let storage = stage.storage;
+        let (mut from, mut spans) = (None, Vec::new());
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let counted = duties.passes();
+                assert_eq!(
+                    (counted.begun, counted.ended),
+                    (begun(from, &spans), spans.len() as u64)
+                );
+                assert_eq!(counted.last_us, spans.last().copied().unwrap_or(0));
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_mut().unwrap();
+                match (matches!(capture.pass, Pass::Idle), from) {
+                    (false, None) => from = Some(now),
+                    (true, Some(began)) => {
+                        spans.push(now - began);
+                        from = None;
+                    }
+                    _ => {}
+                }
+                if duties.open == Open::Opened && from.is_none() && spans.len() < 2 {
+                    let appended = storage.probe_append(now * 1_000);
+                    assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                    let capture = duties.capture.as_mut().unwrap();
+                    capture.policy.changed_bytes(u64::MAX);
+                }
+                ended.set(spans.len() == 2);
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!((served.exit, published(&duties)), (Exit::Stopped, 2));
+        assert!(spans.iter().all(|&span| span >= 9 * ROUND_US), "{spans:?}");
+    });
+}
+
+fn begun(from: Option<u64>, spans: &[u64]) -> u64 {
+    spans.len() as u64 + u64::from(from.is_some())
+}
