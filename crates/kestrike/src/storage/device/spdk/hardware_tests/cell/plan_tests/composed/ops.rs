@@ -108,6 +108,10 @@ pub(super) trait Reporting: Ops {
         None
     }
 
+    fn late(&mut self) -> Vec<(u64, Unbegun)> {
+        Vec::new()
+    }
+
     fn claim(&mut self, _id: u64) -> Option<Claimed> {
         None
     }
@@ -140,6 +144,10 @@ impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
 
     fn unbegun(&mut self) -> Option<Unbegun> {
         self.unbegun.take()
+    }
+
+    fn late(&mut self) -> Vec<(u64, Unbegun)> {
+        std::mem::take(self.late.get_or_insert_with(Vec::new))
     }
 
     fn claim(&mut self, id: u64) -> Option<Claimed> {
@@ -220,6 +228,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         retry: bool,
     ) -> Option<Self> {
         ops.declined(None);
+        ops.late();
         Some(Self {
             failed: ops.writes_failed(),
             reads: ops.reads_submitted(),
@@ -709,6 +718,14 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         }
     }
 
+    fn begins(&mut self, id: u64, at_us: u64) -> u64 {
+        self.ops.begins(id, at_us)
+    }
+
+    fn turn(&mut self, at_us: u64) {
+        self.ops.turn(at_us);
+    }
+
     fn poll(&mut self) {
         self.called();
         if !self.stopped {
@@ -740,6 +757,16 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         }
         let mut at = ended.len();
         self.ops.settle(ended);
+        let mut late = self.ops.late();
+        for &(id, _) in late
+            .iter()
+            .filter(|(_, met)| matches!(met, Unbegun::Kept(_)))
+        {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.waits(id);
+            }
+            self.waited();
+        }
         while at < ended.len() {
             let (id, outcome) = ended[at];
             let Some(held) = self.flights.iter().position(|flight| flight.id == id) else {
@@ -748,7 +775,17 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             };
             let flight = self.flights.swap_remove(held);
             let (word, key) = (flight.word, flight.request.key);
-            match self.handed(flight, outcome, false) {
+            let met = late.iter().position(|&(unbegun, _)| unbegun == id);
+            let met = met.map(|at| late.swap_remove(at).1);
+            if let Some(cause) = met {
+                if let (Some(turn), Unbegun::Admission | Unbegun::Reserve(_)) =
+                    (&mut self.turn, cause)
+                {
+                    turn.changed();
+                }
+                self.met = (outcome == Outcome::Refused).then(|| cause.cause());
+            }
+            match self.handed(flight, outcome, met.is_some()) {
                 Some(outcome) => {
                     self.ended.borrow_mut().push((word, key));
                     ended[at].1 = outcome;

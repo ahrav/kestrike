@@ -490,6 +490,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         local.again = self.lines.is_none() && mode == Mode::Closed;
         local.timed = span.phase == "saturation";
         let looped = self.looped(local, storage, (rows, mode), (bounds, span.fresh));
+        if let Some(arrival) = self.pool.and_then(|pool| pool.arrival.as_ref()) {
+            arrival.closed(span.phase);
+        }
         journals.read(span.phase, storage);
         self.journals = journals;
         let Looped {

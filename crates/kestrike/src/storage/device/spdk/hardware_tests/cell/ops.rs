@@ -586,6 +586,7 @@ struct Claiming<'s> {
     admitted: Admitted,
     class: Class,
     body: Body,
+    arrived: Option<Fragments>,
     marked: bool,
 }
 
@@ -680,6 +681,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     claims: Vec<Claiming<'s>>,
     /// What the last fill that `start` did not begin met.
     pub(crate) unbegun: Option<Unbegun>,
+    #[cfg(test)]
+    pub(crate) late: Option<Vec<(u64, Unbegun)>>,
     through: Vec<Checked>,
 }
 
@@ -758,6 +761,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             planned: false,
             claims: Vec::new(),
             unbegun: None,
+            #[cfg(test)]
+            late: None,
             through: Vec::new(),
         })
     }
@@ -868,7 +873,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         &mut self,
         id: u64,
         request: Request,
-        (class, content): (Class, Body),
+        (class, content, arrived): (Class, Body, Option<Fragments>),
     ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
@@ -909,7 +914,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         let (error, attempt) = match reserved {
             Ok(fill) => {
-                self.began(id, request, fill, content);
+                self.began(id, request, fill, (content, arrived));
                 return None;
             }
             Err(refused) => refused,
@@ -928,6 +933,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 admitted,
                 class,
                 body: content,
+                arrived,
                 marked: error == FillReserveError::PayloadFull,
             });
         }
@@ -940,7 +946,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         id: u64,
         request: Request,
         fill: WritableFill<'s, 'a, TestPlatform>,
-        body: Body,
+        (body, arrived): (Body, Option<Fragments>),
     ) {
         self.staged += body.len();
         if let Some(journal) = self.journal.as_deref_mut() {
@@ -952,7 +958,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             fill,
             body,
             taken: 0,
-            arrived: None,
+            arrived,
         });
     }
 
@@ -972,12 +978,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             admitted,
             class,
             body,
+            arrived,
             ..
         } = self.claims.remove(at);
         let lengths = (Some(class.metadata), Some(class.body));
         match super::binding::claim(attempt, admitted, lengths, TRIES, &mut budget()) {
             Ok(fill) => {
-                self.began(id, request, fill, body);
+                self.began(id, request, fill, (body, arrived));
                 Some(Claimed::Begun)
             }
             Err((error, Some(attempt))) => {
@@ -991,6 +998,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         admitted,
                         class,
                         body,
+                        arrived,
                         marked,
                     },
                 );
@@ -1102,6 +1110,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         } = request;
         let staged = self.classes.get(class).map_or(0, Class::staged);
         if self.staged.saturating_add(staged) > self.staged_limit {
+            self.unbegun = Some(Unbegun::Staged);
             return Some(Outcome::Refused);
         }
         match arrival.offer(pool, id, (key, version, class)) {
@@ -1134,13 +1143,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 continue;
             };
             let body = Body::Pooled(fragments.slice());
-            match self.fill(id, request, (staged, body)) {
-                Some(outcome) => ended.push((id, outcome)),
-                None => {
-                    if let Some(filling) = self.fills.last_mut() {
-                        filling.arrived = Some(fragments);
-                    }
-                }
+            let begun = self.fill(id, request, (staged, body, Some(fragments)));
+            let met = begun.and_then(|_| self.unbegun.take());
+            let kept = matches!(met, Some(Unbegun::Kept(_)));
+            #[cfg(test)]
+            if let (Some(late), Some(met)) = (&mut self.late, met) {
+                late.push((id, met));
+            }
+            if let Some(outcome) = begun.filter(|_| !kept) {
+                ended.push((id, outcome));
             }
         }
         self.through = through;
@@ -1407,7 +1418,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             }
             (Op::Fill, Some(body)) => match self.pool.and_then(Pool::arriving) {
                 Some((pool, arrival)) => self.ready(id, request, (pool, arrival)),
-                None => self.fill(id, request, (class, body)),
+                None => self.fill(id, request, (class, body, None)),
             },
             (Op::Invalidate, _) => self.invalidate(id, request.key, request.version),
         }
