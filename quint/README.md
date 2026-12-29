@@ -4680,11 +4680,11 @@ of one level on a unit are both withheld.
 
 The replay in `storage/recovery/delta_replay.rs` classes a first hole above
 the certified end by the same rule: a block states its distance from its
-command's first LSN, 0 to 63, under its checksum (BLOCK-NAMES-COMMAND of
+command's first LSN, 0 to 255, under its checksum (BLOCK-NAMES-COMMAND of
 `storage/recovery/delta.rs`), and a checked block of a command that starts
 above the hole makes it damage. A writer of run form 2 sends up to 64 blocks in
-a command on `hdd` and 1 on `nvme` and `ebs`, and this build sends 1 on every
-kind. Distance from the hole alone cannot tell a lost block from a torn
+a command on `hdd` and 1 on `nvme` and `ebs`, a writer of run form 3 sends up
+to 256 on `hdd`, and this build sends 1 on every kind. Distance from the hole alone cannot tell a lost block from a torn
 command: `mutant-reader-by-distance` is that rule in the model, and
 it takes a lost block with a later command's block one LSN behind it for the
 tail. The replay through the restarts of a chain writes each block under the

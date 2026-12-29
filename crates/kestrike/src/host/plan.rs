@@ -463,7 +463,7 @@ fn suffix_bounds(
         },
         (false, true) if run > 1 => SuffixBounds {
             limits: SuffixLimits {
-                queue_blocks: queue,
+                queue_blocks: queue.min(SUFFIX.limits.uncertified as usize),
                 ..SUFFIX.limits
             },
             ..SUFFIX
@@ -1395,7 +1395,8 @@ impl Plan {
         }
         let row = AttachShape::facts(kind);
         let receive = receive(&shaped, &grant, row.puts, row.lends_large);
-        let pools = pools(commands, report, &shaped, receive);
+        let maintenance = AttachShape::maintenance_bytes(kind, shaped.shape.buffer_bytes);
+        let pools = pools(commands, report, &shaped, (receive, maintenance));
         let backing = arena_of(&storage, &pools).validate();
         let backing = backing
             .map(|arena| arena.charge())
@@ -2174,7 +2175,12 @@ fn receive(shaped: &Shaped, grant: &HostGrant, most: u32, lends_large: bool) -> 
 /// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the
 /// attach shape's length, `commands` buffers for the reservation commands, each long enough for a report of
 /// `report` bytes, and the two packet kinds, with `receive` buffers in the packet receive pool.
-fn pools(commands: u32, report: u32, shaped: &Shaped, receive: u32) -> Vec<PoolSpec> {
+fn pools(
+    commands: u32,
+    report: u32,
+    shaped: &Shaped,
+    (receive, maintenance): (u32, u32),
+) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -2190,7 +2196,7 @@ fn pools(commands: u32, report: u32, shaped: &Shaped, receive: u32) -> Vec<PoolS
         pool(
             PoolKind::Maintenance,
             shaped.maintenance_buffers(),
-            buffer_bytes,
+            maintenance,
         ),
         pool(PoolKind::PacketReceive, receive, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),

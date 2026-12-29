@@ -518,6 +518,19 @@ impl ShapeHeld {
     }
 }
 
+// Each kind's run form lies in the range this build writes, and its run fits the distance byte.
+const _: () = {
+    let written = (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_LONG);
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    let mut at = 0;
+    while at < kinds.len() {
+        let form = AttachShape::run_form(kinds[at]);
+        assert!(written.0 <= form && form <= written.1);
+        assert!(AttachShape::suffix_run(kinds[at]) <= 256);
+        at += 1;
+    }
+};
+
 impl AttachShape {
     /// The `ebs` shape supports eight concurrent whole-object reads of single-extent objects.
     ///
@@ -836,7 +849,7 @@ impl AttachShape {
     /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Hdd => 64,
+            DeviceKind::Hdd => 256,
             DeviceKind::Nvme | DeviceKind::Ebs => 1,
         }
     }
@@ -846,6 +859,16 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme | DeviceKind::Hdd => 65_536,
             DeviceKind::Ebs => 16_384,
+        }
+    }
+
+    /// `maintenance_bytes` returns the larger of `buffer_bytes` and the bytes of `suffix_run(kind)` delta blocks.
+    pub(crate) const fn maintenance_bytes(kind: DeviceKind, buffer_bytes: u32) -> u32 {
+        let run = Self::suffix_run(kind).saturating_mul(super::super::recovery::UNIT_BYTES);
+        if run > buffer_bytes as u64 {
+            run as u32
+        } else {
+            buffer_bytes
         }
     }
 
@@ -869,7 +892,7 @@ impl AttachShape {
     pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
         match kind {
             DeviceKind::Nvme => 128,
-            DeviceKind::Hdd => 144,
+            DeviceKind::Hdd => 1_100,
             DeviceKind::Ebs => 8,
         }
     }
@@ -883,7 +906,19 @@ impl AttachShape {
 
     pub(crate) const RUN_FORM_WRITTEN: u32 = 2;
 
+    /// `RUN_FORM_LONG` is the run form of a command of more than 64 blocks.
+    pub(crate) const RUN_FORM_LONG: u32 = 3;
+
     pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 4);
+
+    /// `run_form` returns `RUN_FORM_LONG` when `suffix_run(kind)` exceeds 64 blocks and `RUN_FORM_WRITTEN` otherwise.
+    pub(crate) const fn run_form(kind: DeviceKind) -> u32 {
+        if Self::suffix_run(kind) > 64 {
+            Self::RUN_FORM_LONG
+        } else {
+            Self::RUN_FORM_WRITTEN
+        }
+    }
 
     pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
 

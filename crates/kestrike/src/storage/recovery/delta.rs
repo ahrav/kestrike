@@ -57,7 +57,7 @@ const COUNT_AT: usize = 8;
 const COMMAND_AT: usize = 9;
 
 /// The most blocks one write command of a suffix log carries. A writer states a distance below it.
-pub const COMMAND_BLOCKS: u64 = 64;
+pub const COMMAND_BLOCKS: u64 = 256;
 
 /// The most blocks of one write command that a reader admits on every device kind. The distance byte holds each
 /// distance below it.

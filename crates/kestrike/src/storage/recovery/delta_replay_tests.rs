@@ -3981,11 +3981,11 @@ fn one_command(session: u64, records: &[(u64, Record)]) -> Medium {
 }
 
 #[test]
-fn the_kinds_other_than_hdd_carry_one_suffix_block_a_command_and_hdd_64() {
+fn the_kinds_other_than_hdd_carry_one_suffix_block_a_command_and_hdd_256() {
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
     use crate::storage::device::AttachShape;
-    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, 64]);
-    assert_eq!(COMMAND_BLOCKS, 64);
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, 256]);
+    assert_eq!(COMMAND_BLOCKS, 256);
 }
 
 #[test]
@@ -4574,7 +4574,7 @@ fn an_unread_block_behind_a_tail_hole_inside_the_command_s_length_holds_the_load
     assert_eq!(unread.entries, vec![x, a]);
 }
 
-const COMMAND: u64 = COMMAND_BLOCKS;
+const COMMAND: u64 = 64;
 const LONG: u64 = COMMAND_BLOCKS_READ;
 
 struct Commands {

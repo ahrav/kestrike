@@ -64,7 +64,7 @@ an NVMe device and a rotating disk the
 floor is one slot in
 256, up to 4,096: 3,906 at 1,000,000 keys, where the removals of a full
 journal queue of 128 blocks hold 2,816 slots at 22 fills a block and those
-of 144 blocks 3,168
+of 1,100 blocks 24,200, above the floor on a rotating disk
 (`free_slot_share` in `crates/kestrike/src/storage/device/shape.rs`). A
 PUT takes a free slot while the slot of
 the object it evicts waits for the journal's block.
@@ -264,9 +264,9 @@ from the layout's entries:
   policy's side list, the arena's backing, the pool's lists of slots by
   place, 4,096 bytes for each block of the journal's queue, a fifth of
   1,073,741,824 bytes for the shard's coverage, and a thirty-second of that
-  sum. The queue is 8 blocks on an EBS volume, 144 on a rotating disk whose
-  delta region holds 1,024 blocks or more, and 128 on an NVMe device whose
-  delta region holds its row
+  sum. The queue is 8 blocks on an EBS volume, 256 on a rotating disk whose
+  delta region holds 1,024 blocks or more and 1,100 where it holds its row,
+  and 128 on an NVMe device whose delta region holds its row
   (`suffix_queue` in `crates/kestrike/src/storage/device/shape.rs`). The
   lists take 8 bytes an entry
   and 4 bytes for each 256 payload units, and the volume's attach allocates
@@ -1017,9 +1017,11 @@ writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 40 request slots, and gives each of two clients a share of 20 and a session
 20 slots, 16 of them for a client's puts. At most 32 writes stand open at the
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
-16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
-of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 82,826,192 bytes inside its
+16 maintenance buffers and 1,112 receive buffers: 79,691,776 bytes, 38 pages
+of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
+one journal command, where it held 262,144: the arena of an owner on `hdd`
+grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
+volume of 1 GiB, an owner on `hdd` charges 95,409,104 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
 stages and the capture's side list, where one on `ebs` charges 59,006,424;
 the charge grows with `keys_max`.
@@ -1106,11 +1108,11 @@ record, so a return to that build takes a new volume, which starts cold.
   the prefix and, for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB,
   2,277,516,648 bytes to the most a start charges, since a warm start is
   charged the records of every block of a full region: on `hdd`
-  3,724,270,968 bytes over 65,539 blocks where 16,387 take 1,446,754,320,
+  3,741,285,240 bytes over 65,539 blocks where 16,387 take 1,463,768,592,
   and on `nvme` 3,718,264,704 where they take 1,440,748,056. The three
-  budgets of an owner of 16,384 such keys sum to 4,687,261,494 bytes on
-  `hdd` and 4,691,908,356 on `nvme`, where 2,415,919,104 held a region of
-  16,387 blocks. A start whose host reports less memory available than that
+  budgets of an owner of 16,384 such keys sum to 4,704,275,766 bytes on
+  `hdd` and 4,691,908,356 on `nvme`, where 2,426,759,118 on `hdd` and
+  2,415,919,104 on `nvme` held a region of 16,387 blocks. A start whose host reports less memory available than that
   sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
   region reads 268,447,744 bytes of delta blocks, in 1,025 commands of
@@ -1217,13 +1219,13 @@ every reach:
   where its delta region holds 8,192 blocks or more, a sizing of 2,048 keys
   or more: it reserves 2,048 blocks at a step, asks its store steps 1,024
   blocks ahead of each bound, and its roll is due 1,024 blocks ahead of the
-  last. A rotating disk holds 2,048 and 144 over such a region, with the
-  step and the margin of an NVMe device, and 256 and 144 over a smaller one
+  last. A rotating disk holds 2,048 and 1,100 over such a region, with the
+  step and the margin of an NVMe device, and 256 and 256 over a smaller one
   of 1,024 blocks or more. An EBS volume holds 2,048 and 8 over such a
   region, with the step and the margin of an NVMe device, and 256 and 8 over
   a smaller one of 1,024 blocks or more. A region that does not hold its kind's row keeps
   256, 256 and 128 from 1,024 blocks (`SUFFIX`), with a queue of 8 and on a
-  rotating disk of 144, and 64, 64 and 32 below,
+  rotating disk of 256, and 64, 64 and 32 below,
   a sizing of fewer than 256 keys (`SUFFIX_SMALL`), so
   the layout of a volume in service stands as it is. The blocks above the
   certified end are those a
@@ -1242,8 +1244,8 @@ every reach:
   The queue is what a cut finds unwritten. While one block's write is
   stalled the log goes on taking records until the queue is full, and a
   power cut or a killed process then loses the queue's blocks: at most 128
-  on an NVMe device, 2,816 fills where a block holds 22, 144 on a rotating
-  disk, 3,168 fills, and 8 blocks on
+  on an NVMe device, 2,816 fills where a block holds 22, 1,100 on a rotating
+  disk, 24,200 fills, and 8 blocks on
   an EBS volume. Each lost fill is a cached object that the next start
   reads missing. An acknowledged INVALIDATE is not among them: its coverage
   write commits in the store ahead of its acknowledgment, and the
@@ -1306,14 +1308,14 @@ every reach:
   blocks a second at each pace: the records gather behind
   the write in flight, so the EBS volume and the rotating disk keep their
   age.
-  On a rotating disk one write command carries up to 64 sealed blocks
+  On a rotating disk one write command carries up to 256 sealed blocks
   (`suffix_run` in `crates/kestrike/src/storage/device/shape.rs`). A sealed
-  block waits up to 215 milliseconds for more and goes at once when 64
+  block waits up to 215 milliseconds for more and goes at once when 256
   blocks wait, at a pass's cut, at a planned exit, when half the queue's
   blocks wait, when the Headroom stage waits for a retired extent and when
   it finds no free slot while an evicted slot awaits its block. A
   plan on a rotating disk whose delta region holds 1,024 blocks or more
-  lets 144 sealed blocks await their write, where a plan on an EBS
+  lets 256 sealed blocks await their write, where a plan on an EBS
   volume lets 8. On the plan's
   simulated disk, which answered each command in 3,356 microseconds, 7,150
   fills a second filled 306 blocks a second. With one block a command and

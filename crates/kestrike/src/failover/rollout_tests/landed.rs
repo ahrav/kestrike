@@ -78,7 +78,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 3), (2, 2)),
+    ("SuffixRun", (0, 4), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -1129,55 +1129,76 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
 }
 
 #[test]
-fn this_build_writes_named_runs_so_it_stands_beside_a_reader_of_them_and_is_refused_beside_each_build_that_reads_run_forms_below_2()
+fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_that_reads_run_forms_below_3_in_both_roles_and_both_orders()
  {
+    use crate::bind::DeviceKind;
+    use crate::storage::AttachShape;
     let current = FormatSet::current();
     let run = Family::SuffixRun;
-    let with = |reads: (u32, u32), writes: u32| {
+    let with = |reads: (u32, u32), writes: (u32, u32)| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
-        rows[run.position()] = Versions {
-            reads,
-            writes: (writes, writes),
-        };
+        rows[run.position()] = Versions { reads, writes };
         FormatSet::new(rows).expect("a set that reads what it writes")
     };
-    let earlier = with((0, 1), 0);
-    let reader = with((0, 2), 0);
-    let writer = with((0, 3), 2);
-    let single = with((0, 0), 0);
+    let single = with((0, 0), (0, 0));
+    let earlier = with((0, 1), (0, 0));
+    let named_reader = with((0, 2), (0, 0));
+    let named_writer = with((0, 2), (2, 2));
+    let long_reader = with((0, 3), (2, 2));
+    let writer = with((0, 4), (2, 3));
     assert_eq!(
         current, writer,
-        "this build reads run forms 0 to 3 and writes form 2"
+        "this build reads run forms 0 to 4 and writes forms 2 and 3"
+    );
+    assert_eq!(
+        [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(AttachShape::run_form),
+        [2, 2, 3],
+        "form 3 is the form of hdd alone"
     );
     for rollback in [false, true] {
         for (one, other, named) in [
             (
                 &earlier,
-                &reader,
-                "a reader of run forms 0 to 1 and the landed reader of named runs",
+                &named_reader,
+                "a reader of run forms 0 to 1 and the reader of named runs",
             ),
             (
-                &reader,
-                &writer,
-                "the landed reader of named runs and this build",
+                &named_reader,
+                &named_writer,
+                "the reader of named runs and their writer",
             ),
             (
                 &single,
-                &reader,
-                "a reader of single blocks and the landed reader of named runs",
+                &named_reader,
+                "a reader of single blocks and the reader of named runs",
+            ),
+            (
+                &named_writer,
+                &long_reader,
+                "the writer of named runs and the reader of longer commands",
+            ),
+            (
+                &long_reader,
+                &writer,
+                "the reader of longer commands and this build",
             ),
         ] {
             assert_eq!(compatible(one, other, rollback), Ok(()), "{named}");
             assert_eq!(compatible(other, one, rollback), Ok(()), "{named}");
         }
-        for (earlier, named) in [(&earlier, "run forms 0 to 1"), (&single, "single blocks")] {
+        for (less, named) in [
+            (&single, "single blocks"),
+            (&earlier, "run forms 0 to 1"),
+            (&named_reader, "run forms 0 to 2, which writes form 0"),
+            (&named_writer, "run forms 0 to 2, which writes form 2"),
+        ] {
             assert_eq!(
-                compatible(&writer, earlier, rollback),
+                compatible(&writer, less, rollback),
                 Err(FormatRefusal::TargetReads(run)),
                 "a rollback or a start from this build to a reader of {named}"
             );
             assert_eq!(
-                compatible(earlier, &writer, rollback),
+                compatible(less, &writer, rollback),
                 Err(FormatRefusal::PresentReads(run)),
                 "a start or a rollback of this build over a reader of {named}"
             );
