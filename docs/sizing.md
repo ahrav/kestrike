@@ -661,7 +661,8 @@ the device posted with a success status:
   256 keys and 64 at 64 keys. Four passes that far apart span the region, so
   the delta blocks end a tenure and its slots outlast them. A tenure on an
   empty volume publishes at its open, and so does one that opens with its
-  capacity more than 128 blocks under its last block. In a delta region of
+  capacity more than 128 blocks under its last block, or 1,024 under the row
+  of an NVMe device. In a delta region of
   fewer than 1,024 blocks that distance is 32 blocks. A tenure that starts
   warm on fewer publishes at its first ceiling, over its predecessor's
   checkpoint. A pass that the suffix asks takes a slot as well. An owner
@@ -711,7 +712,7 @@ the device posted with a success status:
   are asked half as many ahead of each bound. An EBS volume and a rotating
   disk hold 256 and 8: they reserve 256 blocks at a step, and their roll is
   due 128 blocks ahead of the last. An NVMe device holds 2,048 and 128
-  where its delta region holds 8,192 blocks or more, a sizing of 2,048 keys
+  where its delta region holds 16,384 blocks or more, a sizing of 4,096 keys
   or more: it reserves 2,048 blocks at a step, asks its store steps 1,024
   blocks ahead of each bound, and its roll is due 1,024 blocks ahead of the
   last. A region that does not hold its kind's row keeps 256, 256 and 128
@@ -922,7 +923,14 @@ the blocks left are 128 and twice what a pass lets in, and at most half the
 delta blocks; a tenure that has published nothing of its own counts the
 first of the two to its capacity.
 In a delta region of fewer
-than 1,024 blocks each 128 of this paragraph reads 32. What a pass lets in is its
+than 1,024 blocks each 128 of this paragraph reads 32, and under the row of
+an NVMe device 1,024.
+A tenure whose predecessor's reserved end stands within a step of its
+capacity reserves the blocks that the capacity leaves and opens its journal;
+where fewer than 6 blocks are left it opens with its journal closed, and
+each PUT ends failed and each removal of a resident waits until its first
+pass has published.
+What a pass lets in is its
 time at the tenure's own pace, the highest of
 the last two view periods in which a change came and the one that runs, which
 counts once a quarter view period has passed since the turn before its first
@@ -989,18 +997,19 @@ So the delta blocks bound what an owner takes in the long run:
   checkpoint slot again once its own settled checkpoint no longer needs it,
   so neither the blocks nor the slots end the tenure. A checkpoint pass is
   due 128 blocks, or 32 in a delta region of fewer than 1,024
-  blocks, and the blocks that a pass lets in ahead of the last block
+  blocks and 1,024 under the row of an NVMe device, and the blocks that a
+  pass lets in ahead of the last block
   the settled cut allows, and the
   settled publication of that pass gives the tenure the region's blocks
   above its cut. A pass that lets in the whole region or more is due those
-  32 or 128 blocks ahead of that last block alone: the log fills during
+  32, 128 or 1,024 blocks ahead of that last block alone: the log fills during
   such a pass wherever it starts, and the cut of a pass that starts there
   gives the tenure the region less those blocks. That holds while the
   log's head rises: once the head has stood for a view period such a pass
   is due as every other is, by the blocks it lets in, so a burst that ends
   short of those last blocks gets its pass in the quiet behind it and the
   next burst finds the region whole. A tenure that opens with the settled cut more than those
-  32 or 128 blocks under its first block has published nothing of its own
+  32, 128 or 1,024 blocks under its first block has published nothing of its own
   and starts a pass at its open. This rests on the premise
   COMPLETED-LANDS-NO-LATER of
   [the storage assumptions](storage-assumptions.md), and it ends for a
@@ -1009,7 +1018,7 @@ So the delta blocks bound what an owner takes in the long run:
   those ends: that tenure holds each block and each slot
   once from there on, and its last block is the last of the region's blocks
   from its first. Where that write finds the tenure inside those blocks, its
-  roll is due those 32 or 128 blocks ahead of its last block. Where it finds
+  roll is due those 32, 128 or 1,024 blocks ahead of its last block. Where it finds
   the tenure past them, the tenure has no block left: each PUT ends failed
   and each removal that needs a record is refused until a new tenure serves,
   and its roll is due at once. A due roll of such a tenure starts whatever

@@ -1260,19 +1260,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "An EBS volume and a rotating disk hold {above} and {queue}: they reserve {step} blocks at a step, and \
          their roll is due {ahead} blocks ahead of the last."
     ));
-    // The row of an NVMe device, where the region holds it: a sizing of 2,048 keys is the least.
+    // The row of an NVMe device, where the region holds it twice: a sizing of 4,096 keys is the least.
     let row = bounds_at(Some(Nvme), 4096);
-    let held = 2 * (row.step + row.margin) + row.limits.uncertified;
+    let held = 2 * (2 * (row.step + row.margin) + row.limits.uncertified);
     let just = (
-        sized(GIB, 2047, 4096).delta_blocks,
-        sized(GIB, 2048, 4096).delta_blocks,
+        sized(GIB, 4095, 4096).delta_blocks,
+        sized(GIB, 4096, 4096).delta_blocks,
     );
     assert!(just.0 < held && held <= just.1, "{just:?} about {held}");
-    assert_eq!((row.step, row.margin), (held / 4, held / 8));
-    assert_eq!(bounds_at(Some(Nvme), 2048), row);
-    assert_eq!(bounds_at(Some(Nvme), 2047).limits.uncertified, above);
+    assert_eq!((row.step, row.margin), (held / 8, held / 16));
+    assert_eq!(bounds_at(Some(Nvme), 4095).limits.uncertified, above);
+    assert_eq!(bounds_at(Some(Nvme), 2048).limits.uncertified, above);
     page.states(&format!(
-        "An NVMe device holds {} and {} where its delta region holds {} blocks or more, a sizing of 2,048 keys \
+        "An NVMe device holds {} and {} where its delta region holds {} blocks or more, a sizing of 4,096 keys \
          or more: it reserves {} blocks at a step, asks its store steps {} blocks ahead of each bound, and its \
          roll is due {} blocks ahead of the last.",
         grouped(row.limits.uncertified),
@@ -1497,8 +1497,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "A tenure on an empty volume publishes at its open, and so does one that opens with its capacity more \
-         than {} blocks under its last block.",
-        SUFFIX.margin
+         than {} blocks under its last block, or {} under the row of an NVMe device.",
+        SUFFIX.margin,
+        grouped(row.margin)
     ));
     // The roll comes due `margin` blocks before the last delta block. The preceding checkpoint pass admits one
     // block.

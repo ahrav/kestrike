@@ -94,18 +94,21 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
 }
 
 /// The row of `nvme` is 2,048 blocks above the certified end and 128 blocks not yet durable; its step is the first
-/// and its margin half of it, so the region it needs is `2 * (2,048 + 1,024) + 2,048` blocks. A layout holds four
-/// delta blocks a key and three more, so 2,048 keys are the fewest whose region holds the row. A volume and a
-/// rotating disk keep 256 and 8 over every region of 1,024 blocks or more.
+/// and its margin half of it, so two steps with their margins and the blocks above the certified end are
+/// `2 * (2,048 + 1,024) + 2,048` blocks. Its step is longer than a volume's, so the row stands where the region
+/// holds those blocks twice, 16,384: behind a planned exit the cut lies up to half the region under the head. A
+/// layout holds four delta blocks a key and three more, so 4,096 keys are the fewest whose region holds the row,
+/// and an `nvme` plan of fewer keys keeps 256 and 8. A volume and a rotating disk keep 256 and 8 over every
+/// region of 1,024 blocks or more.
 #[test]
-fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_8192_blocks_or_more_and_the_other_kinds_keep_256_and_8()
+fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_16384_blocks_or_more_and_the_other_kinds_keep_256_and_8()
  {
-    assert_eq!(2 * (2_048 + 1_024) + 2_048, 8_192);
+    assert_eq!(2 * (2 * (2_048 + 1_024) + 2_048), 16_384);
     let nvme = Some(DeviceKind::Nvme);
     let row = (2_048, 128, 2_048, 1_024);
     assert_eq!(sized(4_096, nvme), (16_387, row, 250_000));
-    assert_eq!(sized(2_048, nvme), (8_195, row, 250_000));
-    assert_eq!(sized(2_047, nvme), (8_191, WIDE, 250_000));
+    assert_eq!(sized(4_095, nvme), (16_383, WIDE, 250_000));
+    assert_eq!(sized(2_048, nvme), (8_195, WIDE, 250_000));
     for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
         assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
         assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");

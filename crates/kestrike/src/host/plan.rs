@@ -388,13 +388,19 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
 
 /// The device kind supplies the row's `uncertified` and `queue` limits through `AttachShape::suffix_uncertified` and
 /// `AttachShape::suffix_queue`. With `step = uncertified` and `margin = uncertified / 2`, `suffix_bounds` returns
-/// the row when `held <= region`, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
-/// arithmetic. A smaller region takes [`SUFFIX`] from [`SUFFIX_REGION`] blocks and [`SUFFIX_SMALL`] below it. Every
-/// result carries `flush_ns`.
+/// the row when the region holds it, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
+/// arithmetic: `held <= region` for a row of [`SUFFIX`]'s step or a shorter one, and `2 * held <= region` for a row
+/// of a longer step. Behind a planned exit the cut lies up to half the region under the head, and the next
+/// tenure's first step and the step ahead of it lie above that. A smaller region takes [`SUFFIX`] from
+/// [`SUFFIX_REGION`] blocks and [`SUFFIX_SMALL`] below it. Every result carries `flush_ns`.
 fn suffix_bounds(flush_ns: u64, (uncertified, queue): (u64, usize), region: u64) -> SuffixBounds {
     let (step, margin) = (uncertified, uncertified / 2);
     let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
-    let bounds = match (held <= region, SUFFIX_REGION <= region) {
+    let needed = match step > SUFFIX.step {
+        true => held.saturating_mul(2),
+        false => held,
+    };
+    let bounds = match (needed <= region, SUFFIX_REGION <= region) {
         (true, _) => SuffixBounds {
             limits: SuffixLimits {
                 queue_blocks: queue,
