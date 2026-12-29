@@ -226,7 +226,8 @@ pub(crate) fn admitted(owners: u8) -> super::Admitted {
     let (setup, several) = (Setup::new(), ranges(owners));
     let cost = several.cost().unwrap();
     let permitted: Vec<u32> = (0..cost.processors() as u32).collect();
-    let locks = stated(setup.host(), cost.memory(), cost.hugepages());
+    let heap = 8;
+    let locks = stated(setup.host(), cost.memory(), cost.hugepages() + heap);
     let seating = Seating {
         permitted: &permitted,
         standing: 64,
