@@ -11,7 +11,7 @@ use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
 use crate::net::{
     Bundle, DatagramError, Datagrams, DropReason, HEADER_LEN, Header, KIND_AT, Keys, Kind,
-    Outgoing, Owner, PacketLease, PacketPool, Received, parse,
+    Outgoing, Owner, OwnerConfig, PacketLease, PacketPool, PutConfig, Received, parse,
 };
 use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, arena, storage};
 use crate::storage::store::Client as StoreClient;
@@ -32,6 +32,18 @@ const CLASSES: [Class; 2] = [
 ];
 const LARGE: u32 = 20_010;
 const SMALL: u32 = 900;
+
+/// The owner admits more PUTs than its peers hold at once, so a record that still drains refuses no fill behind it.
+const ROOMY: OwnerConfig = OwnerConfig {
+    request_slots: 6,
+    peer_requests: 3,
+    put: PutConfig {
+        puts: 4,
+        peer_puts: 2,
+        ..OWNER.put
+    },
+    ..OWNER
+};
 
 struct Scene<'p, 's, 'a, 'm> {
     owner: Owner<'s, 'a, 'm, TestPlatform, SimDisk, Tapped<'a>>,
@@ -184,7 +196,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
         seen: Rc::clone(&seen),
     };
     let mut budget = EngineBudget::new(1 << 26);
-    let mut owner = Owner::start(OWNER, bundle, keys, transport, &receive, &mut budget)
+    let mut owner = Owner::start(ROOMY, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
     let coverage = asked.fenced.then(|| {
@@ -468,5 +480,47 @@ fn a_fill_behind_a_get_of_its_own_key_waits_for_the_miss() {
                 assert!(pair[1].sent >= pair[0].end, "{pair:?}");
             }
         }
+    });
+}
+
+/// Two sessions keep 24 laid bodies each, so 64 fills that stay unsent fill both unless their buffers go back.
+#[test]
+fn a_body_laid_for_a_fill_that_stays_unsent_gives_its_buffers_to_the_fills_behind_it() {
+    let asked = Asked {
+        ahead: true,
+        rings: (64, 256),
+        ..PLAIN
+    };
+    scene(asked, |mut scene| {
+        ready(&mut scene);
+        scene.answered(&[send(Op::Fill, 1, 1)]);
+        let pair = |at| {
+            let get = Planned {
+                at,
+                ..send(Op::Get, 1, 1)
+            };
+            let fill = Planned {
+                op: Op::Fill,
+                behind: true,
+                ..get
+            };
+            [get, fill]
+        };
+        let mut sends: Vec<_> = (0..64)
+            .flat_map(|at| pair(50_000_000 + at * 1_000_000))
+            .collect();
+        sends.push(Planned {
+            at: 200_000_000,
+            ..send(Op::Fill, 2, 1)
+        });
+        let answers = scene.answered(&sends);
+        for pair in answers[..128].chunks(2) {
+            assert_eq!(
+                (pair[0].end_kind, pair[1].end_kind),
+                (End::Hit, End::Unsent)
+            );
+        }
+        let last = answers[128];
+        assert_eq!((last.end_kind, last.copied), (End::Stored, false));
     });
 }
