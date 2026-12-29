@@ -916,13 +916,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         record.token = None;
-        counted(
+        let at_bar = counted(
             &mut self.touches,
             self.descriptor,
             self.session,
             record,
             &record.command,
         );
+        if let Some(touches) = self.touches.as_mut() {
+            record.due = touches.source(at_bar, record.whole(), record.command.len);
+        }
         debug_assert!(
             self.read_free < self.read_commands,
             "a read terminal applies to a command the share counts"

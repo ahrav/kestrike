@@ -285,3 +285,122 @@ fn the_stretch_figure_is_the_most_that_one_16_gib_stretch_took() {
         "five in the second stretch, one in the first, and two blocks of a command across the edge in the stretch of its first byte"
     );
 }
+
+#[test]
+fn a_volume_is_eligible_where_its_reads_move_7_500_bytes_or_more_for_each_block_touched() {
+    let session = 5 << 32 | 1;
+    let mut one_page = Touches::new(4, 1 << 30);
+    for _ in 0..100 {
+        one_page.read(Some((0, 1)), session, 0, 4_096);
+    }
+    let report = one_page.report();
+    assert_eq!(
+        (report.bytes, report.blocks, report.eligible),
+        (409_600, 100, false),
+        "4,096 bytes a block"
+    );
+    let mut two_pages = Touches::new(4, 1 << 30);
+    for place in 0..16 {
+        two_pages.read(None, session, place * 4_096, 8_192);
+    }
+    let report = two_pages.report();
+    assert_eq!(
+        (report.bytes, report.blocks, report.eligible),
+        (131_072, 17, true),
+        "two pages at each of a block's 16 places cross 17 blocks: 7,710 bytes a block"
+    );
+    for place in 0..16 {
+        two_pages.read(None, session, place * 4_096, 4_096);
+    }
+    let report = two_pages.report();
+    assert_eq!(
+        (report.bytes, report.blocks, report.eligible),
+        (196_608, 33, false),
+        "as many one-page reads beside them: 5,957 bytes a block"
+    );
+}
+
+#[test]
+fn a_hit_is_a_source_only_at_its_bar_whole_longer_than_one_page_and_in_an_eligible_volume() {
+    let mut touches = Touches::new(4, 1 << 30);
+    touches.read(None, 1, 0, 8_192);
+    assert!(touches.report().eligible, "premise");
+    let rows = [
+        ((true, true, 8_192), true),
+        ((false, true, 8_192), false),
+        ((true, false, 8_192), false),
+        ((true, true, 4_096), false),
+        ((true, true, 4_608), true),
+    ];
+    let mut due = 0;
+    for ((at_bar, whole, len), source) in rows {
+        assert_eq!(
+            touches.source(at_bar, whole, len),
+            source,
+            "{at_bar} {whole} {len}"
+        );
+        due += u64::from(source);
+        assert_eq!(touches.report().due, due);
+    }
+    let mut small = Touches::new(4, 1 << 30);
+    small.read(None, 1, 0, 4_096);
+    assert!(
+        !small.source(true, true, 8_192),
+        "a volume of one-page hits"
+    );
+}
+
+#[test]
+fn a_three_unit_object_s_hit_falls_due_at_its_bar_and_a_one_page_object_s_never_does() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let large = publish(&storage, &mut dev, 1, THREE_UNITS);
+    for _ in 0..3 * PAGE_TOUCHES {
+        assert_eq!(dev.read(&large), bytes(THREE_UNITS, 1));
+    }
+    let after_large = dev.volume.read_count().expect("nvme counts");
+    assert!(
+        after_large.eligible && after_large.due >= 1 && after_large.due == after_large.past_bar,
+        "{after_large:?}"
+    );
+    let small = publish(&storage, &mut dev, 2, 3_000);
+    for _ in 0..PAGE_TOUCHES {
+        assert_eq!(dev.read(&small), bytes(3_000, 2));
+    }
+    let after_small = dev.volume.read_count().expect("nvme counts");
+    assert!(after_small.eligible, "{after_small:?}");
+    assert_eq!(after_small.due, after_large.due, "a one-page hit stays out");
+    assert!(
+        after_small.past_bar > after_large.past_bar,
+        "the one-page object reached its bar: {after_small:?}"
+    );
+    drop((large, small));
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_volume_of_one_page_hits_is_not_eligible_and_none_of_its_hits_falls_due() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let small = publish(&storage, &mut dev, 1, 3_000);
+    for _ in 0..2 * PAGE_TOUCHES {
+        assert_eq!(dev.read(&small), bytes(3_000, 1));
+    }
+    let report = dev.volume.read_count().expect("nvme counts");
+    assert_eq!(
+        (report.bytes, report.blocks, report.eligible, report.due),
+        (
+            u64::from(2 * PAGE_TOUCHES) * 4_096,
+            u64::from(2 * PAGE_TOUCHES),
+            false,
+            0
+        )
+    );
+    assert!(report.past_bar >= u64::from(PAGE_TOUCHES), "{report:?}");
+    drop(small);
+    settle(&mut dev.volume, &dev.control);
+}
