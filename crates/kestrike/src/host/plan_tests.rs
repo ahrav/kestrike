@@ -4825,6 +4825,9 @@ mod get_window;
 #[path = "plan_life_tests.rs"]
 mod life;
 
+#[path = "plan_put_flows_tests.rs"]
+mod put_flows;
+
 #[path = "plan_places_tests.rs"]
 mod places;
 

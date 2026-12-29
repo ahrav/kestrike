@@ -80,14 +80,19 @@ use crate::storage::{
 
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::PeerId;
-use super::fetch::{FetchCoreError, Releases};
+use super::fetch::{FetchCoreError, GAP_WAIT_US, Releases};
 use super::frame::{Header, Kind, PUT_AHEAD, Status, put_offset, put_pad};
-use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
+use super::geometry::{FLOWS, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::Operation;
 use super::requests::RequestId;
 use super::serve::header;
 use super::session::Admitted;
 use super::slot_index::{Marks, Timers};
+
+/// When bit 0 represents fragment `i + FLOWS`, `OWN_FLOW` selects the receipt bits for fragment `i`'s flow.
+const OWN_FLOW: u64 = 0x0101_0101_0101_0101;
+
+const _: () = assert!(FLOWS == 8, "`OWN_FLOW` has one bit in eight");
 
 const PARKED: u8 = 1;
 const ARMED: u8 = 2;
@@ -369,17 +374,6 @@ impl Upload {
     }
 }
 
-/// Whether a held fragment counts as sent, and whether a report that the transport left its DATA frame unsent takes that back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sent {
-    /// The fragment awaits its first send that stands: its frame is still to be taken, or a report named each send of it unsent.
-    No,
-    /// One send took the frame. The report of that send's batch may still name the frame unsent, which takes the count back.
-    First,
-    /// A send took the frame again after an earlier one stood, so the fragment counts as sent whatever the later reports name.
-    Stood,
-}
-
 /// [`writable`](Self::writable) returns the bytes only while the slot holds no fragment and the buffer has no device reference. A device reference keeps the slot held until the reference ends, so the bytes a device reads stay fixed.
 pub struct SourceSlot<'a> {
     buffer: Buffer<'a>,
@@ -394,8 +388,8 @@ pub struct SourceSlot<'a> {
     guard_us: u64,
     /// Whether the held fragment waits for a send.
     due: bool,
-    /// Whether the held fragment counts as sent; `fill` starts each fragment at `No`.
-    sent: Sent,
+    /// The sends that took the held fragment's frame, at most `u8::MAX`.
+    sends: u8,
     /// The crc32c of the held fragment's bytes, as the frame's body crc carries it.
     crc: u32,
 }
@@ -411,13 +405,18 @@ impl<'a> SourceSlot<'a> {
             next: None,
             guard_us: 0,
             due: false,
-            sent: Sent::No,
+            sends: 0,
             crc: 0,
         }
     }
 
     pub(super) fn crc(&self) -> u32 {
         self.crc
+    }
+
+    /// The sends of the held fragment ahead of the one that took it last.
+    pub(super) fn resends(&self) -> u8 {
+        self.sends.saturating_sub(1)
     }
 
     /// The fragment index of a slot on a chain, which always holds one.
@@ -611,7 +610,7 @@ impl<'a> UploadCore<'a> {
                     next,
                     guard_us,
                     due,
-                    slot.sent,
+                    slot.sends,
                     crc,
                     slot.bytes().to_vec(),
                 )
@@ -839,7 +838,7 @@ impl<'a> UploadCore<'a> {
         slot.next = before;
         slot.guard_us = 0;
         slot.due = true;
-        slot.sent = Sent::No;
+        slot.sends = 0;
         slot.crc = sum;
         match after {
             Some(after) => slots[after as usize].next = Some(at),
@@ -1121,17 +1120,12 @@ impl<'a> UploadCore<'a> {
         }
         let taken = &mut self.slots[at as usize];
         taken.due = false;
-        // A mark this send finds is that of a send that stood: the report of a first send left unsent clears it.
-        taken.sent = if taken.sent == Sent::No {
-            Sent::First
-        } else {
-            Sent::Stood
-        };
+        taken.sends = taken.sends.saturating_add(1);
         // The count passes this fragment where it is the next one, and behind it each sent fragment that follows with no gap.
         let mut next = Some(at);
         while let Some(here) = next {
             let held = &self.slots[here as usize];
-            if held.index() != upload.sent_prefix || held.sent == Sent::No {
+            if held.index() != upload.sent_prefix || held.sends == 0 {
                 break;
             }
             upload.sent_prefix += 1;
@@ -1152,8 +1146,8 @@ impl<'a> UploadCore<'a> {
         let Some(upload) = requests.upload_mut(id) else {
             return;
         };
-        if self.slots[at as usize].sent == Sent::First {
-            self.slots[at as usize].sent = Sent::No;
+        if self.slots[at as usize].sends == 1 {
+            self.slots[at as usize].sends = 0;
             upload.sent_prefix = upload.sent_prefix.min(index);
         }
         if upload
@@ -1275,6 +1269,13 @@ impl<'a> UploadCore<'a> {
                             break;
                         }
                         let hole = rel == 0 || mask & 1 << (rel - 1) == 0;
+                        // A later receipt on the same flow lets a hole bypass the `GAP_WAIT_US` wait; `slot.guard_us` still applies.
+                        let later = mask.checked_shr(rel + FLOWS - 1).unwrap_or(0);
+                        if hole && later & OWN_FLOW == 0 {
+                            let wait_us = now_us.saturating_add(GAP_WAIT_US);
+                            upload.retry_us = upload.retry_us.min(wait_us);
+                            continue;
+                        }
                         if hole && now_us >= slot.guard_us {
                             let slot = &mut self.slots[here as usize];
                             slot.due = true;

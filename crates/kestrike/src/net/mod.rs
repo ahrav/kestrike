@@ -608,11 +608,11 @@ pub use frame::{
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
-pub(crate) use geometry::GET_WINDOW;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
 };
+pub(crate) use geometry::{FLOWS, GET_WINDOW};
 #[cfg(test)]
 pub(crate) use geometry::{gets_backed, read_backed};
 pub use memory::{
