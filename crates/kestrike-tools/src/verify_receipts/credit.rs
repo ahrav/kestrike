@@ -56,7 +56,8 @@ pub trait CheckerAnswers {
 
 /// `CasesGap` returns why the bytes of one of the workspace lane's two outputs of listed cases
 /// that the receipt's `inputs` bind in the evidence directory do not show the one passing run of
-/// each case of the output's list, or `None` where they do.
+/// each case of the output's list and, for the lab step's output, the lane's end line behind those
+/// runs, or `None` where they do.
 pub type CasesGap<'a> = &'a dyn Fn(&Path, &Value) -> Result<Option<Text>, Fault>;
 
 /// The workspace lane's bounds, as the lane script declares them.
@@ -72,7 +73,8 @@ pub struct Workspace<'a> {
     pub tree_mib: Option<&'a Integer>,
     /// The gap of `unheld.txt`, the run of the cases that mount outside the hold.
     pub unheld_gap: CasesGap<'a>,
-    /// The gap of `lab-test.txt`, the run of the owner binary's lab cases in the lab step.
+    /// The gap of `lab-test.txt`, the run of the owner binary's lab cases in the lab step with
+    /// the line behind it by which the lane says that each of its lab commands returned 0.
     pub lab_gap: CasesGap<'a>,
 }
 

@@ -1545,6 +1545,15 @@ workspace() {
   # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
   # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
   # and to the message in the gate's file.
+  # Behind `lab-refused-empty`, the lane case's last probe and the last of the lane's lab commands, the lane
+  # appends one line to lab-test.txt: that each lab command returned 0. Each command of the step and of the
+  # lane case fails the lane where it returns another status than 0, and so does each check of a log's lines
+  # between them, so the line stands only in the log of a run whose every lab command returned 0. A lane that is
+  # lost among those commands leaves a log without the line, though the log may hold each case's passing line:
+  # the test command prints those ahead of its return, and the log stands at its name from the command's start.
+  # The workspace receipt binds the log, and `listed_gap` of the tool `verify-receipts` requires the line there
+  # once and as the log's last line, in these words. The lane appends where the log's name holds a regular file
+  # and no link, and fails where it cannot.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
@@ -1586,6 +1595,9 @@ workspace() {
   rm -f -- "$EVIDENCE/lab-refused-empty.txt" 2> /dev/null || true
   step lab-refused-empty deadline 1m bash scripts/tool.sh lane-probe 101 error "error[E0080]: evaluation panicked: $lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
   set +o noclobber
+  [ -f "$EVIDENCE/lab-test.txt" ] && [ ! -L "$EVIDENCE/lab-test.txt" ] \
+    && printf '%s\n' 'lab commands ended: every command returned 0' >> "$EVIDENCE/lab-test.txt" \
+    || fail "the lane could not write the end of its lab commands into lab-test.txt in the evidence"
   unheld_kept
 }
 

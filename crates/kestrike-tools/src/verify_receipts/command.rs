@@ -38,6 +38,17 @@ use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::text;
 use crate::{hit_gate, python};
 
+/// An end line: the line the lane appends to a log of listed cases behind the last of the
+/// commands the line speaks for, which stands there only where each of them returned 0.
+struct End {
+    /// How an end line opens, whatever it says of the commands.
+    opening: &'static str,
+    /// The line the lane writes.
+    line: &'static str,
+    /// Where the lane writes the line, in a gap of the log.
+    written: &'static str,
+}
+
 /// A list of cases of the lane script with the evidence file that holds the output of the
 /// cases' run, and the words by which a gap names the two.
 struct Listed {
@@ -49,6 +60,8 @@ struct Listed {
     undeclared: &'static str,
     /// Where the lane runs the cases, in a gap of the log.
     place: &'static str,
+    /// The end line of the log, where the lane writes one.
+    end: Option<End>,
 }
 
 /// The cases that mount, which the lane runs outside the hold.
@@ -57,14 +70,22 @@ const MOUNTED: Listed = Listed {
     log: "unheld.txt",
     undeclared: "the case",
     place: "outside the hold",
+    end: None,
 };
 
-/// The owner binary's lab cases, which the lane runs in its lab step.
+/// The owner binary's lab cases, which the lane runs in its lab step. Behind the last of its lab
+/// commands, the lane case's probe `lab-refused-empty`, the lane appends to the log that each of
+/// them returned 0.
 const LAB: Listed = Listed {
     list: LAB_CASES,
     log: "lab-test.txt",
     undeclared: "the cases",
     place: "in the lab step",
+    end: Some(End {
+        opening: "lab commands ended",
+        line: "lab commands ended: every command returned 0",
+        written: "behind the last of its lab commands",
+    }),
 };
 
 const MALFORMED_LISTED: usize = 100;
@@ -180,13 +201,17 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
     })
 }
 
-/// `listed_gap` returns `None` when `inputs` binds the log of `listed` in `evidence` and the
+/// `listed_gap` returns `None` when `inputs` binds the log of `listed` in `evidence`, the
 /// file's lines that match the selection judge's `STARTED` are, in any order, one
-/// `test <case> ... ok` for each case of the list of `listed` in `script` and no other line. A gap
+/// `test <case> ... ok` for each case of the list of `listed` in `script` and no other line, and,
+/// where `listed` holds an end line, the one line of the file that opens as an end line does is
+/// that line and the file's last, with one line feed behind it. A gap
 /// identifies why the evidence fails to establish those passes where the lane runs the cases: a
 /// script that declares no such list or lists a case twice, a log that the receipt does not bind
 /// or that is no UTF-8, a case's line that is absent, that stands twice or that states another
-/// outcome, and a line of a case the declaration does not list.
+/// outcome, a line of a case the declaration does not list, and, behind the cases' lines, an end
+/// line that is absent, that stands twice, that says another thing of the commands or that
+/// another line follows.
 fn listed_gap(
     listed: &Listed,
     script: &str,
@@ -243,21 +268,45 @@ fn listed_gap(
         }
     };
     let found: Vec<&str> = case_lines(&text).collect();
-    if found.len() == cases.len() && cases.iter().all(|case| passed_once(&text, case)) {
+    if found.len() != cases.len() || !cases.iter().all(|case| passed_once(&text, case)) {
+        let lines = found
+            .into_iter()
+            .map(|line| Value::String(Text::from(line)))
+            .collect();
+        return Ok(Some(text!(
+            log,
+            " holds the case lines ",
+            python::repr_3_9(&Value::Array(lines)),
+            ", not the one passing run of ",
+            named.as_str(),
+            " ",
+            place
+        )));
+    }
+    let Some(end) = &listed.end else {
+        return Ok(None);
+    };
+    let ends: Vec<&str> = (text.split('\n'))
+        .filter(|line| line.starts_with(end.opening))
+        .collect();
+    let last = text
+        .strip_suffix('\n')
+        .and_then(|held| held.rsplit('\n').next());
+    if ends == [end.line] && last == Some(end.line) {
         return Ok(None);
     }
-    let lines = found
+    let lines = ends
         .into_iter()
         .map(|line| Value::String(Text::from(line)))
         .collect();
     Ok(Some(text!(
         log,
-        " holds the case lines ",
+        " holds the end lines ",
         python::repr_3_9(&Value::Array(lines)),
-        ", not the one passing run of ",
-        named.as_str(),
-        " ",
-        place
+        ", not the one line ",
+        python::repr_3_9(&Value::String(Text::from(end.line))),
+        " as its last, which the lane writes ",
+        end.written
     )))
 }
 

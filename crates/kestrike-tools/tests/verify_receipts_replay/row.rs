@@ -57,8 +57,12 @@ const PEAK: (&str, &str, &str) = (
     "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n",
 );
 /// The lab step's log that the fixture's lane run holds beside the recorded evidence: the passing
-/// line of the one case that the stand-in lane's `LAB_CASES` lists.
-const LAB: (&str, &str) = ("e/lab-test.txt", "test lab::one ... ok\n");
+/// line of the one case that the stand-in lane's `LAB_CASES` lists and, as its last line, the line
+/// by which the lane says that each of its lab commands returned 0.
+const LAB: (&str, &str) = (
+    "e/lab-test.txt",
+    "test lab::one ... ok\nlab commands ended: every command returned 0\n",
+);
 /// The words every judge of the fixture's ledger opens with.
 const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json";
 /// The mutant of the fixture's rows: the one line of the target that the stand-in test
