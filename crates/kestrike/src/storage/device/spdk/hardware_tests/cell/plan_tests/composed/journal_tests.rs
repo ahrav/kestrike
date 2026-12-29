@@ -156,7 +156,7 @@ fn refilled_held(population: u64, readings: Option<u64>, cap_s: u64) -> Ran {
         pool: None,
         clocks: Some(&clocks),
     };
-    let ran = five_phases(&mut bench, Scratch::new().path(), &given, || {
+    five_phases(&mut bench, Scratch::new().path(), &given, || {
         if refill.get()
             && let Some(control) = latest.borrow().as_ref()
             && control.capture().events.iter().any(fill)
@@ -171,8 +171,7 @@ fn refilled_held(population: u64, readings: Option<u64>, cap_s: u64) -> Ran {
         }
         now += STEP_US;
         Some(now)
-    });
-    ran
+    })
 }
 
 fn count(value: &Value) -> u64 {
@@ -219,12 +218,12 @@ fn a_composed_run_of_fills_under_the_plan_s_journal_keeps_it_open_to_its_end_and
         "open", "refill",
     ];
     assert_eq!(phases, listed);
-    let since = |at: usize| read.phases[at].1.since(&read.phases[at - 1].1);
-    for (at, phase) in listed.iter().enumerate() {
-        if *phase == "open" {
+    let stated = read.phased();
+    for phase in listed {
+        if phase == "open" {
             continue;
         }
-        let (line, counted) = (phased(&ran, phase), since(at));
+        let (line, counted) = (phased(&ran, phase), &stated[phase]);
         let ended = |word: &str| count(&line["ended"][word]["acked"]);
         let written = ended("fill") + ended("replace");
         let records = count(&counted["records"]);
