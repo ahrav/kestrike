@@ -1,6 +1,6 @@
 //! These tests check the owner's turn order for fills.
 
-use super::frame::{Header, Kind, PUT_AHEAD, Status};
+use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US,
@@ -286,6 +286,65 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
             assert!(
                 scene.visible(7),
                 "the upload whose fragment the look left publishes"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_look_leaves_a_fragment_whose_flag_was_set_behind_its_seal_to_the_receive_step_that_refuses_it()
+{
+    let acting = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    scene_roomy_over(
+        lending_storage(6, 4, 6),
+        acting,
+        &PRINCIPALS,
+        |mut scene| {
+            let (first, second, third) = (
+                payload(12_000, 4209),
+                payload(12_000, 4210),
+                payload(12_000, 4211),
+            );
+            let (late, _) = ready(&mut scene, PEER, request(0, 1), 7, &third);
+            let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
+            let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
+            upload_held(&mut scene, one, &first, count);
+            upload_held(&mut scene, two, &second, count);
+            assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
+            scene.replies(PEER);
+            scene.replies(OTHER);
+            let (header, body) = piece(&mut scene, late, &third, 0);
+            scene.inject_edited(PEER, &header, &body, |bytes| bytes[FLAGS_AT] |= PUT_AHEAD);
+            let dropped = scene.owner.report().dropped;
+            record();
+            scene.turns(1);
+            let steps = recorded();
+            assert!(
+                steps.contains(&Step::Looked) && !steps.contains(&Step::Offered),
+                "the look makes no offer of the frame: {steps:?}"
+            );
+            assert_eq!(
+                scene.owner.report().dropped - dropped,
+                1,
+                "the receive step refuses the frame"
+            );
+            assert_eq!(scene.owner.put_report().ahead_held, 0);
+            for index in 0..2 {
+                let (header, body) = piece(&mut scene, late, &third, index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+                scene.turns(4);
+            }
+            scene.turns(6);
+            assert_eq!(scene.owner.put_report().published, 3);
+            assert!(
+                scene.visible(7),
+                "the upload publishes from its own fragments"
             );
         },
     );
