@@ -46,7 +46,7 @@ pub(crate) fn take(log: &mut SuffixLog) -> Option<(u64, Box<[u8; UNIT_LEN]>)> {
 }
 
 /// A layout whose delta region holds `blocks` blocks.
-fn layout(blocks: u64) -> Layout {
+pub(super) fn layout(blocks: u64) -> Layout {
     Layout {
         units: crate::failover::records::FIRST_SLOT_UNIT + blocks,
         slots: 0,
@@ -3011,7 +3011,10 @@ fn a_settled_floor_over_a_block_that_is_still_out_gives_no_room_until_that_block
     assert_eq!(log.capacity(), 8 + 8, "block 7 is written");
 }
 
-fn take_run(log: &mut SuffixLog, units: usize) -> Option<(u64, Vec<Box<[u8; UNIT_LEN]>>)> {
+pub(super) fn take_run(
+    log: &mut SuffixLog,
+    units: usize,
+) -> Option<(u64, Vec<Box<[u8; UNIT_LEN]>>)> {
     let unlimited = super::HostShare {
         bytes: u64::MAX,
         interval: 1,
