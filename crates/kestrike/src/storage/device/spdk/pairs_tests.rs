@@ -105,6 +105,15 @@ fn pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> Vec<u64> {
         .collect()
 }
 
+/// One reaping pick into an output of `room`: its answer, the count of the entries its polls took, and the
+/// tokens it delivered.
+fn take(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> (usize, Vec<u64>) {
+    let mut out: Vec<Completion> = Vec::with_capacity(room);
+    let taken = disk.pick_arrived(&mut CompletionSink::new(&mut out, room));
+    let tokens = out.iter().map(|completion| completion.token.raw());
+    (taken, tokens.collect())
+}
+
 fn of_kind(mut disk: SpdkDisk<'static, Scripted>, kind: DeviceKind) -> SpdkDisk<'static, Scripted> {
     let facts = disk.attach_facts().cloned().unwrap();
     disk.set_facts_as(kind, facts);
@@ -708,50 +717,75 @@ fn a_failed_poll_of_the_pair_polled_first_leaves_the_other_pair_unpolled() {
     assert!(!disk.drained(), "a pair with a command out went unpolled");
 }
 
-/// If a poll runs another qpair's callback, the driver enters the lost state and retains both terminals.
+/// If a poll runs another qpair's callback, the driver enters the lost state and retains both terminals. The
+/// case runs over both picks, which expand one body: the ordinary pick, and the reaping pick, whose answer
+/// counts the one entry its poll took from the polled pair's queue and nothing for the other pair's callback.
 #[test]
 fn a_completion_inside_another_pair_s_poll_turns_the_driver_gone_and_delivers_nothing() {
-    let mut pages = vec![0u8; 4 * PAGE];
-    let mut disk = driver("scripted:pairs-crossed", limits_of(8, 10, 2), 2, &mut pages);
-    for token in 0..2 {
-        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    for reaping in [false, true] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:pairs-crossed-{reaping}");
+        let mut disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        // One pick of the kind under test: the reaping pick's answer, `None` for the ordinary pick, and the
+        // tokens delivered.
+        let picked = |disk: &mut SpdkDisk<'_, Scripted>| match reaping {
+            true => {
+                let (taken, tokens) = take(disk, 8);
+                (Some(taken), tokens)
+            }
+            false => (None, pick(disk, 8)),
+        };
+        let poll = if reaping { Call::Reap } else { Call::Poll };
+        for token in 0..2 {
+            assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+        }
+        assert_eq!(placed(), [0, 1]);
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
+        let mark = calls().len();
+        assert_eq!(
+            picked(&mut disk),
+            (reaping.then_some(0), vec![]),
+            "reaping {reaping}: the device finished neither"
+        );
+        assert_eq!(
+            named_from(poll, mark),
+            [0, 1],
+            "reaping {reaping}: the next pick starts at the second pair"
+        );
+        SCRIPT.with_borrow_mut(|script| {
+            script.queued.retain(|&submission| submission != 0);
+            script.replay.push_back((0, Some(0)));
+        });
+        let mark = calls().len();
+        assert_eq!(
+            picked(&mut disk),
+            (reaping.then_some(1), vec![]),
+            "reaping {reaping}: the second pair's poll ran the first pair's callback, so neither terminal is \
+             delivered"
+        );
+        assert_eq!(
+            named_from(poll, mark),
+            [1],
+            "reaping {reaping}: the first pair's command has ended, so its pair is not polled"
+        );
+        assert!(disk.lost(), "reaping {reaping}");
+        assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+        assert!(!disk.drained(), "reaping {reaping}");
+        let mark = calls().len();
+        assert_eq!(
+            picked(&mut disk),
+            (reaping.then_some(0), vec![]),
+            "reaping {reaping}: the held terminals stay with the driver"
+        );
+        assert!(
+            named_from(poll, mark).is_empty(),
+            "reaping {reaping}: a gone driver polls no pair"
+        );
+        assert_eq!(
+            submit(&mut disk, Kind::Read, 2, &mut pages),
+            Err(RefusalReason::DeviceGone)
+        );
     }
-    assert_eq!(placed(), [0, 1]);
-    SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
-    let mark = calls().len();
-    assert!(pick(&mut disk, 8).is_empty(), "the device finished neither");
-    assert_eq!(
-        polled_from(mark),
-        [0, 1],
-        "the next pick starts at the second pair"
-    );
-    SCRIPT.with_borrow_mut(|script| {
-        script.queued.retain(|&submission| submission != 0);
-        script.replay.push_back((0, Some(0)));
-    });
-    let mark = calls().len();
-    assert!(
-        pick(&mut disk, 8).is_empty(),
-        "the second pair's poll ran the first pair's callback, so neither terminal is delivered"
-    );
-    assert_eq!(
-        polled_from(mark),
-        [1],
-        "the first pair's command has ended, so its pair is not polled"
-    );
-    assert!(disk.lost());
-    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
-    assert!(!disk.drained());
-    let mark = calls().len();
-    assert!(
-        pick(&mut disk, 8).is_empty(),
-        "the held terminals stay with the driver"
-    );
-    assert!(polled_from(mark).is_empty(), "a gone driver polls no pair");
-    assert_eq!(
-        submit(&mut disk, Kind::Read, 2, &mut pages),
-        Err(RefusalReason::DeviceGone)
-    );
 }
 
 #[test]
