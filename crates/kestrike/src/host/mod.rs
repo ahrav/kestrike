@@ -187,6 +187,8 @@ pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod first_end_tests;
 #[cfg(test)]
+mod full_host_tests;
+#[cfg(test)]
 mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;

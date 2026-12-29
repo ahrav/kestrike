@@ -9447,3 +9447,217 @@ fn an_opening_on_a_cold_attach_s_ends_is_refused_over_inherited_history_and_one_
         }
     }
 }
+
+fn file_log(
+    store: &Shared,
+    path: &std::path::Path,
+) -> Result<crate::storage::store::Client<Shared, crate::storage::store::FileLog>, String> {
+    use crate::storage::store::{Client, FileLog};
+    let mut log = FileLog::new(path.to_path_buf()).map_err(|error| format!("new {error}"))?;
+    log.seed().map_err(|error| format!("seed {error}"))?;
+    Client::open(store.clone(), log).map_err(|error| format!("open {error}"))
+}
+
+fn publish_file(
+    host: &mut crate::storage::store::Client<Shared, crate::storage::store::FileLog>,
+) -> Result<Read<ShardRecord>, WriteRefused> {
+    let mut possible = set(None);
+    let read = match host.read::<ShardRecord>(Key::Shard(shard())) {
+        Ok(read) => read,
+        Err(error) => return Err(WriteRefused::Store(error)),
+    };
+    let mut stage = staged(&mut possible, named(1, 1));
+    publish(
+        host,
+        &mut possible,
+        &read,
+        (own(), None),
+        (&cut(stage.named().capture), CaptureEpoch::default()),
+        &mut stage,
+    )
+}
+
+fn certify_file(
+    host: &mut crate::storage::store::Client<Shared, crate::storage::store::FileLog>,
+) -> Result<Read<ShardRecord>, WriteRefused> {
+    let mut possible = suffix_set(1);
+    let read = match host.read::<ShardRecord>(Key::Shard(shard())) {
+        Ok(read) => read,
+        Err(error) => return Err(WriteRefused::Store(error)),
+    };
+    let own = Target {
+        attempts: 1,
+        ..own()
+    };
+    certify(host, &mut possible, (&read, own), 4)
+}
+
+type Drive = fn(
+    &mut crate::storage::store::Client<Shared, crate::storage::store::FileLog>,
+) -> String;
+
+fn roll_store() -> Shared {
+    let (store, _, _) = tenure(1, &[suffix(SESSION, 0, 0, 10)]);
+    store
+}
+
+fn publish_text(
+    host: &mut crate::storage::store::Client<Shared, crate::storage::store::FileLog>,
+) -> String {
+    format!("{:?}", publish_file(host))
+}
+
+fn certify_text(
+    host: &mut crate::storage::store::Client<Shared, crate::storage::store::FileLog>,
+) -> String {
+    format!("{:?}", certify_file(host))
+}
+
+#[test]
+fn a_publication_and_a_roll_on_a_full_disk() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let base = std::env::var("TMPDIR").unwrap_or_else(|_| "/home/tsw/.tmp".to_owned());
+    let fresh = || {
+        let dir = crate::scratch::own_dir(std::path::Path::new(&base), "full-host", 0o700);
+        dir.join("watermark")
+    };
+    let scenes = [
+        ("publication", seeded as fn() -> Shared, publish_text as Drive),
+        ("roll", roll_store as fn() -> Shared, certify_text as Drive),
+    ];
+    let steps = [
+        ("Create", RecordStep::Create, Scripted::Errno(libc::ENOSPC)),
+        ("Write", RecordStep::Write, Scripted::Errno(libc::ENOSPC)),
+        ("Short", RecordStep::Write, Scripted::Short(1)),
+        (
+            "FileSync",
+            RecordStep::FileSync,
+            Scripted::Errno(libc::ENOSPC),
+        ),
+        (
+            "Exchange",
+            RecordStep::Exchange,
+            Scripted::Errno(libc::ENOSPC),
+        ),
+        (
+            "DirectorySync",
+            RecordStep::DirectorySync,
+            Scripted::Errno(libc::ENOSPC),
+        ),
+    ];
+    for (scene, make, body) in scenes {
+        let store = make();
+        let path = fresh();
+        SCRIPT.with(|script| {
+            *script.borrow_mut() = Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            });
+        });
+        let mut host = file_log(&store, &path).expect("the clean log opens");
+        let clean = body(&mut host);
+        let marks = SCRIPT.with(|script| script.borrow_mut().take().unwrap().reached);
+        eprintln!("SCENE {scene} clean={clean}");
+        for (step, _) in &marks {
+            eprintln!("SCENE {scene} mark {step:?}");
+        }
+        for (name, step, fault) in steps {
+            let times = marks.iter().filter(|(seen, _)| *seen == step).count();
+            if times < 2 {
+                eprintln!("SCENE {scene} drop {name} times={times}");
+                continue;
+            }
+            let store = make();
+            let path = fresh();
+            let mut outcomes = vec![(step, Scripted::Pass)];
+            outcomes.extend(std::iter::repeat_n((step, fault), 32));
+            SCRIPT.with(|script| {
+                *script.borrow_mut() = Some(Script {
+                    outcomes,
+                    reached: Vec::new(),
+                    observe: Box::new(|_| {}),
+                });
+            });
+            let faulted = match file_log(&store, &path) {
+                Err(error) => error,
+                Ok(mut host) => body(&mut host),
+            };
+            let reached = SCRIPT.with(|script| script.borrow_mut().take().unwrap().reached);
+            eprintln!("SCENE {scene} row {name} fault={faulted} reached={reached:?}");
+        }
+    }
+    stop_scene();
+}
+
+fn stop_scene() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    use crate::storage::store::FileLog;
+
+    let base = std::env::var("TMPDIR").unwrap_or_else(|_| "/home/tsw/.tmp".to_owned());
+    let path_of = || {
+        crate::scratch::own_dir(std::path::Path::new(&base), "full-host", 0o700).join("watermark")
+    };
+    let run = |path: &std::path::Path, outcomes: Vec<(RecordStep, Scripted)>| {
+        let (store, _, _) = tenure(1, &[suffix(SESSION, 0, 0, 10)]);
+        SCRIPT.with(|script| {
+            *script.borrow_mut() = Some(Script {
+                outcomes,
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            });
+        });
+        let opened = file_log(&store, path);
+        let text = match opened {
+            Err(error) => error,
+            Ok(mut host) => {
+                let published = publish_file(&mut host);
+                let certified = certify_file(&mut host);
+                format!("publish={published:?} certify={certified:?}")
+            }
+        };
+        let reached = SCRIPT.with(|script| script.borrow_mut().take().unwrap().reached);
+        (text, reached)
+    };
+    let path = path_of();
+    let (clean, marks) = run(&path, Vec::new());
+    eprintln!("STOP clean={clean}");
+    for (step, _) in &marks {
+        eprintln!("STOP mark {step:?}");
+    }
+    let open_end = marks
+        .iter()
+        .enumerate()
+        .filter(|(_, (step, _))| *step == RecordStep::DirectorySync)
+        .nth(1)
+        .map(|(index, _)| index);
+    let Some(open_end) = open_end else {
+        eprintln!("STOP the open did not finish a second directory sync");
+        return;
+    };
+    for step in [RecordStep::FileSync, RecordStep::Create, RecordStep::Write] {
+        let before = marks
+            .iter()
+            .take(open_end + 1)
+            .filter(|(seen, _)| *seen == step)
+            .count();
+        let after = marks
+            .iter()
+            .skip(open_end + 1)
+            .filter(|(seen, _)| *seen == step)
+            .count();
+        if after == 0 {
+            eprintln!("STOP drop {step:?} the publication and the certify take none");
+            continue;
+        }
+        let path = path_of();
+        let mut outcomes = vec![(step, Scripted::Pass); before];
+        outcomes.extend(std::iter::repeat_n((step, Scripted::Errno(libc::ENOSPC)), 8));
+        let (faulted, reached) = run(&path, outcomes);
+        let at = reached.iter().position(
+            |(_, took)| matches!(took, Some(Scripted::Errno(code)) if *code == libc::ENOSPC),
+        );
+        eprintln!("STOP row {step:?} before={before} at={at:?} fault={faulted}");
+    }
+}

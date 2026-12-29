@@ -2162,3 +2162,161 @@ fn stage_storage() -> Storage<TestPlatform> {
         config.volume.recovery.output_bytes *= room;
     })
 }
+
+#[test]
+fn a_takeover_whose_log_cannot_be_written_serves_a_get_once_there_is_space() {
+    use crate::bind::record_step::Scripted;
+    use crate::host::recover_tests::Identity;
+    use std::sync::atomic::Ordering;
+
+    let base = std::env::var("TMPDIR").unwrap_or_else(|_| "/home/tsw/.tmp".to_owned());
+    let successor = c_host().get();
+    let (store, media) = warm_volume();
+    fence_owner(&store);
+    let registry = own_holds();
+    let path =
+        crate::scratch::own_dir(std::path::Path::new(&base), "full-host", 0o700).join("watermark");
+    TAKEOVER_MARKS.with(|marks| marks.borrow_mut().clear());
+    let clean = run_traced(&store, &media, &registry, &path, &[]);
+    let marks = TAKEOVER_MARKS.with(|marks| marks.borrow().clone());
+    eprintln!("SERVED clean successor={successor} {clean}");
+    let Some(step) = marks
+        .iter()
+        .find(|(_, owner)| *owner == successor)
+        .map(|(step, _)| *step)
+    else {
+        panic!("the warm takeover never named the successor: {clean} marks={marks:?}");
+    };
+    let before = marks
+        .iter()
+        .take_while(|(_, owner)| *owner != successor)
+        .filter(|(seen, _)| *seen == step)
+        .count();
+    let (store, media) = warm_volume();
+    fence_owner(&store);
+    let registry = own_holds();
+    let path =
+        crate::scratch::own_dir(std::path::Path::new(&base), "full-host", 0o700).join("watermark");
+    let mut outcomes = vec![(step, Scripted::Pass); before];
+    outcomes.extend(std::iter::repeat_n(
+        (step, Scripted::Errno(libc::ENOSPC)),
+        32,
+    ));
+    let faulted = run_traced(&store, &media, &registry, &path, &outcomes);
+    let read = store_client(&store)
+        .read::<ShardRecord>(Key::Shard(shard()))
+        .expect("shard");
+    eprintln!(
+        "SERVED fault step={step:?} before={before} owner={} E={} version={:?} {faulted}",
+        read.value().owner.get(),
+        read.value().attempts,
+        read.version()
+    );
+    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        staged_restart_as(
+            Identity::standby(),
+            ((store.clone(), media.clone()), registry.clone()),
+            |mut stage| {
+                let id = Cell::new(None);
+                let line = RefCell::new(String::new());
+                let bytes = RefCell::new(Vec::new());
+                let (served, _) = stage.serve_until(
+                    |rounds, turn, stop| {
+                        if !line.borrow().is_empty() {
+                            stop.store(true, Ordering::Release);
+                            return;
+                        }
+                        if turn > 8_000 {
+                            *line.borrow_mut() = format!("no GET by turn {turn}");
+                            stop.store(true, Ordering::Release);
+                            return;
+                        }
+                        if rounds.client.borrow().state() != crate::net::SessionState::Active {
+                            return;
+                        }
+                        if id.get().is_none() {
+                            match rounds.try_get(1) {
+                                Ok(got) => id.set(Some(got)),
+                                Err(error) => *line.borrow_mut() = format!("GET refused {error:?}"),
+                            }
+                            return;
+                        }
+                        let mut buf = bytes.borrow_mut();
+                        if let Some(outcome) = rounds.fetched(id.get().expect("a GET"), &mut buf) {
+                            *line.borrow_mut() = format!("GET {outcome:?} bytes={}", buf.len());
+                        }
+                    },
+                    |_, _| None,
+                );
+                format!("exit={:?} {}", served.exit, line.borrow())
+            },
+        )
+    }));
+    let got = match got {
+        Ok(text) => text,
+        Err(payload) => payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "panic".to_owned()),
+    };
+    eprintln!("SERVED next {got}");
+    assert!(got.contains("GET"), "{got}");
+}
+
+thread_local! {
+    static TAKEOVER_MARKS: RefCell<Vec<(crate::bind::record_step::RecordStep, u64)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn run_traced(
+    store: &Shared,
+    media: &Media,
+    registry: &Control,
+    path: &std::path::Path,
+    outcomes: &[(
+        crate::bind::record_step::RecordStep,
+        crate::bind::record_step::Scripted,
+    )],
+) -> String {
+    use crate::bind::record_step::{SCRIPT, Script};
+    let watched = store.clone();
+    TAKEOVER_MARKS.with(|marks| marks.borrow_mut().clear());
+    SCRIPT.with(|script| {
+        *script.borrow_mut() = Some(Script {
+            outcomes: outcomes.to_vec(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                let owner = shard_now(&watched).owner.get();
+                TAKEOVER_MARKS.with(|marks| marks.borrow_mut().push((step, owner)));
+            }),
+        });
+    });
+    let text = run_fenced(store, media, registry, path);
+    SCRIPT.with(|script| {
+        script.borrow_mut().take();
+    });
+    text
+}
+
+fn run_fenced(store: &Shared, media: &Media, registry: &Control, path: &std::path::Path) -> String {
+    use crate::storage::store::{Client, FileLog};
+    let mut log = FileLog::new(path.to_path_buf()).expect("the log path");
+    if !path.exists() {
+        log.seed().expect("the empty watermark");
+    }
+    let mut client = Client::open(store.clone(), log).expect("the log opens");
+    let (disk, _) = host_over(registry, media, c_pair());
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let mut device = fencer_of(disk, c_pair(), &arena, &clock);
+    let taking = takeover_of(store, c_host());
+    let ran = taking.run(&mut client, &stored_c(), &mut device);
+    match ran {
+        Ok(_) => format!("Ok alarm={:?}", client.alarm()),
+        Err(refused) => format!(
+            "Err alarm={:?} next={:?} refused={refused:?}",
+            client.alarm(),
+            taking.next(&refused)
+        ),
+    }
+}

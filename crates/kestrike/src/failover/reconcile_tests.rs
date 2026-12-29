@@ -17472,3 +17472,111 @@ fn a_slot_of_the_named_shard_that_moves_onto_the_host_behind_the_exit_s_reads_me
     let given = reconciler(&store).detachable(ZONE, &shard_held(&store), active, third, &[], &[]);
     assert_eq!(given, Err(ReconcileError::ForeignVolume));
 }
+
+#[test]
+fn a_standby_persist_on_a_full_disk_leaves_the_volume_and_the_census() {
+    use std::ffi::OsStr;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    use crate::bind::{HeldDirectory, Mappings};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::poll::Holder;
+    use crate::failover::reconcile::{StandbyRefusal, enroll_standby};
+
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let standby = Holder {
+        volume: active,
+        host: host(SPARE),
+        instance: crate::failover::sim::instance_of_host(host(SPARE)),
+    };
+    let own = crate::failover::evidence_tests::pair(2, 1, 2);
+    let prepare = || {
+        let store = enrolled_world();
+        bump(&store);
+        fence_page(&store, 0, (record().generation.get() << 32) | 2);
+        reconciler(&store)
+            .record_standby(
+                &gate,
+                sid(),
+                active,
+                host(SPARE),
+                2,
+                &wide(),
+                &crate::failover::sim::binding(host(SPARE)),
+            )
+            .expect("the attach stands");
+        store
+    };
+    let census = |store: &Shared| match client(store).read::<Census>(Key::Standbys(ZONE)) {
+        Ok(read) => format!("present {:?}", read.version()),
+        Err(error) => format!("{error:?}"),
+    };
+    let volume = |store: &Shared| {
+        let read = client(store)
+            .read::<VolumeRecord>(Key::Volume(active))
+            .expect("volume");
+        format!(
+            "commits={} enrolled={:?} version={:?}",
+            commits(store, Key::Volume(active)),
+            read.value().enrolled(host(SPARE)).is_some(),
+            read.version()
+        )
+    };
+    let base = std::env::var("TMPDIR").unwrap_or_else(|_| "/home/tsw/.tmp".to_owned());
+    let steps = [
+        RecordStep::Create,
+        RecordStep::Write,
+        RecordStep::FileSync,
+        RecordStep::Link,
+        RecordStep::Rename,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    let store = prepare();
+    eprintln!(
+        "ENROLL clean-before volume={} census={}",
+        volume(&store),
+        census(&store)
+    );
+    for step in steps {
+        let store = prepare();
+        let before = (volume(&store), census(&store));
+        let dir = crate::scratch::own_dir(std::path::Path::new(&base), "full-host", 0o700);
+        let held = HeldDirectory::open(&dir).expect("the directory");
+        let enroll = |held: &HeldDirectory, store: &Shared| {
+            let mut host_client = client(store);
+            enroll_standby(&gate, sid(), &standby, &wide(), &mut host_client, |_key| {
+                Mappings::write_private_in(held, OsStr::new("local-record"), b"standby")
+                    .map(|()| standby_record(standby.instance.as_str(), own))
+                    .map_err(|_| AdmissionError::DurableWrite)
+            })
+        };
+        SCRIPT.with(|script| {
+            *script.borrow_mut() = Some(Script {
+                outcomes: vec![(step, Scripted::Errno(libc::ENOSPC))],
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            });
+        });
+        let faulted = enroll(&held, &store);
+        let reached = SCRIPT.with(|script| script.borrow_mut().take().unwrap().reached);
+        let after_fault = (volume(&store), census(&store));
+        let again = enroll(&held, &store);
+        eprintln!(
+            "ENROLL row {step:?} fault={faulted:?} reached={reached:?} volume {} -> {} census {} -> {} again={again:?} again_volume={} again_census={}",
+            before.0,
+            after_fault.0,
+            before.1,
+            after_fault.1,
+            volume(&store),
+            census(&store)
+        );
+        assert!(
+            matches!(faulted, Err(StandbyRefusal::Persist(_))),
+            "{step:?} {faulted:?}"
+        );
+        assert_eq!(before.0, after_fault.0, "{step:?} volume moved");
+        assert_eq!(before.1, after_fault.1, "{step:?} census moved");
+    }
+}
