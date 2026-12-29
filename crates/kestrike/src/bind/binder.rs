@@ -35,6 +35,11 @@
 //! state directory holds at the locked read, while `release_expecting` and
 //! `kestrike-bind --release --volume` release it only where it names the
 //! volume the call names.
+//!
+//! If opening or syncing the directory fails after a release's unlink, the releasing thread retains the device
+//! locks and the release returns the `mappings` step. A release that finds its record absent syncs the
+//! directory before it answers, and returns the sync's failure as a refusal. The thread drops the retained
+//! locks after a successful sync of that directory, or when the thread ends.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -76,6 +81,13 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
+
+thread_local! {
+    /// `UNSYNCED` groups the device locks this thread keeps by state directory while a record's removal awaits
+    /// a directory sync.
+    static UNSYNCED: RefCell<Vec<(PathBuf, Vec<DeviceLock>)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A link listing of a restore, run ahead of its first command and again
 /// behind the route listings of its route read: every device of the
 /// host, each a JSON object with its interface index, its name and its
@@ -1266,7 +1278,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             private(levels[depth + 1])?;
         }
         match fs::DirBuilder::new().mode(0o700).create(levels[depth]) {
-            Ok(()) => {}
+            Ok(()) => named(levels[depth]).map_err(|error| unmade(levels[depth], error))?,
             Err(_) if levels[depth].is_dir() => {}
             Err(error) => return Err(unmade(levels[depth], error)),
         }
@@ -1307,15 +1319,25 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             error,
         )));
     }
-    match fs::DirBuilder::new().mode(0o700).create(state_dir) {
-        Ok(()) => {}
-        Err(_) if state_dir.is_dir() => {}
-        Err(error) => {
-            let fault = StateDirFault::Create(error);
-            return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
-        }
+    let made = match fs::DirBuilder::new().mode(0o700).create(state_dir) {
+        Ok(()) => named(state_dir),
+        Err(_) if state_dir.is_dir() => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = made {
+        let fault = StateDirFault::Create(error);
+        return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
     }
     private_to(trusted, state_dir)
+}
+
+/// `named` syncs the parent of `made`, a directory its caller created, so that a power cut keeps the name ahead
+/// of the first record in it. Where the sync fails it removes the empty directory, and the next call creates
+/// and syncs it again.
+fn named(made: &Path) -> io::Result<()> {
+    Mappings::sync_directory_of(made).inspect_err(|_| {
+        let _ = fs::remove_dir(made);
+    })
 }
 
 fn private_to(trusted: Trusted, path: &Path) -> io::Result<()> {
@@ -3156,7 +3178,7 @@ impl<K: Kernel> Binder<K> {
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
                     {
-                        Ok(Err(absent))
+                        self.absent_synced(&lock).map(|()| Err(absent))
                     }
                     Err(error) => Err(BindError::Mappings(error)),
                 };
@@ -3164,6 +3186,22 @@ impl<K: Kernel> Binder<K> {
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
+    }
+
+    /// When the record is absent, a successful directory sync makes any earlier unlink in that directory
+    /// durable. `absent_synced` then drops the device locks this thread kept for the directory.
+    ///
+    /// # Errors
+    ///
+    /// If the directory open or sync fails, `absent_synced` returns `Mappings(Io(..))` with kind `Other` and the
+    /// underlying error text. The thread retains the locks.
+    fn absent_synced(&self, lock: &OwnerLock) -> Result<(), BindError> {
+        Mappings::sync_in(lock.directory()).map_err(|error| {
+            let text = format!("the record is absent and its directory's sync failed: {error}");
+            BindError::Mappings(MappingsError::Io(io::Error::other(text)))
+        })?;
+        UNSYNCED.with_borrow_mut(|kept| kept.retain(|(state_dir, _)| state_dir != &self.state_dir));
+        Ok(())
     }
 
     fn released(
@@ -3297,15 +3335,18 @@ impl<K: Kernel> Binder<K> {
         };
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
-        let discarded = checkpoint::step("unlink", "", || {
-            Mappings::discard_in(lock.directory(), OsStr::new(MAPPINGS_NAME))
-        })
-        .map_err(|error| BindError::Step {
-            step: "mappings",
-            error: Some(error),
-            state: self.state(mappings.first_bdf()),
-        });
-        drop(locks);
+        let (directory, record) = (lock.directory(), OsStr::new(MAPPINGS_NAME));
+        let discarded = checkpoint::step("unlink", "", || Mappings::discard_in(directory, record))
+            .map_err(|error| BindError::Step {
+                step: "mappings",
+                error: Some(error),
+                state: self.state(mappings.first_bdf()),
+            });
+        // If removal and the record's metadata lookup both fail, the thread retains the device locks because an
+        // unlink may still await a directory sync.
+        if discarded.is_err() && directory.link_metadata(record).is_err() {
+            UNSYNCED.with_borrow_mut(|kept| kept.push((self.state_dir.clone(), locks)));
+        }
         discarded.map(|()| (released, record_sha256))
     }
 
