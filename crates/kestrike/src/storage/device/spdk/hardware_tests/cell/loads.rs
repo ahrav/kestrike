@@ -89,6 +89,8 @@ pub(super) struct Answer {
     pub(super) waited: bool,
     /// The frames of the send that the peer's end wrote into a posted buffer of the owner behind a clock reading ahead of the send's planned instant. A fill's body laid ahead is no frame.
     pub(super) written_ahead: u16,
+    /// For each fill, the phase diagnostic reports `ahead` as counts of headers, count raises, and commands ahead of the fill's planned instant, in that order.
+    pub(super) ahead: [u16; 3],
     pub(super) end_kind: End,
 }
 
@@ -790,6 +792,8 @@ pub(super) struct Stated {
     pub(super) laid: u64,
     /// The sum of the sends' [`Answer::written_ahead`].
     pub(super) written_ahead: u64,
+    /// Each entry sums the corresponding [`Answer::ahead`] entry across fills.
+    pub(super) ahead: [u64; 3],
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
     pub(super) fills_offered: u64,
@@ -881,6 +885,7 @@ impl Stated {
             copied: 0,
             laid: 0,
             written_ahead: 0,
+            ahead: [0; 3],
             unanswered: 0,
             unlike: 0,
             fills_offered: 0,
@@ -967,6 +972,15 @@ impl Stated {
             let due = begin.checked_add(send.at);
             let asked = (index.checked_sub(1)).filter(|_| send.behind);
             let asked = asked.map(|get| answers[get]);
+            if fill && answer.ahead != [0; 3] {
+                let [headers, counts, commands] = answer.ahead.map(u64::from);
+                for (sum, more) in self.ahead.iter_mut().zip([headers, counts, commands]) {
+                    *sum = sum.saturating_add(more);
+                }
+                self.fail(|| {
+                    format!("send {index}, a fill, had ahead of its planned instant: headers {headers}, raises of a count {counts}, commands at most {commands}")
+                });
+            }
             if answer.written_ahead > 0 {
                 let frames = u64::from(answer.written_ahead);
                 self.written_ahead = self.written_ahead.saturating_add(frames);
@@ -1137,6 +1151,7 @@ impl Stated {
             owner_refused,
             hashed: (tag, crc),
             evicted,
+            record_waits,
             work,
             turned_away,
             passes,
@@ -1173,8 +1188,17 @@ impl Stated {
             "waited_for_a_place": self.waited,
             "late_ns": self.late_ns,
             "copied": self.copied,
-            "laid_ahead": {"fills": self.laid},
+            "laid_ahead": {
+                "fills": self.laid,
+                "headers": self.ahead[0],
+                "counts": self.ahead[1],
+                "commands": self.ahead[2],
+                "commands_are": "at most: the fragments handed over ahead of the instant",
+                "into": "posted buffers alone",
+                "by": "off the thread and the processor of the owner",
+            },
             "frames_written_ahead": self.written_ahead,
+            "record_waits": {"fills": record_waits, "from": RECORD_WAITS},
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
             "unlike": self.unlike,
@@ -1219,10 +1243,14 @@ impl Stated {
     }
 }
 
+pub(super) const RECORD_WAITS: &str = "the owner's PutReport::record_waits";
+
 pub(super) struct Told {
     pub(super) owner_refused: Value,
     pub(super) hashed: (u64, u64),
     pub(super) evicted: u64,
+    /// The growth of the owner's `PutReport::record_waits` over the phase.
+    pub(super) record_waits: u64,
     pub(super) work: Value,
     pub(super) turned_away: u64,
     pub(super) passes: Value,
@@ -1367,6 +1395,8 @@ pub(super) fn record(
     let work = phased("phase_work")?.iter();
     let evicted: Option<Vec<u64>> = phased("evicted")?.iter().map(Value::as_u64).collect();
     let evicted = evicted.ok_or("the owner's report states no count in evicted")?;
+    let waits: Option<Vec<u64>> = phased("record_waits")?.iter().map(Value::as_u64).collect();
+    let waits = waits.ok_or("the owner's report states no count in record_waits")?;
     let bounded = |entry: &&Value| {
         let left = entry
             .get("left_out")
@@ -1470,6 +1500,7 @@ pub(super) fn record(
         hashed,
         work: work.clone(),
         evicted,
+        record_waits: waits[at],
         turned_away: turned_away[at],
         passes: passes[at].clone(),
         drain: drains.get(at).cloned().unwrap_or_default(),
@@ -1510,6 +1541,7 @@ pub(super) fn record(
                     | "passes"
                     | "stood"
                     | "commands"
+                    | "record_waits"
             )
         })
         .map(|(name, member)| (name.as_str(), member.clone()));

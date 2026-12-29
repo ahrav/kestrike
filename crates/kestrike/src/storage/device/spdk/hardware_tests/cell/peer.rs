@@ -67,7 +67,13 @@ struct Event {
     at: u64,
 }
 
-const TAPPED_OUT: [Kind; 4] = [Kind::Get, Kind::PutBegin, Kind::PutData, Kind::Invalidate];
+const TAPPED_OUT: [Kind; 5] = [
+    Kind::Get,
+    Kind::PutBegin,
+    Kind::PutPrepare,
+    Kind::PutData,
+    Kind::Invalidate,
+];
 const TAPPED_IN: [Kind; 2] = [Kind::PutReady, Kind::PutAck];
 
 fn tapped(frame: &[u8], taps: &[Kind]) -> Option<(u8, u64)> {
@@ -528,6 +534,8 @@ struct Flight {
     instant: u64,
     /// The tapped frames of the send whose clock reading behind their hand-over lay ahead of `instant`.
     written_ahead: u16,
+    /// For a fill, the tapped frames ahead of `instant`: its headers, its datagrams and its fragments, in that order.
+    ahead: [u16; 3],
 }
 
 /// One thread's sends of a phase: those of `sends` at the places `mine`.
@@ -723,6 +731,7 @@ const UNSENT: Answer = Answer {
     copied: false,
     waited: false,
     written_ahead: 0,
+    ahead: [0; 3],
     end_kind: End::Unsent,
 };
 
@@ -1010,6 +1019,12 @@ impl Turn<'_, '_> {
                 let out = TAPPED_OUT.iter().any(|tapped| *tapped as u8 == kind);
                 if out && event.at < flight.instant {
                     flight.written_ahead = flight.written_ahead.saturating_add(1);
+                    if flight.op == Op::Fill {
+                        let data = u16::from(kind == Kind::PutData as u8);
+                        for (count, more) in flight.ahead.iter_mut().zip([1, 1, data]) {
+                            *count = count.saturating_add(more);
+                        }
+                    }
                 }
                 if kind == Kind::PutData as u8 {
                     if flight.first_data == 0 {
@@ -1024,7 +1039,7 @@ impl Turn<'_, '_> {
                     }
                 } else if kind == Kind::PutAck as u8 {
                     flight.acked = true;
-                } else if flight.sent == 0 {
+                } else if flight.sent == 0 && kind != Kind::PutPrepare as u8 {
                     flight.sent = event.at;
                 }
             }
@@ -1086,6 +1101,7 @@ impl Turn<'_, '_> {
                 acked: false,
                 instant: begin.saturating_add(planned.at),
                 written_ahead: 0,
+                ahead: [0; 3],
             };
             let slot = self.free.pop().unwrap_or_else(|| {
                 self.flights.push(None);
@@ -1218,6 +1234,7 @@ impl Turn<'_, '_> {
                 copied: flight.op == Op::Fill,
                 waited: false,
                 written_ahead: flight.written_ahead,
+                ahead: flight.ahead,
                 end_kind,
             },
         );

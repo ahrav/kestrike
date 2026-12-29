@@ -526,6 +526,8 @@ pub(super) struct Report {
     pub passes: Vec<serde_json::Value>,
     pub stood: Vec<serde_json::Value>,
     pub commands: Vec<serde_json::Value>,
+    /// For each phase, the fills that began to wait for a fill record: the growth of the owner's `PutReport::record_waits`.
+    pub record_waits: Vec<serde_json::Value>,
     pub arena_bytes: u64,
     pub hugepages: serde_json::Value,
     pub engine_bytes: u64,
@@ -1266,6 +1268,8 @@ where
     let (passes, stood) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let driven = RefCell::new(Vec::new());
     let mut passed = Passed::default();
+    let waits = RefCell::new(Vec::new());
+    let mut waits_before = 0_u64;
     let live_us = Cell::new(None::<u64>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
@@ -1381,6 +1385,12 @@ where
                         );
                         evicted_before = evicted;
                     }
+                    let waited = owner.put_report().record_waits;
+                    if phase != 0 {
+                        let share = waited.saturating_sub(waits_before);
+                        placed(phase as usize - 1, share.into(), &mut waits.borrow_mut());
+                    }
+                    waits_before = waited;
                     hashed_before = (tag, crc);
                     let span = passed.closed();
                     if phase != 0 {
@@ -1576,6 +1586,7 @@ where
         phase_work,
         hits_hashed: hashed.take(),
         evicted: evictions.take(),
+        record_waits: waits.take(),
         passes: passes.take(),
         stood: stood.take(),
         commands: driven.take(),

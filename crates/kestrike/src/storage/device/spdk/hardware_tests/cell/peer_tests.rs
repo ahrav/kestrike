@@ -739,6 +739,7 @@ fn told() -> Told {
         owner_refused: json!({}),
         hashed: (0, 0),
         evicted: 0,
+        record_waits: 0,
         work: json!({}),
         turned_away: 0,
         passes: json!({}),
@@ -755,6 +756,8 @@ fn told() -> Told {
 /// writing thread stood still over the planted advance shows nothing, and the case draws again with a longer one: 1 us,
 /// then 100 us and 4 ms, then 390 ms, which is longer than a turn among the watchers that copies of this case seat on
 /// one processor.
+///
+/// For a fill, `laid_ahead` counts each such frame as one header and one ring-count raise, with zero fragments handed over, and the failure names those three counts. Reporting zeros in `laid_ahead` hides the planted early fill.
 #[test]
 fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
     const AT: u64 = 5_000_000;
@@ -795,8 +798,13 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                 };
                 let (timely, mut stated) = run(AT, 0);
                 assert_eq!(timely.written_ahead, 0, "{form:?} {watched} {op:?}");
+                assert_eq!(timely.ahead, [0; 3], "{form:?} {watched} {op:?}");
                 assert_eq!(stated.failed, None, "{form:?} {watched} {op:?}");
-                assert_eq!(stated.json(told())["frames_written_ahead"], 0);
+                let phase = stated.json(told());
+                assert_eq!(phase["frames_written_ahead"], 0);
+                let laid = &phase["laid_ahead"];
+                let zeros = [&laid["headers"], &laid["counts"], &laid["commands"]];
+                assert_eq!(zeros, [&json!(0); 3], "{form:?} {watched} {op:?}");
                 let draws = [
                     (AT, 1_000),
                     (AT, 100_000),
@@ -814,11 +822,30 @@ fn a_first_frame_written_ahead_of_its_instant_is_counted_and_fails_the_phase() {
                     frames == 1 || op == Op::Fill,
                     "{form:?} {watched}: {frames}"
                 );
-                let named = format!(
-                    "{frames} frames of send 0 were written into a posted buffer ahead of its planned instant"
-                );
+                let fill = op == Op::Fill;
+                let named = match fill {
+                    true => format!(
+                        "send 0, a fill, had ahead of its planned instant: headers {frames}, raises of a count {frames}, commands at most 0"
+                    ),
+                    false => format!(
+                        "{frames} frames of send 0 were written into a posted buffer ahead of its planned instant"
+                    ),
+                };
                 assert_eq!(stated.failed, Some(named), "{form:?} {watched} {op:?}");
-                assert_eq!(stated.json(told())["frames_written_ahead"], frames);
+                let ahead = if fill { [frames, frames, 0] } else { [0; 3] };
+                assert_eq!(early.ahead, ahead, "{form:?} {watched} {op:?}");
+                let phase = stated.json(told());
+                assert_eq!(phase["frames_written_ahead"], frames);
+                let laid = &phase["laid_ahead"];
+                let counts = [&laid["headers"], &laid["counts"], &laid["commands"]];
+                assert_eq!(counts, ahead.map(|count| json!(count)).each_ref());
+                let words = [&laid["commands_are"], &laid["into"], &laid["by"]];
+                let said = [
+                    "at most: the fragments handed over ahead of the instant",
+                    "posted buffers alone",
+                    "off the thread and the processor of the owner",
+                ];
+                assert_eq!(words.map(Value::as_str), said.map(Some));
             });
         }
     }

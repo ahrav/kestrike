@@ -114,6 +114,8 @@ struct Flight {
     ended: u64,
     /// The frames of the send that were written into a posted buffer behind a clock reading ahead of `instant`.
     written_ahead: u16,
+    /// When the latest clock reading is less than `instant`, `ahead` counts fill header writes to posted buffers, ring count increments for fill datagrams, and fill fragment handoffs, in that order.
+    ahead: [u16; 3],
 }
 
 pub(super) struct Ahead<'e> {
@@ -483,6 +485,11 @@ impl<'e> Ahead<'e> {
                 if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
                     if opened.is_some_and(|opened| opened < flight.instant) {
                         flight.written_ahead = flight.written_ahead.saturating_add(1);
+                        if matches!(flight.work, Work::Put(_)) {
+                            for count in &mut flight.ahead[..2] {
+                                *count = count.saturating_add(1);
+                            }
+                        }
                     }
                     flight.due = false;
                     flight.moved = at.max(instant);
@@ -566,6 +573,7 @@ impl<'e> Ahead<'e> {
             own: 0,
             ended: 0,
             written_ahead: 0,
+            ahead: [0; 3],
         });
         self.owes(slot);
         true
@@ -576,6 +584,8 @@ impl<'e> Ahead<'e> {
             return;
         };
         let mut copied = false;
+        let mut ahead = flight.ahead;
+        let fill = matches!(flight.work, Work::Put(_));
         if let Work::Put(put) = flight.work {
             copied = put.copied;
             let parts = put.laid.into_iter().flat_map(|laid| laid.parts);
@@ -590,6 +600,12 @@ impl<'e> Ahead<'e> {
         };
         let wrote = self.port.wrote(slot);
         let early = flight.watched && wrote != 0 && wrote < flight.instant;
+        if early && fill {
+            // The watcher writes the first frame and raises the ring's count after its reading `wrote`.
+            for count in &mut ahead[..2] {
+                *count = count.saturating_add(1);
+            }
+        }
         self.ended.push((
             flight.send,
             Answer {
@@ -600,6 +616,7 @@ impl<'e> Ahead<'e> {
                 waited: false,
                 copied,
                 written_ahead: flight.written_ahead.saturating_add(u16::from(early)),
+                ahead,
                 end_kind,
             },
         ));
@@ -938,11 +955,15 @@ impl<'e> Ahead<'e> {
             at += 1;
         }
         self.tag_parts(&mut heads[..made], &places[..made], &mut laid.parts)?;
-        if let Some(flight) = self.flights[usize::from(slot)].as_mut()
-            && let Work::Put(put) = &mut flight.work
-        {
-            put.copied |= copied;
-            put.laid = Some(laid);
+        if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
+            // `moved` is a clock reading taken before `tag_parts` wrote these headers.
+            if flight.moved < flight.instant {
+                flight.ahead[0] = flight.ahead[0].saturating_add(made as u16);
+            }
+            if let Work::Put(put) = &mut flight.work {
+                put.copied |= copied;
+                put.laid = Some(laid);
+            }
         }
         Ok(made > 0)
     }
@@ -1067,6 +1088,12 @@ impl<'e> Ahead<'e> {
             laid.from += count as u32;
         }
         drop(inside);
+        // The owner can give a drive command for the fill once it holds one of the fill's fragments.
+        if flight.moved < flight.instant {
+            for ahead in &mut flight.ahead[1..] {
+                *ahead = ahead.saturating_add(count as u16);
+            }
+        }
         let at = loads::clock().ok_or("the load's clock gave no reading")?;
         put.sent += count as u32;
         if count > 0 && flight.first_data == 0 {

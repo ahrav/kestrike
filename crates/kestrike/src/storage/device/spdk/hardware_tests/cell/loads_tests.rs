@@ -68,6 +68,7 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         copied: false,
         waited: false,
         written_ahead: 0,
+        ahead: [0; 3],
         end_kind: if fill { End::Stored } else { End::Hit },
     }
 }
@@ -662,6 +663,7 @@ fn report() -> Value {
         "commands": [{"writes": 40}, {"writes": 0}],
         "hits_hashed": [{"tag": 0, "crc": 0}, {"tag": 9_448, "crc": 9_448}],
         "evicted": [0, 0],
+        "record_waits": [0, 3],
         "phase_work": [
             {"busy_ns": 700, "own_ns": 200, "left_out": {"over_shortest_ns": 0}},
             {"busy_ns": 900, "own_ns": 100, "left_out": {"over_shortest_ns": 30}},
@@ -704,6 +706,10 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     assert_eq!(made["phases"][1]["passes"], json!({"begun": 0}));
     assert_eq!(made["phases"][0]["commands"], json!({"writes": 40}));
     assert_eq!(made.get("owner_refused"), None);
+    let waits = json!({"fills": 3, "from": "the owner's PutReport::record_waits"});
+    assert_eq!(made["phases"][1]["record_waits"], waits);
+    assert_eq!(made["phases"][0]["record_waits"]["fills"], 0);
+    assert_eq!(made.get("record_waits"), None);
     assert_eq!(made["conditioned"], "once, at the begin of the boot");
     assert_eq!(made["since_trim_bytes"], 1_u64 << 40);
     assert_eq!(made["executable"], "test");
@@ -732,7 +738,9 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 10] = [
+    let refused: [&dyn Fn(&mut Value); 12] = [
+        &|report| report["record_waits"] = json!([0]),
+        &|report| report["record_waits"] = json!([0, null]),
         &|report| report["owner_refused"] = json!([{}]),
         &|report| report["owner_refused"] = json!([{}, 3]),
         &|report| report["owner_refused"] = json!([{"serve_errors": null}, refusals(0)]),
@@ -1050,6 +1058,7 @@ fn told() -> Told {
         owner_refused: json!({}),
         hashed: (0, 0),
         evicted: 0,
+        record_waits: 0,
         work: json!({}),
         turned_away: 0,
         passes: json!({}),
