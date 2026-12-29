@@ -86,6 +86,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
+use super::super::tail_page::{ReadPlaces, TailPlace};
 use super::capture::CaptureEntry;
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
@@ -1972,6 +1973,9 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
             Fate::Superseded if KEEP_SUPERSEDED.with(std::cell::Cell::get) => Fate::Kept,
             fate => fate,
         };
+        if let (Fate::Excluded, Some(places)) = (fate, context.places.get()) {
+            places.excluded(entry.identity.allocation);
+        }
         if misfit || fate != Fate::Kept {
             dropped.resize(chunk.entries.len().div_ceil(64), 0);
             dropped[at / 64] |= 1 << (at % 64);
@@ -2160,6 +2164,7 @@ struct Context {
     routing: std::sync::OnceLock<Option<KeyHasher>>,
     /// `marks` records whether a row of the slot may carry a read mark.
     marks: std::sync::OnceLock<bool>,
+    places: std::sync::OnceLock<Arc<ReadPlaces>>,
     destinations: usize,
     slots: u64,
     units: u64,
@@ -2504,7 +2509,11 @@ impl ReplayJob {
         let replayed = patch(
             context.write,
             (context.crc, context.checkpoint.shard, context.reader),
-            (&self.prefix, &context.limits),
+            (
+                &self.prefix,
+                &context.limits,
+                context.places.get().is_some(),
+            ),
             self.cut,
             &self.ancestry,
             |lsn, unit| match self.unit(lsn) {
@@ -2890,6 +2899,10 @@ struct Rest {
 }
 
 impl SlotDecode {
+    pub(in crate::storage) fn reading_places(&self, places: Arc<ReadPlaces>) {
+        let _ = self.context.places.set(places);
+    }
+
     /// A decode of the `units` units of `checkpoint` and of the suffixes `ancestry` from `cut` over the delta region of
     /// `prefix`, for a reader of session `reader`, guarded by `limits`, over `destinations` destinations whose keys
     /// route by `hasher`, one per enabled shard in enabled-shard order; `None` for zero `units`, `units` above
@@ -2925,6 +2938,7 @@ impl SlotDecode {
             hasher,
             routing: std::sync::OnceLock::new(),
             marks: std::sync::OnceLock::new(),
+            places: std::sync::OnceLock::new(),
             destinations,
             slots,
             units: payload,
@@ -3754,6 +3768,15 @@ impl Context {
             if !whole {
                 rows.truncate(from);
                 return Err(content);
+            }
+            if let (Form::Placed, Some(places)) = (form, self.places.get()) {
+                let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
+                for row in packed.chunks_exact(stride) {
+                    let word = |at: usize| u64::from_le_bytes(row[at..at + 8].try_into().unwrap());
+                    if let Some(place) = TailPlace::new(word(72) >> PLACE_SHIFT) {
+                        places.row(word(32), place);
+                    }
+                }
             }
             tally.rows += filled as u64;
             tally.compact |= matches!(form, Form::Compact);

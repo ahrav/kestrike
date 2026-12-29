@@ -721,7 +721,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 continue;
             };
             let places = job.places.as_ref().filter(|_| member);
-            let place = places.and_then(|places| places.of(named.allocation));
+            let place = places.and_then(|places| places.of(named.allocation, named.session));
             let place = place.filter(|place| place.unit() < job.tail_bound);
             if member && place.is_none() {
                 out.omitted += 1;
@@ -735,7 +735,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
             let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
             out.extents[band].push(bits);
             if let (Some(place), Some(places)) = (place, places) {
-                places.installs(named.allocation);
+                places.installs(named.allocation, place);
                 let band = ((place.unit() / 64) as usize / split.band).min(split.lanes - 1);
                 out.extents[split.lanes + band].push(place.locator().bits());
             }
@@ -1362,7 +1362,7 @@ fn install_merged<'w>(
             return Ok(());
         }
         let allocation = entry.identity.allocation;
-        let place = places.and_then(|places| places.of(allocation));
+        let place = places.and_then(|places| places.installed(allocation));
         let place = place.ok_or(RestoreRefusal::TailRows)?;
         adopt_tail_unit(tails, AllocationId::of_record_tag(allocation), place)
     };
@@ -1721,6 +1721,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.end(MetadataOutcome::MetadataFailed);
             return;
         }
+        if let Some(places) = &self.metadata.places {
+            places.replayed(load.suffix.members);
+        }
         let split = Split {
             slots,
             lane: lane_len(slots, lanes),
@@ -1855,6 +1858,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let slots = self.descriptor.slot_count;
         let shares = self.storage.pool().image.tables.shares_tails();
         self.metadata.places = shares.then(|| Arc::new(ReadPlaces::new(slots)));
+        if let Some(places) = &self.metadata.places {
+            reader.reading_places(Arc::clone(places));
+        }
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
             .expect("the reader checked its estimate against this budget");

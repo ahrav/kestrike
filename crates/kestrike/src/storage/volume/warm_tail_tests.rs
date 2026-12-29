@@ -9,6 +9,11 @@ use super::super::super::publication_tests::{drain as serve, publish};
 use super::super::super::publish_tests::key;
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
+use super::super::super::recovery::checkpoint::{Checkpoint, ROW_LEN};
+use super::super::super::recovery::checkpoint_tests::reseal_of;
+use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN, room};
+use super::super::super::recovery::delta_replay::Member;
+use super::super::super::recovery::delta_tests::{placed_body, remove as removal, sealed_bodies};
 use super::super::super::recovery::{CaptureEntry, LoadRefusal};
 use super::super::super::store_tests::shard;
 use super::super::super::tail_page::{ReadPlaces, TAIL_ROWS, TailPlace, member_tail};
@@ -16,12 +21,17 @@ use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     Device, TestVolume, arena_with, attach_over, fenced, prefix_layout,
 };
-use super::super::super::{MaintainDue, MetadataOutcome, ReserveError, Storage};
+use super::super::super::{IO_UNIT, MaintainDue, MetadataOutcome, ReserveError, Storage};
 use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with;
+use super::WarmSource;
+use super::read_tests::{
+    WIDE_LAYOUT, checkpointed_on, inserting, load, manifest, plant_suffix, relaunch_sourced_on,
+    wide_key, wide_with,
+};
 use super::sim_tests::SUFFIX_LIMITS;
 use super::tests::{
-    decoded, handed, many_with, read_or_miss, relaunch_in, replayed, served, settle, tick,
+    decoded, handed, live, many_with, read_or_miss, relaunch_in, replayed, served, settle, tick,
     two_shards_with, units, written_in,
 };
 use crate::failover::records::Suffix;
@@ -57,17 +67,33 @@ fn plant(entries: &mut [CaptureEntry], named: &[(u8, u64)]) -> Vec<(u64, u64)> {
     plants
 }
 
+type Plants<'a> = (&'a [CaptureEntry], &'a [(u64, u64)]);
+
 fn reopen<R>(
     make: fn() -> Storage<TestPlatform>,
     store: &Media,
-    (entries, plants): (&[CaptureEntry], &[(u64, u64)]),
+    plants: Plants<'_>,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
 ) -> R {
-    let load = |storage: &Storage<TestPlatform>, _| handed(storage, entries.to_vec());
+    reopen_behind(make, store, plants, &[], body)
+}
+
+fn reopen_behind<R>(
+    make: fn() -> Storage<TestPlatform>,
+    store: &Media,
+    (entries, rows): Plants<'_>,
+    suffix: &[Member],
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
+) -> R {
+    let load = |storage: &Storage<TestPlatform>, _| {
+        let mut load = handed(storage, entries.to_vec());
+        load.suffix.members = suffix.to_vec();
+        load
+    };
     relaunch_in(make, store, &[], load, |storage, volume, control| {
         let places = ReadPlaces::new(storage.pool().descriptor().slot_count);
-        for &(allocation, unit) in plants {
-            places.put(allocation, place(unit));
+        for &(allocation, unit) in rows {
+            places.row(allocation, place(unit));
         }
         let shares = storage.pool().image.tables.shares_tails();
         volume.metadata.places = shares.then(|| Arc::new(places));
@@ -250,7 +276,7 @@ fn a_tail_page_opens_behind_a_lost_checkpoint_unit_only_once_a_publish_is_acknow
 fn a_tail_unit_inside_a_restored_extent_refuses_an_installed_member_and_stays_the_extent_s_for_an_omitted_one()
  {
     let (store, mut entries, writer) = written_in(sharing, 3);
-    let shared = ExtentLocator::from_bits(entry_of(&mut entries, 1).extents[0]).start_unit();
+    let shared = ExtentLocator::from_bits(entry_of(&mut entries, 2).extents[0]).start_unit();
     let plants = plant(&mut entries, &[(3, shared)]);
     reopen(
         sharing,
@@ -271,10 +297,10 @@ fn a_tail_unit_inside_a_restored_extent_refuses_an_installed_member_and_stays_th
             opened(storage, volume, control);
             assert_eq!(counted(storage, shared), (0, false));
             assert_eq!(units(storage).0, writer.0);
-            remove(storage, volume, control, 1);
+            remove(storage, volume, control, 2);
             assert!(
                 is_free(storage, shared),
-                "key 1's removal returned its unit"
+                "key 2's removal returned its unit"
             );
         },
     );
@@ -309,29 +335,146 @@ fn a_tail_unit_holds_as_many_restored_members_as_a_page_has_rows() {
 #[test]
 fn a_member_that_the_load_read_and_did_not_install_marks_its_unit() {
     let (store, mut entries, writer) = written_in(sharing, 2);
-    let mut plants = plant(&mut entries, &[(1, 5), (2, 5)]);
-    let (older, elsewhere) = (entries[0].allocation + 1, 7 << 32 | 3);
-    plants.extend([(older, 6), (elsewhere, 5)]);
-    for turned in [false, true] {
-        if turned {
-            plants.reverse();
+    plant(&mut entries, &[(1, 5), (2, 5)]);
+    let [first, second] = [1, 2].map(|n| entry_of(&mut entries, n).clone());
+    let rows = [
+        (first.allocation, 5),
+        (second.allocation, 7),
+        (7 << 32 | 3, 5),
+    ];
+    let suffix = |entry: &CaptureEntry, session, unit| Member {
+        allocation: entry.allocation,
+        session,
+        unit,
+    };
+    let suffix = [
+        suffix(&first, first.session + 1, 6),
+        suffix(&second, second.session, 5),
+    ];
+    reopen_behind(
+        sharing,
+        &store,
+        (&entries, &rows),
+        &suffix,
+        |storage, volume, control| {
+            opened(storage, volume, control);
+            let counts =
+                |storage: &Storage<TestPlatform>| [5, 6, 7].map(|unit| counted(storage, unit));
+            assert_eq!(counts(storage), [(2, true), (0, true), (0, true)]);
+            assert_eq!(units(storage).0, writer.0 - 3, "three tail units");
+            volume.replaced();
+            serve(storage);
+            assert_eq!(counts(storage), [(2, false), (0, false), (0, false)]);
+            let free = [5, 6, 7].map(|unit| is_free(storage, unit));
+            assert_eq!(free, [false, true, true]);
+        },
+    );
+}
+
+fn member_of(record: Record, key: crate::index::Key) -> CaptureEntry {
+    let Record::Insert(entry) = record else {
+        panic!("the maker returns inserts: {record:?}");
+    };
+    CaptureEntry {
+        key,
+        tail: member_tail(40),
+        ..entry
+    }
+}
+
+#[test]
+fn a_load_counts_each_member_by_the_unit_its_row_or_its_record_names() {
+    let objects = (1..=4).map(|n| (wide_key(n), vec![n as u8; 40]));
+    let writer = wide_with(|_| {});
+    let (store, entries, named, layout, session, _) =
+        checkpointed_on(&writer, WIDE_LAYOUT, objects);
+    let of = |n| {
+        (entries.iter())
+            .find(|entry| entry.key == wide_key(n))
+            .unwrap()
+    };
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: 9,
+    };
+    let slot = layout.prefix_unit(named.slot, 0).unwrap() as usize;
+    let rows = [(1, 700), (2, 700), (3, 701)];
+    for at in 0..2 {
+        let range = (slot + at) * IO_UNIT..(slot + at + 1) * IO_UNIT;
+        let mut medium = store.borrow_mut();
+        let unit: &mut [u8; UNIT_LEN] = (&mut medium[range]).try_into().unwrap();
+        let start = UNIT_LEN - room() + if at == 0 { 20 } else { 4 };
+        unit[start] = 2;
+        for (n, tail) in rows.iter().filter(|_| at == 1) {
+            let row = entries.iter().position(|entry| entry.key == wide_key(*n));
+            let row = &mut unit[start + 4 + row.unwrap() * ROW_LEN..][..ROW_LEN];
+            row[68..70].copy_from_slice(&member_tail(40).to_le_bytes());
+            row[75..80].copy_from_slice(&u64::to_le_bytes(*tail)[..5]);
         }
-        reopen(
-            sharing,
-            &store,
-            (&entries, &plants),
-            |storage, volume, control| {
-                opened(storage, volume, control);
-                let counts =
-                    |storage: &Storage<TestPlatform>| [5, 6].map(|unit| counted(storage, unit));
-                assert_eq!(counts(storage), [(2, true), (0, true)], "{turned}");
-                assert_eq!(units(storage).0, writer.0 - 2, "{turned}: two tail units");
-                volume.replaced();
-                serve(storage);
-                assert_eq!(counts(storage), [(2, false), (0, false)], "{turned}");
-                assert!(is_free(storage, 6) && !is_free(storage, 5), "{turned}");
-            },
-        );
+        reseal_of(checkpoint, unit, at);
+    }
+    let mut insert = inserting(&entries);
+    let mut member = |n| member_of(insert(0), wide_key(n));
+    let (replaced, replacement) = (member(5), member(5));
+    let (older, newer, rewritten) = (member(6), member(6), member(2));
+    let gone = |entry| removal(entry, Cause::Invalidate).body().unwrap().1;
+    let bodies = [
+        (2, gone(of(3))),
+        (4, placed_body(&replaced, 702)),
+        (
+            5,
+            [gone(&replaced), placed_body(&replacement, 703)].concat(),
+        ),
+        (4, placed_body(&older, 704)),
+        (4, placed_body(&newer, 705)),
+        (4, placed_body(&rewritten, 705)),
+    ];
+    let block = Block {
+        shard: shard(),
+        session,
+        lsn: 0,
+    };
+    plant_suffix(&store, &layout, 0, &[sealed_bodies(block, &bodies)]);
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: 1,
+        end: 1,
+    };
+    let counts = [
+        (700, (1, true)),
+        (701, (0, false)),
+        (702, (0, false)),
+        (703, (1, false)),
+        (704, (0, true)),
+        (705, (2, false)),
+    ];
+    for shared in [true, false] {
+        let storage = wide_with(|volume| volume.shared_tails = shared);
+        let source = |session: &crate::storage::Session| {
+            let record = manifest(named, 0, &[suffix], session.generation().get());
+            WarmSource::new(&record, layout, session, &fenced(&[]))
+        };
+        relaunch_sourced_on(storage, &store, 1, source, |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            let warm = volume.recovery_report().warm;
+            let members = if shared { (5, 0) } else { (1, 4) };
+            assert_eq!((warm.installed, warm.omitted_places), members, "{shared}");
+            for (unit, expected) in counts.iter().filter(|_| shared) {
+                assert_eq!(counted(storage, *unit), *expected, "unit {unit}");
+                assert_eq!(
+                    is_free(storage, *unit),
+                    *expected == (0, false),
+                    "unit {unit}"
+                );
+            }
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            let read = read_or_miss(&mut reader, volume, control, &wide_key(4));
+            assert_eq!(read.map(|bytes| bytes[4..].to_vec()), Some(vec![4; 40]));
+        });
     }
 }
 

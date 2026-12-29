@@ -490,7 +490,7 @@ impl Generation {
             *into = *unit(bytes, (lsn - first.lsn) as usize);
             true
         };
-        let bounds = (&prefix, &LIMITS);
+        let bounds = (&prefix, &LIMITS, false);
         let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then_some(live)

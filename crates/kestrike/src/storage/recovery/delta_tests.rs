@@ -56,6 +56,16 @@ pub(crate) fn push(packer: &mut Packer, seq: u64, (kind, body): (u8, &[u8])) {
     packer.push(seq, (kind, body.len()), |out| out.extend_from_slice(body));
 }
 
+pub(crate) fn sealed_bodies(block: Block, bodies: &[(u8, Vec<u8>)]) -> Box<[u8; UNIT_LEN]> {
+    let mut packer = Packer::default();
+    for (seq, (kind, body)) in (0..).zip(bodies) {
+        push(&mut packer, seq, (*kind, body));
+    }
+    packer.seal();
+    assert_eq!(packer.sealed.len(), 1, "the bodies fit one block");
+    seal(Crc32c::detect(), block, &packer.sealed[0])
+}
+
 pub(crate) fn packed(first: u64, records: &[Record]) -> Vec<Box<[u8; UNIT_LEN]>> {
     packed_as(block(first), records)
 }

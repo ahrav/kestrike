@@ -11,6 +11,7 @@ use super::kept::KEPT_MAX;
 use super::layout::IO_UNIT;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
+use super::recovery::delta_replay::Member;
 use super::reserve::{ReserveError, RestoreRefusal, claim_refusal, give_back};
 use super::tables::{Tables, release_extent};
 
@@ -241,14 +242,16 @@ pub(super) fn adopt_tail_unit(
 #[derive(Debug)]
 pub(crate) struct ReadPlaces {
     words: Box<[AtomicU64]>,
-    others: Mutex<Vec<(u64, TailPlace, bool)>>,
+    others: Mutex<Vec<u64>>,
+    suffix: OnceLock<Vec<Member>>,
     left: OnceLock<Vec<u64>>,
 }
 
 const NAMED: u64 = 1 << 63;
 const INSTALLS: u64 = 1 << 62;
-const TAG_SHIFT: u32 = LOCATOR_START_LIMIT.trailing_zeros();
-const TAG: u64 = (INSTALLS - 1) & !(LOCATOR_START_LIMIT - 1);
+const REPLAYED: u64 = 1 << 61;
+const UNIT: u64 = LOCATOR_START_LIMIT - 1;
+const _: () = assert!(UNIT < REPLAYED);
 
 impl ReadPlaces {
     pub(crate) fn new(slots: usize) -> Self {
@@ -257,54 +260,77 @@ impl ReadPlaces {
         Self {
             words,
             others: Mutex::new(Vec::new()),
+            suffix: OnceLock::new(),
             left: OnceLock::new(),
         }
     }
 
-    fn named(allocation: u64) -> (usize, u64) {
-        let id = AllocationId::of_record_tag(allocation);
-        let tag = u64::from(id.incarnation()) << TAG_SHIFT & TAG;
-        (id.slot_index(), NAMED | tag)
+    fn word(&self, allocation: u64) -> Option<&AtomicU64> {
+        let slot = AllocationId::of_record_tag(allocation).slot_index();
+        self.words.get(slot)
     }
 
-    fn others(&self) -> MutexGuard<'_, Vec<(u64, TailPlace, bool)>> {
+    fn others(&self) -> MutexGuard<'_, Vec<u64>> {
         self.others.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn put(&self, allocation: u64, place: TailPlace) {
-        let (slot, named) = Self::named(allocation);
-        let Some(word) = self.words.get(slot) else {
+    pub(crate) fn row(&self, allocation: u64, place: TailPlace) {
+        let Some(word) = self.word(allocation) else {
             return;
         };
-        let own = named | place.0;
+        let own = NAMED | place.0;
         let first = word.compare_exchange(0, own, Ordering::Relaxed, Ordering::Relaxed);
-        if first.is_err_and(|held| held & !INSTALLS != own) {
-            self.others().push((allocation, place, false));
+        if first.is_err_and(|held| held != own) {
+            self.others().push(place.0);
         }
     }
 
-    fn find(&self, allocation: u64, installs: bool) -> Option<TailPlace> {
-        let (slot, named) = Self::named(allocation);
-        let word = self.words.get(slot)?;
-        let held = word.load(Ordering::Relaxed);
-        if held & (NAMED | TAG) == named {
-            if installs {
-                word.fetch_or(INSTALLS, Ordering::Relaxed);
+    pub(crate) fn excluded(&self, allocation: u64) {
+        if let Some(word) = self.word(allocation) {
+            word.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn replayed(&self, mut members: Vec<Member>) {
+        members.sort_unstable();
+        for member in &members {
+            if let Some(word) = self.word(member.allocation) {
+                word.fetch_or(REPLAYED, Ordering::Relaxed);
             }
-            return Some(TailPlace(held & (LOCATOR_START_LIMIT - 1)));
         }
-        let mut others = self.others();
-        let other = others.iter_mut().find(|other| other.0 == allocation)?;
-        other.2 |= installs;
-        Some(other.1)
+        let first = self.suffix.set(members).is_ok();
+        debug_assert!(first, "a load replays its suffixes once");
     }
 
-    pub(super) fn of(&self, allocation: u64) -> Option<TailPlace> {
-        self.find(allocation, false)
+    fn suffix(&self) -> &[Member] {
+        self.suffix.get().map_or(&[], Vec::as_slice)
     }
 
-    pub(super) fn installs(&self, allocation: u64) -> Option<TailPlace> {
-        self.find(allocation, true)
+    pub(super) fn of(&self, allocation: u64, session: u64) -> Option<TailPlace> {
+        let word = self.word(allocation)?.load(Ordering::Relaxed);
+        if word & REPLAYED != 0 {
+            let named = |member: &Member| (member.allocation, member.session);
+            let suffix = self.suffix();
+            if let Ok(at) = suffix.binary_search_by_key(&(allocation, session), named) {
+                return TailPlace::new(suffix[at].unit);
+            }
+        }
+        (word & NAMED != 0).then_some(TailPlace(word & UNIT))
+    }
+
+    pub(super) fn installs(&self, allocation: u64, place: TailPlace) {
+        let Some(word) = self.word(allocation) else {
+            return;
+        };
+        let held = word.swap(NAMED | INSTALLS | place.0, Ordering::Relaxed);
+        if held & NAMED != 0 && held & UNIT != place.0 {
+            self.others().push(held & UNIT);
+        }
+    }
+
+    pub(super) fn installed(&self, allocation: u64) -> Option<TailPlace> {
+        let word = self.word(allocation)?.load(Ordering::Relaxed);
+        (word & INSTALLS != 0).then_some(TailPlace(word & UNIT))
     }
 
     pub(super) fn rest(&self, slots: std::ops::Range<usize>) -> Vec<u64> {
@@ -312,14 +338,19 @@ impl ReadPlaces {
         let held = self.words[slots.start.min(end)..end].iter();
         let held = held.map(|word| word.load(Ordering::Relaxed));
         held.filter(|word| word & (NAMED | INSTALLS) == NAMED)
-            .map(|word| word & (LOCATOR_START_LIMIT - 1))
+            .map(|word| word & UNIT)
             .collect()
     }
 
     pub(super) fn leave(&self, rest: impl Iterator<Item = u64>) {
         let others = self.others();
-        let others = others.iter().filter(|other| !other.2);
-        let left = rest.chain(others.map(|other| other.1.0)).collect();
+        let installs = |member: &Member| {
+            let place = self.installed(member.allocation);
+            place.is_some_and(|place| place.0 == member.unit)
+        };
+        let suffix = self.suffix().iter().filter(|&member| !installs(member));
+        let suffix = suffix.map(|member| member.unit);
+        let left = rest.chain(others.iter().copied()).chain(suffix).collect();
         let _ = self.left.set(left);
     }
 
