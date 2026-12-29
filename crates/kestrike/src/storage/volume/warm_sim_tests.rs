@@ -781,7 +781,7 @@ fn tenure_on(
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     if STATES_PAIR.get() {
         cut.key(storage.index_key_pair().expect("an indexed storage"));
     }
@@ -1396,6 +1396,7 @@ pub(crate) fn checkpoint_entries(
         slot_count: descriptor.slot_count,
         n_max: descriptor.slot_count,
         record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     };
     let checkpoint = Checkpoint {
         shard,
@@ -1466,11 +1467,26 @@ pub(crate) fn shard_store_with(
         standby: Some(c_host()),
         ..restart_tests::shard_record(attempts)
     };
-    let volume = VolumeRecord {
+    let volume = stating(VolumeRecord {
         layout: layout(),
         ..if with_b { with_c_and_b() } else { with_c() }
-    };
+    });
     restart_tests::store(shard, volume)
+}
+
+pub(crate) fn stating(mut record: VolumeRecord) -> VolumeRecord {
+    let limits = stated(&storage(1));
+    (record.pairs.iter_mut()).for_each(|pair| pair.limits = Some(limits));
+    record
+}
+
+/// A restarting standby reports `storage`'s limits at enrollment.
+pub(crate) fn stated(storage: &Storage<TestPlatform>) -> crate::failover::records::StatedLimits {
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    crate::failover::records::StatedLimits {
+        admitted: true,
+        ..storage.stated_limits(atomic).expect("a live storage")
+    }
 }
 
 pub(crate) type Manifest = (
@@ -1544,14 +1560,18 @@ pub(crate) fn takeover_with<R>(
     let (authority, fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
     assert!(fencing.coverage().is_some(), "every page is fenced");
+    let room = crate::storage::volume_fixture::RECOVERY_ROOM.get();
+    let maintenance_len = crate::storage::volume_fixture::MAINTENANCE_LEN.get();
     let storage = storage_shaped(commands, None, None, (65, [61, 61]), |config| {
         config.volume.read_commands -= commands - 1;
+        config.volume.recovery.input_bytes *= room;
+        config.volume.recovery.output_bytes *= room;
     });
     let buffers = crate::storage::volume_fixture::pools_maintained(
         TestPlatform::heap(4096),
         (4, crate::storage::volume_fixture::BUFFER),
         (9, crate::storage::volume_fixture::BUFFER),
-        (commands, 4096),
+        (commands, maintenance_len.max(4096)),
         2,
     );
     let clock = (ScriptedClock::trusted(), tick);

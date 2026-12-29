@@ -620,6 +620,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
             write_join: 0,
+            payload_parts: 1,
             metadata_retries: 2,
             clock: crate::storage::TEST_CLOCK,
             feed: crate::storage::TEST_FEED,
@@ -648,7 +649,10 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
 pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerConfig {
     let slots = derived.request_slots as u32;
     OwnerConfig {
-        caps: Caps { slots, window: 4 },
+        caps: Caps {
+            slots: derived.peer_requests as u32,
+            window: 4,
+        },
         serve: ServeConfig {
             slots,
             ..OWNER.serve

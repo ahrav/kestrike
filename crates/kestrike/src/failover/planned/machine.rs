@@ -11,8 +11,8 @@
 //! names the required standby, and
 //!
 //! - W1: the tenure's possibly named set settled to the record's checkpoint (the acknowledgment carries a floor);
-//! - W2: the record names the checkpoint of this drain's acknowledged Publish, or, for a restart or roll that skipped
-//!   the Publish, the receipt's checkpoint;
+//! - W2: the record names the checkpoint of this drain's acknowledged Publish, or
+//!   the receipt's checkpoint;
 //! - W3: the newest suffix position is settled at the certified end, and the record's own-session suffix is
 //!   certified at that end, or, when the record holds no suffix at all, the record's cut is at that end. Every suffix
 //!   a record holds ends above its cut, so a record with no own-session suffix whose ancestry still holds a
@@ -44,7 +44,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::failover::planned::request::AuthenticatedRequest;
-use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord, StatedLimits};
 use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::retire::Target;
 use crate::net::ownership::Shard;
@@ -190,6 +190,10 @@ pub struct Position {
 
 impl Position {
     fn settled(&self) -> bool {
+        #[cfg(test)]
+        if tests::planted(tests::Plant::PendingReadsSettled) {
+            return true;
+        }
         !self.pending && self.durable == self.head
     }
 
@@ -200,6 +204,14 @@ impl Position {
             || self.head < earlier.head
             || (same && earlier.pending && !self.pending)
     }
+}
+
+/// A transfer requires `stated` to hold against `own` and `host` to match the transfer target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub own: StatedLimits,
+    pub host: Host,
+    pub stated: StatedLimits,
 }
 
 /// A reading or an effect's outcome the driver feeds to [`Planned::step`].
@@ -240,6 +252,8 @@ pub enum Input {
     /// for every other drain. The machine takes it only in `Sealed` before the seal or the confirm is issued; an
     /// `Unopened` fed in `Received` or `FillsStopped`, or after the seal or the confirm was issued, changes nothing.
     Unopened,
+    /// [`Planned::refusal`] uses the latest limits reading for a transfer.
+    Limits(Option<Limits>),
 }
 
 /// What the driver does after it withdraws serving authority.
@@ -307,6 +321,8 @@ pub struct Planned {
     retry: Option<Restart>,
     unopened: bool,
     confirming: bool,
+    standing: bool,
+    limits: Option<Limits>,
 }
 
 impl Planned {
@@ -367,7 +383,27 @@ impl Planned {
             retry: None,
             unopened: false,
             confirming: false,
+            standing: false,
+            limits: None,
         }
+    }
+
+    pub fn standing(self) -> Self {
+        Self {
+            standing: true,
+            ..self
+        }
+    }
+
+    fn takes_standing(&self) -> bool {
+        let requested = matches!(self.kind, ExitKind::Transfer { .. } | ExitKind::Restart);
+        let own = (self.received).is_some_and(|(named, _)| named.session == self.session);
+        self.standing && requested && own
+    }
+
+    pub fn skips_capture(&self) -> bool {
+        let taken = self.kind == ExitKind::Roll { publish: false } || self.takes_standing();
+        self.state == State::FillsStopped && !self.capturing && taken
     }
 
     pub fn state(&self) -> State {
@@ -430,6 +466,9 @@ impl Planned {
                 self.capturing = true;
                 match self.kind {
                     ExitKind::Roll { publish: false } => self.stop_mutations(),
+                    ExitKind::Transfer { .. } | ExitKind::Restart if self.takes_standing() => {
+                        self.stop_mutations()
+                    }
                     ExitKind::Transfer { .. }
                     | ExitKind::Restart
                     | ExitKind::Roll { publish: true } => Step::Capture,
@@ -459,6 +498,10 @@ impl Planned {
             (_, Input::Suffix(position)) => self.observed(position),
             (_, Input::Coverage { acknowledgeable }) => {
                 self.acknowledgeable = acknowledgeable;
+                Step::Wait
+            }
+            (_, Input::Limits(limits)) => {
+                self.limits = limits;
                 Step::Wait
             }
             (State::Sealed, Input::Certified(certified)) => {
@@ -583,7 +626,7 @@ impl Planned {
         }
         let expected = match (self.published, self.kind) {
             (Some(published), _) => Some(published),
-            (None, ExitKind::Transfer { .. }) => None,
+            (None, ExitKind::Transfer { .. }) => self.received.filter(|_| self.takes_standing()),
             (None, ExitKind::Restart | ExitKind::Roll { .. }) => self.received,
         };
         let Some((checkpoint, cut)) = expected else {
@@ -700,6 +743,8 @@ impl Planned {
     /// The resume `record` forces before the withdrawal. [`Resume::Store`] comes first: the record names another
     /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a transfer's record whose
     /// standby is not the target (W5).
+    /// After the store and standby checks pass, a limits reading that names another host or cannot hold the owner's
+    /// set resumes a transfer for [`Resume::Target`]. With no reading the transfer goes on.
     fn refusal(&self, record: &ShardRecord) -> Option<Resume> {
         let own = record.shard == self.shard && Target::of(record) == self.own;
         if !own || !self.budgeted() {
@@ -709,7 +754,19 @@ impl Planned {
             ExitKind::Transfer { target } => record.standby == Some(target),
             ExitKind::Restart | ExitKind::Roll { .. } => true,
         };
-        (!standby).then_some(Resume::Standby)
+        #[cfg(test)]
+        let standby = standby || tests::planted(tests::Plant::TransferStandbyIgnored);
+        if !standby {
+            return Some(Resume::Standby);
+        }
+        let holds = match (self.kind, self.limits) {
+            (ExitKind::Transfer { target }, Some(limits)) => {
+                limits.host == target && limits.stated.holds(&limits.own)
+            }
+            (ExitKind::Transfer { .. }, None) => true,
+            (ExitKind::Restart | ExitKind::Roll { .. }, _) => true,
+        };
+        (!holds).then_some(Resume::Target)
     }
 
     fn budgeted(&self) -> bool {

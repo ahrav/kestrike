@@ -13,7 +13,7 @@ pub(crate) fn controls() -> &'static [Control] {
     &CONTROLS
 }
 
-const CONTROLS: [Control; 11] = [
+const CONTROLS: [Control; 12] = [
     Control {
         rule: "takeover",
         name: "volume",
@@ -78,6 +78,17 @@ const CONTROLS: [Control; 11] = [
             "",
             2,
             r#"{"time": 200, "owner": "h3", "standby": "h2", "generation": 3, "volume": "vol-s4", "attempts": 2}"#,
+        )],
+        guardrail: None,
+    },
+    Control {
+        rule: "others-keep-owner",
+        name: "a standby on the stopped host",
+        edits: &[Edit::Insert(
+            "records/s5.jsonl",
+            "",
+            1,
+            r#"{"time": 200, "owner": "h3", "standby": "h1", "generation": 5, "volume": "vol-s5", "attempts": 1}"#,
         )],
         guardrail: None,
     },

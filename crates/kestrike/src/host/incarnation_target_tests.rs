@@ -402,7 +402,7 @@ fn a_park_that_began_unsettled_leaves_unsettled_at_its_role_change() {
         for _ in 0..5 {
             world.store.schedule(Arm::Pass);
         }
-        world.store.schedule(Arm::Timeout { commit: false });
+        fresh_tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
         let late = world.store.clone();
         let mut lands = move || {
             rewrite(&late, |record| ShardRecord {

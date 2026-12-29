@@ -145,7 +145,8 @@ impl Rig {
         };
         let ((holder, first), (issuer, second)) = (host(1), host(2));
         let arena = || arena_on(TestPlatform::heap(4096), 16, 5);
-        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise", 0o700);
+        let dir =
+            crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "fence-premise", 0o700);
         let rig = Self {
             arenas: [arena(), arena()],
             registry,

@@ -18,7 +18,6 @@ const STORAGE: &str = "     Running src/storage_unit.rs (/tmp/asan/x86_64-unknow
 const CELL: &str = "     Running src/cell_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/cell_unit-7a9b1c3d5e7f9a1b)";
 const CONTROL: &str = "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame";
 const GOLDEN: &str = "shim_tests::the_golden_header_checksums_to_its_published_value";
-const RUNTIME: &str = "sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a";
 const FLAGS: &str = "-Zsanitizer=address -Cforce-frame-pointers=yes";
 const OPTIONS: &str = "detect_leaks=0:allocator_may_return_null=1";
 const ARCHIVE: &[u8] = b"!<arch>\n";
@@ -156,11 +155,11 @@ fn setup(fx: &Fixture, case: Case) -> [(&'static str, OsString); 9] {
     let sanitized = case != Case::Unsanitized;
     fx.native(sanitized, sanitized && case != Case::Uninstrumented);
     if case != Case::MissingRuntime {
-        fx.write(RUNTIME, ARCHIVE);
+        fx.write(&fx.runtime(), ARCHIVE);
     }
     if case == Case::RefusedEnvelope {
         std::fs::set_permissions(
-            fx.lane.path(RUNTIME),
+            fx.lane.path(&fx.runtime()),
             std::fs::Permissions::from_mode(0o000),
         )
         .unwrap();
@@ -470,6 +469,38 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
     }
 }
 
+#[test]
+fn the_asan_lane_on_an_aarch64_host_builds_for_it_with_lse_and_its_own_install_record() {
+    let fx = Fixture::on("aarch64");
+    let (lane, credit) = run(&fx, Case::Pass);
+    success(&lane);
+    refusal_codes(&credit, &[], "ASan pass on aarch64");
+    let flags = format!("{FLAGS} -Ctarget-feature=+lse");
+    let receipt = parsed(&fx.lane.read("evidence/receipt.json"));
+    let envelope = member(&receipt, "qualified");
+    assert_eq!(
+        ["target", "install", "rustflags"].map(|name| string(envelope, name)),
+        [
+            "aarch64-unknown-linux-gnu",
+            &format!("{GENERATED}/installs/{BUILT}-asan"),
+            &flags
+        ]
+    );
+    let calls = fx.lane.read("cargo-calls.txt");
+    let targets: Vec<_> = calls
+        .lines()
+        .filter_map(|call| call.split_once(" --target "))
+        .map(|(_, rest)| rest.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(targets, ["aarch64-unknown-linux-gnu"; 8], "{calls}");
+    let dump = fx.lane.read("cargo-env.txt");
+    assert!(
+        dump.lines()
+            .any(|line| line == format!("RUSTFLAGS={flags}")),
+        "{dump}"
+    );
+}
+
 /// A credit reports these refusal codes when the lane stops before the envelope check.
 const EARLY: [&str; 5] = [
     "tool-failure",
@@ -740,7 +771,7 @@ fn an_asan_attempt_carries_no_file_of_the_attempt_before_it() {
     let (lane, credit) = attempt(&fx, &env, true);
     success(&lane);
     refusal_codes(&credit, &[], "the first attempt");
-    std::fs::remove_file(fx.lane.path(RUNTIME)).expect("the runtime is removed");
+    std::fs::remove_file(fx.lane.path(&fx.runtime())).expect("the runtime is removed");
     let (lane, credit) = attempt(&fx, &env, false);
     assert_eq!(lane.code, Some(1), "{lane:?}");
     refusal_codes(&credit, &EARLY, "a refused attempt behind a credited one");
@@ -759,7 +790,7 @@ fn an_asan_attempt_carries_no_file_of_the_attempt_before_it() {
         member(&parsed(&fx.lane.read("evidence/receipt.json")), "qualified"),
         &Value::Null
     );
-    fx.write(RUNTIME, ARCHIVE);
+    fx.write(&fx.runtime(), ARCHIVE);
     let (lane, credit) = attempt(&fx, &env, true);
     success(&lane);
     refusal_codes(&credit, &[], "a good attempt behind a refused one");
@@ -769,7 +800,7 @@ fn an_asan_attempt_carries_no_file_of_the_attempt_before_it() {
 fn cancelled_asan_step_leaves_no_process() {
     let fx = Fixture::new();
     fx.native(true, true);
-    fx.write(RUNTIME, ARCHIVE);
+    fx.write(&fx.runtime(), ARCHIVE);
     symbolizer(&fx, true);
     let pins = fx.cancel("asan", &[("STUB_SYSROOT", fx.lane.path("sysroot").into())]);
     contains(&pins, &format!("RUSTFLAGS={FLAGS}"));

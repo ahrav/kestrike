@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::attach_tests::{CONFIG, Live, recorded_attach, stop};
 use super::connect::{ConnectError, Unready};
-use super::connect_tests::{bound, isolated, reservation_calls};
+use super::connect_tests::{bound, isolated, reservation_calls, restart_records};
 use super::device_request_tests::attach_under_one_controller;
 use super::disk::{
     BoundClaim, HostIdFailure, PICKS_PER_REMOVAL_READ, SpdkAttachError, SpdkDisk, attached,
@@ -38,24 +38,33 @@ use crate::storage::{
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The mark of the bound instance that each case's device entry carries and its host shows for the function.
-const MARK: u64 = 0x5eed;
+pub(super) const MARK: u64 = 0x5eed;
 
 /// Writes the mark the scripted host shows for the function at `bdf`.
-fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
+pub(super) fn stamp_mark(host: &crate::bind::Host, bdf: &str, mark: u64) {
     std::fs::write(host.pci(bdf).join(INSTANCE_MARK), format!("{mark}\n")).unwrap();
 }
 
+pub(super) fn record_mark(state: &Path, mark: u64) {
+    let path = state.join("mappings");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("a record of format 4");
+    std::fs::write(&path, format!("format=5\n{rest}nvme.mark={mark}\n")).unwrap();
+}
+
 /// A bound scripted controller with the environment and the arena of one case.
-struct Rig {
-    setup: Setup,
-    env: Environment,
-    arena: BufferArena<TestPlatform>,
+pub(super) struct Rig {
+    pub(super) setup: Setup,
+    pub(super) env: Environment,
+    pub(super) arena: BufferArena<TestPlatform>,
 }
 
 /// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses; the case's
 /// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
 /// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
-fn rig(bdf: &str) -> Rig {
+pub(super) fn rig(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
     SCRIPT.with_borrow_mut(|script| {
@@ -79,7 +88,7 @@ impl Rig {
 
     /// The withheld attach from the inventory the locked mappings file holds, under the bound claim of its entry,
     /// whose mark the case's host shows, over `registration`.
-    fn attach<'l>(
+    pub(super) fn attach<'l>(
         &'l self,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Pending<'l, Scripted>, SpdkAttachError> {
@@ -97,7 +106,10 @@ impl Rig {
     }
 
     /// The attach, the registration's map and verify behind it, and the stage's check.
-    fn checked<'l>(&'l self, registration: &mut ArenaRegistration<'_>) -> Pending<'l, Scripted> {
+    pub(super) fn checked<'l>(
+        &'l self,
+        registration: &mut ArenaRegistration<'_>,
+    ) -> Pending<'l, Scripted> {
         let mut pending = self.attach(registration).unwrap();
         registration.map().unwrap();
         registration.verify().unwrap();
@@ -113,7 +125,7 @@ impl Rig {
 
 /// Stops what was handed back, gives the proof to `registration`, undoes it and detaches the controller: the
 /// proven release, in the order the dataplane's release runs its stages.
-fn released(handed: Handed<'_, '_, Scripted>, mut registration: ArenaRegistration<'_>) {
+pub(super) fn released(handed: Handed<'_, '_, Scripted>, mut registration: ArenaRegistration<'_>) {
     let mut stopped = handed
         .stop(PATIENCE)
         .unwrap_or_else(|unproven| panic!("the stop stayed unproven: {}", unproven.cause));
@@ -330,6 +342,33 @@ fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance()
             "{what}: the device lock is free behind the refusal"
         );
     }
+}
+
+#[test]
+fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refuses_another() {
+    use super::attach_tests::script_controller;
+    use crate::storage::IdentityPart;
+    let bdf = "0000:b9:06.0";
+    let rig = rig(bdf);
+    let written = rig.setup.lock.mappings().unwrap();
+    assert_eq!(written.marks.nvme, None);
+    assert_eq!(
+        rig.claim(written.marks.nvme).err(),
+        Some(SpdkAttachError::Identity(IdentityPart::Unmarked))
+    );
+    record_mark(&rig.setup.state, MARK);
+    let record = rig.setup.lock.mappings().unwrap();
+    assert_eq!(record.marks.nvme, Some(InstanceMark::of(MARK)));
+    assert_eq!(record.nvme, written.nvme);
+    drop(rig.claim(record.marks.nvme).unwrap());
+    stamp_mark(rig.setup.host(), bdf, MARK + 1);
+    script_controller("vol0fedcba9876543210", 9);
+    assert_eq!(
+        rig.claim(record.marks.nvme).err(),
+        Some(SpdkAttachError::Identity(IdentityPart::Instance))
+    );
+    assert!(calls().is_empty(), "{:?}", calls());
+    assert!(!attached().contains(bdf));
 }
 
 #[test]
@@ -776,7 +815,8 @@ fn handed_back_behind_an_unwind(bdf: &str, unwinding: &dyn crate::bind::Metadata
 /// The changed binding: a mappings file rewritten behind the attach, to another device entry or as another boot's,
 /// refuses the install ahead of every command. The rows of another entry pass the admission, which holds the
 /// volume alone, and the install's own read of the file, and refuse where the install holds the entry it read
-/// to the one the attach connected for; the row of another boot refuses inside the restart's admission. The
+/// to the one the attach connected for; the row of another boot refuses inside the restart's admission, as the
+/// stale record it is. The
 /// refusal of the install's own read of the file has a case of its own, over an authority formed before the
 /// file changed.
 #[test]
@@ -797,7 +837,7 @@ fn an_install_over_a_mappings_file_changed_behind_the_attach_refuses_and_hands_t
         (
             "0000:b7:0b.0",
             |mappings| mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into(),
-            SpdkAttachError::Authority(AdmissionError::Binding),
+            SpdkAttachError::Stale,
         ),
     ];
     for (bdf, change, expected) in changes {
@@ -1490,49 +1530,6 @@ fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses
         released(Handed::Driver(disk), registration);
         assert!(!attached().contains(bdf));
     }
-}
-
-/// The records and the inputs of a restart over `local`, the state directory's record: a shard record that names
-/// the volume active and a volume record that enrolls the record's pair for this host.
-fn restart_records(
-    local: &LocalRecord,
-) -> (
-    crate::storage::store::sim::Shared,
-    crate::host::inputs::Inputs,
-) {
-    use crate::failover::attachments::InstanceId;
-    use crate::failover::poll::Holder;
-    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
-    use crate::failover::restart::tests as restart_tests;
-    let volume = VolumeId::new(&local.binding().volume).unwrap();
-    let holder = Holder {
-        volume,
-        host: restart_tests::host(),
-        instance: InstanceId::new(&local.binding().instance).unwrap(),
-    };
-    let bounds = crate::storage::gate_fixture::bounds_of(limits());
-    let enrolled = VolumeRecord {
-        volume,
-        pairs: Vec::new(),
-        ..restart_tests::volume_record()
-    }
-    .enroll(holder.host, local.pair(), &bounds)
-    .unwrap()
-    .expect("the own pair enrolls for this host's attach");
-    let shard = ShardRecord {
-        active: volume,
-        ..restart_tests::shard_record(1)
-    };
-    let records = restart_tests::store(shard, enrolled);
-    let inputs = crate::host::inputs::Inputs::new(
-        crate::storage::store_tests::shard(),
-        holder,
-        bounds,
-        limits(),
-        4,
-    )
-    .unwrap();
-    (records, inputs)
 }
 
 /// The restart: its sequence checks the store's records, the binding and the enrollment, and its first device
@@ -2378,4 +2375,119 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
     assert!(disk.contains(
         "    #[cfg(test)]\n    pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {"
     ));
+}
+
+#[test]
+fn a_pending_controller_states_the_pairs_it_requested_and_holds_when_the_grant_is_short() {
+    let rows = [
+        (2, Some(1), Some((2, 1)), "0000:bc:11.0"),
+        (2, None, None, "0000:bc:12.0"),
+        (1, None, None, "0000:bc:13.0"),
+    ];
+    for (requested, granted, short, bdf) in rows {
+        let rig = rig(bdf);
+        SCRIPT.with_borrow_mut(|script| script.granted_pairs = granted);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+        let inventory = rig.setup.lock.mappings().unwrap();
+        let config = super::disk::SpdkConfig {
+            queue_pairs: requested,
+            ..CONFIG
+        };
+        let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+        let claimed = (limits(), claim);
+        let pending =
+            Pending::<Scripted>::attach(host, lock, &mut registration, config, &inventory, claimed);
+        let mut pending = pending.unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        pending.check(&registration).unwrap();
+        assert_eq!(
+            pending.short_pairs(),
+            short,
+            "{requested} pairs requested, the controller grants {granted:?}"
+        );
+        released(Handed::Pending(pending), registration);
+    }
+}
+
+#[test]
+fn a_controller_that_grants_one_queue_pair_of_two_is_installed_and_takes_a_read_and_a_write() {
+    let rig = rig("0000:bc:14.0");
+    SCRIPT.with_borrow_mut(|script| script.granted_pairs = Some(1));
+    let record = rig.local();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+    let inventory = rig.setup.lock.mappings().unwrap();
+    let config = super::disk::SpdkConfig {
+        queue_pairs: 2,
+        ..CONFIG
+    };
+    let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+    let claimed = (limits(), claim);
+    let pending =
+        Pending::<Scripted>::attach(host, lock, &mut registration, config, &inventory, claimed);
+    let mut pending = pending.unwrap();
+    registration.map().unwrap();
+    registration.verify().unwrap();
+    pending.check(&registration).unwrap();
+    assert_eq!(pending.short_pairs(), Some((2, 1)));
+    let (mut disk, own) = pending.install_restart(&registration, record).unwrap();
+    let pairs = disk.attach_facts().and_then(|facts| facts.identify.queue());
+    assert_eq!(
+        (pairs.map(|queue| queue.pairs), disk.geometry().queue_depth),
+        (Some(1), CONFIG.queue_depth),
+        "one pair of 256 entries holds the 8 commands the attach asked"
+    );
+    let first = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
+    let second = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (reading, writing) = (first.range(4096).unwrap(), second.range(4096).unwrap());
+    disk.mark_verified(reading);
+    disk.admit_medium(&Fenced::assumed_for(own));
+    assert_eq!(
+        (read(&mut disk, reading), write(&mut disk, writing)),
+        (Ok(()), Ok(()))
+    );
+    let queues = SCRIPT.with_borrow(|script| {
+        let submits = script.submits.iter().map(|submitted| submitted.qpair);
+        (submits.collect::<Vec<_>>(), script.live_pairs.clone())
+    });
+    let only = std::ptr::NonNull::<spdk_sys::spdk_nvme_qpair>::dangling()
+        .as_ptr()
+        .addr();
+    assert_eq!(
+        queues,
+        (vec![only, only], vec![only]),
+        "the read and the write stand on the controller's one queue"
+    );
+    released(Handed::Driver(disk), registration);
+}
+
+fn owner_run(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike-aws/src/bin/kestrike-owner/run")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once() {
+    let (stage, tenure) = (owner_run("stage.rs"), owner_run("tenure.rs"));
+    assert!(
+        !stage.contains("short_pairs"),
+        "the stage's check reads no grant of queue pairs, so it refuses none"
+    );
+    let taken = "        let Some(pending) = stage.take() else {\n";
+    let said = "        if let Some((asked, granted)) = pending.short_pairs() {\n            said(\n                err,\n";
+    let installed = "            None => pending.install_fresh(metadata, registration),\n";
+    let at = |text: &str| {
+        assert_eq!(tenure.matches(text).count(), 1, "{text}");
+        tenure.find(text).unwrap()
+    };
+    assert!(
+        at(taken) < at(said) && at(said) < at(installed),
+        "the connect takes the stage's handle once, and says a short grant behind the take and ahead of the \
+         install"
+    );
+    assert_eq!(tenure.matches("short_pairs").count(), 1);
 }

@@ -13,8 +13,8 @@ use super::clocked::{Clocked, Clocks};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
-    open, stop, warm_reads_peak, zero, zero_held,
+    Attach, CellRig, Cut, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle, open, stop,
+    warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -44,6 +44,22 @@ pub(crate) struct Plan {
     pub(crate) refill_cap_s: u64,
     pub(crate) limit_us: u64,
     pub(crate) samples_limit: u64,
+    /// `Some(count)` makes `storing` use `record.filling(count)` for an existing record. `None` preserves the record.
+    pub(crate) fills: Option<u32>,
+}
+
+impl Plan {
+    /// `storing` returns a clone of `shape`. When `shape.record` is `Some(record)` and `fills` is `Some(count)`, the clone's record is `Some(record.filling(count))`.
+    pub(crate) fn storing(&self) -> Shape {
+        let stated = |record: &super::shape::Record| match self.fills {
+            Some(fills) => record.filling(fills),
+            None => record.clone(),
+        };
+        Shape {
+            record: self.shape.record.as_ref().map(stated),
+            ..self.shape.clone()
+        }
+    }
 }
 
 /// When `cut` is `None`, the run reached its planned end; rows in `samples` can still read `refused`, `error` or `mismatched`.
@@ -60,6 +76,8 @@ pub(crate) struct Ran {
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
     pub(crate) busy: Vec<(&'static str, Busy)>,
+    pub(crate) concurrency: u32,
+    pub(crate) fills: u32,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -177,6 +195,8 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     plan: &'r Plan,
     tape: &'r Tape,
     slots: NonZeroUsize,
+    fills: NonZeroUsize,
+    storing: Shape,
     clock: C,
     samples: Samples,
     opens: Vec<OpenRecord>,
@@ -711,8 +731,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if self.step.is_none() {
             return Ok(tenure);
         }
-        let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
+        let mut out = Vec::with_capacity(super::binding::events(volume));
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
         live(rig, tenure, waited).map(|(tenure, _)| tenure)
     }
@@ -732,7 +752,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             command: None,
             warm_s,
         };
-        let shape = &self.plan.shape;
+        let shape = &self.storing;
         let (record, tenure) = open(rig, self.place.path(), shape, storages, &mut gate);
         let command = gate.command;
         let refused = match &record.reason {
@@ -789,6 +809,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let Some(mut ops) = Local::new(rig, &mut tenure, seed, &shape.classes) else {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
+        ops.holds_version = true;
         ops.pool = self.pool;
         ops.timed = span.phase == "saturation";
         let limit_us = self.plan.limit_us;
@@ -797,7 +818,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             _ => (limit_us, "limit"),
         };
         let bounds = Bounds {
-            concurrency: self.slots,
+            concurrency: match span.phase {
+                "load" | "refill" => self.fills,
+                _ => self.slots,
+            },
             cut_us,
             cut,
             phase: span.phase,
@@ -838,15 +862,20 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                         owner_cpu_ns,
                     };
                     self.busy.push((span.phase, busy));
-                    if let Some(clocks) = self.clocks {
-                        clocks.read(tenure.volume());
-                    }
+                }
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), closed.is_ok());
                 }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
             // A cut tries to write the phase's staged rows and leaves the phase open either way, so the samples
             // text ends with that phase's opening line followed by any rows already written.
-            Err(cut) => Err(unwritten(cut, samples.rows())),
+            Err(cut) => {
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), false);
+                }
+                Err(unwritten(cut, samples.rows()))
+            }
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
     }
@@ -882,7 +911,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     }
 
     fn fitted(&self) -> Result<(), Cut> {
-        let slots = self.slots.get();
+        let slots = self.slots.max(self.fills).get();
         let records = (self.plan.shape.classes.iter()).map(|class| class.staged());
         if let Some(largest) = overstaged(slots, records) {
             return Err(Cut::new(format!(
@@ -911,7 +940,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if !self.fits() {
             return Err(Cut::new("tape"));
         }
-        let prefix = self.plan.shape.prefix();
+        let prefix = self.storing.prefix();
         prefix.map_err(|refused| Cut::new(format!("shape {refused}")))?;
         Ok(())
     }
@@ -921,8 +950,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let limit_us = self.plan.limit_us;
         let mut admit = admitting(&mut self.clock, limit_us);
         match &self.place {
-            Place::Held(held) => zero_held(rig, held, &self.plan.shape, &mut admit),
-            Place::Named(dir) => zero(rig, dir, &self.plan.shape, &mut admit),
+            Place::Held(held) => zero_held(rig, held, &self.storing, &mut admit),
+            Place::Named(dir) => zero(rig, dir, &self.storing, &mut admit),
         }
     }
 
@@ -1125,6 +1154,8 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             written: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
+            concurrency: plan.shape.concurrency,
+            fills: plan.fills.unwrap_or(plan.shape.concurrency),
             cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
@@ -1133,6 +1164,11 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         plan,
         tape,
         slots,
+        fills: (plan
+            .fills
+            .and_then(|fills| NonZeroUsize::new(fills as usize)))
+        .unwrap_or(slots),
+        storing: plan.storing(),
         clock: forward(clock),
         samples,
         opens,
@@ -1162,6 +1198,8 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         written: runner.written,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
+        concurrency: plan.shape.concurrency,
+        fills: plan.fills.unwrap_or(plan.shape.concurrency),
         cut,
     }
 }

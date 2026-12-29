@@ -18,7 +18,8 @@ use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::hosted::trust::{ruled_mappings, trust};
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, EnvError, Environment, Watchdog, pci_address,
+    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, EnvError, Environment, NativeDma,
+    Watchdog, pci_address,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
@@ -460,6 +461,22 @@ pub(crate) fn current_cpu() -> Option<u32> {
     cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 
+pub(crate) fn core_below(limit: u32) -> Result<u32, String> {
+    let running = current_cpu().ok_or("the current CPU")?;
+    if running < limit {
+        return Ok(running);
+    }
+    let allowed = CpuSet::current().map_err(|error| format!("environment core: {error}"))?;
+    let mut cpus = allowed.cpus().filter_map(|cpu| u32::try_from(cpu).ok());
+    cpus.find(|&cpu| cpu < limit).ok_or_else(|| {
+        format!(
+            "environment core: this thread runs on CPU {running} and may use no CPU below {limit}, the native \
+             environment's limit on a core's number; allow the run a CPU below {limit} and one CPU more, and run \
+             again"
+        )
+    })
+}
+
 pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
     let bytes = Host::bytes_within(stat, STAT_BYTES).ok()??;
     let close = bytes.iter().rposition(|&byte| byte == b')')?;
@@ -565,6 +582,7 @@ pub(super) fn storage_config(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
+        payload_parts: 1,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
@@ -686,7 +704,7 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and each attach connects under a share of that claim.
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
-/// The `nvme` kind expects a table depth of 24 and 131,072-byte buffers. The `ebs` and `hdd` kinds expect [`AttachShape::EBS`].
+/// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
 /// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
 ///
@@ -771,8 +789,9 @@ fn bound_run<W: Write>(
         }
     };
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    let core = core_below(spdk_sys::RTE_MAX_LCORE)?;
     admit(&config, bound)?;
+    frames_held(DmaObserved::read(&NativeDma), bound.allow_no_iommu)?;
     // `Environment::initialize` pins this thread to `core`. `recovery` reads the affinity mask before
     // initialization so every storage build uses the original CPU set.
     let recovery = recovery(core)?;
@@ -830,6 +849,19 @@ fn bound_run<W: Write>(
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished)
+}
+
+/// FRAME-HELD ahead of the environment's start, whose probe is given the volume's address. A host that
+/// `allow_no_iommu` does not admit is left to the registration, which refuses its mode.
+///
+/// # Errors
+///
+/// The line of the registration's own refusal of such a host.
+pub(super) fn frames_held(observed: DmaObserved, allow_no_iommu: bool) -> Result<(), String> {
+    match observed.movable {
+        Some(roads) if allow_no_iommu => Err(format!("registration: Frames: {roads}")),
+        _ => Ok(()),
+    }
 }
 
 pub(super) struct Begun<W> {
@@ -1427,7 +1459,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         .map_err(|error| format!("state directory: the mount table: {error}"))?;
     let trusted = crate::bind::Trusted::read(owner)
         .map_err(|error| format!("state directory: {}: {error}", named.display()))?;
-    let walked = trusted.canonical_outside_proc(state, &proc_mounts);
+    let walked = trusted.canonical_outside_proc(state);
     let state = walked.map_err(|unmet| {
         let component = unmet.path;
         if component.starts_with("/proc") {
@@ -1785,9 +1817,11 @@ pub(super) fn shape_refusal(
         ShapeRefusal::HeaderFit { granted, chunk } => format!(
             "the driver's largest usable transfer of {granted} bytes selects a buffer below the record chunk of {chunk} bytes; "
         ),
-        ShapeRefusal::Kind(_) | ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => {
-            String::new()
-        }
+        ShapeRefusal::Kind(_)
+        | ShapeRefusal::Departs { .. }
+        | ShapeRefusal::Table(_)
+        | ShapeRefusal::ReportBound { .. }
+        | ShapeRefusal::BelowToday { .. } => String::new(),
     };
     format!("attach shape: {words}{refusal:?} of {shape:?}; {SHAPE_ACT}")
 }

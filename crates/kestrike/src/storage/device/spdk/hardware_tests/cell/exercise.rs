@@ -118,10 +118,10 @@ A check of a replace reads the open record of the start before the judged one an
 of the judged start, or of the first of the starts ahead of it that left neither an open record nor a
 tenure record, ahead of its connect, and exits 2 where either stands and is refused, or where one of those
 starts holds no start record. It reads the generation
-record's nine members by name and value, and the record may hold further members. In the event arm check
+record's nine members by name and value, and the record may hold further members. In either arm check
 exits 2 ahead of its first request where cell-check.<ordinal> of the judged start stands, so a start is
-checked once and the first report stays, and where the ledger does not hold the pattern's whole fill, holds a
-row under a session that no accepted open of the cycle names, or leaves no key invalidated or no key live. Each key whose last ledger line is
+checked once and the first report stays, and in the event arm where the ledger does not hold the pattern's
+whole fill, holds a row under a session that no accepted open of the cycle names, or leaves no key invalidated or no key live. Each key whose last ledger line is
 an invalidation and whose first read missed is read once more behind the last refill, and rules 1 and 2
 judge a hit there. In the event arm the check reads check:4 where rules 1 to 4 hold and one of these does:
 the generation record is absent; its successor generation is not its former generation and one, its
@@ -370,8 +370,8 @@ Optional:
                              acknowledgment, or null; the successor's session is null; and the record
                              holds neither the detach, the listings nor the invalidations. check takes
                              it with the event successor and no peer, on the owner's own cell, and
-                             exits 2 where it is given beside a peer, is another text than
-                             cell-boundary.<ordinal> of the last start in the state directory, names
+                             exits 2 where it is given beside a peer, is another text than the highest
+                             cell-boundary.<ordinal> at or below the last start in the state directory, names
                              another run, cycle or former cell than this cell's and this host, a
                              successor session, another code or another variant, or holds no reply and
                              no word silent; where the state directory's mappings record names another
@@ -388,11 +388,14 @@ Optional:
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. There the owner starts its environment only where
                              every hugepage of the host stands in a reserved pool: it refuses, with a reason
                              that starts with hugepages, an overcommit setting or a size's overcommit or
-                             surplus count that reads above 0 or as no count. Behind a stop that exits 1
-                             there, the next start of the boot is admitted over the standing binding, and
-                             its owner starts only behind its proof that the volume's controller is quiet
-                             while it cannot write memory; where the proof is refused, reboot the host
-                             before the next bind.
+                             surplus count that reads above 0 or as no count. There it also refuses, with
+                             a reason that starts with registration: Frames:, a host whose kernel can move
+                             a huge page by itself: a host with no IOMMU needs cma=0 with no numa_cma= on
+                             its kernel's command line and vm.enable_soft_offline=0. Behind a stop that
+                             exits 1 there, the next start of the boot is admitted over the standing
+                             binding, and its owner starts only behind its proof that the volume's
+                             controller is quiet while it cannot write memory; where the proof is refused,
+                             reboot the host before the next bind.
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
   KESTRIKE_CELL_WORKLOAD_SHA256
@@ -450,8 +453,9 @@ A clean stop also publishes, ahead of cell-owner-scope, the device's authorizati
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
 names it; any other owner file that passes those checks and fits the shape's layout opens cold as the fallback with
-the reason Unauthorized, and an unreadable line, or a device directory that is no directory of mode 0700 of the
-cell's user, refuses the open (owner-file). A state directory at, inside or holding the device directory is
+the reason Unauthorized, and an unreadable line refuses the open (owner-file). A device directory that is no
+directory of mode 0700 of the cell's user refuses an open, a clean stop and a zeroing alike (device-directory).
+A state directory at, inside or holding the device directory is
 refused (state-directory), by its spelling or by its resolved path, or by its device and inode where a bind mount
 gives one directory two names, as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>, and each
 command refuses such a KESTRIKE_CELL_STATE ahead of any act. These checks read the two directories and their
@@ -465,13 +469,36 @@ Every tenure must see the host's device directory: an open, a clean stop or a ze
 (device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
 1's root, by its mount id. A device directory that is a symbolic link, or that holds an entry that is itself a
 directory, is refused the same
-way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
-visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
-ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
+way (device-directory). An open, a clean stop and a zeroing each open the device directory once, with no link
+followed at its name, read its type, owner and mode on that descriptor, and read, remove and write the line
+through it. The open's descriptor lives as long as its tenure, and the tenure's first fill or invalidation
+revokes the line through it. A directory put at /var/lib/kestrike-cell behind such an open answers no read and
+takes no removal and no write of that open, stop or zeroing. A device directory that is moved away between two
+tenures takes its line along, and the next open goes cold (Unauthorized). A directory that was moved away or
+replaced must not be put back once a tenure or a zeroing ran without it: that tenure or zeroing revoked nothing
+in it, and the line it kept would name an owner file of an earlier tenure again. The holds cover an exchange
+during one open, clean stop, zeroing or tenure, and no time between two tenures. One that is moved away or replaced
+between a tenure's open and its clean stop cuts the stop (`device-directory moved`) ahead of the owner file's
+retirement and of the checkpoint's writes: the owner file, its scope line and the line stay as they stood, and
+the stop writes no line elsewhere. A clean stop makes the device directory only where its tenure's open found
+none and none stands at the stop. The operator's precondition: /var/lib and its ancestors stay in place and
+visible during each tenure and between successive tenures of the device, across reboots too, with no host mount
+that redirects or hides /var/lib or the device directory. The cell does not detect a breach of that precondition,
 and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
 authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
 directory's next open then attempts a warm load behind it; the load's own checks of the session and of the
-checkpoint it reads from the medium decide whether that open is warm. The first clean stop creates the device
+checkpoint it reads from the medium decide whether that open is warm, with its check of the format's ID. A clean
+stop writes into the owner line the ID of its volume's format, 16 random bytes that each format draws and writes
+into both root blocks, and a warm open compares that ID with the one its volume read. Another ID, or a device
+that holds none, shuts the warm volume and opens cold as the fallback with the reason OtherDevice, on a volume of
+the kind ebs as on nvme and hdd, whose root gate answers that word for another label. The ID states which format
+of the volume wrote the line, and so which run, since each measured run zeroes its device first; the session and
+the checkpoint state which tenure of that format. An owner line without the ID, as an earlier build wrote it,
+opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID. A build of
+the binding file's start form writes no ID and compares none; it loads a line that states one by the line's
+digest, which holds the ID. A load that its root gate or its checkpoint refuses keeps that refusal's reason,
+whatever ID its volume read. A build ahead of the ID reads a line that states one as no canonical owner line
+and opens cold as the fallback with the reason OwnerFile. The first clean stop creates the device
 directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
 the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
 only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
@@ -560,7 +587,7 @@ pair of the function at the recorded address to the record's pair, reads the
 hugepage counts, opens the function by its config file, refuses a function that has a function-level reset,
 opens the function's device file through its group, at which the kernel clears bus mastering, reads the
 command register and the controller's registers, disables an enabled controller and reads the disable back
-with bus mastering still clear, and closes every descriptor. That proof alone removes the mark, by its bytes:
+with bus mastering still clear and no request of the function pending, and closes every descriptor. That proof alone removes the mark, by its bytes:
 no variable, option or word does. Where a step is refused the owner refuses with the mark kept, nothing mapped
 and no environment, in a line that names the step, and the host is rebooted, by a platform reset and no kexec,
 before the next bind; a release, a bind and a measure under the mark stay refused. The proof undoes no write that the controller
@@ -838,7 +865,7 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
     let serial = value["serial"].as_str().ok_or("the identity record")?;
     let recorded = value["namespace"].as_str().ok_or("the identity record")?;
     if super::record::identity(base, serial, recorded) != text {
-        return Err("the state directory is of another run, cycle, size or device".to_owned());
+        return Err("the state directory is of another run, cycle or size".to_owned());
     }
     Ok(serial.to_owned())
 }

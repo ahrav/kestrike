@@ -73,7 +73,7 @@ use super::word;
 
 mod lanes;
 pub use super::word::SlotState;
-pub(crate) use lanes::{Folded, Lane, lane_len};
+pub(crate) use lanes::{Folded, Lane, Turn, lane_len};
 
 /// Panic message for a sequence block that refuses its slot's own
 /// incarnation, which only a corrupt record produces: the block's owner is
@@ -607,17 +607,18 @@ impl Tables<'_> {
         restored
     }
 
-    /// Stores the longest free run as the run bound. A hold that returns
-    /// units to the allocator must call this after the return, so the run
-    /// bound covers the runs the return lengthened. Any other gate holder may
-    /// call it to lower a bound that claims left above the longest run.
+    /// Stores the allocator's [`run_bound`](super::extent::ExtentAllocator::run_bound),
+    /// the longest free run on a volume of one part, as the run bound. A hold
+    /// that returns units to the allocator must call this after the return,
+    /// so the run bound covers the runs the return lengthened. Any other gate
+    /// holder may call it to lower a bound that claims left above it.
     #[inline(always)]
     pub(crate) fn bound_runs(&mut self) {
-        let longest = self.extents().longest_free_run();
+        let longest = self.extents().run_bound();
         self.store_run_bound(longest);
     }
 
-    /// `longest` must equal the longest free run this hold observed.
+    /// `longest` must be the allocator's run bound as this hold read it.
     #[inline(always)]
     pub(crate) fn store_run_bound(&mut self, longest: u64) {
         // SAFETY: as for `PoolAccess::tables`; the record holds only atomics.
@@ -635,6 +636,18 @@ impl Tables<'_> {
     pub(crate) fn publish_payload(&mut self, payload: usize) {
         if self.extents().publish(payload).is_err() {
             panic!("the raw-byte ledger holds fewer reserved bytes than a filling slot names");
+        }
+    }
+
+    /// Counts the record of `slot` in, at the slot's completion or at the
+    /// retirement of a filling slot, whose write can still stand at the
+    /// device: a slot of one extent was counted out in the part of that
+    /// extent's first unit when it was installed, and a slot of several
+    /// extents was not counted.
+    #[inline(always)]
+    pub(crate) fn record_in(&mut self, slot: usize) {
+        if let Held::Direct(locator) = self.held(slot) {
+            self.extents().record_in(locator.start_unit());
         }
     }
 
@@ -740,15 +753,26 @@ impl Tables<'_> {
         (self.extents().ledger().free / IO_UNIT) as u64
     }
 
-    #[inline(always)]
+    #[cfg(test)]
     pub(crate) fn longest_free_run(&mut self) -> u64 {
         self.extents().longest_free_run()
+    }
+
+    #[inline(always)]
+    pub(crate) fn longest_part_run(&mut self) -> u64 {
+        self.extents().longest_part_run()
     }
 
     /// Free units in whole charges of the largest admitted object's first extent, as [`ExtentAllocator::placeable`] counts them; at most [`free_units`](Self::free_units).
     #[inline(always)]
     pub(crate) fn placeable_units(&mut self) -> u64 {
         self.extents().placeable()
+    }
+
+    #[inline(always)]
+    pub(crate) fn payload_and_charge(&mut self) -> (u64, u64) {
+        let extents = self.extents();
+        (extents.payload_units(), extents.charge())
     }
 
     /// Marks `slot`, whose state the caller just moved to `Retired`.
@@ -846,6 +870,12 @@ impl Tables<'_> {
             self.state.waiting = 0;
         }
         self.state.waiting_under = prefix;
+    }
+
+    /// The allocator root preserves the initializing configuration's [`TableImage::places`] value across restores.
+    #[inline(always)]
+    pub(crate) fn places(&self) -> u64 {
+        self.extent_root.places()
     }
 
     /// The volume's policy domain, over the records and the `next` table.
@@ -1033,9 +1063,19 @@ impl TableImage {
         }
     }
 
+    /// `places` selects the allocation policy: 1 enables address-ordered placement, for a volume whose
+    /// `write_join` is nonzero. Such a volume joins adjacent payload writes into one
+    /// device command, so the allocator places extents in address order. Plain eviction selects members in queue order,
+    /// and a warm load links the members by extent start.
+    pub(crate) fn places(config: &ValidatedConfig) -> u64 {
+        u64::from(config.volume().write_join > 0)
+    }
+
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
-    /// with one free run covering the volume.
+    /// with one free run covering the volume, address-ordered when
+    /// [`places`](Self::places) is nonzero, and with one free run a part
+    /// when [`ValidatedConfig::payload_parts`] gives several parts.
     ///
     /// # Safety
     ///
@@ -1082,10 +1122,18 @@ impl TableImage {
                 &mut *self.extent_space.slice_ptr(control).as_ptr(),
                 &mut *self.extent_index.slice_ptr(control).as_ptr(),
             );
-            if initialized.is_err() {
+            let Ok(mut extents) = initialized else {
                 unreachable!(
                     "validation admitted the volume's units and slot count, the layout sized both tables from them, and the largest object's first extent charges at least one unit"
                 );
+            };
+            let places = Self::places(config);
+            if places != 0 {
+                extents.place_in_order(places);
+            }
+            let parts = config.payload_parts();
+            if parts > 1 {
+                extents.place_in_parts(parts);
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);

@@ -1286,6 +1286,15 @@ fn lands(store: &Shared, landed: Lands) {
             ..held
         },
     };
+    if landed == Lands::Suffix {
+        assert!(matches!(
+            other.replace(&read, next),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        return crate::storage::store_tests::overwrite(store, &read, &next);
+    }
     other.replace(&read, next).unwrap();
 }
 
@@ -2491,6 +2500,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
             host,
             pair: pinned,
             attach: 0,
+            limits: None,
         }],
         ..fresh_fixture::volume_record()
     };
@@ -3290,8 +3300,8 @@ fn single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_w
         assert_eq!(refused.check, check, "{at}");
         assert_eq!(
             crate::host::recover::single_exit(&refused, Role::Fresh).0,
-            Exit::Refused(crate::host::Refusal::SingleReach(check)),
-            "{at}: the incarnation parks"
+            Exit::Rerun(crate::host::Rerun::Unactivated),
+            "{at}: the incarnation reruns before judging the name"
         );
         assert_eq!(fences(&store), fenced, "{at}: no page fenced");
         assert!(shard_now(&store).checkpoint.is_some(), "{at}");
@@ -3354,7 +3364,13 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
             .unwrap(),
             ..*read.value()
         };
-        other.replace(&read, suffixed).unwrap();
+        assert!(matches!(
+            other.replace(&read, suffixed),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        crate::storage::store_tests::overwrite(&writer, &read, &suffixed);
     });
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));
@@ -3615,7 +3631,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Bump(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Mint, "reruns"),
         (SingleReachCheck::Confirm(StoreError::Unknown), "reruns"),
-        (SingleReachCheck::Reread(StoreError::Unavailable), "parks"),
+        (SingleReachCheck::Reread(StoreError::Unavailable), "reruns"),
         (SingleReachCheck::Unsupplied, "parks"),
         (SingleReachCheck::Superseded, "deposed"),
         (SingleReachCheck::Named, "parks"),

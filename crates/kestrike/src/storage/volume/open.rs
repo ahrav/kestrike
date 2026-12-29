@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use super::report::FailedReads;
 use super::{AttachError, GateRefusal};
 use crate::bind::IdentityError;
 use crate::failover::single_reach::SingleReachCheck;
@@ -36,11 +37,12 @@ pub enum OpenReason {
     /// `Caused` formats a warm load's refusal code followed by ` cause={cause:?}`.
     Caused(LoadRefusal, LoadCause),
     /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`.
-    Clocked(LoadRefusal, ClockReason, Option<Unread>),
+    Clocked(LoadRefusal, ClockReason, Option<Box<Unread>>),
     Unfit,
     /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
     /// of [`Unread`].
-    Unread(LoadRefusal, Option<LoadCause>, Unread),
+    Unread(LoadRefusal, Option<LoadCause>, Box<Unread>),
+    Stopped(MetadataOutcome, FailedReads),
     OpenedWarm,
     OpenedCold,
     OpenedFresh,
@@ -56,11 +58,13 @@ pub struct Unread {
     pub disputed_units: u32,
     pub disputed_blocks: u64,
     pub second_reads: u32,
+    pub failed_reads: FailedReads,
 }
 
 impl Unread {
     pub(super) fn of(warm: &super::report::WarmReport) -> Option<Self> {
-        (warm.unread_units > 0 || warm.suffix_missed > 0).then_some(Self {
+        let unread = warm.unread_units > 0 || warm.suffix_missed > 0;
+        (unread || warm.failed_reads.count() > 0).then_some(Self {
             units: warm.unread_units,
             first_unit: warm.first_unread_unit,
             blocks: warm.suffix_missed,
@@ -68,6 +72,7 @@ impl Unread {
             disputed_units: warm.disputed_units,
             disputed_blocks: warm.disputed_blocks,
             second_reads: warm.second_reads,
+            failed_reads: warm.failed_reads,
         })
     }
 }
@@ -86,7 +91,8 @@ impl fmt::Display for Unread {
             self.disputed_units,
             self.disputed_blocks,
             self.second_reads
-        )
+        )?;
+        self.failed_reads.named(f)
     }
 }
 
@@ -230,7 +236,7 @@ coded!(AtomicsRefusal:
     StripeNotPowerOfTwo { stripe }, NoQualifyingRange
 );
 coded!(DeriveRefusal: ; wraps Ineligible, Atomics);
-coded!(SupplyRefusal: NoMechanism, SharedNamespace; wraps Derive);
+coded!(SupplyRefusal: NoMechanism, SharedNamespace, BelowRootSpan { capacity, least }; wraps Derive);
 coded!(GateRefusal:
     Unsupported, CommandFailed(step), AuthorityLost, ReportUnreadable, ReservationType, ForeignHolder,
     ForeignRegistrant, DuplicateOwnRecord, NotHolder
@@ -296,7 +302,7 @@ impl OpenReason {
         reason: Option<ClockReason>,
         unread: Option<Unread>,
     ) -> Self {
-        match (cause, reason, unread) {
+        match (cause, reason, unread.map(Box::new)) {
             (Some(LoadCause::Clock), Some(reason), unread) => {
                 Self::Clocked(refusal, reason, unread)
             }
@@ -332,7 +338,7 @@ impl fmt::Display for OpenReason {
             Self::Clocked(refusal, reason, unread) => {
                 refusal.write_code(f)?;
                 write!(f, " cause={:?} {reason}", LoadCause::Clock)?;
-                unread.map_or(Ok(()), |unread| write!(f, " {unread}"))
+                (unread.as_ref()).map_or(Ok(()), |unread| write!(f, " {unread}"))
             }
             Self::Unfit => f.write_str(
                 "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
@@ -343,6 +349,10 @@ impl fmt::Display for OpenReason {
                     write!(f, " cause={cause:?}")?;
                 }
                 write!(f, " {unread}")
+            }
+            Self::Stopped(outcome, failed_reads) => {
+                outcome.write_code(f)?;
+                failed_reads.named(f)
             }
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),

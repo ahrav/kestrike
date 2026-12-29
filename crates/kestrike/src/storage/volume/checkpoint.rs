@@ -36,16 +36,17 @@ use crate::failover::serving::MetadataKind;
 use crate::net::ownership::Shard;
 
 use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
-use super::super::device::{BlockWrite, DeviceRange, Disk, PoolKind};
+use super::super::device::{AttachShape, BlockWrite, DeviceRange, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::{UNIT_LEN, Units};
+use super::super::recovery::io_share::RESERVE;
 use super::super::recovery::{CaptureEntry, IoClass};
 use super::attach::Volume;
 pub(crate) use super::helpers::Panicked;
 use super::helpers::{Charge, Helpers, Job, Output};
-use super::metadata::{Command, JOURNAL, Target};
+use super::metadata::{Command, JOURNAL, Target, Turn};
 
 /// A capture pass's whole-cut encode: [`StagedCheckpoint::encode`] of the walk's copy `cut` into the slot
 /// `reservation` holds, which the owner thread reserved in the tenure's possibly-named set before the dispatch. The
@@ -167,7 +168,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// suffix block while the share is short.
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let bytes = u64::from(units) * UNIT_LEN as u64;
-        (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk)
+        let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
+        let holds = (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
+        if !holds {
+            self.metadata.turn = Turn::Journal;
+        }
+        holds
+    }
+
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
+        self.metadata.unit_price = price;
+    }
+
+    /// `unit_share_span` returns the ticks the recovery I/O share needs to admit `units` checkpoint units while the
+    /// suffix log charges `blocks` blocks per `over` ticks.
+    pub(crate) fn unit_share_span(&self, units: u64, (blocks, over): (u64, u64)) -> u64 {
+        let suffix = blocks.saturating_mul(RESERVE);
+        (self.recovery_io).span_beside(units.saturating_mul(UNIT_LEN as u64), (suffix, over))
+    }
+
+    pub(crate) fn release_unit_turn(&mut self) {
+        self.metadata.turn = Turn::Journal;
     }
 
     /// Stages the write of unit `unit` of `staged` into its reserved slot under `possible`'s layout, and records the
@@ -425,7 +446,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// staged suffix block write is dropped with no result, so its block stays outstanding in the log, which then
     /// refuses appends once the stall bound passes.
     pub(super) fn fail_unmapped_unit(&mut self) {
+        self.metadata.turn = Turn::Journal;
         let unwound = std::mem::take(&mut self.metadata.unit_unwound);
+        if unwound {
+            self.journal_words.stray();
+        }
         let ends = unwound
             || self.metadata.commands[JOURNAL]
                 .as_ref()
@@ -453,6 +478,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// whether each unit's bytes match its staged bytes.
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
+        staged.returned();
         if let UnitDone::Read { slot, unit, count } = done {
             let read = &self.metadata.copies.unit_bytes[..count as usize * UNIT_LEN];
             let (units, _) = read.as_chunks::<UNIT_LEN>();
@@ -463,8 +489,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Some(done)
     }
 
-    /// Whether a suffix block goes to the journal cell before a checkpoint-unit command: a delta result waits or a
-    /// sealed block waits for its write. Read from the published due time, with no mutex try.
+    /// Whether a suffix block is due at the journal cell: a delta result waits or a sealed block waits for its
+    /// write. `delta_due` reads the published due time.
     fn delta_due(&self) -> bool {
         self.metadata.delta.is_some()
             || (self.storage.live_pool())
@@ -518,6 +544,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let mut capture = found.settle();
         let log = &mut capture.suffix;
+        if self.journal_words.strayed() {
+            log.strayed();
+        }
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let most = kind.map_or(1, AttachShape::suffix_run);
+        log.runs(
+            most.min(u64::from(self.pass_run)) as usize,
+            kind.map_or(0, AttachShape::suffix_wait_ns),
+        );
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
@@ -544,28 +579,46 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // tested above, so a pending block is of the volume's own log, and its encoding alone is compared here.
         let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
         let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
-        let staging =
-            now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
+        let staging = now
+            .filter(|&now| !fatal && self.metadata.commands[JOURNAL].is_none() && log.ready(now));
+        let staging = match self.metadata.turn {
+            Turn::Owed if staging.is_some() => {
+                self.metadata.turn = Turn::Left;
+                None
+            }
+            _ => staging,
+        };
         if let Some(now) = staging {
             let buffer = (self.metadata_authorized(MetadataKind::CheckpointUnit))
                 .then(|| self.arena.acquire(PoolKind::Maintenance).ok())
                 .flatten();
             // The block is taken only with a buffer in hand, so a missing buffer leaves it pending for the next
-            // stage; the log charges the block to the recovery I/O share at this tick and encodes its unit into the
-            // buffer's first unit, and a block the share refuses stays queued.
+            // stage; the log charges the block to the recovery I/O share at this tick, and a block the share refuses
+            // stays queued.
             let (share, tick) = (&mut self.recovery_io, self.recovery.now());
             let taken = buffer.and_then(|mut buffer| {
-                let unit = buffer.bytes_mut().first_chunk_mut::<UNIT_LEN>()?;
-                let lsn = log.take_within(share, tick, unit)?;
-                Some((buffer, lsn))
+                let (lsn, count) = log.take_within(share, tick, buffer.bytes_mut())?;
+                Some((buffer, lsn, count))
             });
             match taken {
-                Some((buffer, lsn)) => {
-                    let at = log.unit(lsn);
-                    match at.and_then(|at| Some((at, self.metadata.area.unit_range(at)?))) {
+                Some((buffer, lsn, count)) => {
+                    let area = &self.metadata.area;
+                    let whole = |at: u64| {
+                        let first = area.unit_range(at)?;
+                        for next in 1..count as u64 {
+                            area.unit_range(at.checked_add(next)?)?;
+                        }
+                        let len = u32::try_from(count * UNIT_LEN).ok()?;
+                        DeviceRange::new(first.start(), len).ok()
+                    };
+                    match log.unit(lsn).and_then(|at| Some((at, whole(at)?))) {
                         Some((unit, range)) => {
                             let command = Command::unit(Target::Delta(lsn), unit, range, buffer);
                             self.metadata.stage(JOURNAL, command);
+                            self.metadata.turn = match self.metadata.turn {
+                                Turn::Asked => Turn::Owed,
+                                _ => Turn::Journal,
+                            };
                         }
                         // The log's layout is one the volume admits, so the block's unit lies inside the metadata
                         // area: the range is absent where the area's profile qualifies no write of one unit there.
@@ -612,8 +665,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         if self.metadata.commands[JOURNAL].is_some()
             || self.metadata.unit.is_some()
-            || self.delta_due()
+            || (self.delta_due() && self.metadata.turn != Turn::Left)
         {
+            self.ask_turn();
             return Err(UnitRefused::Busy);
         }
         if !self.admits_layout(layout) {
@@ -651,7 +705,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         };
         (self.metadata).stage(JOURNAL, Command::unit(target, prefix, range, buffer));
+        self.metadata.turn = Turn::Journal;
         Ok(())
+    }
+
+    fn ask_turn(&mut self) {
+        let block = |command: &Command<'_>| matches!(command.target, Target::Delta(_));
+        let written = self.metadata.commands[JOURNAL].as_ref().is_some_and(block);
+        self.metadata.turn = match self.metadata.turn {
+            Turn::Journal if written || self.metadata.delta.is_some() => Turn::Owed,
+            Turn::Journal if self.delta_due() => Turn::Asked,
+            Turn::Asked if written => Turn::Owed,
+            turn => turn,
+        };
     }
 }
 

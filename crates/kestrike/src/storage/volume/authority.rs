@@ -337,8 +337,7 @@ pub struct AuthorityReport {
 pub struct ReportCounts {
     /// Reports the table accepted.
     pub submitted: u64,
-    /// Reports whose terminal applied inside the Report deadline.
-    pub certified: u64,
+    pub ended: u64,
     /// Reports the deadline pass took past the Report deadline.
     pub given_up: u64,
 }
@@ -619,9 +618,9 @@ impl ServingAuthority {
         self.warm.as_deref()
     }
 
-    pub(crate) fn capturing(&mut self, captures: bool) {
+    pub(crate) fn capturing(&mut self, until: Option<u64>) {
         if let Some(warm) = self.warm.as_deref_mut() {
-            warm.capturing(captures);
+            warm.capturing(until);
         }
     }
 
@@ -1161,7 +1160,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             Some(report) if report.0 == terminal.token() => {
                 self.authority.report = None;
                 let counts = &mut self.authority.reports;
-                counts.certified = counts.certified.saturating_add(1);
+                counts.ended = counts.ended.saturating_add(1);
                 Some((report, true, self.gate_awaits(report.0)))
             }
             _ => self
