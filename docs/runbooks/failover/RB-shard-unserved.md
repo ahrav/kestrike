@@ -6,7 +6,7 @@
 | Revision | 51 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
-| Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
+| Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), but for a shard whose owner's host the loop reads lost, an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
 | Entry conditions | Alarm `shard-unserved`, or a shard row of `status.json` whose `unserved_past` reads true. |
 | Global abort | A step would act: every act is a step of the runbook that step 2 names. |
 | Required access | `{state_dir}` on `{reconciler_host}`; for the journal lines of step 4, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; `{report_viewer}`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -125,7 +125,10 @@ serve. A failed read of the zone's census stops the clock of every shard. Such a
 [a record that does not decode](RB-route-store.md#a-record-that-does-not-decode) states.
 
 A survey in the loop's warm-up, one with no admitted directory, one on which no host of the zone has a fresh report,
-and one that does not read the shard change neither the count nor the run of served surveys. The next survey that reads
+and one that does not read the shard change neither the count nor the run of served surveys. The third has one
+exception: a shard whose owner's host reads lost, by a silent report beside its instance in the listing, counts there
+too, so a zone whose every host is gone pages at the bound. A zone whose hosts are all silent beside running instances
+pages for no shard: the loop cannot tell whether they serve, and `host-silent` is its row. The next survey that reads
 the shard down adds one fresh window at most for such a stretch, as for two surveys in a row that both read it down and
 stand further apart than that window, so the page can come later than the bound by the time left uncounted. The clocks
 live in the loop's memory, and a loop that restarts counts from zero. While no loop runs, no clock counts and this
@@ -325,7 +328,8 @@ shard, and hears nothing of it while its clock stands still.
   30 surveys have read the shard served, or no survey reads the shard and its clock stands still, under one of the
   inputs that the Applies-to row lists. Tell the two apart by the document. Its survey left the shard unread where the
   row's `state` reads `Unobserved` (an unread record, or by its `source` no admitted directory), `holds.warm_up` reads
-  true, or `part.hosts.silent` reads `used` equal to `limit` (no fresh host report). It left it unread too where the
+  true, or `part.hosts.silent` reads `used` equal to `limit` (no fresh host report) and the document's `verdicts` do not
+  read the owner's host lost. It left it unread too where the
   unit's journal holds a refusal line for the owner's host with no closing line behind it
   ([refused reports](../../agents/reconciler.md#refused-reports)): `part.events.refused` rises once for a run of equal
   refused reports, names no host and counts no `Duplicate`. No printed field shows a failed read of the owner's report:

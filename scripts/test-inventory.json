@@ -3904,6 +3904,8 @@
             "failover::zone_loop::tests::unserved_page::an_unread_survey_joins_no_run_of_served_surveys_and_breaks_none",
             "failover::zone_loop::tests::unserved_page::a_shard_that_leaves_the_directory_and_returns_counts_from_zero",
             "failover::zone_loop::tests::unserved_page::a_shard_whose_owner_the_directory_leaves_out_pages_at_the_bound",
+            "failover::zone_loop::tests::unserved_page::a_zone_whose_every_host_is_lost_pages_for_each_shard_at_the_bound",
+            "failover::zone_loop::tests::unserved_page::a_zone_whose_every_host_is_silent_beside_a_running_instance_runs_no_clock",
             "failover::zone_loop::tests::unserved_page::a_shard_whose_fence_and_service_pass_their_bounds_on_one_tick_pages_for_each",
             "failover::zone_loop::tests::unserved::a_foreign_name_on_the_volume_leaves_the_page_of_an_unreachable_quorum",
             "failover::zone_loop::tests::unserved_page::a_foreign_name_on_the_active_volume_is_the_row_s_blocker_where_the_plan_gave_none",

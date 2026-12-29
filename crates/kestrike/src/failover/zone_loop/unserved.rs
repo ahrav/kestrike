@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::failover::records::Host;
 use crate::failover::report::status::{CLEAR_TICKS, serves};
-use crate::failover::zone_loop::evidence::ReportMemory;
+use crate::failover::zone_loop::evidence::{HostEvidence, ReportMemory};
 use crate::failover::zone_loop::observe::{Observation, ShardRecords};
 use crate::failover::zone_loop::status::Unserved;
 use crate::net::ownership::Shard;
@@ -74,18 +74,20 @@ impl Clocks {
             silence.advanced && silence.silent_us <= fresh_us
         };
         let view = observation.zone.as_ref().ok();
-        let judged = view.filter(|view| {
-            let reported = view.hosts.iter().any(|held| fresh(held.entry.host));
-            !warming && reported
-        });
-        let Some(view) = judged else {
+        let Some(view) = view.filter(|_| !warming) else {
             return;
+        };
+        let reported = view.hosts.iter().any(|held| fresh(held.entry.host));
+        let lost = |host: Host| {
+            let mut hosts = view.hosts.iter();
+            hosts.any(|held| held.entry.host == host && held.verdict == HostEvidence::Lost)
         };
         for held in &view.shards {
             let Ok(Some(records)) = &held.records else {
                 continue;
             };
-            if !reports.read_at(records.record.owner, now_us) {
+            let owner = records.record.owner;
+            if !(reported || lost(owner)) || !reports.read_at(owner, now_us) {
                 continue;
             }
             match served(records, fresh) {

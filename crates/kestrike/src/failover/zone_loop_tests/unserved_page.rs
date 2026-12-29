@@ -8,6 +8,7 @@ use crate::failover::report::{Hold, Phase, Refusal, VolumeEntry};
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::Tick;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::{Blocker, ShardState, Unserved};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
@@ -825,6 +826,45 @@ fn a_shard_whose_owner_the_directory_leaves_out_pages_at_the_bound() {
     }
     let warmed = parts.iter().position(|part| !part.flags.warm_up);
     fires_first_at(UNSERVED, &parts, warmed.unwrap() + BOUND_TICKS);
+}
+
+#[test]
+fn a_zone_whose_every_host_is_lost_pages_for_each_shard_at_the_bound() {
+    let mut cell = served_cell(2);
+    for number in 1..=cell.fixture.hosts {
+        cell.lose(number);
+    }
+    let lost = |tick: &Tick| {
+        let hosts = &tick.survey.observation().zone.as_ref().unwrap().hosts;
+        hosts.iter().all(|held| held.verdict == HostEvidence::Lost)
+    };
+    let (mut parts, mut first) = (Vec::new(), None);
+    for at in 0..2 * BOUND_TICKS {
+        let tick = ticked(&mut cell, &[]);
+        first = first.or(lost(&tick).then_some(at));
+        parts.push(tick.part);
+    }
+    let first = first.expect("every host reads lost");
+    assert!(
+        (FRESH_TICKS..=2 * FRESH_TICKS + 1).contains(&first),
+        "{first}"
+    );
+    fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
+    assert_eq!(events(&parts[first + BOUND_TICKS], Alarmed::Unserved)[1], 2);
+}
+
+#[test]
+fn a_zone_whose_every_host_is_silent_beside_a_running_instance_runs_no_clock() {
+    let mut cell = served_cell(1);
+    cell.silent = (1..=cell.fixture.hosts).collect();
+    let mut parts = Vec::new();
+    for at in 0..250 {
+        let tick = ticked(&mut cell, &[]);
+        assert_eq!(clock(&tick), None, "tick {at}");
+        assert_eq!(events(&tick.part, Alarmed::Unserved), [0, 0], "tick {at}");
+        parts.push(tick.part);
+    }
+    assert_eq!(fired_on_parts(UNSERVED, &parts), 0);
 }
 
 #[test]
