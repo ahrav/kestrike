@@ -268,6 +268,7 @@ struct Tsan {
     linked: bool,
     evidence_name: &'static str,
     early: bool,
+    held: Option<&'static str>,
 }
 
 impl Default for Tsan {
@@ -289,6 +290,7 @@ impl Default for Tsan {
             linked: false,
             evidence_name: "evidence",
             early: false,
+            held: None,
         }
     }
 }
@@ -577,6 +579,13 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
         .env("CARGO_TERM_COLOR", "always")
         .env("CARGO_TERM_QUIET", "true")
         .env("CARGO_TERM_VERBOSE", "true");
+    if let Some(held) = options.held {
+        let held = evidence.join(held);
+        let held = held
+            .strip_prefix(lane.dir())
+            .expect("the evidence is in lane scratch");
+        command = lane.over_mount(&command, utf8(held));
+    }
     let step = lane.run_within(command, LIMIT);
     Ran {
         step,
@@ -602,6 +611,23 @@ fn replay(ran: &Ran) -> Vec<Vec<String>> {
         .iter()
         .map(words)
         .collect()
+}
+
+#[test]
+fn a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_mount() {
+    let lane = Lane::new();
+    let options = Tsan {
+        held: Some("tsan-control/held"),
+        ..Tsan::default()
+    };
+    let ran = tsan_lane(&lane, &options);
+    let evidence = ran
+        .evidence
+        .strip_prefix(lane.dir())
+        .expect("in lane scratch");
+    let held = evidence.join("tsan-control/held");
+    let tree = ran.evidence.join("tsan-control");
+    lane.mount_kept(&ran.step, utf8(evidence), utf8(&held), &tree);
 }
 
 #[test]
