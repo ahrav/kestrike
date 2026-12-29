@@ -407,7 +407,8 @@ fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs(
 
 /// Figures that every other check of the plan takes and that no attach does: a record with no read command, one that
 /// reads eight buffers ahead where the product's bound is seven, one whose buffers of 4,096 bytes hold no whole chunk of
-/// 8,192, in an arena of the same length, a tick with a zero field, and a budget of one byte.
+/// 8,192, in an arena of the same length, a tick with a zero field, and a budget of one byte. A driver whose Report has
+/// another deadline than the plan was asked at is refused too: the host's table was planned for the other one.
 #[test]
 fn a_plan_s_dry_attach_refuses_what_no_attach_takes() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
@@ -429,7 +430,10 @@ fn a_plan_s_dry_attach_refuses_what_no_attach_takes() {
         },
         false => pool,
     });
+    let mut other = planned.clone();
+    other.limits = ReservationLimits::new(8, 2, WINDOW_US / 4, WINDOW_US / 2).unwrap();
     for (refused, named) in [
+        (dry(&other, |_| {}), "the plan was asked at "),
         (
             dry(&planned.restated("read_commands", 0), |_| {}),
             "ReadCommands",

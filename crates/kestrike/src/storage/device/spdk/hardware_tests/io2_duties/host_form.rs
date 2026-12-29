@@ -496,10 +496,11 @@ mod lent_tests {
             false
         });
     }
+
     /// An object of one whole extent, the largest that a class of the module can have: 64 bytes of metadata and 253,888 of
-    /// body, the host's bound of each, are 253,952 bytes, which are 31 fragments
-    /// of 8,192 bytes and 32 where the first one is short. The fill sends index 31 with the object's last bytes and no index
-    /// behind it, each fragment starts where the one ahead of it ends, and the owner acknowledges the object.
+    /// body, the host's bound of each, are 253,952 bytes. These are 31 fragments of 8,192 bytes, and 32 where the first one
+    /// is short. The fill sends index 31 with the object's last bytes and no index behind it, each fragment starts where the
+    /// one ahead of it ends, and the owner acknowledges the object.
     #[test]
     fn a_fill_of_a_whole_extent_sends_its_32nd_fragment_last() {
         let sized = (small(4, &[(64, 253_888)], RECORD).unwrap(), vec![4]);

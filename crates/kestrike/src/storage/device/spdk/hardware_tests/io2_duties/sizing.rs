@@ -162,6 +162,8 @@ pub(super) struct Host {
 #[derive(Debug, Clone)]
 pub(super) struct Plan {
     pub(super) host: Host,
+    /// The limits of the driver that the host's side was planned for.
+    pub(super) limits: ReservationLimits,
     /// The volume record's layout. Its entries are the pool's slots.
     pub(super) layout: Layout,
     /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT that the owner
@@ -249,6 +251,7 @@ impl Plan {
         }
         Ok(Self {
             host,
+            limits: asked.limits,
             layout,
             retired_units,
         })
@@ -368,7 +371,7 @@ impl Plan {
     /// read commands and the read-ahead, the tick's fields, the buffers' lengths against the record's chunk, the free
     /// maintenance and reservation buffers against their commands, and the receive buffers that are not retired against
     /// the fills. What rests on the driver's own reports, and the charge of the owner's start, stay with the attach and
-    /// that start.
+    /// that start. It takes no other limits than the plan was asked at, since the host's command table follows them.
     ///
     /// # Errors
     ///
@@ -379,6 +382,12 @@ impl Plan {
         arena: &BufferArena<TestPlatform>,
         (planner, limits): (&Planner, ReservationLimits),
     ) -> Result<(), String> {
+        if limits != self.limits {
+            return Err(format!(
+                "attach: the plan was asked at {:?}, and the driver has {limits:?}",
+                self.limits
+            ));
+        }
         let disk = Dry::new(self.host.shape.bytes, &self.host.shape.values(), limits)
             .map_err(|error| format!("attach: {error}"))?;
         let charge = Volume::attach_charge(
