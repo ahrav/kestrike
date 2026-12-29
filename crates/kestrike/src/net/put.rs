@@ -1990,6 +1990,10 @@ impl<'m> PutCore<'m> {
                 Some(Stage::Ready(_)) if put.base == 0 => {
                     put.reply(serve, None, Kind::PutReady, None, 0);
                 }
+                Some(Stage::Ready(_)) if put.ahead == Ahead::Taken => {
+                    put.reply(serve, None, Kind::PutReady, None, 0);
+                    self.owe_ack(table.slot());
+                }
                 Some(Stage::Ready(_)) => self.owe_ack(table.slot()),
                 // Before PUT READY, PUT AUTHORITY confirms to the client that the owner still holds the PUT.
                 Some(Stage::Claiming(..) | Stage::Placing(_) | Stage::Priming(_)) => {
