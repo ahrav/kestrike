@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use crate::host::Exit;
+use crate::host::serve::loop_tests::TestOwner;
 
 use crate::failover::planned::{Binding, Kind, PlannedRequest, RequestKey, Sequence, encode};
 use crate::failover::records::ShardRecord;
@@ -6596,7 +6597,19 @@ fn a_move_that_meets(meets: Meets) -> Met {
 /// [`a_move_that_meets`] for the exit `asks` names: the request is delivered, or the tenure's roll falls due, on
 /// the first turn that ends with the second pass at `meets`.
 fn an_exit_that_meets(asks: Asks, meets: Meets) -> Met {
-    an_exit_that_meets_under(asks, meets, None, 0)
+    an_exit_that_meets_under(asks, meets, None, 0, None)
+}
+
+type Looks = dyn Fn(&TestOwner<'_>, &mut TestDuties<'_>);
+
+/// The log's head above the checkpoint's cut in blocks, at the exit's request and behind the pass it drops. The
+/// admission of the exit waits until `admits` runs, on the turn that finds the head `behind` blocks above the cut.
+/// The capture's `lets` stands at `lets`.
+struct Gap {
+    met: u64,
+    behind: u64,
+    lets: u64,
+    admits: Box<Looks>,
 }
 
 /// [`an_exit_that_meets`] over duties that compose their next start from `next`. After the second pass reaches
@@ -6607,11 +6620,13 @@ fn an_exit_that_meets_under(
     meets: Meets,
     next: Option<Box<dyn super::Composes>>,
     more: u64,
+    gap: Option<Gap>,
 ) -> Met {
     use super::capture::{Pass, Unit};
     const QUIET: u64 = 3;
     let state = Rc::new(Cell::new((0_u64, 0_u64)));
     let mut ended_at = None::<u64>;
+    let mut met_cut = None::<u64>;
     let delivered_at = Rc::new(Cell::new(None::<u64>));
     let handed_at = Rc::new(Cell::new(None::<u64>));
     let passes = Rc::new(Cell::new((0_u64, 0_u64)));
@@ -6630,7 +6645,8 @@ fn an_exit_that_meets_under(
             let (delivered_at, handed_at, counts, quarantined) = &probe;
             let storage = owner.storage();
             let opened = duties.open() == super::Open::Opened;
-            let named = duties.own_cut(owner).is_some();
+            let cut = duties.own_cut(owner);
+            let named = cut.is_some();
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             if owner.transfer().is_some() && handed_at.get().is_none() {
                 handed_at.set(Some(now));
@@ -6640,9 +6656,29 @@ fn an_exit_that_meets_under(
             }
             let read = duties.read.as_ref().map(|read| *read.value());
             let capture = duties.capture.as_mut().unwrap();
+            if let Some(gap) = &gap {
+                capture.lets = gap.lets;
+            }
             counts.set((capture.published, capture.abandoned));
             let ended = capture.published + capture.abandoned;
             let met_at = delivered_at.get();
+            let above = || {
+                let head = storage.with_suffix(|log| log.head()).ok()?;
+                Some(head - met_cut.or(cut)?)
+            };
+            if let (Some(gap), Some(_)) = (&gap, met_at) {
+                match above() {
+                    Some(above) if above < gap.behind && idle => {
+                        let appended = storage.probe_append(now * 1_000);
+                        assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                    }
+                    Some(above) if above >= gap.behind && ended == 2 => {
+                        (gap.admits)(owner, duties);
+                    }
+                    _ => {}
+                }
+            }
+            let capture = duties.capture.as_mut().unwrap();
             if met_at.is_some() && ended >= 2 + more {
                 // The run goes on four view periods behind the last pass, so a due roll asks its admission again.
                 let from = *ended_at.get_or_insert(now);
@@ -6663,7 +6699,9 @@ fn an_exit_that_meets_under(
                 records += 1;
             } else if opened && resting && idle && asked == ended && (ended < 2 || met_at.is_some())
             {
-                if ended >= 1 && records < QUIET + ended {
+                let short =
+                    (gap.as_ref()).is_some_and(|gap| above().is_none_or(|above| above < gap.met));
+                if ended >= 1 && (records < QUIET + ended || short) {
                     if named {
                         append();
                         records += 1;
@@ -6711,6 +6749,7 @@ fn an_exit_that_meets_under(
                 }
                 duties.view_at = 0;
                 delivered_at.set(Some(now));
+                met_cut = cut;
             }
         },
         || {
@@ -7191,5 +7230,105 @@ fn a_request_accepted_behind_a_pause_counts_its_deadline_from_its_receipt() {
         held.reads,
         (2, 1),
         "the readings of the clock behind the sample in the accepting turn and in the resuming turn"
+    );
+}
+
+/// Runs [`an_exit_that_meets`] with the head at half of the region above the checkpoint's cut as the exit meets the
+/// pass at `meets`, and `behind` blocks above it when the exit's admission is given. A pass lets in `lets` blocks. `looks` runs
+/// on that turn.
+fn an_exit_whose_log_goes_on(
+    (asks, meets): (Asks, Meets),
+    (behind, lets): (u64, u64),
+    looks: impl Fn(&TestOwner<'_>, &mut TestDuties<'_>) + 'static,
+) -> Met {
+    let (next, admits) = admission_tests::awaited_until();
+    let gap = Gap {
+        met: crate::storage::warm_sim::region() / 2,
+        behind,
+        lets,
+        admits: Box::new(move |owner, duties| {
+            looks(owner, duties);
+            admits();
+        }),
+    };
+    an_exit_that_meets_under(asks, meets, Some(next), 0, Some(gap))
+}
+
+/// The most blocks above the cut under which a kept checkpoint leaves the next tenure the room for a pass that lets
+/// in the whole region.
+fn kept_reach() -> u64 {
+    let half = crate::storage::warm_sim::region() / 2;
+    2 * half - half / 2
+}
+
+/// The passes that the tenure published and abandoned, where the exit's log goes on to `behind` blocks above the cut
+/// and a pass lets in the whole region.
+fn passes_beside(asks: Asks, meets: Meets, behind: u64) -> (u64, u64) {
+    let region = crate::storage::warm_sim::region();
+    let met = an_exit_whose_log_goes_on((asks, meets), (behind, region), |_, _| {});
+    assert!(met.started.is_some(), "{asks:?} at {behind}: {met:?}");
+    met.passes
+}
+
+#[test]
+fn an_exit_that_dropped_a_pass_runs_none_where_the_log_passed_half_its_region_behind_the_drop() {
+    let past_half = crate::storage::warm_sim::region() / 2 + 1;
+    let ran = [
+        (Asks::Restart, Meets::Between, past_half),
+        (Asks::Restart, Meets::Between, kept_reach()),
+        (Asks::Roll, Meets::Between, past_half),
+        (Asks::Roll, Meets::Between, kept_reach()),
+        (Asks::Transfer, Meets::Between, past_half),
+    ]
+    .map(|(asks, meets, behind)| passes_beside(asks, meets, behind));
+    assert_eq!(
+        ran,
+        [(1, 1); 5],
+        "the checkpoint for which an exit dropped a pass stands for it one block past half of the region and at \
+         three quarters, and for a transfer over a block that enters beside the drop"
+    );
+}
+
+#[test]
+fn an_exit_that_dropped_a_pass_runs_one_where_the_log_left_under_a_quarter_of_its_region() {
+    let ran = [Asks::Restart, Asks::Roll]
+        .map(|asks| passes_beside(asks, Meets::Between, kept_reach() + 1));
+    assert_eq!(ran, [(2, 1), (2, 1)]);
+}
+
+#[test]
+fn a_kept_checkpoint_stands_only_while_the_view_and_the_read_name_it() {
+    let half = crate::storage::warm_sim::region() / 2;
+    let seen = Rc::new(Cell::new(None));
+    let probe = Rc::clone(&seen);
+    let met = an_exit_whose_log_goes_on(
+        (Asks::Restart, Meets::Between),
+        (half + 1, 2 * half),
+        move |owner, duties| {
+            let view = *duties
+                .read
+                .as_ref()
+                .expect("the tenure holds its record")
+                .value();
+            let kept = (false, Some(view.cut));
+            let named = duties.stands_apart(owner, &view, kept);
+            let later = ShardRecord {
+                cut: view.cut + 1,
+                ..view
+            };
+            let renamed = duties.stands_apart(owner, &later, kept);
+            let read = duties.read.take();
+            let unread = duties.stands_apart(owner, &view, kept);
+            duties.read = read;
+            let other = duties.stands_apart(owner, &view, (false, Some(view.cut - 1)));
+            probe.set(Some(
+                [named, renamed, unread, other].map(|stands| stands == Ok(true)),
+            ));
+        },
+    );
+    assert_eq!(
+        seen.get(),
+        Some([true, false, false, false]),
+        "named by both, a view of a later cut, no read, and the cut of an earlier checkpoint: {met:?}"
     );
 }

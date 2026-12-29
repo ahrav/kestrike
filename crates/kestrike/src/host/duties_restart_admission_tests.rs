@@ -47,6 +47,14 @@ fn hosted() -> Composition {
         .changed(|composition| composition.limits = Some(crate::storage::gate_fixture::limits()))
 }
 
+/// A composition whose start waits for its clock until the returned closure runs.
+pub(super) fn awaited_until() -> (Box<dyn crate::host::duties::Composes>, Box<dyn Fn()>) {
+    let at = Rc::new(Cell::new(0));
+    let switch = Rc::clone(&at);
+    let all = vec![read_as(UNSYNCHRONIZED, true), hosted()];
+    (Box::new(Next { all, at }), Box::new(move || switch.set(1)))
+}
+
 fn refusing() -> Composition {
     hosted().changed(|composition| composition.storage.volume.read_commands = 8)
 }
@@ -1689,6 +1697,7 @@ fn a_roll_whose_admission_is_refused_at_each_view_drops_one_pass_and_no_more() {
         super::Meets::Between,
         Some(Box::new(next)),
         1,
+        None,
     );
     let asked = CHECKS.with(|checks| checks.borrow().len());
     assert!(

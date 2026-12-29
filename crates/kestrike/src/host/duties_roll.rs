@@ -70,7 +70,9 @@
 //!   own Confirm or Open over the duties' read, and neither the planned capture start nor the certify runs before
 //!   `Opened`. From its acceptance until its machine starts or it resumes, a restart holds the capture's elective
 //!   starts, so it waits for no pass that started after its acceptance: a pass under way at the acceptance ends, a
-//!   view names the tenure's checkpoint, and the restart starts. A transfer whose later view shows its target unenrolled
+//!   view names the tenure's checkpoint, and the restart starts. The checkpoint for which an exit dropped a pass
+//!   stands for that exit while the view and the duties' read name its cut and the log leaves the room that
+//!   [`Duties::stands_apart`] asks. A transfer whose later view shows its target unenrolled
 //!   resumes `standby` before its acknowledged certify can withdraw the tenure. The cap in force at acceptance
 //!   bounds the deadline measured from receipt. If the deadline passes while the request waits for its first view
 //!   after acceptance or, for a restart, for the open at `Opened`, an idle pass and a reconciled read, the request
@@ -298,6 +300,9 @@ pub(super) struct Roll {
     /// `dropping` records the counter of the pass the bound roll asked to drop. While set, it limits further drop
     /// requests to that pass.
     dropping: Option<u32>,
+    /// The cut of the checkpoint for which the exit dropped a pass. It stands for the exit while the record names it
+    /// and the log keeps the room that `stands_apart` asks.
+    kept: Option<u64>,
     /// REQUEST-AGAIN applies to a restart request received before this turn clock reading.
     pub(super) again_until: Option<u64>,
     /// The turns the planted emitting owner kept serving after its transfer's outcome.
@@ -339,6 +344,7 @@ impl Roll {
             reread_after: None,
             count: None,
             dropping: None,
+            kept: None,
             again_until: None,
             #[cfg(test)]
             emitting: 0,
@@ -789,7 +795,19 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         now: u64,
     ) -> bool {
         (self.rolling.as_deref()).is_some_and(|roll| {
-            roll.planned.is_none() && roll.accepted.is_none() && self.roll_starts(roll, owner, now)
+            let waits = || {
+                roll.kept.is_some()
+                    && self.roll_starts(roll, owner, now.max(roll.start_at))
+                    && (roll.viewed.as_ref()).is_some_and(|record| {
+                        matches!(
+                            self.stands_apart(owner, record, (false, roll.kept)),
+                            Ok(true) | Err(CaptureError::Unavailable)
+                        )
+                    })
+            };
+            roll.planned.is_none()
+                && roll.accepted.is_none()
+                && (self.roll_starts(roll, owner, now) || waits())
         })
     }
 
@@ -905,7 +923,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 && self.unpublished_pass()
                 && (roll.viewed.as_ref()).is_some_and(|record| {
                     self.roll_ready(roll, record, owner, now)
-                        && self.stands_apart(owner, record, false) == Ok(true)
+                        && self.stands_apart(owner, record, (false, roll.kept)) == Ok(true)
                 });
             if !waits {
                 self.unfile();
@@ -917,6 +935,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     .dropped = true;
                 if let Some(roll) = self.rolling.as_mut() {
                     roll.dropping = running;
+                    roll.kept = roll.viewed.as_ref().map(|record| record.cut);
                 }
             }
             return None;
@@ -1078,12 +1097,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
-        again: bool,
+        (again, kept): (bool, Option<u64>),
     ) -> Result<bool, CaptureError> {
         if self.open != Open::Opened || !self.unpublished_pass() {
             return Ok(false);
         }
-        let stands = self.stands_apart(owner, record, again)?;
+        let stands = self.stands_apart(owner, record, (again, kept))?;
         if stands {
             self.capture
                 .as_mut()
@@ -1096,16 +1115,17 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// Whether `record` names a checkpoint of this tenure, the duties' read is reconciled with `record`, and the
     /// log's head stands within the exit's reach of the record's cut. The reach is half the delta region. With
     /// `again` set and a projected capture pass, the reach is the larger of that half and twice the half less the
-    /// capture's `lets` (REQUEST-AGAIN).
+    /// capture's `lets` (REQUEST-AGAIN). For the cut in `kept`, the reach is twice the half less the smaller of a
+    /// quarter of the region and the capture's `lets`.
     ///
     /// # Errors
     ///
     /// `stands_apart` propagates errors from `with_suffix_counted`.
-    fn stands_apart<'a, D: Disk, T: Datagrams<'a>>(
+    pub(super) fn stands_apart<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
-        again: bool,
+        (again, kept): (bool, Option<u64>),
     ) -> Result<bool, CaptureError> {
         let session = owner.tenure().get();
         let own = (record.checkpoint).is_some_and(|named| named.session == session);
@@ -1117,11 +1137,16 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let lets = (self.capture.as_ref()).map_or(0, |capture| capture.lets);
         (owner.storage()).with_suffix_counted(|log| {
             let half = log.exit_reach();
-            let reach = match again && lets > 0 {
-                true => half.max(half.saturating_mul(2).saturating_sub(lets)),
+            let kept = kept == Some(cut);
+            let most = match kept {
+                true => half / 2,
                 false => half,
             };
-            log.head().saturating_sub(cut) <= reach
+            let room = match (again || kept) && lets > 0 {
+                true => lets.min(most),
+                false => most,
+            };
+            log.head().saturating_sub(cut) <= half.saturating_mul(2).saturating_sub(room)
         })
     }
 
@@ -1129,12 +1154,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
-        again: bool,
+        (again, kept): (bool, Option<u64>),
     ) -> Result<bool, CaptureError> {
         if self.running_pass().is_some() {
             return Ok(false);
         }
-        self.stands_apart(owner, record, again)
+        self.stands_apart(owner, record, (again, kept))
     }
 
     /// Starts the machine of an accepted request from a view submitted after its acceptance: a restart's on the
@@ -1156,7 +1181,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let deadline_us = cap.of(Some(request.request().deadline_us));
             let restarts = ExitKind::from(request.request().kind) == ExitKind::Restart;
             if clock() >= received_us.saturating_add(deadline_us) {
-                roll.accepted = None;
+                (roll.accepted, roll.kept) = (None, None);
                 if restarts {
                     roll.again_until = Some(now.saturating_add(AGAIN_US));
                 }
@@ -1167,7 +1192,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let (record, _) = seen?;
             // The request leaves `roll.accepted` and consumes an attempt when its machine starts or it resumes.
             let started = |roll: &mut Roll| {
-                (roll.accepted, roll.viewed) = (None, None);
+                (roll.accepted, roll.viewed, roll.kept) = (None, None, None);
                 #[cfg(test)]
                 super::roll_tests::started(ExitKind::from(request.request().kind));
                 roll.attempt += 1;
@@ -1211,7 +1236,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // A restart can stop fills when the open stands at `Opened`, the capture pass is idle and the duties'
             // read reconciles with `record`; until then the request stays accepted with its attempt count unchanged.
             if step == Step::StopFills && !transfers(&planned) && !self.drains_from(&record) {
-                let _ = self.drop_for_exit(owner, &record, again);
+                if self.drop_for_exit(owner, &record, (again, roll.kept)) == Ok(true) {
+                    roll.kept = Some(record.cut);
+                }
                 return None;
             }
             let step = match step {
@@ -1239,12 +1266,16 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             }
             if step == Step::StopFills {
                 if transfers(&planned) {
-                    match self.drop_for_exit(owner, &record, false) {
-                        Ok(true) | Err(CaptureError::Unavailable) => return None,
+                    match self.drop_for_exit(owner, &record, (false, roll.kept)) {
+                        Ok(true) => {
+                            roll.kept = Some(record.cut);
+                            return None;
+                        }
+                        Err(CaptureError::Unavailable) => return None,
                         Ok(false) | Err(_) => {}
                     }
                 }
-                match self.publication_stands(owner, &record, again) {
+                match self.publication_stands(owner, &record, (again, roll.kept)) {
                     Ok(true) => planned = planned.standing(),
                     Ok(false) => {}
                     Err(CaptureError::Unavailable) => return None,
@@ -1259,7 +1290,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let deadline = roll.roll_deadline?;
         let publish = !self.roll_unpublished && !self.open_again;
         let stands = match (publish, roll.viewed.as_ref()) {
-            (true, Some(record)) => self.publication_stands(owner, record, false),
+            (true, Some(record)) => self.publication_stands(owner, record, (false, roll.kept)),
             _ => Ok(false),
         };
         let publish = match stands {
@@ -1270,7 +1301,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             Admission::Admitted => None,
             Admission::Awaited => Some(AWAIT_US),
             Admission::Counting => Some(0),
-            Admission::Refused => Some(self.periods.view_us),
+            Admission::Refused => {
+                roll.kept = None;
+                Some(self.periods.view_us)
+            }
         };
         if let Some(retry_us) = retry_us {
             roll.start_at = now.saturating_add(retry_us);
@@ -1286,7 +1320,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         #[cfg(test)]
         super::roll_tests::started(crate::failover::planned::ExitKind::Roll { publish });
         roll.attempt += 1;
-        roll.dropping = None;
+        (roll.dropping, roll.kept) = (None, None);
         // STEP-READING: the roll's cap counts from this reading, its start.
         let mut planned = Planned::roll(publish, owner.tenure(), clock(), deadline);
         let step = planned.step(Input::Record(record));
