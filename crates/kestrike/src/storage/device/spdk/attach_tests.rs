@@ -29,7 +29,7 @@ use crate::storage::{PoolKind, ReservationCommand};
 pub(super) const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 8,
     queue_pairs: 1,
-    timeout_io_us: 1_000_000,
+    timeout_io_us: Some(1_000_000),
     timeout_admin_us: 1_000_000,
     slice: None,
 };
@@ -849,6 +849,38 @@ fn an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_
                 assert!(order.ends_with(&attached) && held, "{row}");
             }
         }
+    }
+}
+
+#[test]
+fn an_attach_registers_the_timeout_callback_only_where_its_configuration_names_a_threshold() {
+    for (timeout_io_us, registered) in [(Some(1_000_000), 1), (None, 0)] {
+        let recorded = RECORDED[1];
+        let bdf = format!("scripted:report-{registered}");
+        SCRIPT.take();
+        script_recorded(&bdf, &recorded, 1 << 21);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            timeout_io_us,
+            ..CONFIG
+        };
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let disk = configure_binding(
+            &recorded.binding(&bdf, 1 << 30),
+            &mut registration,
+            config,
+            limits,
+        );
+        let disk = disk.expect("the attach stands");
+        let calls = calls();
+        let count = |named| calls.iter().filter(|&&call| call == named).count();
+        assert_eq!(
+            (count(Call::AllocQpair), count(Call::RegisterTimeout)),
+            (1, registered),
+            "{timeout_io_us:?}: {calls:?}"
+        );
+        stop(disk, registration);
     }
 }
 
@@ -3803,6 +3835,33 @@ fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_nat
     assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Mappings));
     assert_eq!(calls(), []);
     assert!(!attached().contains(bdf));
+}
+
+#[test]
+fn an_attach_and_a_restart_refuse_a_mappings_record_that_other_users_can_write_before_any_native_call()
+ {
+    use std::os::unix::fs::PermissionsExt as _;
+    type Refusal = fn(&crate::bind::authority_tests::Setup) -> Option<SpdkAttachError>;
+    let rows: [(&str, Refusal); 2] = [
+        ("0000:ae:05.0", attach_refusal),
+        ("0000:ae:05.1", restart_refusal),
+    ];
+    for (bdf, refusal) in rows {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let record = setup.state.join("mappings");
+        let mode = |bits| std::fs::set_permissions(&record, std::fs::Permissions::from_mode(bits));
+        mode(0o666).unwrap();
+        assert_eq!(refusal(&setup), Some(SpdkAttachError::Mappings), "{bdf}");
+        assert_eq!(calls(), [], "{bdf}");
+        assert!(!attached().contains(bdf));
+        mode(0o600).unwrap();
+        assert_ne!(refusal(&setup), Some(SpdkAttachError::Mappings), "{bdf}");
+        assert_ne!(
+            calls(),
+            [],
+            "{bdf}: a record of mode 0600 reaches the native layer"
+        );
+    }
 }
 
 /// A mappings file rewritten with another boot between the restart's authority read and the connect's reread
