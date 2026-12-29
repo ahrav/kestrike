@@ -154,10 +154,43 @@ fn a_volume_that_the_caller_did_not_name_is_refused_by_the_device_s_variable() {
         }
         _ => variables.get(name).cloned(),
     };
-    let inputs = Inputs::read(&once).unwrap();
-    let kept = serial_named(&once, &inputs);
-    let refused = serial_admitted(kept.as_deref(), probed);
+    // The driver reads the variable ahead of the input check, whose own read of it gets the second answer.
+    let kept = serial_named(&once).unwrap();
+    Inputs::read(&once).unwrap();
+    let refused = serial_admitted(kept.as_deref().map(OsStr::new), probed);
     assert_eq!(refused, Err(refusal.to_owned()), "the first answer");
+}
+
+/// The serial that the caller names is 1 to 20 printable ASCII characters with no space and no `=`, and an unset variable names none. A value of another form is refused by the variable's name. In this tree the read is the kind's own. In the start commit's tree the start form states the rule, and no other case holds it to these bounds there.
+#[test]
+fn a_serial_of_another_form_is_refused_by_its_variable() {
+    use std::os::unix::ffi::OsStrExt;
+    let read = |value: Option<&[u8]>| {
+        serial_named(&|name| {
+            assert_eq!(name, "KESTRIKE_CELL_ADMITTED_SERIAL");
+            value.map(|value| OsStr::from_bytes(value).to_owned())
+        })
+    };
+    assert_eq!(read(None), Ok(None));
+    for serial in ["v", "!~", "vol0123456789abcdef0"] {
+        let named = read(Some(serial.as_bytes()));
+        assert_eq!(named, Ok(Some(serial.to_owned())));
+    }
+    let others: [&[u8]; 8] = [
+        b"",
+        b"vol0123456789abcdef01",
+        b"vol 0123",
+        b"vol=0123",
+        b"vol\t0123",
+        b"vol\x7f",
+        b"vol\xc3\xa9",
+        b"vol\xff",
+    ];
+    for value in others {
+        let refused = read(Some(value)).expect_err("a value of another form");
+        let named = refused.starts_with("KESTRIKE_CELL_ADMITTED_SERIAL: ");
+        assert!(named, "{value:?}: {refused}");
+    }
 }
 
 /// The node is taken where one open of it gives a block device of the number that the kernel shows under the volume's name and with the probe's serial. It is refused by the device's variable where that open gives no block device, another number or nothing, where the number shows another serial or the same one behind a space, and where a regular file stands at the name. The open itself reads a node's own number and type, here a character device's.

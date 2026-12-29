@@ -3,7 +3,7 @@
 //! - NOTHING-WRITTEN: the admission starts no tool and writes no byte of the volume.
 //! - ONE-HOLDER: an admitted run holds the guard and the owner lock of one directory, and the volume's read and the node's check stand behind both. The state path is compared with that directory once, directly behind the lock's acquisition, and a path moved later is not found here.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::super::cell::binding::{self, Host, OwnerLock};
@@ -13,7 +13,7 @@ use super::super::cell::measure::{Checked, Reads, checked, clock_us, regular, se
 use super::super::cell::tools::{Pinned, Tools, children_awaited, limits_as_errors};
 use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
-use super::cell_form;
+use super::cell_form::serial_named;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted};
 use super::node::{node_of, node_opened};
@@ -116,6 +116,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     if let Some(refusal) = stepped(var) {
         return Err(refusal.to_owned());
     }
+    let serial = serial_named(var)?;
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let Checked {
         inputs,
@@ -172,8 +173,8 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     // The checks above compare paths. A hard link of a reserved entry is found by its numbers alone.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     // The probed volume is held to the serial that the caller names, ahead of all that a run does to it.
-    let named = cell_form::serial_named(var, &inputs);
-    let device = probed(&inputs.base(), named.as_deref(), &binder, &lock)?;
+    let named = serial.as_deref().map(OsStr::new);
+    let device = probed(&inputs.base(), named, &binder, &lock)?;
     let host = binder.host().clone();
     let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;
     Ok(Admission {

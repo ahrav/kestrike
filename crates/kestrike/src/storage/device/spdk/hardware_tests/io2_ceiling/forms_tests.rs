@@ -11,10 +11,9 @@ const KIND_START: &str = include_str!("../io2/cell_form.start.rs");
 const CELL: &str = include_str!("../cell/measure.rs");
 
 /// The calls that the kind's files make by another path than this module's, each with its form here.
-const CALLS: [(&str, &str); 5] = [
-    ("Reader::refused", "cell_form::refused"),
+const CALLS: [(&str, &str); 4] = [
     (
-        "Reader::misplaced(state, Some(error.kind()))",
+        "unresolved(state, error.kind())",
         "cell_form::misplaced(state, error.kind())",
     ),
     ("fitted(bytes, size)", "cell_form::fitted(bytes, size)"),
@@ -24,10 +23,10 @@ const CALLS: [(&str, &str); 5] = [
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
 const CURED: [(&str, &str); 12] = [
-    // The volume is read by this module's probe, which reads the serial as the node's check does and holds the volume to the serial that the caller names, by the input check's one read of it. `PROBED` lists where it departs from the cell's.
+    // The volume is read by this module's probe, which reads the serial as the node's check does and holds the volume to the serial that the caller names, by the driver's one read of it. `PROBED` lists where it departs from the cell's.
     (
-        r#"let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock)); let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?; volume_admitted((device.step, device.size), inputs.bytes)?;"#,
-        "let named = cell_form::serial_named(var, &inputs); let device = probed(&inputs.base(), named.as_deref(), &binder, &lock)?;",
+        r#"let read = unmarked(binder.host(), |lock| { device(serial.as_deref(), &inputs, &binder, lock) }); let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?; volume_admitted((device.step, device.size), inputs.bytes)?;"#,
+        "let named = serial.as_deref().map(OsStr::new); let device = probed(&inputs.base(), named, &binder, &lock)?;",
     ),
     // The root of an attribute is a directory, and the attribute is opened for data only behind a read of its type and its mount.
     (
@@ -364,7 +363,14 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
     let [compiled, start] = forms.map(|form| form_functions(form).unwrap());
     assert_eq!(compiled, start);
     let names: Vec<&str> = start.iter().map(|(name, _)| name.as_str()).collect();
-    let held = ["refused", "misplaced", "fitted", "supplied", "serial_named"];
+    let held = [
+        "refused",
+        "misplaced",
+        "path_of",
+        "fitted",
+        "supplied",
+        "serial_named",
+    ];
     assert_eq!(names, held);
     for lacked in [
         "Reader::refused",
