@@ -2,8 +2,8 @@
 
 use super::frame::{Header, Kind, Status};
 use super::owner::{
-    DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, OwnerConfig,
-    Step, TURN_STEPS,
+    DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US,
+    OwnerConfig, Step, TURN_STEPS,
 };
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::{OFFERED_PIECES, PutConfig, take_fill_reads};
@@ -447,6 +447,151 @@ fn a_fill_answers_its_client_behind_its_last_verdict_and_its_last_terminal() {
             );
             assert_eq!(written(&scene) - before, 1, "one command wrote the object");
             assert_eq!(scene.fetch(5), object);
+        });
+    }
+}
+
+fn last_verdict_out(
+    scene: &mut Scene<'_, '_>,
+    wait_ms: Option<u32>,
+    changed: bool,
+) -> (Vec<u8>, Held) {
+    scene.owner.lend_ahead(true);
+    let object = payload(45_000, 4221);
+    let at = request(1, 1);
+    let begin = scene.frame(PEER, Kind::PutBegin, at, 5, |header| {
+        if let Some(wait_ms) = wait_ms {
+            header.remaining_ms = wait_ms;
+        }
+    });
+    let serial = scene.one(PEER, &begin).allocation;
+    let header = scene.frame(
+        PEER,
+        Kind::PutPrepare,
+        at,
+        5,
+        prepare(serial, 45_000, 60_000),
+    );
+    let ready = scene.one(PEER, &header);
+    assert_eq!(ready.kind, Kind::PutReady, "{ready:?}");
+    let upload = Upload {
+        peer: PEER,
+        at,
+        serial,
+        name: 5,
+        first: 8192 - ready.offset as usize,
+    };
+    let last = ready.count - 1;
+    send(scene, upload, &object, 0..last);
+    assert_eq!(
+        acks(&scene.replies(PEER)).last(),
+        Some(&last),
+        "premise: the verdict of each piece but the last is counted"
+    );
+    let held = Held::hold();
+    let (header, body) = piece(scene, upload, &object, last);
+    let frame = scene.sealed(PEER, &header, &body, |_| {});
+    let frame = if changed { forged(&frame) } else { frame };
+    scene.nets[PEER].borrow_mut().inject(1, &frame);
+    scene.polls(2);
+    assert!(
+        writes_out(scene) > 0,
+        "premise: the fill took the last piece and its writes are out"
+    );
+    scene.turns(6);
+    assert_eq!(writes_out(scene), 0, "premise: every write ended");
+    (object, held)
+}
+
+fn answers(scene: &mut Scene<'_, '_>) -> (usize, Vec<u16>) {
+    let replies = scene.replies(PEER);
+    (results(&replies), errors(&replies))
+}
+
+#[test]
+fn a_fill_whose_writes_end_ahead_of_its_last_verdict_publishes_once_with_that_verdict() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let (object, held) = last_verdict_out(&mut scene, None, false);
+        assert_eq!(answers(&mut scene), (0, vec![]), "a verdict is out");
+        take_fill_reads();
+        scene.polls(1);
+        assert_eq!(
+            take_fill_reads(),
+            1,
+            "premise: the progress pass reads the fill whose writes ended"
+        );
+        assert_eq!(answers(&mut scene), (0, vec![]), "a verdict is out");
+        drop(held);
+        scene.polls(3);
+        assert_eq!(answers(&mut scene), (1, vec![]), "the verdict publishes");
+        let put = scene.owner.put_report();
+        assert_eq!((put.published, put.failed_publish), (1, 0));
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_fill_whose_writes_end_ahead_of_a_refuting_verdict_ends_as_a_changed_body_does() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let (_, held) = last_verdict_out(&mut scene, None, true);
+        scene.polls(1);
+        assert_eq!(answers(&mut scene), (0, vec![]), "a verdict is out");
+        drop(held);
+        scene.polls(3);
+        assert_eq!(
+            answers(&mut scene),
+            (0, vec![Status::IntegrityError as u16]),
+            "the changed body's verdict refuses the upload"
+        );
+        let put = scene.owner.put_report();
+        assert_eq!((put.published, put.failed_publish), (0, 0));
+        assert_eq!(scene.live(), 0, "the upload ended");
+        scene.turns(4);
+        assert_eq!(answers(&mut scene), (0, vec![]), "one answer");
+        assert!(!scene.visible(5), "nothing is published");
+    });
+}
+
+#[test]
+fn a_fill_whose_writes_ended_with_a_verdict_out_ends_unpublished_at_a_drain_and_at_its_deadline() {
+    let rows = [
+        (None, Status::OwnerUnavailable),
+        (Some(20), Status::TimedOut),
+    ];
+    for (wait_ms, status) in rows {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            let (_, held) = last_verdict_out(&mut scene, wait_ms, false);
+            scene.polls(1);
+            assert_eq!(
+                answers(&mut scene),
+                (0, vec![]),
+                "{status:?}: a verdict is out"
+            );
+            match wait_ms {
+                None => scene.owner.drain(DrainStage::Fills, scene.turn * 100),
+                Some(_) => {
+                    while scene.owner.put_report().failed_timed_out == 0 {
+                        scene.polls(1);
+                        assert!(scene.turn < 10_000, "the deadline ends the upload");
+                    }
+                }
+            }
+            scene.polls(2);
+            assert_eq!(
+                answers(&mut scene),
+                (0, vec![status as u16]),
+                "the end's own status"
+            );
+            drop(held);
+            scene.turns(4);
+            assert_eq!(
+                answers(&mut scene),
+                (0, vec![]),
+                "{status:?}: the late verdict answers nothing"
+            );
+            let put = scene.owner.put_report();
+            assert_eq!((put.published, put.failed_publish), (0, 0), "{status:?}");
+            assert!(!scene.visible(5), "{status:?}: nothing is published");
         });
     }
 }

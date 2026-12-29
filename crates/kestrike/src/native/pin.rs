@@ -173,6 +173,8 @@ pub(crate) struct Pins<R> {
     free: Vec<u32>,
     /// The first slot that no pin has filled.
     next: u32,
+    /// While `Some`, [`unpin`](Self::unpin) adds each slot here and its pages stay pinned.
+    kept: Option<Vec<u32>>,
 }
 
 impl<R: Ring> Pins<R> {
@@ -182,6 +184,7 @@ impl<R: Ring> Pins<R> {
             pieces: BTreeMap::new(),
             free: Vec::new(),
             next: 0,
+            kept: None,
         }
     }
 
@@ -278,9 +281,26 @@ impl<R: Ring> Pins<R> {
             .collect();
         for base in inside {
             let (slot, _) = self.pieces.remove(&base).expect("the piece was listed");
-            if self.ring.unpin(slot).is_ok() {
-                self.free.push(slot);
+            match &mut self.kept {
+                Some(kept) => kept.push(slot),
+                None => self.empty(slot),
             }
+        }
+    }
+
+    fn empty(&mut self, slot: u32) {
+        if self.ring.unpin(slot).is_ok() {
+            self.free.push(slot);
+        }
+    }
+
+    pub(crate) fn keep(&mut self) {
+        self.kept.get_or_insert_default();
+    }
+
+    pub(crate) fn give_back(&mut self) {
+        for slot in self.kept.take().unwrap_or_default() {
+            self.empty(slot);
         }
     }
 }
@@ -580,6 +600,19 @@ pub(crate) fn covers(va: usize, len: usize) -> bool {
 pub(crate) fn release(va: usize, len: usize) {
     if let Some(process) = pins().as_mut() {
         process.pins.unpin(va, len);
+    }
+}
+
+/// When the library unmaps a page after [`keep`], the kernel retains its frame until [`give_back`].
+pub(crate) fn keep() {
+    if let Some(process) = pins().as_mut() {
+        process.pins.keep();
+    }
+}
+
+pub(crate) fn give_back() {
+    if let Some(process) = pins().as_mut() {
+        process.pins.give_back();
     }
 }
 
