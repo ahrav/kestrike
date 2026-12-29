@@ -821,10 +821,12 @@ wait where none does.
 
 A put writes by the same cut: a record of more than 131,072 bytes leaves in
 write commands of 65,536 bytes on this volume, each once its own fragments are
-in and checked, and the one with the record's header leaves last. So each
-command of a get lies inside one write command. The writes take no read slot,
-and a turn of the owner submits at most 16 of them where one command carries
-a whole record and a turn submits 8.
+in and checked, and the one with the record's header leaves last. A body of
+253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
+with fragment 16 and its last with fragment 32, where its one write would
+leave. So each command of a get lies inside one write command. The writes
+take no read slot, and a turn of the owner submits at most 16 of them where
+one command carries a whole record and a turn submits 8.
 
 An owner whose file states more than 2,980,000,000 bytes and at least 100,000
 operations a second checks the bodies of its uploads and of its hits on one
