@@ -670,6 +670,15 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
             ),
         ),
         (
+            Op::AdviseDontFork,
+            libc::ENOMEM,
+            &[0][..],
+            format!(
+                "the ForkExclusion of Buffers failed: {}",
+                words(libc::ENOMEM)
+            ),
+        ),
+        (
             Op::MapHuge(HugepageSize::TwoMiB),
             libc::EINVAL,
             &[0][..],
@@ -1139,6 +1148,11 @@ fn an_arena_over_a_held_start_maps_the_file_named_arena_and_refuses_another_page
     let held = paged.made().unwrap();
     assert_ne!(held.path(), unpaged.made().unwrap().path());
     assert_eq!(log.calls(Op::MapHuge(HugepageSize::TwoMiB)).len(), 1);
+    assert_eq!(
+        log.calls(Op::AdviseDontFork),
+        [call(Op::AdviseDontFork, mapped_base(&log), BACKING)],
+        "one fork advice, over the range the held mapping returned"
+    );
     assert_eq!(entries(held), (1, BACKING as u64));
     assert!(held.path().join(super::arena::ARENA).is_file());
     assert_eq!(arena.release().unwrap(), Released::Complete);

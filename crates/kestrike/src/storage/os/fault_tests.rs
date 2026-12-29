@@ -415,35 +415,35 @@ fn thp(case: &str) {
 /// page-size control path: a binding that took the page-size advice's road would ask for it
 /// behind the `EINVAL` and accept the refusal, and the census requires that answer unconsumed.
 /// The refusal runs twice, with `EINVAL` and with `ENOMEM`, so the code that comes back is the one
-/// the kernel gave and no constant.
+/// the kernel gave and no constant. The success runs twice as well, the second time with a stale
+/// `EINVAL` in `errno` behind a call that returned 0: a binding that decides by `errno` and not by
+/// the call's value reports a refusal there.
 /// The range is a whole number of base pages and one base page longer than a 2 MiB hugepage, so a
 /// binding that cuts the length at a hugepage, or rounds it, gives the script another length.
+/// One deadline holds every call of a case.
 ///
 /// # Panics
 ///
 /// Where `case` names no scripted case of the advice, ahead of any mapping: a name that matched no
 /// row would otherwise return with no call made and count as witnessed.
 fn dont_fork(case: &str) {
-    let codes: &[i32] = match case {
-        "dont-fork-success" => &[0],
-        "dont-fork-refused" => &[libc::EINVAL, libc::ENOMEM],
+    let answers: &[(isize, i32)] = match case {
+        "dont-fork-success" => &[(0, 0), (0, libc::EINVAL)],
+        "dont-fork-refused" => &[(-1, libc::EINVAL), (-1, libc::ENOMEM)],
         other => panic!("{other} names no scripted case of the fork advice"),
     };
     let len = (2 << 20) + LinuxPlatform.page_size().unwrap();
     let base = LinuxPlatform.map_inaccessible(len).unwrap();
-    for &errno in codes {
-        let expected = if errno == 0 {
+    let begun = Instant::now();
+    for &(value, errno) in answers {
+        let expected = if value == 0 {
             Ok(())
         } else {
             Err(OsCode(errno))
         };
-        let begun = Instant::now();
         let advice = Call::Advice(base.as_ptr() as usize, len, libc::MADV_DONTFORK);
         let _installed = install(vec![
-            (
-                advice.clone(),
-                Answer::Value(if errno == 0 { 0 } else { -1 }, errno),
-            ),
+            (advice.clone(), Answer::Value(value, errno)),
             (
                 Call::Access(THP_CONTROL_PATH.to_bytes_with_nul().to_vec(), libc::F_OK),
                 Answer::Value(-1, libc::ENOENT),
@@ -456,8 +456,8 @@ fn dont_fork(case: &str) {
             "{case}, errno {errno}: the kernel's own answer"
         );
         census(&[advice], &[], 1);
-        assert!(begun.elapsed() < DEADLINE);
     }
+    assert!(begun.elapsed() < DEADLINE);
     // SAFETY: every reference into this owned mapping has ended.
     unsafe {
         LinuxPlatform.unmap(base, len).unwrap();
