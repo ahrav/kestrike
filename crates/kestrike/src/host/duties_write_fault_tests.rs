@@ -256,7 +256,7 @@ fn duties_of<'w>(
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let bounds = SuffixBounds {
         limits: SuffixLimits {
-            flush_ns: plan.flush_ns,
+            flush_ns: u32::try_from(plan.flush_ns).expect("the interval fits 32 bits"),
             ..wide().limits
         },
         step: plan.step,
@@ -389,6 +389,8 @@ impl<'w> Mutations<'w> {
                 }
             }
             Entry::Vacant(object) => match fill(owner, storage, &mut self.filling, (n, &payload)) {
+                // A fill refused for room while a retired slot awaits its return waits for the next round.
+                None if self.filling.is_none() && storage.awaits_certified() => {}
                 None if self.filling.is_none() => {
                     self.refused("fill begin or reservation".to_owned());
                 }
@@ -544,7 +546,7 @@ fn tenure(
                         pending = Some((n, rounds.get(n), Vec::new()));
                     }
                     if let Some((n, id, bytes)) = pending.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         match outcome {
                             Fetched::Complete => {
@@ -575,7 +577,7 @@ fn tenure(
                         }
                     }
                     if let Some((n, id, bytes)) = probing.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         let got = match outcome {
                             Fetched::Complete => Ok(Some(std::mem::take(bytes))),
@@ -809,6 +811,7 @@ impl World {
         let kept = (self.volume.0.clone(), self.volume.1.clone());
         let registry = self.registry.clone();
         let ledger = (&mut self.held, &mut self.choices);
+        let _reserve = super::step_tests::plan_reserve_in_small();
         inline(|| tenure(identity, (kept, registry), ledger, plan))
     }
 
@@ -961,11 +964,15 @@ fn a_key_under_unacknowledged_coverage_restarts_absent_or_at_the_value_of_its_pr
     }
 }
 
+/// The control is a tenure whose first journal write failed once, which ended its second use; a tenure with no
+/// failed write takes its blocks again and has no bound to roll at. A block that fails inside its retry budget
+/// persists, the tenure rolls as the control does, and it writes that block once more for each failure past the
+/// first.
 #[test]
 fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with_no_fault() {
     let mut clean = World::seeded(1);
     let warm = clean.held.clone();
-    let control = clean.run(Identity::owner(), ROLLS);
+    let control = clean.run(Identity::owner(), ROLLS.once());
     assert_eq!(control.exit, Exit::Rerun(Rerun::Planned));
     assert_eq!(control.rose, Some(State::Serving));
     assert!(control.applied() > 20, "{}", control.applied());
@@ -979,7 +986,7 @@ fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with
         assert_eq!(ran.applied(), control.applied(), "{results}");
         assert_eq!(ran.marks, NONE, "{results}");
         let journal = |ran: &Ran| ran.writes.get(&Class::Journal).copied();
-        let written = journal(&control).map(|writes| writes + results);
+        let written = journal(&control).map(|writes| writes + results - 1);
         assert_eq!(journal(&ran), written, "{results}");
         let (_, kept) = world
             .restart(Identity::owner(), (&ran, ran.durable), &warm)
@@ -1372,14 +1379,14 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     let (mut covered, mut given_up) = (0_usize, 0_usize);
     const LAST: u64 = 29;
     let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
-    let behind = World::seeded(1).run(Identity::owner(), behind);
+    let behind = World::seeded(6).run(Identity::owner(), behind);
     assert_eq!(
         (behind.failed, behind.exit),
         (0, Exit::Stopped),
         "premise: the tenure submits its last journal write at turn {LAST}"
     );
     for from in 1..=LAST {
-        let mut world = World::seeded(1);
+        let mut world = World::seeded(6);
         let warm = world.held.clone();
         let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
         let ran = world.run(Identity::owner(), plan);
@@ -1774,6 +1781,7 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
             }
             let refused = |label: &str| ran.refusals.get(label).copied().unwrap_or(0);
             refused_fills += refused("live fill write failed");
+            refused_fills += refused("live fill begin or reservation");
             refused_removals += refused("live invalidate History");
             hits += ran.probed("live restored hit");
             classes.extend(ran.writes.keys().copied());

@@ -41,6 +41,13 @@ driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, o
 kind, and this unit's row reads the first. A change of the shared driver or check makes
 this unit's records stale, since they bind those files.
 
+**A session that a provider's stop ended.** The agent command of a run exits non-zero
+whenever a provider's filter or a safety classifier ended its session, also where a
+result file stands. With `retries = 0` under `[budgets]` the task's row then stays
+stalled, and nobody grants such a task again: a request that such a stop ended is not
+sent again. A case of the check holds `retries` at 0 in this contract's file and in that
+of `campaign-perf/nvme/`.
+
 **The surveys ran another executable.** The three surveys under `campaign-perf/survey/`
 and the record of the oracle mutant ran the release test executable that `check build`
 built at their commits. `check build` now publishes the binary `kestrike-measure`, which
@@ -114,7 +121,20 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
   provider and on its storage's tick.
 - The driver prints no figure and names the generator where the run's `cell-record` gives a
   `generator.share_ppm` of 250,000 or more, or none: the harness's own compare then takes
-  too much of the saturation. No run of this unit on its cell has stated that share for
+  too much of the saturation. It prints none either for a generator whose `pattern_us` is
+  0, whose `pattern_bytes` are another count than 67,108,864, whose `hit_bytes` are another
+  count than the bytes of the saturation's hits in the samples file, or whose
+  `compared_bytes` are fewer than the compare of the run reads at the least: the bytes of
+  the saturation's hits under `whole`, which this unit runs, and 128 for each hit under
+  `edges`. The
+  check and the driver each hold the record's `executable_sha256` to the SHA-256 of the
+  program that stands published at `target/campaign-perf/measure`, and end at 128 for
+  another. The compare shows that the record states the digest of the published program,
+  so it ends a record that a program of another build wrote with its own digest. The
+  writer of a record states that digest itself, so the compare does not show which program
+  wrote the record. It shows nothing
+  of the tree that the program was built from: a driver that is started with no new build
+  behind a change of the surface prints a figure of the earlier build. No run of this unit on its cell has stated that share for
   the present compare. The enrollment reads it, and a share at the bound is a finding for
   the head lead and no reason to lift the bound.
 - A busy turn holds the poll that found the work. That poll is the volume's tick, which
@@ -267,9 +287,10 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   `mismatched`, where a get row of the saturation phase reads `error`, or where that
   phase holds no hit; it exits 128, an unknown outcome that the
   campaign's judge reads as no assertion, where it starts no measure, where the run's
-  `cell-record` is of another form, exit, run, kind, seed, workload, shape or compare, where its samples file
-  cannot be read whole in the writer's five phases or holds other bytes than the record
-  states, or where it cannot write
+  `cell-record` is of another form, exit, run, kind, seed, workload, shape, compare or
+  measure executable, where its samples file states another run, kind, seed or workload
+  on its first line, cannot be read whole in the writer's five phases or holds other
+  bytes than the record states, or where it cannot write
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
   before any measure starts, or on the last behind a verified run. Status 101 means a

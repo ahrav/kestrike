@@ -171,7 +171,18 @@ mappings file also fails the bind or release before any driver write.
 For each such directory the kernel must report a local file system type,
 as for the state directory: the tool reads the type on the directory it
 opened, ahead of the mappings file, and another type or a failed read of
-the type also fails the bind or release before any driver write. A
+the type also fails the bind or release before any driver write. The
+tool then judges the directory it opened and, behind it, the mappings
+file it opens there, since another owner on the host can run as another
+user than this tool: the directory's owner is that owner's user, and the
+tool reads no record in a directory that its group or other users can
+write or whose owner reads as the overflow user ID, and takes a mappings
+file there only where root or the directory's owner owns it and neither
+its group nor other users can write it. A release, and a bind with
+`--earlier-boot`, take the mappings file of their own state directory
+under the same rule, with root and the state directory's owner: the tool
+writes that file with mode 0600, and a file that another user owns or
+can write could hold another user's lines. A
 release whose own state directory holds no mappings file ends ahead of
 every read of an `--other-state-dir`: with no `--volume` it prints
 `nothing to release` and exits 0.
@@ -726,9 +737,12 @@ driver write for the ENI. It returns a controller that it had moved to
 `nvme`, and a bind without `--earlier-boot` then removes the record.
 Where the controller's return fails,
 the bind answers `Unrestored` and keeps the record. Where the record's
-removal fails, a bind of an ENI alone prints that failure at its
-`mappings` step in the lock's place, and a bind that had moved a
-controller still prints the lock's line. The record stays where its
+removal fails, the bind prints that failure at its `mappings` step in
+the lock's place, and a bind that had moved a controller prints the
+lock's refusal behind it on that line. The same holds behind every
+other refusal of a bind that had moved a device and returned it: a
+removal that fails is printed as `mappings failed`, with the bind's
+refusal behind it. The record stays where its
 unlink failed, and the next bind in the directory without
 `--earlier-boot` then refuses with `AlreadyBound`; it is gone where the
 removal failed behind the unlink.
@@ -1151,7 +1165,13 @@ could not examine, whose error the cause repeats, whose path does not
 resolve, or that is no directory; a release whose state directory does
 not stand and a bind whose state directory has no directory above it; an
 `--other-state-dir` that stands on a file system type outside the tool's
-list or whose file system type could not be read; a
+list or whose file system type could not be read, that its group or other
+users can write, or whose owner reads as the overflow user ID; a mappings
+record, the tool's own at a release and at a bind with `--earlier-boot`
+or that of an `--other-state-dir`, that another user than root and its
+state directory's owner owns or that its group or other users can write
+(`Mappings(Io(..))` whose error holds `Unruled` with the record's path,
+its owner and its mode); a
 manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, a FIFO, a socket or a device, below an entry that is no
@@ -1238,8 +1258,9 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation. An `--other-state-dir` on a file system type outside the
-  tool's list prints the line with that directory as `<path>`, behind
-  the state directory's own check and its locks.
+  tool's list, one that its group or other users can write and one whose
+  owner reads as the overflow user ID print the line with that directory
+  as `<path>`, behind the state directory's own check and its locks.
 - `the state directory "<directory>" does not stand, and a release makes none`:
   a release reads the state directory it is given and creates neither it
   nor a directory above it. The line prints the directory's bytes with
@@ -1612,6 +1633,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   size of the namespace than that check resolved; a device's
   address named another function behind the bind's driver writes, or
   ahead of the bind's return, than the one its second check resolved;
+  the ENI's network device did not stand on the function that the
+  bind's first check of the ENI opened, by its name, its MAC or its
+  `device` link: the bind wrote no record and no driver file, and one
+  more run of the same command resolves the ENI afresh, while under
+  RB-bind-volume its step 3 escalates the line;
   or the ENI,
   its driver, its driver override or its network configuration differs
   from its first check. The network configuration is the ENI's MTU, its
@@ -1702,10 +1728,14 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   no driver file.
 - `Exchanged { bdf: .. }`: at a bind, the address showed another mark
   than the bind recorded, or none, behind the bind's second check or
-  behind its move: the function that the bind resolved left the address
-  while the bind ran. The bind restored each device it moved, and no
+  behind its move: the bind could not confirm that the function it
+  checked still stands at the address. A mark that differs shows
+  another function there, and a mark that could not be read shows
+  neither. The bind restored each device it moved, and no
   record of this boot stands; for a bind with `--earlier-boot` a record
-  of the earlier boot stands in its place.
+  of the earlier boot stands in its place. Where the removal of the
+  record fails, the bind prints `mappings failed` with this refusal
+  behind it, as stated above.
 - `Marked: <refusal>`: at a bind, with `--earlier-boot` or without, and
   at a release, with `--detached` or without, the state directory holds
   the mark of the boot, the entry `cell-unstopped`, or an entry that a

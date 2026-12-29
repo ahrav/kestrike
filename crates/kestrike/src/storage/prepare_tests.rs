@@ -17,7 +17,8 @@ use super::placed_claim_hint_tests::{Hinted, logged};
 use super::prefetch::READ_HINTS;
 use super::prepare::{DEPTH, PEEK, Preparation, SLOTS, STAGE};
 use super::publish_tests::{
-    BATCH_MAX, RETRIES, TRIES, budget, index_config, install_seam, one_chain, spread, storage,
+    BATCH_MAX, PAGE, RETRIES, TRIES, budget, index_config, install_seam, one_chain, spread,
+    storage, storage_config, storage_from,
 };
 use super::test_platform::TestPlatform;
 use crate::index::{
@@ -647,6 +648,15 @@ pub(super) fn slot_lines(storage: &Storage<TestPlatform>, slot: usize) -> [Hinte
     ]
 }
 
+fn place_lines(storage: &Storage<TestPlatform>, slot: usize) -> Vec<Hinted> {
+    let table = storage.live_pool().unwrap().kept().0;
+    if (slot + 1) * 17 > table.len() {
+        return Vec::new();
+    }
+    let place = table.as_ptr().addr() + 136 * slot;
+    vec![(place, false), (place + 64, false), (place + 128, false)]
+}
+
 fn hinted_and_expected(
     storage: &Storage<TestPlatform>,
     asked: Key,
@@ -659,6 +669,7 @@ fn hinted_and_expected(
     let search = if admitted { &bucket[..] } else { &[] };
     let slot = named.map(|slot| slot_lines(storage, slot));
     let slot = slot.as_ref().map_or(&[][..], |lines| &lines[..]);
+    let place = named.map_or(Vec::new(), |slot| place_lines(storage, slot));
     match reach {
         Reach::Lone => {
             let ((), hinted) = logged(|| {
@@ -670,6 +681,7 @@ fn hinted_and_expected(
             expected.extend(bucket);
             expected.extend(search);
             expected.extend(slot);
+            expected.extend(place.iter().copied());
             (hinted, expected)
         }
         Reach::At(at) => {
@@ -693,7 +705,40 @@ fn hinted_and_expected(
             expected.extend(search);
             expected.extend((0..at).map(|i| summary(i + DEPTH)));
             expected.extend(slot);
+            expected.extend(place.iter().copied());
             (hinted, expected)
+        }
+    }
+}
+
+/// The record and column hint step appends three kept-place hints for the two slots covered by `kept_tails`.
+#[test]
+fn a_peeked_slot_s_kept_place_is_hinted_behind_its_record_and_its_columns() {
+    let mut config = storage_config(16);
+    config.volume.kept_tails = 2;
+    let index = crate::index::IndexConfig {
+        batch_max: BATCH_MAX,
+        ..index_config(&[16usize], (1, 1), 1)
+    };
+    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    install_seam(&mut storage, spread);
+    storage.platform.ticks(&[Some(1)]);
+    let ids: Vec<_> = (0x41..=0x44u8)
+        .map(|n| publish(&storage, key(n), DEADLINE, &[n; 24]))
+        .collect();
+    let placed = |id: &AllocationId| id.slot_index() < 2;
+    assert_eq!(
+        ids.iter().filter(|id| placed(id)).count(),
+        2,
+        "premise: two of the four keys stand in the slots with a place"
+    );
+    for (n, id) in (0x41..=0x44u8).zip(&ids) {
+        let slot = id.slot_index();
+        let lines = if placed(id) { 3 } else { 0 };
+        assert_eq!(place_lines(&storage, slot).len(), lines, "key {n:#x}");
+        for reach in REACHES {
+            let (hinted, expected) = hinted_and_expected(&storage, key(n), reach, true, Some(slot));
+            assert_eq!(hinted, expected, "{reach:?}, key {n:#x}");
         }
     }
 }
