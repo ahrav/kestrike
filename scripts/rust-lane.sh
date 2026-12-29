@@ -314,14 +314,15 @@ COMPILER_PEAK_MIB=17408
 COMPILER_REMEDY="a target that passes the bound needs the compile of Kestrike's whole module tree to shrink: about 6140 MiB of it is test support, which each target of the tree compiles again"
 # The codegen units and the LTO setting of a release build of a test target that holds Kestrike's whole module
 # tree: the library test target, which the `loom` and tag comparison lanes build, and the worker's target, which
-# the fuzz lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At one unit
-# the compiler of the library test target, which holds the module tree and every unit test, passed 23 GiB on an
-# aarch64 host and did not finish inside 24 GiB; at 16 it peaks near 13 GiB, as it did before the profile named a
-# count. The instrumented worker ships nowhere and builds on a runner whose step ends at 12288 MiB, so it keeps
-# the count it had before the profile named one. None of these builds ships, so none is optimized across its
-# crates at link time, whatever the profile sets for the programs and the library that ship. Each of these lanes
-# sets CARGO_PROFILE_RELEASE_CODEGEN_UNITS and CARGO_PROFILE_RELEASE_LTO at these values on its build and
-# records both: the loom and fuzz lanes as two lines of pins.txt, the tag comparison in its build identity.
+# the fuzz lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At
+# one unit the compiler of the library test target, which holds the module tree and every unit test, passed 23
+# GiB on an aarch64 host and did not finish inside 24 GiB; at 16 the `loom` lane's build of it peaked at 19,543
+# MiB, the highest of six on an aarch64 host of 32 processors. The instrumented worker ships nowhere and builds
+# on a runner whose step ends at 12288 MiB, so it keeps the count it had before the profile named one. None of
+# these builds ships, so none is optimized across its crates at link time, whatever the profile sets for the
+# programs and the library that ship. Each of these lanes sets CARGO_PROFILE_RELEASE_CODEGEN_UNITS and
+# CARGO_PROFILE_RELEASE_LTO at these values on its build and records both: the loom and fuzz lanes as two lines
+# of pins.txt, the tag comparison in its build identity.
 LIBRARY_TEST_UNITS=16
 LIBRARY_TEST_LTO=false
 # The seconds of the longest run of the TLC lane's `scheduled` profile on `kestrike-ci-heavy`, the runner class the
