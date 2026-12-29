@@ -186,7 +186,8 @@ the run waits and the refusals of each turn, and nothing of the five stages abov
 real card is measured beside this measure, not by it.
 RECORD states under turn an object: word, and under plan also maintain (the multiple), rest_us, puts,
 run_waiters, run_wait_us, requests (the request slots), watermarks, the six members of the plan's
-watermarks, and shape_selected, the record's shape_selected: a run under plan whose attach did not hold the
+watermarks that each tenure's storage held, read from the plan that the tape sized and null where the run
+ended ahead of that plan, and shape_selected, the record's shape_selected: a run under plan whose attach did not hold the
 product's shape for its rates states false or null there, and measure-composed record refuses it. The plain
 measure reads no KESTRIKE_CELL_TURN and its RECORD holds no turn.
 The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
@@ -905,6 +906,7 @@ fn measured(var: Var<'_>) -> i32 {
     let mut third: Option<String> = None;
     let mut stated = (None, Vec::new());
     let mut population = None;
+    let mut attached_turn = None;
     let (mut pool_bytes, mut arrived) = (None, None);
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
@@ -939,8 +941,8 @@ fn measured(var: Var<'_>) -> i32 {
                 }
                 let plan = tenured_to(&composed, &plan, &tape, end).map_err(Untenured::refused)?;
                 if let Some((turn, _)) = turn.as_ref() {
-                    turn::marked(&plan, *turn, composed.member.spare_slots)
-                        .map_err(Untenured::refused)?;
+                    let marked = turn::marked(&plan, *turn, composed.member.spare_slots);
+                    attached_turn = Some(marked.map_err(Untenured::refused)?);
                 }
                 let pool = pooled(compare, tape.header().seed, &plan, RUN_BYTES)
                     .map_err(Untenured::refused)?;
@@ -1070,7 +1072,8 @@ fn measured(var: Var<'_>) -> i32 {
         provenance,
         attached,
     );
-    ended.record["turn"] = turn::stated(turn.as_ref(), clocks.selected());
+    let held = turn::held(turn.as_ref(), attached_turn);
+    ended.record["turn"] = turn::stated(held.as_ref(), clocks.selected());
     if rated.is_some() {
         ended.record["volume_rates_by"] = granting(kind_word).1.into();
     }

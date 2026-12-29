@@ -97,6 +97,18 @@ pub(super) fn stated(turn: Option<&(OwnerTurn, Value)>, selected: Option<bool>) 
     stated
 }
 
+pub(super) fn held(
+    checked: Option<&(OwnerTurn, Value)>,
+    attached: Option<(OwnerTurn, Value)>,
+) -> Option<(OwnerTurn, Value)> {
+    let unattached = |(turn, stated): &(OwnerTurn, Value)| {
+        let mut stated = stated.clone();
+        stated["watermarks"] = Value::Null;
+        (*turn, stated)
+    };
+    attached.or_else(|| checked.map(unattached))
+}
+
 pub(super) struct Shipped {
     pub(super) plan: OwnerTurn,
     work: usize,

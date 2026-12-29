@@ -475,6 +475,35 @@ fn the_first_waiter_holds_from_half_its_run_wait_and_not_while_the_window_rests(
     assert!(shipped.holds(until_us));
 }
 
+#[test]
+fn the_record_s_turn_states_the_watermarks_of_the_plan_that_the_tape_sized_and_none_ahead_of_it() {
+    let turn = OwnerTurn {
+        puts: 4,
+        run_waiters: 4,
+        requests: 12,
+        ..TURN
+    };
+    let (_, plan) = full_plan(600, 531, 8);
+    let keyed = |keys: u64| {
+        let mut sized = plan.clone();
+        sized.shape.keys = keys;
+        super::turn::marked(&sized, turn, 0).unwrap()
+    };
+    let (checked, attached) = (keyed(2_046), keyed(2_047));
+    let marks = |stated: &Value| stated["watermarks"]["min_free_slots"].clone();
+    assert_eq!(
+        (marks(&checked.1), marks(&attached.1)),
+        (json!(1), json!(2)),
+        "one key of the tape moves the storage to 2,048 slots"
+    );
+    let held = super::turn::held(Some(&checked), Some(attached.clone()));
+    assert_eq!(held, Some(attached), "the plan that the tenures attach");
+    let (_, unattached) = super::turn::held(Some(&checked), None).expect("the checked turn");
+    assert_eq!(unattached["watermarks"], Value::Null);
+    assert_eq!(unattached["puts"], checked.1["puts"]);
+    assert_eq!(super::turn::held(None, None), None);
+}
+
 fn largest_units() -> u64 {
     let (_, config, _) = shape().plan(false).unwrap();
     config.largest_geometry().total_units()
