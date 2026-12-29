@@ -89,9 +89,12 @@ pub enum Verdict {
 /// checkpoint or in a suffix, whatever that suffix certifies, reaches 2, a
 /// transfer's write and the target's bump, so the bound leaves the first four held warm ends of a plain restart
 /// to the supervisor's reruns. Under the supervisor core's terms, `supervise::BACKOFF_US` doubling to
-/// `supervise::BACKOFF_CAP_US`, the reruns behind a supervision's first four ends wait 1, 2, 4 and 8 s: 15 s of
+/// `supervise::BACKOFF_CAP_US`, the reruns behind a supervision's first four ends wait 1, 2, 4 and 8 s where each
+/// of those starts ended inside the restart grace of its start: 15 s of
 /// backoff beside four whole
-/// starts, with the park behind the backoff's cap; behind later ends each waits 8 s. A change of those terms
+/// starts, with the park behind the backoff's cap; behind later ends each waits 8 s. Behind a start that ran
+/// longer than the restart grace the core starts the ladder anew, at 1 s, so the backoff beside the four starts
+/// lies between 4 s and 15 s. A change of those terms
 /// changes the span and leaves the
 /// bound. The span is what a cause that passes has to clear in: a read the device failed, a recovery clock its
 /// provider has not yet synchronised, a helper thread the host could not start. The bound rests on no figure

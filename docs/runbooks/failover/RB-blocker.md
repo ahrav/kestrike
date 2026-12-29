@@ -2215,7 +2215,8 @@ since that tenure, so it is a ceiling on the held warm ends in a row, but over a
 session above its `E`: there it reads zero until `E` has passed that session, and a later start's fallback can
 then clear the checkpoint ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). Four held ends
 of a plain restart are rerun and the fifth parks; the supervisor's backoffs behind its first four ends are 1, 2, 4
-and 8 s, and each later one is 8 s. Behind a transfer, a takeover, a
+and 8 s where each of those starts ended inside 60 s of its start, and each later one is 8 s; behind a start that
+ran longer the backoff is 1 s again. Behind a transfer, a takeover, a
 start that died inside its load, a start that ended on a fault or a tenure that served and left neither a
 checkpoint nor a suffix of its own session, the park comes sooner.
 

@@ -1566,7 +1566,7 @@
           "It is `attempts:` less the attempt of the newest session among the `checkpoint:` line's and the `suffix:` lines' of the record.",
           "Only a session whose `g` is the record's and whose `a` is even and above zero is read; where none is, the figure is `attempts:` itself, and where the newest one's attempt lies above `attempts:` the figure is zero.",
           "The count judges every such end alike, whatever the load's refusal, cause and unread counts read, and no field and no store write is added for it.",
-          "Four held ends of a plain restart are rerun and the fifth parks; the supervisor's backoffs behind its first four ends are 1, 2, 4 and 8 s, and each later one is 8 s.",
+          "Four held ends of a plain restart are rerun and the fifth parks; the supervisor's backoffs behind its first four ends are 1, 2, 4 and 8 s where each of those starts ended inside 60 s of its start, and each later one is 8 s; behind a start that ran longer the backoff is 1 s again.",
           "The process keeps running with no device, rereads its role once per view period and writes nothing to the store: no epoch, no fence and no device command follow the start that parked. No timer and no load ends the park.",
           "the process that follows runs a whole next start",
           "A role read that finds the volume retired, or no longer the shard's active volume, keeps the process parked",
