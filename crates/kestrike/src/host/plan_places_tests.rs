@@ -3,13 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Config, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome, Volume, configured, domain,
-    fresh_tests, get, journal_at_rest, numbered, object_key, planned, put, rated, tenure,
-    turning_key, volume_record,
+    Config, DeviceKind, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome, Volume,
+    configured, domain, fresh_tests, get, journal_at_rest, numbered, object_key, planned,
+    planned_on, put, rated, tenure, turning_key, volume_record,
 };
 use crate::failover::records::{Layout, VolumeRecord};
 use crate::host::Exit;
 use crate::host::config::RESERVATION_COMMANDS;
+use crate::native::rx_ring_for;
 use crate::net::Status;
 use crate::net::owner_tests::OWNER;
 use crate::storage::test_platform::TestPlatform;
@@ -104,7 +105,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     assert_eq!(pool(PoolKind::ReadResponse), (256, 262_144));
     assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
     assert_eq!(pool(PoolKind::PacketReceive), (2_136, 16_384));
-    assert_eq!((dataplane.receive, dataplane.reserve), (2_136, 600));
+    assert_eq!((plan.receive(), dataplane.reserve), (2_136, 600));
     assert_eq!(plan.backing(), Ok(64 << 21));
 
     let fewer = planned(&rated_lab(KEYS - 1)).expect("98,303 slots plan");
@@ -115,7 +116,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
         (47, 49, 180)
     );
     assert_eq!(fewer.index.fills(), [47]);
-    assert_eq!(fewer.dataplane().receive, 600 + 47 * 32);
+    assert_eq!(fewer.receive(), 600 + 47 * 32);
 
     let lab = planned(&rated_lab(1_024)).expect("the lab's keys plan");
     let shaped = lab.shaped();
@@ -124,10 +125,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
         (shaped.puts, shaped.write_commands, lab.depth()),
         (32, 61, 192)
     );
-    assert_eq!(
-        (lab.dataplane().receive, lab.backing()),
-        (1_624, Ok(60 << 21))
-    );
+    assert_eq!((lab.receive(), lab.backing()), (1_624, Ok(60 << 21)));
     let storage = lab
         .storage(TestPlatform::heap(4096))
         .expect("the storage initializes");
@@ -143,7 +141,7 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     assert_eq!((shaped.puts, unrated.depth(), shaped.maintain), (4, 16, 4));
     let unrated_marks = unrated.storage.volume().maintenance.expect("watermarks");
     assert_eq!(unrated_marks.min_free_slots, 64 + 6_144);
-    assert_eq!(unrated.dataplane().receive, 1_024);
+    assert_eq!(unrated.receive(), 1_024);
     let storage = unrated
         .storage(TestPlatform::heap(4096))
         .expect("the storage initializes");
@@ -175,6 +173,35 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
             "{volume_iops:?} operations over {keys_max} keys"
         );
     }
+}
+
+#[test]
+fn the_port_s_receive_ring_and_a_batch_fit_the_reserve_of_every_kind_and_stated_rate() {
+    let stated = |keys_max, volume_iops| Config {
+        volume_iops,
+        ..rated_lab(keys_max)
+    };
+    let rates = [None, Some(3_000), Some(16_000), Some(32_000), Some(256_000)];
+    let mut most = 0;
+    for keys in [1_024, KEYS] {
+        let volumes = rates.map(|rate| (DeviceKind::Ebs, rate));
+        let drives = [(DeviceKind::Nvme, None), (DeviceKind::Hdd, None)];
+        for (kind, rate) in volumes.into_iter().chain(drives) {
+            let named = format!("{kind:?} of {keys} keys at {rate:?}");
+            let plan = planned_on(&stated(keys, rate), kind).expect(&named);
+            most = most.max(plan.receive());
+            let dataplane = plan.dataplane();
+            let ring = rx_ring_for(dataplane.receive, 16_384);
+            assert_eq!(ring, 512, "{named}");
+            assert!(
+                usize::from(ring) + dataplane.batch <= dataplane.reserve as usize,
+                "{named}: a ring of {ring} and a batch of {} over a reserve of {}",
+                dataplane.batch,
+                dataplane.reserve
+            );
+        }
+    }
+    assert!(most > 2_047, "no pool passes 2,047 buffers: {most}");
 }
 
 /// The configuration of the cases that run a tenure of 48 PUTs: 98,240 keys of 16 KiB objects on 256 MiB,

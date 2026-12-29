@@ -1658,8 +1658,7 @@ impl Plan {
     }
 
     pub fn lends(&self) -> bool {
-        let dataplane = self.dataplane();
-        let data = dataplane.receive - dataplane.reserve;
+        let data = self.receive() - RECEIVE.1;
         self.owner.put.lends(data, FRAGMENT_LEN)
     }
 
@@ -1791,9 +1790,10 @@ impl Plan {
     /// lists its host (`no_iommu`) and nowhere else. A start that hands such a policy to the bring-up lays the
     /// mark of the boot ahead of it.
     pub fn dataplane(&self) -> DataplaneConfig<'_> {
+        let ring_most = RECEIVE.1.saturating_sub(self.owner.batch);
         DataplaneConfig {
             arena: self.arena(),
-            receive: self.receive(),
+            receive: self.receive().min(2 * ring_most),
             reserve: RECEIVE.1,
             descriptors: 256,
             batch: self.owner.batch as usize,
