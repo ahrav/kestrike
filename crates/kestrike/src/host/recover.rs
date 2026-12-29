@@ -68,7 +68,6 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::resume::resumes;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
@@ -566,7 +565,7 @@ where
             };
             let mut exit = restart_exit(&refused);
             let mut cause = Cause::Restart(refused.check.clone());
-            if refused.check == Check::Unheld && resumes() {
+            if refused.check == Check::Unheld {
                 let fresh = inputs::fresh(inputs);
                 let (shard, volume) = (inputs.shard(), inputs.holder().volume);
                 recovery.start(RecoveryKind::Fresh, now_us);

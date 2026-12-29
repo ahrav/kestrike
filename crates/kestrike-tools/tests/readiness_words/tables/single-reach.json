@@ -310,7 +310,7 @@
   {"case": "the_committed_texts_read_a_run_that_left_its_warm_up_over_a_directory_with_no_host_of_its_zone",
    "document": "crates/kestrike-reconciler/src/sources.rs",
    "region": [{"after": "impl ReportSource for NoReports {"}, {"before": "pub trait Refused"}, {"flat": true}],
-   "in": ["fn latest(&mut self, _: Host) -> Result<Option<Vec<u8>>, Unreachable> { Err(Unreachable) }"]},
+   "in": ["fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> { hosts.iter().map(|_| Err(Unreachable)).collect() }"]},
   {"case": "the_committed_texts_read_a_run_that_left_its_warm_up_over_a_directory_with_no_host_of_its_zone",
    "document": "crates/kestrike/src/failover/zone_loop/observe.rs",
    "region": [{"after": "let complete = Completeness {"}, {"before": "let zone = ZoneView {"}, {"flat": true}],

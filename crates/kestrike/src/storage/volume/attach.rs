@@ -1642,14 +1642,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unmapped: false,
             command: Command {
                 tail: match (sequence, right) {
-                    (None, Some(_))
-                        if len_units >= 2
-                            && request.locator.record_end()
-                                <= u64::from(len_units - 1) * UNIT
-                                    + super::super::SECTOR as u64 =>
-                    {
-                        Tail::Open
-                    }
+                    (None, Some(_)) if may_keep_tail(request.locator) => Tail::Open,
                     _ => Tail::Device,
                 },
                 ..Command::default()
@@ -2466,6 +2459,12 @@ impl ByteBound<'_> {
 /// When `read_ahead` is positive, `places_of` counts one `Places` per read operation.
 fn places_of(read_ops: u32, read_ahead: u8) -> u32 {
     if read_ahead > 0 { read_ops } else { 0 }
+}
+
+/// A record may keep a tail when its extent holds two units or more and its record ends within one sector of its last unit's start; the locator states the end in sectors.
+fn may_keep_tail(locator: ExtentLocator) -> bool {
+    let units = locator.len_units();
+    units >= 2 && locator.record_end() <= u64::from(units - 1) * UNIT + super::super::SECTOR as u64
 }
 
 /// For extents longer than one unit, `read_end` rounds the record end up to a `block` boundary and caps the result at the extent length.

@@ -4130,9 +4130,16 @@ pub(super) fn successive_controls_on(root: u64) {
             .expect("a successive cell");
         assert_eq!(judged(&report), Some(rule), "{} {plant:?}", cell.name());
         // The returning cell's competing write names a waiting standby's host owner, and that wait's period ends
-        // `Rerun(RoleChanged)` with no handoff: the host scenario's outcome fails by the wait-exit rule.
+        // `Rerun(RoleChanged)` with no handoff: the host scenario's outcome fails by the wait-exit rule. The write
+        // also replaces the checkpoint that the winner named at its open, so the case takes the shard's Publishes out
+        // first.
         if (cell, plant) == (Cell::Returning, Plant::DoubleWinner) {
-            let outcome = hosts::expected(&report);
+            let shard = hosts::TAKEN as u32 + 1;
+            let mut unnamed = report.clone();
+            for tenure in hosts::publishers(&report, shard) {
+                hosts::carried(&mut unnamed, shard, tenure, None);
+            }
+            let outcome = hosts::expected(&unnamed);
             assert_eq!(outcome.rule(), Some(hosts::WAIT_EXIT), "{outcome:?}");
         }
         if plant == Plant::StaleDeviceEffect {
