@@ -3291,6 +3291,24 @@ fn negative_control_a_driver_without_the_persisted_pair_sends_an_acquire_under_a
     });
 }
 
+/// The planted driver holds no authority, so it has no persisted pair to hold a self preempt's issuer to.
+#[test]
+#[should_panic(
+    expected = "a command under another pair than the persisted one refuses with no reservation call: PreemptAndAbort"
+)]
+fn negative_control_a_driver_without_the_persisted_pair_sends_another_pairs_self_preempt() {
+    only_the_persisted_pair_is_admitted("scripted:unheld-self-preempt", None, self_preempts);
+}
+
+/// The planted driver holds no authority, so it has no persisted pair to hold a lineage preempt's issuer to.
+#[test]
+#[should_panic(
+    expected = "a command under another pair than the persisted one refuses with no reservation call: PreemptLineage"
+)]
+fn negative_control_a_driver_without_the_persisted_pair_sends_another_pairs_lineage_preempt() {
+    only_the_persisted_pair_is_admitted("scripted:unheld-lineage-preempt", None, lineage_preempts);
+}
+
 #[test]
 fn an_adverse_report_in_flight_across_a_window_close_withdraws() {
     use crate::failover::serving::{Denial, Event, Operation, State};

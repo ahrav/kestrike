@@ -8197,6 +8197,8 @@
             "storage::device::spdk::reservation_tests::negative_control_a_conflict_status_where_another_type_is_judged_deposes",
             "storage::device::spdk::reservation_tests::negative_control_a_driver_without_an_authority_runs_the_canary_ahead_of_the_gate",
             "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_an_acquire_under_another_key",
+            "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_another_pairs_lineage_preempt",
+            "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_another_pairs_self_preempt",
             "storage::device::spdk::reservation_tests::negative_control_a_recorded_stranger_lets_the_report_hold",
             "storage::device::spdk::reservation_tests::negative_control_a_report_without_the_duplicated_key_establishes_evidence",
             "storage::device::spdk::reservation_tests::negative_control_five_busy_slots_accept_the_data_submit",

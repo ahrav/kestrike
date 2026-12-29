@@ -26036,7 +26036,16 @@
       "tests": [
         "storage::device::spdk::reservation_tests::persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_another_pairs_self_preempt",
+          "violation": "a command under another pair than the persisted one refuses with no reservation call: PreemptAndAbort"
+        },
+        {
+          "test": "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_another_pairs_lineage_preempt",
+          "violation": "a command under another pair than the persisted one refuses with no reservation call: PreemptLineage"
+        }
+      ],
       "reference": "storage/device/reservation.rs SelfPreempt and LineagePreempt, storage/device/spdk/disk.rs submit_reservation, and failover/takeover.rs Takeover::run"
     },
     {
