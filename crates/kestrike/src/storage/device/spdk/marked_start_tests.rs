@@ -21,7 +21,7 @@ use super::super::withheld_tests::{MARK, Rig, record_mark, released, stamp_mark,
 use super::{
     Ahead, Bound, Proven, Quieted, marked_ahead, port_certificates, quiet_boot, under_mark,
 };
-use crate::bind::{DEVICE_LOCKS, DeviceLock, EniBinding, Host, InstanceMark, Mappings};
+use crate::bind::{DEVICE_LOCKS, DeviceLock, EniBinding, HeldRanges, Host, InstanceMark, Mappings};
 use crate::native::{Unopened, registration_tests};
 
 const NAME: &str = "cell-unstopped";
@@ -96,6 +96,21 @@ impl Place {
             held.mapped(name, len, |_| Ok(())).unwrap();
         }
         held.killed()
+    }
+
+    fn laid(&self, ranges: u32) -> HeldRanges {
+        let ranges = std::num::NonZeroU32::new(ranges).unwrap();
+        let laid = self.rig.setup.lock.held_ranges(&self.pool(), ranges);
+        let laid = laid.unwrap();
+        for k in 0..ranges.get() {
+            let range = laid.range(k).unwrap().directory().unwrap();
+            range.mapped("arena", 4096, |_| Ok(())).unwrap();
+        }
+        laid
+    }
+
+    fn held_by_range(&self, ranges: u32) -> PathBuf {
+        self.laid(ranges).killed()
     }
 
     /// Plants the mark a killed owner leaves: the running boot's id.
@@ -778,6 +793,83 @@ fn a_lift_keeps_the_files_of_a_start_whose_lock_is_held_and_of_one_that_made_non
     assert_eq!(place.standing(), None, "the mark is removed");
 }
 
+fn lifted_line(place: &Place) -> String {
+    let double = Double::over(Scene::killed());
+    let left = read(place, &double, place.shown(), Place::bound());
+    assert_eq!(place.standing(), None, "the mark is removed");
+    left.marked.expect("the start ends with the lift's line")
+}
+
+#[test]
+fn a_dead_process_s_ranges_go_back_whole_whatever_count_of_owners_starts_next() {
+    for (bdf, dead, next) in [
+        ("0000:c8:1b.0", 2, 4),
+        ("0000:c8:1a.0", 2, 1),
+        ("0000:c8:19.0", 4, 1),
+    ] {
+        let place = Place::new(bdf);
+        place.killed();
+        let start = place.held_by_range(dead);
+        assert_eq!(names(&start).len(), dead as usize, "premise: a range each");
+        let line = lifted_line(&place);
+        let words = format!("; {dead} files of {} bytes in length", dead * 4096);
+        assert!(line.contains(&words) && !line.contains(" stay: "), "{line}");
+        assert!(!start.exists(), "{dead} owners' files are gone");
+        let laid = place.laid(next);
+        assert!(laid.range(next - 1).is_some() && laid.range(next).is_none());
+    }
+}
+
+#[test]
+fn a_range_with_no_free_lock_keeps_every_file_of_its_start() {
+    let place = Place::new("0000:c8:18.0");
+    place.killed();
+    let living = place.laid(2);
+    let range = living.range(0).unwrap().made().unwrap().path().to_owned();
+    let start = range.parent().unwrap();
+    living.killed_but(1);
+    let line = lifted_line(&place);
+    let words = "owner.1: no lock shows that its start ended";
+    assert!(line.contains(words), "{line}");
+    for range in ["owner.0", "owner.1"] {
+        assert_eq!(
+            names(&start.join(range)),
+            ["arena"],
+            "{range}: a lock is held"
+        );
+    }
+
+    let place = Place::new("0000:c8:16.0");
+    place.killed();
+    let older = place.held_by_range(2);
+    let bare = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(older.join("owner.1"), bare).unwrap();
+    let line = lifted_line(&place);
+    assert!(line.contains(words), "{line}");
+    for range in ["owner.0", "owner.1"] {
+        assert_eq!(
+            names(&older.join(range)),
+            ["arena"],
+            "{range}: one made no lock"
+        );
+    }
+}
+
+#[test]
+fn a_process_killed_between_two_ranges_lays_leaves_what_the_next_lift_gives_back() {
+    let place = Place::new("0000:c8:17.0");
+    place.killed();
+    let one = place.held_by_range(1);
+    let between = place.held_by_range(1);
+    fs::create_dir(between.join("owner.1")).unwrap();
+    let bare = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(between.join("owner.1"), bare).unwrap();
+    let line = lifted_line(&place);
+    let words = "; 2 files of 8192 bytes in length";
+    assert!(line.contains(words) && !line.contains(" stay: "), "{line}");
+    assert!(!one.exists() && !between.exists());
+}
+
 #[test]
 fn a_start_killed_at_any_step_of_the_removal_leaves_the_mark_and_the_next_one_ends_it() {
     let place = Place::new("0000:c8:1c.0");
@@ -792,7 +884,7 @@ fn a_start_killed_at_any_step_of_the_removal_leaves_the_mark_and_the_next_one_en
     loop {
         place.killed();
         let mark = place.standing();
-        let dead = [place.held(2, 4096), place.held(1, 4096)];
+        let dead = [place.held(2, 4096), place.held_by_range(2)];
         crate::bind::KILLED_AT.set(Some(kills));
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lift));
         crate::bind::KILLED_AT.set(None);
@@ -825,8 +917,8 @@ fn a_start_killed_at_any_step_of_the_removal_leaves_the_mark_and_the_next_one_en
     }
     assert_eq!(
         kills,
-        3 + 2 + 1,
-        "three files, two directories and the mark"
+        4 + 4 + 1,
+        "four files, four directories and the mark"
     );
 }
 

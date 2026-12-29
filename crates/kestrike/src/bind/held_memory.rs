@@ -20,6 +20,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, Metadata, Permissions};
 use std::io;
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -44,6 +45,12 @@ fn named(state: &Metadata) -> String {
 }
 
 const LOCKED: u32 = 0o1000;
+
+const RANGE: &str = "owner.";
+
+fn of_a_range(name: &[u8]) -> bool {
+    name.starts_with(RANGE.as_bytes())
+}
 
 #[cfg(test)]
 thread_local! {
@@ -90,6 +97,13 @@ impl Held {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.files == 0
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            files: self.files.saturating_add(other.files),
+            bytes: self.bytes.saturating_add(other.bytes),
+        }
     }
 
     fn with(self, bytes: u64) -> Self {
@@ -163,11 +177,18 @@ fn under(owner: &Path, own: Option<&Path>) -> io::Result<Held> {
     let mut held = Held::default();
     for start in fs::read_dir(owner)? {
         let start = start?.path();
-        if Some(start.as_path()) == own {
+        if own.is_some_and(|own| own.starts_with(&start)) {
             continue;
         }
-        for file in fs::read_dir(start)? {
-            held = held.with(file?.metadata()?.len());
+        for entry in fs::read_dir(start)? {
+            let entry = entry?;
+            if !of_a_range(entry.file_name().as_bytes()) {
+                held = held.with(entry.metadata()?.len());
+                continue;
+            }
+            for file in fs::read_dir(entry.path())? {
+                held = held.with(file?.metadata()?.len());
+            }
         }
     }
     Ok(held)
@@ -179,7 +200,7 @@ fn sized(dir: &HeldDirectory, name: &OsStr) -> io::Result<u64> {
 }
 
 fn listed(dir: &HeldDirectory) -> io::Result<Vec<(OsString, u64)>> {
-    let names = dir.names_where(|_| true)?;
+    let names = dir.names_where(|name| !of_a_range(name))?;
     let sized = |name: OsString| sized(dir, &name).map(|bytes| (name, bytes));
     names.into_iter().map(sized).collect()
 }
@@ -237,6 +258,7 @@ pub struct HeldStart {
     pool: PathBuf,
     owner: String,
     made: OnceLock<HeldMemory>,
+    range: bool,
     #[cfg(test)]
     page: Option<u64>,
 }
@@ -363,7 +385,7 @@ impl HeldStart {
 
     pub fn clear_behind(&self, released: bool) -> io::Result<Option<Held>> {
         match (released, self.made.get()) {
-            (true, Some(made)) => made.clear_released().map(Some),
+            (true, Some(made)) if !self.range => made.clear_released().map(Some),
             _ => Ok(None),
         }
     }
@@ -420,21 +442,16 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
             .ok_or_else(|| io::Error::other("every directory number is taken"))?,
     };
     let name = OsString::from(next.to_string());
-    let long = at.as_os_str().len().saturating_add(name.len() + 1);
-    if long > LIBRARY_PATH {
-        let refused = format!(
-            "the start's directory {}/{} is {long} bytes long, and the native library takes {LIBRARY_PATH}",
-            at.display(),
-            name.display()
-        );
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
-    }
+    fits(&at, &name)?;
     make(&owner, &name)?;
     if let Err(refused) = super::owner_budgets::names_held(&at.join(&name)) {
         let _ = owner.remove_directory(&name);
         return Err(refused);
     }
-    let start = HeldMemory::opened(owner, &at, name)?;
+    locked(HeldMemory::opened(owner, &at, name)?)
+}
+
+fn locked(start: HeldMemory) -> io::Result<HeldMemory> {
     let living = start.0.held.readable()?;
     living.try_lock()?;
     living.set_permissions(Permissions::from_mode(0o700 | LOCKED))?;
@@ -446,9 +463,96 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
     Ok(start)
 }
 
+fn fits(at: &Path, name: &OsStr) -> io::Result<()> {
+    let long = at.as_os_str().len().saturating_add(name.len() + 1);
+    if long > LIBRARY_PATH {
+        let refused = format!(
+            "the start's directory {}/{} is {long} bytes long, and the native library takes {LIBRARY_PATH}",
+            at.display(),
+            name.display()
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
+    }
+    Ok(())
+}
+
+fn cleared<'a>(
+    directories: impl IntoIterator<Item = &'a HeldMemory>,
+    removed: &mut Held,
+) -> io::Result<()> {
+    let mut first = Ok(());
+    for directory in directories {
+        let held = directory.clear_released();
+        first = first.and(held.map(|held| *removed = removed.plus(held)));
+    }
+    first
+}
+
+#[derive(Debug)]
+pub struct HeldRanges {
+    start: HeldMemory,
+    ranges: Vec<Arc<HeldStart>>,
+}
+
+impl HeldRanges {
+    #[must_use]
+    pub fn range(&self, k: u32) -> Option<&Arc<HeldStart>> {
+        self.ranges.get(usize::try_from(k).ok()?)
+    }
+
+    pub fn clear_behind(&self, closed: bool) -> io::Result<Option<Held>> {
+        closed.then(|| self.clear()).transpose()
+    }
+
+    fn clear(&self) -> io::Result<Held> {
+        let mut removed = Held::default();
+        let ranges = self.ranges.iter().filter_map(|range| range.made());
+        cleared(ranges.chain([&self.start]), &mut removed)?;
+        Ok(removed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn killed(self) -> PathBuf {
+        self.killed_but(u32::MAX);
+        self.start.path().to_owned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn killed_but(&self, living: u32) {
+        drop(self.start.0.ended());
+        for (k, range) in (0..).zip(&self.ranges) {
+            if k != living {
+                drop(range.made().unwrap().0.ended());
+            }
+        }
+    }
+}
+
 impl OwnerLock {
     pub fn held_memory(&self, pool: &Path) -> io::Result<HeldMemory> {
         started(pool, &named(&self.directory().metadata()?))
+    }
+
+    pub fn held_ranges(&self, pool: &Path, ranges: NonZeroU32) -> io::Result<HeldRanges> {
+        let owner = named(&self.directory().metadata()?);
+        let mut held = HeldRanges {
+            start: started(pool, &owner)?,
+            ranges: Vec::new(),
+        };
+        for k in 0..ranges.get() {
+            let made = held.start.lay_range(k).inspect_err(|_| {
+                let _ = held.clear();
+            })?;
+            held.ranges.push(Arc::new(HeldStart {
+                pool: pool.to_owned(),
+                owner: owner.clone(),
+                made: OnceLock::from(made),
+                range: true,
+                #[cfg(test)]
+                page: None,
+            }));
+        }
+        Ok(held)
     }
 
     pub fn held_start(&self, pool: &Path) -> io::Result<HeldStart> {
@@ -456,6 +560,7 @@ impl OwnerLock {
             pool: pool.to_owned(),
             owner: named(&self.directory().metadata()?),
             made: OnceLock::new(),
+            range: false,
             #[cfg(test)]
             page: None,
         })
@@ -469,11 +574,10 @@ impl OwnerLock {
     ) -> (Held, io::Result<()>) {
         let mut removed = Held::default();
         let cleared = self.each_earlier(pool, |start| {
-            let _ended = start.shown_ended()?;
-            let held = start.clear_released()?;
-            removed.files = removed.files.saturating_add(held.files);
-            removed.bytes = removed.bytes.saturating_add(held.bytes);
-            Ok(())
+            let ranges = start.ranges()?;
+            let all = || ranges.iter().chain([&start]);
+            let _ended = (all().map(HeldMemory::shown_ended)).collect::<io::Result<Vec<_>>>()?;
+            cleared(all(), &mut removed)
         });
         (removed, cleared)
     }
@@ -530,9 +634,9 @@ impl OwnerLock {
         };
         let mut held = Held::default();
         for name in owner.names_where(|_| true)? {
-            let (start, _) = own(&owner, &at, &name)?;
-            for (_, bytes) in listed(&start)? {
-                held = held.with(bytes);
+            let start = HeldMemory::opened(owner.try_clone()?, &at, name)?;
+            for directory in start.ranges()?.iter().chain([&start]) {
+                held = held.plus(directory.stands()?);
             }
         }
         Ok(Standing { path, held })
@@ -552,6 +656,19 @@ impl HeldMemory {
             page,
             living: Mutex::default(),
         })))
+    }
+
+    fn lay_range(&self, k: u32) -> io::Result<Self> {
+        let name = OsString::from(format!("{RANGE}{k}"));
+        fits(self.path(), &name)?;
+        make(&self.0.held, &name)?;
+        locked(Self::opened(self.0.held.try_clone()?, self.path(), name)?)
+    }
+
+    fn ranges(&self) -> io::Result<Vec<Self>> {
+        let names = self.0.held.names_where(of_a_range)?.into_iter();
+        let opened = |name| Self::opened(self.0.held.try_clone()?, self.path(), name);
+        names.map(opened).collect()
     }
 
     #[must_use]
