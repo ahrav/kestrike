@@ -30,6 +30,8 @@ use crate::storage::store_tests::{
     OWNER, SPARE, UNKNOWN, client, committed, record, shard as sid, stored,
 };
 
+#[path = "acts_tests.rs"]
+mod acts;
 #[path = "creation_replay_tests.rs"]
 pub(in crate::failover) mod creation_replay;
 #[path = "endbind_replay_tests.rs"]

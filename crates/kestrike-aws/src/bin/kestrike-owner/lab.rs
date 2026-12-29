@@ -52,8 +52,7 @@
 //! A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 //!
-//! Beside the three words the module holds [`pair`], the text of a patch set's two digests, which ends
-//! the binary's lab line.
+//! [`pair`] ends the lab line with the native patch set digests for the linked install and the build, in that order.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -63,6 +62,8 @@ use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_provision;
+
+pub(crate) mod acts;
 
 /// The command ran to its end.
 pub(crate) const DONE: u8 = 0;
@@ -156,10 +157,11 @@ impl Lab<'_> {
     /// `reset`.
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
-        let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
+        let command = command.to_str()?;
+        let run: fn(&mut Self, &Path) -> u8 = match command {
             "init" => Self::init,
             "reset" => Self::reset,
-            _ => return None,
+            _ => return self.act(command, rest),
         };
         let status = match rest {
             [flag, file] if flag == "--config" => run(self, Path::new(file)),

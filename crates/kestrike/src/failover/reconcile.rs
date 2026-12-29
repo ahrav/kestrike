@@ -1172,6 +1172,48 @@ pub struct Retired {
     volume: VolumeId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    /// `No` covers a read-only access or a write error that rules out a commit.
+    No,
+    At(Version),
+    /// The store error leaves the write's commit outcome unresolved.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Touched {
+    pub read: Version,
+    pub written: Written,
+}
+
+impl Touched {
+    pub(crate) fn read(read: Version) -> Self {
+        let written = Written::No;
+        Self { read, written }
+    }
+
+    pub(crate) fn wrote<R, E>(over: &Read<R>, answer: &Result<Read<R>, E>) -> Self
+    where
+        E: Copy + Into<ReconcileError>,
+    {
+        let written = match answer {
+            Ok(committed) => Written::At(committed.version()),
+            Err(error) if (*error).into().may_commit() => Written::Unknown,
+            Err(_) => Written::No,
+        };
+        let read = over.version();
+        Self { read, written }
+    }
+}
+
+/// Each field is `Some` when the retirement read the corresponding record and `None` otherwise.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Noted {
+    pub(crate) volume: Option<Touched>,
+    pub(crate) shard: Option<Touched>,
+}
+
 /// Why a reconciler step refused or failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconcileError {
@@ -3730,8 +3772,26 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         hold: bool,
     ) -> Result<Read<Receipt>, ReconcileError> {
-        let created = Phase::Created(retired.volume);
-        if retired.shard != shard || observed.held || observed.phase != created {
+        if retired.shard != shard {
+            return Err(ReconcileError::Stale);
+        }
+        let (read, next) =
+            self.judge_abandon(shard, (observed, retired.volume), (others, hold), true)?;
+        match next {
+            Some(next) => Ok(self.client.replace(&read, next)?),
+            None => Ok(read),
+        }
+    }
+
+    pub(crate) fn judge_abandon(
+        &mut self,
+        shard: Shard,
+        (observed, volume): (&Receipt, VolumeId),
+        (others, hold): (usize, bool),
+        bars: bool,
+    ) -> Result<(Read<Receipt>, Option<Receipt>), ReconcileError> {
+        let created = Phase::Created(volume);
+        if observed.held || observed.phase != created {
             return Err(ReconcileError::Stale);
         }
         let read = self.client.read::<Receipt>(Key::Replacement(shard))?;
@@ -3740,7 +3800,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             && observed.attempt.checked_add(1) == Some(current.attempt)
             && current.phase == Phase::Open;
         if replayed {
-            return Ok(read);
+            return Ok((read, None));
         }
         if (
             current.request,
@@ -3759,7 +3819,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !next_generation(record.value(), current.request) {
             return Err(ReconcileError::Stale);
         }
-        let holds = others > 0 && !current.released;
+        let holds = bars && others > 0 && !current.released;
         let (ended, beside) = match current.cause {
             Cause::Loss => (false, others),
             cause if !cause.names(record.value()) => (true, 0),
@@ -3780,7 +3840,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             },
             false => next,
         };
-        Ok(self.client.replace(&read, next)?)
+        Ok((read, Some(next)))
     }
 
     pub fn end_exit(
@@ -4437,18 +4497,29 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Conflict`], before any write, for a volume record short of active while the shard's
     /// receipt reads issued.
     pub fn retire(&mut self, shard: Shard, volume: VolumeId) -> Result<Retired, ReconcileError> {
+        self.retire_noted(shard, volume, &mut Noted::default())
+    }
+
+    pub(crate) fn retire_noted(
+        &mut self,
+        shard: Shard,
+        volume: VolumeId,
+        noted: &mut Noted,
+    ) -> Result<Retired, ReconcileError> {
         // Each read stays in the client's result and the step borrows it there. `?` on the result would move the
         // `Read` to a second place on the stack, which copies the record's inline bytes, and the step only reads
         // both records and hands them on by reference.
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume));
         let read = read.as_ref().map_err(|&error| error)?;
+        noted.volume = Some(Touched::read(read.version()));
         let record = self.client.read::<ShardRecord>(Key::Shard(shard));
         let record = record.as_ref().map_err(|&error| error)?;
+        noted.shard = Some(Touched::read(record.version()));
         if !record.value().storable() {
             return Err(ReconcileError::Conflict);
         }
         if record.value().reach != Reach::Shared {
-            return self.retire_single(read, record, None);
+            return self.retire_single(read, record, None, noted);
         }
         let retired = read.value().state >= VolumeState::Retired;
         if record.value().active == volume || (!retired && named(record.value(), volume)) {
@@ -4457,9 +4528,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         belongs(read.value(), shard)?;
         self.unissued(shard, read.value())?;
         if !retired {
-            self.write_retired(read)?;
+            self.write_retired(read, noted)?;
         }
-        self.settle_on(record, volume)
+        Ok(self.settle_on(record, volume, noted)?)
     }
 
     pub fn retire_created(
@@ -4472,7 +4543,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         marks(observed, record.value())?;
-        self.retire_single(&read, &record, Some(observed))
+        self.retire_single(&read, &record, Some(observed), &mut Noted::default())
     }
 
     fn retire_single(
@@ -4480,6 +4551,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         read: &Read<VolumeRecord>,
         record: &Read<ShardRecord>,
         abandoned: Option<&Receipt>,
+        noted: &mut Noted,
     ) -> Result<Retired, ReconcileError> {
         let (held, tenure) = (read.value(), record.value());
         let (shard, volume) = (tenure.shard, held.volume);
@@ -4502,8 +4574,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             }
             Some(_) | None => {}
         }
-        self.client.replace(record, *tenure)?;
-        self.write_retired(read)?;
+        let written = self.client.replace(record, *tenure);
+        noted.shard = Some(Touched::wrote(record, &written));
+        written?;
+        self.write_retired(read, noted)?;
         Ok(retired)
     }
 
@@ -4661,11 +4735,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             SparePlan::Retire => (record, true),
             SparePlan::Settle => (record, false),
         };
+        let mut noted = Noted::default();
         if writes {
-            self.write_retired(&read).map_err(Unsettled::at)?;
+            let written = self.write_retired(&read, &mut noted);
+            written.map_err(|error| Unsettled::at(error.into()))?;
         }
-        let settled = self.settle_on(&record, request.volume);
-        settled.map_err(Unsettled::behind)
+        let settled = self.settle_on(&record, request.volume, &mut noted);
+        settled.map_err(|error| Unsettled::behind(error.into()))
     }
 
     /// RETIRE-AFTER-ISSUED-CREATE for a retirement step over `held`, a volume record that names `shard` and that the
@@ -4684,13 +4760,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
-    fn write_retired(&mut self, read: &Read<VolumeRecord>) -> Result<(), ReconcileError> {
+    fn write_retired(
+        &mut self,
+        read: &Read<VolumeRecord>,
+        noted: &mut Noted,
+    ) -> Result<(), StoreError> {
         let next = VolumeRecord {
             state: VolumeState::Retired,
             ..ended_live(read.value())
         };
-        self.client.replace(read, next)?;
-        Ok(())
+        let written = self.client.replace(read, next);
+        noted.volume = Some(Touched::wrote(read, &written));
+        written.map(drop)
     }
 
     /// `settle_on` establishes RETIRED-IS-FINAL through an exact-version shard write over `record`, which clears
@@ -4700,12 +4781,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         record: &Read<ShardRecord>,
         volume: VolumeId,
-    ) -> Result<Retired, ReconcileError> {
+        noted: &mut Noted,
+    ) -> Result<Retired, StoreError> {
         let next = ShardRecord {
             spare: record.value().spare.filter(|&(spare, _)| spare != volume),
             ..*record.value()
         };
-        self.client.replace(record, next)?;
+        let written = self.client.replace(record, next);
+        noted.shard = Some(Touched::wrote(record, &written));
+        written?;
         Ok(Retired {
             shard: record.value().shard,
             volume,

@@ -2460,9 +2460,8 @@ fn unprotected() {
     std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
-/// The lab build's refusal with its line feed, written out: the one line the binary's entry writes behind
-/// the lab line for words that open with none of the five lab words.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, run, supervise and status, and this command line opens with none of them\n";
+/// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise and status, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -2540,9 +2539,17 @@ fn unanswered() {
         .collect();
     let relayed: Vec<&str> = run.iter().copied().chain(["--status-fd", "0"]).collect();
     let unloaded = "the configuration is refused: File(Relative)";
-    let forms: [(&[&str], &str); 6] = [
+    let shard = ["--config", "relative.conf", "--shard", "1"];
+    let act = |word, last: [&'static str; 2]| -> Vec<&str> {
+        std::iter::once(word).chain(shard).chain(last).collect()
+    };
+    let retire = act("retire", ["--volume", "vol-0a"]);
+    let abandon = act("abandon", ["--others", "0"]);
+    let forms: [(&[&str], &str); 8] = [
         (&["init", "--config", "relative.conf"], unloaded),
         (&["reset", "--config", "relative.conf"], unloaded),
+        (&retire, unloaded),
+        (&abandon, unloaded),
         (&["supervise", "--config", "relative.conf"], unloaded),
         (&["status", "--config", "relative.conf"], unloaded),
         (&run, unloaded),
