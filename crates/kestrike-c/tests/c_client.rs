@@ -453,9 +453,9 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// text and evaluates no expression of either language. The rows hold each
 /// constant's declaration and, for a member of the record, its use.
 const STATED: &str = "\
-native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: #define WINDOW 16
-native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->window = WINDOW;
-native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->fetch_window = WINDOW;
+net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: #define WINDOW 32
+net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: client->window = WINDOW;
+net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: client->fetch_window = WINDOW;
 native/hosted.rs :: pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 native/hosted.rs :: pub(crate) const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
@@ -479,7 +479,7 @@ native/hosted/words.rs :: pub(crate) const METADATA: u32 = 48; :: c_words.h :: #
 native/hosted/words.rs :: pub(crate) const BODY_CAP: u32 = 1 << 18; :: c_words.h :: #define BODY_CAP (1 << 18)
 native/hosted.rs :: retry_us: FetchConfig::DEFAULT_RETRY_US, :: c_words.h :: client->fetch_retry_us = KESTRIKE_FETCH_RETRY_US_DEFAULT;
 native/hosted.rs :: attempts: FetchConfig::DEFAULT_ATTEMPTS, :: c_words.h :: client->fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
-native/hosted.rs :: boxes: self.slots.saturating_mul(WINDOW), :: c_words.h :: client->fetch_boxes = (uint32_t)read[SLOTS] * WINDOW;
+native/hosted.rs :: boxes: self.slots.saturating_mul(GET_WINDOW), :: c_words.h :: client->fetch_boxes = (uint32_t)read[SLOTS] * WINDOW;
 native/hosted.rs :: retry_us: UPLOAD_RETRY_US, :: c_words.h :: client->upload_retry_us = UPLOAD_RETRY_US;
 native/hosted.rs :: attempts: UPLOAD_ATTEMPTS, :: c_words.h :: client->upload_attempts = UPLOAD_ATTEMPTS;
 native/hosted.rs :: bootstrap_retry_us: BOOTSTRAP_RETRY_US, :: c_words.h :: client->bootstrap_retry_us = BOOTSTRAP_RETRY_US;
