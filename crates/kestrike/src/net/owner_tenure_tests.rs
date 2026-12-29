@@ -38,14 +38,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
         let Some(pages) = self.coverage.as_ref().map(|fencing| fencing.pages()) else {
             return 0;
         };
-        let on = page_of(key, pages);
-        let at: Vec<usize> = (0..self.invalidations.len())
-            .filter(|&i| page_of(&self.invalidations[i].0.0, pages) == on)
-            .collect();
-        for (k, &i) in at.iter().enumerate().take(at.len() / 2) {
-            self.invalidations.swap(i, at[at.len() - 1 - k]);
-        }
-        at.len()
+        self.held.reverse(page_of(key, pages))
     }
 }
 

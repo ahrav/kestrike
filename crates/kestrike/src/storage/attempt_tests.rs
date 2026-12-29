@@ -2205,19 +2205,15 @@ fn mixed() -> Storage<TestPlatform> {
     storage
 }
 
-/// An absent-key invalidation charges the same steps with an allowance that
-/// covers every record's visit and comparison and with one that covers only
-/// the steps it takes, so its scan runs in both the funded and the bounded
-/// form.
 #[test]
 fn an_invalidation_scan_charges_the_same_funded_or_bounded() {
     let storage = mixed();
     let mut funded = budget();
-    let absent = storage.invalidate(&key(9), TRIES, &mut funded).unwrap();
+    let absent = storage.invalidate(&key(2), TRIES, &mut funded).unwrap();
     assert_eq!((absent.removed, absent.revoked), (None, None));
     assert_eq!(funded.counters().comparisons, 3);
     let mut bounded = WorkBudget::new(1024 - funded.remaining());
-    let absent = storage.invalidate(&key(9), TRIES, &mut bounded).unwrap();
+    let absent = storage.invalidate(&key(2), TRIES, &mut bounded).unwrap();
     assert_eq!((absent.removed, absent.revoked), (None, None));
     assert_eq!(bounded.counters(), funded.counters());
     assert_eq!(bounded.remaining(), 0);
