@@ -411,8 +411,13 @@ fn each_planted_sector_fails_one_get_and_the_hit_share_stays_within_four_thousan
     );
 }
 
-fn fails_twice<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
-    let lease = published(storage, dev, &key(1), 0, &bytes(PAYLOAD, 1));
+fn fails_twice<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    n: u8,
+    len: usize,
+) {
+    let lease = published(storage, dev, &key(n), 0, &bytes(len, u64::from(n)));
     let from = reads(&dev.control).len();
     dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
     let ends = run(dev, from, |_| Some(Fault::Status(UNRECOVERED)));
@@ -441,7 +446,7 @@ fn ten_least_calls_run_each_stage_while_a_held_shard_gate_refuses_the_pending_ev
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    fails_twice(&storage, &mut dev);
+    fails_twice(&storage, &mut dev, 1, PAYLOAD);
     let gate = super::attempt_tests::gate(&storage).try_lock().unwrap();
     let mut ran = [false; 5];
     for call in 0..10 {
@@ -472,7 +477,7 @@ fn a_replacement_that_aborts_leaves_the_unreadable_object_to_the_next_tries() {
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    fails_twice(&storage, &mut dev);
+    fails_twice(&storage, &mut dev, 1, PAYLOAD);
     let attempt = super::attempt_tests::begin(&storage, &key(1)).unwrap();
     let report = maintain(&storage);
     assert_eq!((report.evicted, report.replacing), (0, 1), "{report:?}");
@@ -482,5 +487,36 @@ fn a_replacement_that_aborts_leaves_the_unreadable_object_to_the_next_tries() {
     let evicted: usize = (0..3).map(|_| maintain(&storage).evicted).sum();
     assert_eq!(evicted, 1);
     assert!(missing(&storage, 1));
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn ten_least_calls_run_each_stage_while_a_read_fails_twice_ahead_of_each_call() {
+    let storage = storage_arena(128, Some(watermarks(8, 2)), 200, 1, 0, 120);
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let mut ran = [false; 5];
+    let mut evicted = 0;
+    for n in 1..=10 {
+        super::attempt_tests::service(&storage);
+        fails_twice(&storage, &mut dev, n, 100);
+        let report = least(&storage);
+        evicted += report.evicted;
+        let stages = [
+            report.fills,
+            report.certify,
+            report.reclaim,
+            report.expiry,
+            report.headroom,
+        ];
+        for (at, stage) in stages.iter().enumerate() {
+            ran[at] |= stage.ran;
+        }
+    }
+    assert_eq!(ran, [true; 5], "Fills, Certify, Reclaim, Expiry, Headroom");
+    evicted += maintain(&storage).evicted + maintain(&storage).evicted;
+    assert_eq!(evicted, 10);
+    assert!((1..=10).all(|n| missing(&storage, n)));
     settle(&mut dev.volume, &dev.control);
 }

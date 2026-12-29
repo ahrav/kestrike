@@ -1066,6 +1066,7 @@ impl<P: Platform> Storage<P> {
                 report.more_work = true;
                 return;
             }
+            stages_first.store(true, Ordering::Relaxed);
             from = at + 1;
             let kept = Retention {
                 held: 0,
@@ -1077,7 +1078,6 @@ impl<P: Platform> Storage<P> {
                 Ok(commit @ Some(Commit::Contended | Commit::History | Commit::Replacing)) => {
                     report.tally(kept, commit, true, removed);
                     report.more_work = true;
-                    stages_first.store(true, Ordering::Relaxed);
                 }
                 Ok(commit) => {
                     report.tally(kept, commit, true, removed);
@@ -1085,7 +1085,6 @@ impl<P: Platform> Storage<P> {
                 }
                 Err(_) => {
                     report.more_work = true;
-                    stages_first.store(true, Ordering::Relaxed);
                     return;
                 }
             }
