@@ -35,8 +35,9 @@
 //! a hash pass, refusing a victim whose fingerprint has a current,
 //! undeparted replacement attempt (`Replacing`, attempt intact, incumbent
 //! visible). A stale identity is `Absent`; a busy shard gate is `Contended`
-//! and a poisoned one `Poisoned`, the candidate staying linked with the
-//! hand past it;
+//! and a poisoned one `Poisoned`, the candidate staying linked. The hand
+//! returns to a candidate that ended `Contended` or `History`, whose commit
+//! can succeed at the next step, and rests past one that ended otherwise;
 //! `Corrupt` poisons the shard gate.
 //! A found commit records the retirement through the ordinary path with
 //! `record_evicted`. When that path takes the pool gate, the same hold
@@ -125,7 +126,7 @@ const VISIT_UPDATES: usize = 1;
 /// one possible update (a detach or a visited clear).
 pub(crate) const SELECT_PER_VISIT: usize = VISIT_VISITS + VISIT_VALIDATIONS + VISIT_UPDATES;
 
-/// The selection part of the least allowance that makes one decision.
+/// The empty value of the word that names the member a busy pool gate kept the hand from.
 pub(super) const NO_HAND_BACK: u64 = u64::MAX;
 
 fn count_one(total: &AtomicU64) {
@@ -133,6 +134,7 @@ fn count_one(total: &AtomicU64) {
     total.store(count.saturating_add(1), Ordering::Relaxed);
 }
 
+/// The selection part of the least allowance that makes one decision.
 pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
 
 /// The final mark try: one gate attempt and one update.
@@ -466,7 +468,9 @@ impl<P: Platform> Storage<P> {
         {
             self.maintain.allowance.end();
         }
+        let tried_again = matches!(framed.commit, Some(Commit::History | Commit::Contended));
         if let Some(victim) = behind_refused
+            && !tried_again
             && !matches!(framed.commit, Some(Commit::Evicted { .. }))
         {
             match self.hand_past(live, victim, budget) {
@@ -475,8 +479,8 @@ impl<P: Platform> Storage<P> {
                 Err(error) => report.hand_gate = Some(error),
             }
         }
-        if let Some(victim) = plain
-            && matches!(framed.commit, Some(Commit::History | Commit::Contended))
+        if let Some(victim) = plain.or(behind_refused)
+            && tried_again
         {
             match self.hand_back(live, victim, budget) {
                 Ok(true) => {
