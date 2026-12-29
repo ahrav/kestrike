@@ -70,6 +70,7 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         written_ahead: 0,
         ahead: [0; 3],
         end_kind: if fill { End::Stored } else { End::Hit },
+        changed: None,
     }
 }
 
@@ -664,6 +665,7 @@ fn report() -> Value {
         "hits_hashed": [{"tag": 0, "crc": 0}, {"tag": 9_448, "crc": 9_448}],
         "evicted": [0, 0],
         "record_waits": [0, 3],
+        "dropped_by": [{}, {"Unauthenticated": 1}],
         "phase_work": [
             {"busy_ns": 700, "own_ns": 200, "left_out": {"over_shortest_ns": 0}},
             {"busy_ns": 900, "own_ns": 100, "left_out": {"over_shortest_ns": 30}},
@@ -738,7 +740,9 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 12] = [
+    let refused: [&dyn Fn(&mut Value); 14] = [
+        &|report| report["dropped_by"] = json!([{}]),
+        &|report| report["dropped_by"] = json!([{}, 1]),
         &|report| report["record_waits"] = json!([0]),
         &|report| report["record_waits"] = json!([0, null]),
         &|report| report["owner_refused"] = json!([{}]),
@@ -1059,6 +1063,7 @@ fn told() -> Told {
         hashed: (0, 0),
         evicted: 0,
         record_waits: 0,
+        dropped_by: json!({}),
         work: json!({}),
         turned_away: 0,
         passes: json!({}),

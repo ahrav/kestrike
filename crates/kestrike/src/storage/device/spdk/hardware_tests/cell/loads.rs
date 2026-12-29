@@ -92,6 +92,8 @@ pub(super) struct Answer {
     /// For each fill, the phase diagnostic reports `ahead` as counts of headers, count raises, and commands ahead of the fill's planned instant, in that order.
     pub(super) ahead: [u16; 3],
     pub(super) end_kind: End,
+    /// The offset in the fill's body of the byte that the peer changed in its laid buffer.
+    pub(super) changed: Option<u32>,
 }
 
 /// `Half` and `NineTenths` hold the stated rate in sends per second.
@@ -794,6 +796,8 @@ pub(super) struct Stated {
     pub(super) written_ahead: u64,
     /// Each entry sums the corresponding [`Answer::ahead`] entry across fills.
     pub(super) ahead: [u64; 3],
+    /// The fill whose laid body had one byte changed: its place among the phase's sends, the byte's offset in the body, how the fill ended and whether the peer copied the body again.
+    pub(super) changed: Option<(usize, u32, End, bool)>,
     pub(super) unanswered: u64,
     pub(super) unlike: u64,
     pub(super) fills_offered: u64,
@@ -887,6 +891,7 @@ impl Stated {
             written_ahead: 0,
             ahead: [0; 3],
             unanswered: 0,
+            changed: None,
             unlike: 0,
             fills_offered: 0,
             hits_asked: 0,
@@ -1014,6 +1019,10 @@ impl Stated {
                 self.fail(|| format!("the peer's answer to send {index} contradicts the send"));
                 continue;
             }
+            if let Some(byte) = answer.changed {
+                self.changed = Some((index, byte, answer.end_kind, answer.copied));
+                continue;
+            }
             if answer.end_kind == End::Hit {
                 self.hits_asked = (self.hits_asked).saturating_add(u64::from(send.body.1));
             }
@@ -1123,6 +1132,11 @@ impl Stated {
     }
 
     pub(super) fn judge(&mut self) {
+        if let Some((send, byte, End::Stored, false)) = self.changed {
+            self.fail(|| {
+                format!("the owner stored send {send}, a fill, from a laid body whose byte {byte} was changed")
+            });
+        }
         let (late, offered, late_ns) = (self.late, self.offered, self.late_ns);
         if self.pace == (Pace::Given { flood: true }) {
             let bound = |&(late, judged): &(u64, u64)| {
@@ -1152,6 +1166,7 @@ impl Stated {
             hashed: (tag, crc),
             evicted,
             record_waits,
+            dropped_by,
             work,
             turned_away,
             passes,
@@ -1225,6 +1240,16 @@ impl Stated {
             .bunch
             .map(|(begun, planned)| begun * 1_000 / planned.max(1));
         stated["bunch"] = json!(bunch.map(thousandth));
+        if let Some((send, byte, end, copied)) = self.changed {
+            let ended = match end {
+                End::Stored if copied => "stored from a second copy of the body".to_owned(),
+                End::Stored => "stored from the changed body".to_owned(),
+                End::Refused(code) => format!("refused {}", reason(code)),
+                other => format!("{other:?}"),
+            };
+            stated["changed_byte"] =
+                json!({"send": send, "byte": byte, "ended": ended, "owner_dropped": dropped_by});
+        }
         if let Some((rate, _)) = self.pace.even() {
             stated["stated_rate"] = json!(rate);
         }
@@ -1258,6 +1283,8 @@ pub(super) struct Told {
     pub(super) commands: Value,
     /// How the laid set stood at the phase's end: in the order of the lay until the owner evicts.
     pub(super) stands: &'static str,
+    /// The datagrams the owner dropped in the phase, by the reason of each.
+    pub(super) dropped_by: Value,
     pub(super) index: usize,
 }
 
@@ -1397,6 +1424,10 @@ pub(super) fn record(
     let evicted = evicted.ok_or("the owner's report states no count in evicted")?;
     let waits: Option<Vec<u64>> = phased("record_waits")?.iter().map(Value::as_u64).collect();
     let waits = waits.ok_or("the owner's report states no count in record_waits")?;
+    let dropped = phased("dropped_by")?;
+    if !dropped.iter().all(Value::is_object) {
+        return Err("the owner's report states no object in dropped_by".to_owned());
+    }
     let bounded = |entry: &&Value| {
         let left = entry
             .get("left_out")
@@ -1496,6 +1527,7 @@ pub(super) fn record(
         .zip(evicted)
         .enumerate())
     .map(|(at, (((refused, hashed), work), evicted))| Told {
+        dropped_by: dropped[at].clone(),
         owner_refused: refused.clone(),
         hashed,
         work: work.clone(),
@@ -1542,6 +1574,7 @@ pub(super) fn record(
                     | "stood"
                     | "commands"
                     | "record_waits"
+                    | "dropped_by"
             )
         })
         .map(|(name, member)| (name.as_str(), member.clone()));

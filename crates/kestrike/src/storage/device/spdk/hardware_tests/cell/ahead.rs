@@ -116,6 +116,8 @@ struct Flight {
     written_ahead: u16,
     /// When the latest clock reading is less than `instant`, `ahead` counts fill header writes to posted buffers, ring count increments for fill datagrams, and fill fragment handoffs, in that order.
     ahead: [u16; 3],
+    /// `changed` records the body-relative offset of the byte changed in the fill's laid buffer.
+    changed: Option<u32>,
 }
 
 pub(super) struct Ahead<'e> {
@@ -140,6 +142,7 @@ pub(super) struct Ahead<'e> {
     laid: VecDeque<Laid>,
     laying: usize,
     lines: LaidLines,
+    changes: bool,
     greeted: u64,
     /// The owner's datagrams counted at the last look, and for each look that found new ones its count and its clock.
     seen: u64,
@@ -209,6 +212,7 @@ impl<'e> Ahead<'e> {
             laid: VecDeque::new(),
             laying: 0,
             lines,
+            changes: false,
             greeted: 0,
             seen: 0,
             stood: VecDeque::new(),
@@ -525,6 +529,7 @@ impl<'e> Ahead<'e> {
         };
         self.generation += 1;
         self.port.unmark(slot);
+        let mut changed = None;
         let work = match planned.op {
             Op::Get => Work::Get(Get {
                 count: 0,
@@ -540,7 +545,15 @@ impl<'e> Ahead<'e> {
             }),
             Op::Fill => {
                 let here = self.laid.iter().position(|laid| laid.send == send);
+                let mut laid = here.and_then(|at| self.laid.remove(at));
                 self.laying = self.laying.max(send + 1);
+                if self.changes
+                    && now < instant
+                    && let Some(laid) = &mut laid
+                {
+                    changed = self.change(laid, &planned);
+                    self.changes = changed.is_none();
+                }
                 Work::Put(Put {
                     step: Step::Begin,
                     serial: 0,
@@ -548,7 +561,7 @@ impl<'e> Ahead<'e> {
                     grant: 0,
                     base: 0,
                     sent: 0,
-                    laid: here.and_then(|at| self.laid.remove(at)),
+                    laid,
                     copied: false,
                 })
             }
@@ -574,9 +587,23 @@ impl<'e> Ahead<'e> {
             ended: 0,
             written_ahead: 0,
             ahead: [0; 3],
+            changed,
         });
         self.owes(slot);
         true
+    }
+
+    /// When `laid.from == 0`, `change` attempts to write the complement of the planned body byte at `part.body / 2` into the first part's posted payload. It returns that body-relative offset on success and `None` otherwise.
+    fn change(&mut self, laid: &mut Laid, planned: &Planned) -> Option<u32> {
+        if laid.from != 0 {
+            return None;
+        }
+        let part = laid.parts.front_mut()?;
+        let at = part.body / 2;
+        let byte = *Self::body(self.bodies, planned).get(at)?;
+        let mut inside = self.port.enter().ok()?;
+        let place = part.len - part.body + at;
+        (inside.write(&mut part.posted, place, &[!byte])).then_some(at as u32)
     }
 
     fn end(&mut self, slot: u16, end_kind: End, end: u64) {
@@ -617,6 +644,7 @@ impl<'e> Ahead<'e> {
                 copied,
                 written_ahead: flight.written_ahead.saturating_add(u16::from(early)),
                 ahead,
+                changed: flight.changed,
                 end_kind,
             },
         ));
@@ -898,9 +926,11 @@ impl<'e> Ahead<'e> {
         let (cut, first, serial) = (put.cut, put.sent, put.serial);
         let laid = put.laid.take();
         let mut copied = false;
+        let mut unsent = false;
         let mut laid = match laid {
             Some(laid) if laid.cut == cut && laid.from == first => laid,
             other => {
+                unsent = other.as_ref().is_some_and(|laid| laid.from == 0);
                 let parts = other.into_iter().flat_map(|laid| laid.parts);
                 self.spare.extend(parts.map(|part| part.posted));
                 Laid {
@@ -959,6 +989,9 @@ impl<'e> Ahead<'e> {
             // `moved` is a clock reading taken before `tag_parts` wrote these headers.
             if flight.moved < flight.instant {
                 flight.ahead[0] = flight.ahead[0].saturating_add(made as u16);
+            }
+            if unsent && flight.changed.take().is_some() {
+                self.changes = true;
             }
             if let Work::Put(put) = &mut flight.work {
                 put.copied |= copied;
@@ -1109,7 +1142,8 @@ impl<'e> Ahead<'e> {
         Ok(count > 0)
     }
 
-    pub(super) fn begin(&mut self) {
+    pub(super) fn begin(&mut self, changes: bool) {
+        self.changes = changes;
         self.laying = 0;
         let parts = self.laid.drain(..).flat_map(|laid| laid.parts);
         self.spare.extend(parts.map(|part| part.posted));
@@ -1181,6 +1215,14 @@ impl<'e> Ahead<'e> {
             {
                 flight.retries += 1;
                 flight.moved = now;
+                let again = flight.changed.is_some()
+                    && matches!(&flight.work, Work::Put(put) if put.step == Step::Ready && put.sent > put.base);
+                if let Work::Put(put) = &mut flight.work
+                    && again
+                {
+                    put.sent = put.base;
+                    self.data.push_back(slot);
+                }
                 self.owes(slot);
             }
         }
@@ -1192,6 +1234,7 @@ pub(super) fn run(
     wire: &Wire,
     (bodies, classes): (&[u8], &[Class]),
     (cpu, form, lines): (Option<usize>, Form, LaidLines),
+    changes: bool,
     shared: &Shared,
 ) -> Result<(), String> {
     seat(cpu)?;
@@ -1234,8 +1277,11 @@ pub(super) fn run(
         }
         if phase.is_none() {
             phase = shared.offered();
-            if phase.is_some() {
-                sessions.iter_mut().for_each(Ahead::begin);
+            if let Some(here) = &phase {
+                let changes = changes && !here.closed;
+                for (at, session) in sessions.iter_mut().enumerate() {
+                    session.begin(changes && at == 0);
+                }
                 #[cfg(test)]
                 {
                     sessions[0].early_ns = shared.planted();

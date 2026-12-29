@@ -57,6 +57,8 @@ pub(crate) struct Turned {
     compare: Compare,
     watch: Watch,
     lines: LaidLines,
+    /// Whether the first peer thread changes one byte of one laid body in each paced phase.
+    changes: bool,
     turn_cpu: Option<u32>,
     commit: Option<String>,
     pub(super) several: Option<Several>,
@@ -185,6 +187,9 @@ const PLAYS: &str = "PLAYS";
 const PEER: &str = "PEER";
 const WATCH: &str = "WATCH";
 const LAID: &str = "LAID";
+const CHANGED: &str = "CHANGED_BYTE";
+/// What each phase of a run with the word `CHANGED_BYTE` states where nothing else failed it.
+pub(super) const NO_ROW: &str = "no row: the run changes one byte of a laid body";
 
 /// The words of `var` send the run to the product's owner over the workload's tape.
 pub(super) fn plays(var: Var<'_>) -> bool {
@@ -276,6 +281,7 @@ impl Seated {
             form: form_of(turned.ahead, kind),
             watch: self.watcher.map_or(turned.watch, Watch::At),
             lines: turned.lines,
+            changes: turned.changes,
         })
     }
 }
@@ -386,6 +392,11 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             Some("client") => false,
             Some(_) => return Err(refused(PEER, "ahead or client")),
         },
+        changes: match word(CHANGED).as_deref() {
+            None => false,
+            Some("1") => true,
+            Some(_) => return Err(refused(CHANGED, "1")),
+        },
         compare: match var(&Reader::name(Compare::VARIABLE)) {
             None => Compare::Edges,
             Some(_) => Compare::named(var)?,
@@ -469,6 +480,7 @@ pub(super) struct Dialed<'s, 'e> {
     form: Form,
     watch: Watch,
     lines: LaidLines,
+    changes: bool,
     peer: Option<Peer<'s>>,
 }
 
@@ -490,6 +502,7 @@ impl<'s, 'e> Dialed<'s, 'e> {
             form: seats.form,
             watch: seats.watch,
             lines: seats.lines,
+            changes: seats.changes,
             peer: None,
         }
     }
@@ -527,6 +540,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 form: self.form,
                 watch: self.watch,
                 lines: self.lines,
+                changes: self.changes,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -722,6 +736,7 @@ pub(super) fn seated(
         form: Form::Laid,
         watch: Watch::None,
         lines: LaidLines::Cache,
+        changes: false,
     })
 }
 
@@ -771,6 +786,7 @@ fn turn(
         form: form_of(turned.ahead, mapped.kind),
         watch: turned.watch,
         lines: turned.lines,
+        changes: turned.changes,
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
     let largest = phases.shape.classes.iter().map(|class| class.body).max();
@@ -1137,6 +1153,11 @@ pub(super) fn said(
     let mut unmade = base.clone();
     let ended_by = report.as_ref().map(|report| report.ended_by.clone()).ok();
     let made = report.and_then(|report| {
+        if turned.changes {
+            for phase in &mut phases {
+                phase.failed.get_or_insert_with(|| NO_ROW.to_owned());
+            }
+        }
         let owner = serde_json::to_value(report).map_err(|error| error.to_string())?;
         loads::record(base, &turned.said, &owner, &mut phases, cut.as_deref())
             .map_err(|why| format!("{why}; the owner's report: {owner}"))

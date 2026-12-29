@@ -151,6 +151,7 @@ struct Asked {
     watched: bool,
     split: bool,
     lines: LaidLines,
+    changes: bool,
 }
 
 const PLAIN: Asked = Asked {
@@ -161,6 +162,7 @@ const PLAIN: Asked = Asked {
     watched: false,
     split: false,
     lines: LaidLines::Cache,
+    changes: false,
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -245,6 +247,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
                 false => Watch::None,
             },
             lines: asked.lines,
+            changes: asked.changes,
         };
         body(Scene {
             owner,
@@ -740,6 +743,7 @@ fn told() -> Told {
         hashed: (0, 0),
         evicted: 0,
         record_waits: 0,
+        dropped_by: json!({}),
         work: json!({}),
         turned_away: 0,
         passes: json!({}),
@@ -883,6 +887,83 @@ fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_i
                     assert_eq!(hit.end_kind, End::Hit, "{lines:?}");
                 }
             }
+        });
+    }
+}
+
+/// The closed fills tell each session how the owner cuts a body, so the paced ones are sent from their laid buffers. The
+/// owner's tag check covers the body, so the fragment with the changed byte is the one datagram it refuses. The gets compare
+/// every byte, so a hit shows that the owner stored the body as the load has it. A peer that changes no byte, an owner
+/// that stores the changed one and a record that names another fill each fail the case. A draw in which the peer's thread
+/// stood still over the fills' instant changes no byte, and the case draws again.
+#[test]
+fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_without_it() {
+    const AT: u64 = 5_000_000;
+    let refused = |scene: &Scene<'_, '_, '_, '_>| {
+        let report = scene.owner.report();
+        let by = |reason: DropReason| report.dropped_by[reason as usize];
+        by(DropReason::Unauthenticated) + by(DropReason::Body)
+    };
+    for (class, changes) in [(0, false), (0, true), (1, false), (1, true)] {
+        let asked = Asked {
+            rings: (160, 64),
+            form: Form::Laid,
+            changes,
+            ..PLAIN
+        };
+        scene(asked, |mut scene| {
+            ready(&mut scene);
+            let fills = |at: u64| {
+                [1, 2, 3, 4].map(|key| Planned {
+                    at,
+                    ..send(Op::Fill, key, class)
+                })
+            };
+            scene.answered(&fills(0));
+            let sends = fills(AT);
+            let mut draw = || {
+                let before = refused(&scene);
+                let begin = scene.peer.offer(&sends).expect("the peer takes the phase");
+                let mut answers = Vec::new();
+                scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+                let ends = answers.iter().map(|answer| answer.end_kind);
+                assert!(ends.eq([End::Stored; 4]), "{class} {changes}: {answers:?}");
+                let mut stated = Stated::new("fills", Pace::Half(100), CLASSES.len(), u64::MAX);
+                stated.count(&sends, 0, begin, &answers, false);
+                stated.judge();
+                assert_eq!(stated.failed, None, "{class} {changes}");
+                let told = Told {
+                    dropped_by: json!({"Unauthenticated": 1}),
+                    ..told()
+                };
+                let said = stated.json(told)["changed_byte"].clone();
+                let changed: Vec<_> = (answers.iter().enumerate())
+                    .filter_map(|(at, answer)| Some((at, answer.changed?, answer.copied)))
+                    .collect();
+                (changed, refused(&scene) - before, said, stated.offered)
+            };
+            if changes {
+                let drawn = (0..20).map(|_| draw()).find(|drawn| !drawn.0.is_empty());
+                let (changed, refusals, said, offered) = drawn.expect("a draw that changed a byte");
+                let middle = [LARGE.min(crate::net::FRAGMENT_LEN), SMALL][usize::from(class)] / 2;
+                let [(at, byte, copied)] = changed[..] else {
+                    panic!("one fill has a changed byte: {changed:?}");
+                };
+                assert_eq!((refusals, byte, copied), (1, middle, true), "{class}");
+                let stored = "stored from a second copy of the body";
+                let owner = json!({"Unauthenticated": 1});
+                let record =
+                    json!({"send": at, "byte": middle, "ended": stored, "owner_dropped": owner});
+                assert_eq!((said, offered), (record, 3), "{class}");
+            } else {
+                let (changed, refusals, said, offered) = draw();
+                assert_eq!((&changed[..], refusals), (&[][..], 0), "{class}");
+                assert_eq!((said, offered), (Value::Null, 4), "{class}");
+            }
+            let gets = [1, 2, 3, 4].map(|key| send(Op::Get, key, class));
+            let ends = scene.answered(&gets);
+            let ends: Vec<_> = ends.iter().map(|answer| answer.end_kind).collect();
+            assert_eq!(ends, [End::Hit; 4], "{class} {changes}");
         });
     }
 }

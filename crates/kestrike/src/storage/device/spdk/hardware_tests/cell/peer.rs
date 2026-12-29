@@ -247,6 +247,8 @@ pub(crate) struct Setup<'e> {
     pub(crate) form: Form,
     pub(crate) watch: Watch,
     pub(crate) lines: LaidLines,
+    /// The first thread changes one byte of one laid body in each paced phase.
+    pub(crate) changes: bool,
 }
 
 /// Where the cache lines of a fragment's body stand once a session of `ahead` has written them into a posted buffer.
@@ -419,6 +421,7 @@ impl<'s> Peer<'s> {
             form,
             watch,
             lines,
+            changes,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
@@ -450,13 +453,21 @@ impl<'s> Peer<'s> {
             let (theirs, cpu) = (std::mem::replace(&mut lanes, rest), cpus.next());
             let shared = Arc::new(Shared::default());
             let state = Arc::clone(&shared);
+            let changes = changes && peer.threads.is_empty();
             let thread = std::thread::Builder::new()
                 .name("cell-peer".to_owned())
                 .spawn_scoped(scope, move || {
                     let load = (bodies, classes);
                     let ran = match form {
                         Form::Client => run(theirs, &wire, load, cpu, &state),
-                        _ => super::ahead::run(theirs, &wire, load, (cpu, form, lines), &state),
+                        _ => super::ahead::run(
+                            theirs,
+                            &wire,
+                            load,
+                            (cpu, form, lines),
+                            changes,
+                            &state,
+                        ),
                     };
                     if let Err(failed) = ran {
                         state.mail().failed.get_or_insert(failed);
@@ -732,6 +743,7 @@ const UNSENT: Answer = Answer {
     waited: false,
     written_ahead: 0,
     ahead: [0; 3],
+    changed: None,
     end_kind: End::Unsent,
 };
 
@@ -1235,6 +1247,7 @@ impl Turn<'_, '_> {
                 waited: false,
                 written_ahead: flight.written_ahead,
                 ahead: flight.ahead,
+                changed: None,
                 end_kind,
             },
         );

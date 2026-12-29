@@ -360,8 +360,9 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.stood,
             &report.commands,
             &report.record_waits,
+            &report.dropped_by,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 9], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 10], "{report:?}");
         for phase in &report.phase_work {
             let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
             let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
