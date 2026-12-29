@@ -207,6 +207,7 @@ impl Members {
         for key in ["sent", "ended", "given_up"] {
             reports.number(key)?;
         }
+        serving.object("answer_us")?;
         Ok(())
     }
 
@@ -371,6 +372,9 @@ impl Unit {
             let counts = drained.object(phase.word())?;
             counts.holds("hit", Value::Integer(0), "missing")?;
         }
+        let own = drained.1.len() == ran.len();
+        let form = "count of the phases that ran alone";
+        record.known("gets_reported_from_draining", form, own)?;
         record.holds("workload_sha256", text(workload.sha256()), "unlike")?;
         record.holds("kind", text(workload.kind()), "unlike")?;
         if workload.kind() == "ebs" {
@@ -428,8 +432,20 @@ impl Unit {
         let selected = matches!(selected, Value::Null | Value::Bool(_));
         record.known("shape_selected", "boolean", selected)?;
         let queue = record.queued()?;
-        let cpu = record.object("cpus")?.number("owner")?;
+        let cpus = record.object("cpus")?;
+        let cpu = cpus.number("owner")?;
         record.known("cpus", "owner of 32 bits", cpu >> 32 == 0)?;
+        let queued = record.part("io")?;
+        let queued = queued.is_some_and(|io| io.member("queue").is_ok());
+        let placed = cpus.member("node").is_ok();
+        let written = [
+            ("pool_bytes", queued),
+            ("concurrency", queued),
+            ("fills_in_flight", placed),
+        ];
+        for (key, _) in written.iter().filter(|(_, written)| *written) {
+            record.member(key)?;
+        }
         Ok(Unit {
             dir,
             place,

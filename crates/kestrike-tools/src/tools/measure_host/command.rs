@@ -49,14 +49,18 @@ all owners, had ended in it, where given. A completion at settled.begin_us itsel
 is left out behind bytes. It is null where fewer than five seconds stand behind them, and where the bytes
 never come together. For saturation it
 counts the hits alone.
+steady-delivered-ppm is of the time in which steady offered load to every owner, from the shared window's
+begin to the least of the owners' last intended sends of a get: the share of the gets due in it, by their
+intended send, that ended hit or miss in it. Owners that all answer late read under 1000000 by the gets
+they answered behind it. Where no get was due in it the line is absent and the record's ppm is null.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N, or an N of 0 (no unit); a directory that is absent or not
                  read, a link at DIR being followed; one of its three files that is absent, not read or a
                  link; a member of cell-record or cell-identity that is absent or of no form the cell
                  writes; an exit other than 0, read ahead of the kind, the generator and the samples; an
-                 exit of 0 beside a failure or a hit reported from draining; five phases with no judged
-                 line; three phases with one, with a verdict other than none or with a class other than
-                 characterization
+                 exit of 0 beside a failure or a hit reported from draining; counts from draining of
+                 other phases than those that ran; five phases with no judged line; three phases with
+                 one, with a verdict other than none or with a class other than characterization
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot
@@ -70,8 +74,8 @@ A refusal prints one word, the unit's serial and the reason:
                  that was granted fewer ends at its attach, and its record reads missing
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
                  another saturation than the samples'; for a compare other than edges, compared bytes below
-                 the hit bytes or beside none; under edges, compared bytes under 128 a hit or over 1 GiB a
-                 get that ended hit or error
+                 the hit bytes or beside none; under edges, compared bytes under 128 a hit or over the
+                 records, body and metadata of at most 1 GiB, of the gets that ended hit or error
   judge          a samples file of another digest, run or seed than its record's, or of a short run and of
                  another kind or other phases; one of five phases that measure-judge samples refuses; one
                  of three with a get mismatched or off its tape; or one that no run of the cell writes
@@ -88,8 +92,8 @@ Exit 0: the record and every line are whole; with standard output closed the com
 prints no line and exits 0. Exit 1: a refusal, with its record and no HOST line. Exit 2:
 a usage fault, another system than Linux on x86-64 or aarch64, a time namespace other than the host's or
 not read, SIGXFSZ not caught, an entry at FILE, or a workload file, clock or boot not read; no record. Exit
-3: FILE or the lines are not written whole, and FILE may stand. A line that standard error refuses leaves
-the exit as it is.
+3: the publication of FILE or the write of the lines failed, and FILE may stand: a sync that fails behind a
+whole FILE ends 3 as well. A line that standard error refuses leaves the exit as it is.
 ";
 
 pub(super) type Call = (Asked, Workload, Host);

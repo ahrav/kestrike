@@ -13,6 +13,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use kestrike_tools::measure::reader::{Value, parse};
 use kestrike_tools::measure::sha256;
+use kestrike_tools::measure::tape::Tape;
+use kestrike_tools::measure::workload::Workload;
 
 use crate::model_links::runs::{UNREAD_WITHIN, unread};
 use crate::paths::tests::Scratch;
@@ -29,6 +31,8 @@ const MERGE: &str =
 const OPS: &str = include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs");
 const RECORD: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs");
+const INPUTS: &str =
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
 const DEVICE: &str =
@@ -477,7 +481,7 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
         assert_eq!((code, err.as_str()), (Some(0), ""), "{order:?}");
         for line in [
             "ebs.load-throughput\", \"value\": 5226766262,",
-            "ebs.steady-delivered-ppm\", \"value\": 866666,",
+            "ebs.steady-delivered-ppm\", \"value\": 928571,",
         ] {
             assert!(out.contains(line), "{line}: {out}");
         }
@@ -573,7 +577,7 @@ fn a_row_that_failed_inside_a_window_counts_in_no_sum() {
                 ("phases.2.requests.all", 18),
                 ("phases.2.requests.refused", refused),
                 ("phases.2.requests.failed", failed),
-                ("delivered.requests", 10),
+                ("delivered.requests", 9),
             ],
         );
     }
@@ -694,6 +698,8 @@ missing | cell-record | serving | "spare":{ for "reports":{ | serving lacks the 
 missing | cell-record | serving | "ended":null for "ended":11 | as the member ended
 missing | cell-record | serving | "sent":"12" for "sent":12 | serving reports holds no whole number as the member sent
 missing | cell-record | serving | "late":1 for "given_up":1 | serving reports lacks the member given_up
+missing | cell-record | serving | "answered":{ for "answer_us":{ | serving lacks the member answer_us
+missing | cell-record | serving | "answer_us":930,"spare":{ for "answer_us":{ | serving holds no object as the member answer_us
 unlike | cell-record | form | 2 | cell-record reads form 2
 unlike | cell-record | kind | "nvme" | cell-record reads kind "nvme"
 unlike | cell-record | workload_sha256 | "55" | cell-record reads workload_sha256 "55"
@@ -937,8 +943,10 @@ fn a_row_starts_ahead_of_its_phase_s_cutoff_and_can_end_behind_it() {
         changed(&late, "\"end_us\":11867000", "\"end_us\":12200300")
     };
     let filled = |start: u64| {
+        let missed = "[10866716,10866720,10867000,\"get\",9,";
+        let late = changed(&whole, missed, &missed.replace("10867000", "12200040"));
         let row = format!("[10866716,{start},12200300,\"fill\",");
-        let late = changed(&whole, "[10866716,10867010,10867900,\"fill\",", &row);
+        let late = changed(&late, "[10866716,10867010,10867900,\"fill\",", &row);
         changed(&late, "\"end_us\":11867000", "\"end_us\":12200300")
     };
     let long = generator("6303744", "6305472", "1000200", "249949");
@@ -1133,32 +1141,102 @@ fn compared_bytes_beside_no_hit_pass_the_generator_s_check_under_edges_alone() {
     }
 }
 
-#[test]
-fn nine_hits_under_edges_compare_from_1152_bytes_to_9_gib() {
-    let fewest = |compared| generator("6303744", compared, "1000000", "45");
-    let most = |compared| {
-        let held = generator("6303744", compared, "1000000", "144");
+fn reworked(case: &mut Case, from: &str, to: &str) {
+    let digest = |text: &str| sha256::hex(text.as_bytes());
+    let known = workload(case.kind);
+    let other = changed(&known, from, to);
+    fs::write(case.scratch.0.join("workload.json"), &other).expect("the workload");
+    for unit in &mut case.units {
+        let stated = format!("\"{}\"", digest(&other));
+        set(&mut unit.record, "workload_sha256", &stated);
+        unit.samples = changed(&unit.samples, &digest(&known), &digest(&other));
+    }
+}
+
+fn edged(case: &mut Case, held: &str) {
+    for unit in &mut case.units {
+        set(&mut unit.record, "class", "\"characterization\"");
+        set(&mut unit.record, "compare", "\"edges\"");
+    }
+    set(&mut case.units[1].record, "generator", held);
+}
+
+fn read_at_most(last: u64, hit_bytes: &str, change: impl Fn(&mut Case)) {
+    let most = |compared: u64| {
+        let share = (compared >> 26).to_string();
+        let held = generator(hit_bytes, &compared.to_string(), "1000000", &share);
         changed(&held, "\"pattern_us\":2660739", "\"pattern_us\":1")
     };
-    for (within, beyond) in [
-        (fewest("1152"), fewest("1151")),
-        (most("9663676416"), most("9663676417")),
-    ] {
-        let edged = |case: &mut Case, held: &str| {
-            for unit in &mut case.units {
-                set(&mut unit.record, "class", "\"characterization\"");
-                set(&mut unit.record, "compare", "\"edges\"");
-            }
-            set(&mut case.units[1].record, "generator", held);
-        };
-        let mut case = Case::new();
-        edged(&mut case, &within);
-        case.write();
-        let (code, _, err, _) = case.run();
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{within}");
-        let reason = "that the gets of its saturation cannot have read";
-        refused("generator", SECOND, reason, |case| edged(case, &beyond));
-    }
+    let mut case = Case::new();
+    change(&mut case);
+    edged(&mut case, &most(last));
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{last}");
+    let reason = "that the gets of its saturation cannot have read";
+    refused("generator", SECOND, reason, |case| {
+        change(case);
+        edged(case, &most(last + 1));
+    });
+}
+
+#[test]
+fn nine_hits_under_edges_compare_from_1152_bytes_to_the_6305472_of_their_records() {
+    assert!(OPS.contains("pub(crate) const BLOCK: usize = 64;"));
+    assert!(MERGE.contains("const EDGES_BYTES: u64 = 2 * super::ops::BLOCK as u64;"));
+    let fewest = |compared| generator("6303744", compared, "1000000", "45");
+    let mut case = Case::new();
+    edged(&mut case, &fewest("1152"));
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!(
+        (code, err.as_str()),
+        (Some(0), ""),
+        "nine hits of 128 bytes each"
+    );
+    let reason = "that the gets of its saturation cannot have read";
+    refused("generator", SECOND, reason, |case| {
+        edged(case, &fewest("1151"))
+    });
+    let (small, large) = (4096 + 64, 1_048_576 + 256);
+    let records = 3 * small + 6 * large;
+    assert_eq!(
+        records, 6_305_472,
+        "three hits of 4096 bytes and six of 1048576"
+    );
+    read_at_most(records, "6303744", |_| ());
+}
+
+#[test]
+fn a_get_that_failed_is_credited_its_record_and_a_fill_that_failed_is_credited_nothing() {
+    let (large, records) = (1_048_576 + 256, 6_305_472);
+    read_at_most(records + large, "6303744", |case| {
+        let refused = "8500357,\"get\",2,1048576,\"refused\"";
+        let failed = refused.replace("refused", "error");
+        case.units[1].samples = changed(&case.units[1].samples, refused, &failed);
+    });
+    read_at_most(records - large, "5255168", |case| {
+        let hit = "[8900357,8900357,9100357,\"get\",1,1048576,\"hit\"]\n";
+        let miss = "[8900357,8900357,9000357,\"get\",1,1048576,\"miss\"]\n";
+        let fill = "[8900357,9000357,9100357,\"fill\",1,1048576,\"error\"]\n";
+        let answered = format!("{miss}{fill}");
+        case.units[1].samples = changed(&case.units[1].samples, hit, &answered);
+    });
+}
+
+#[test]
+fn a_record_that_the_workload_file_puts_past_1_gib_is_credited_1_gib() {
+    assert!(INPUTS.contains("pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;"));
+    let (most, large) = (1 << 30, 1_048_576 + 256);
+    let records: u64 = 3 * most + 6 * large;
+    assert_eq!(
+        records, 3_227_518_464,
+        "three records at the bound and six of 1048832"
+    );
+    read_at_most(records, "6303744", |case| {
+        let stated = "\"metadata_bytes\": [64, 256]";
+        reworked(case, stated, "\"metadata_bytes\": [1073741824, 256]");
+    });
 }
 
 #[test]
@@ -1317,7 +1395,19 @@ fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_ge
 }
 
 #[test]
-fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_value() {
+fn a_fills_in_flight_of_1_passes() {
+    let mut case = Case::new();
+    for unit in &mut case.units {
+        set(&mut unit.record, "fills_in_flight", "1");
+    }
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    numbers(&record, &[("fills_in_flight", 1)]);
+}
+
+#[test]
+fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
         .split_once("const COMPARED: [&str; 18] = [")
         .expect("the keys");
@@ -1550,6 +1640,16 @@ fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
             );
         });
     }
+    let later = changed(DRAINED, "\"restart\":{\"hit\":0", "\"restart\":{\"hit\":1");
+    let reason = "no count of the phases that ran alone as the member gets_reported_from_draining";
+    refused("missing", SECOND, reason, |case| {
+        case.units.iter_mut().for_each(short);
+        set(
+            &mut case.units[1].record,
+            "gets_reported_from_draining",
+            &later,
+        );
+    });
     refused(
         "missing",
         FIRST,
@@ -1593,7 +1693,8 @@ fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
         });
     }
     let five = shifted(&samples("ebs"), 357);
-    for longer in [ahead_of("refill", &five), &five] {
+    let mismatched = changed(&five, "\"hit\"", "\"mismatched\"");
+    for longer in [ahead_of("refill", &five), &five, &mismatched] {
         let reason = "it holds other phases than its record";
         refused("judge", SECOND, reason, |case| {
             case.units.iter_mut().for_each(short);
@@ -1750,10 +1851,29 @@ fn each_word_that_the_cell_writes_for_compare_and_journal_passes() {
     }
 }
 
+fn nested(text: &str) -> Vec<String> {
+    let (mut within, mut paths) = (Vec::new(), Vec::new());
+    let mut pieces = text.split('"').skip(1);
+    while let (Some(word), Some(behind)) = (pieces.next(), pieces.next()) {
+        if let Some(value) = behind.trim_start().strip_prefix(':') {
+            let path: Vec<&str> = within.iter().chain([&word]).copied().collect();
+            paths.push(path.join("."));
+            within.extend(value.trim_start().starts_with('{').then_some(word));
+        }
+        within.truncate(within.len().saturating_sub(behind.matches('}').count()));
+    }
+    paths
+}
+
 #[test]
 fn the_made_serving_states_the_members_that_the_cell_writes() {
     let (_, behind) = BOUNDED.split_once("Some(json!({").expect("the member");
     let (written, _) = behind.split_once("}))").expect("its end");
+    let made = nested(SERVING);
+    assert_eq!(made, nested(written));
+    for member in ["reports.given_up", "answer_us", "start_gap_us_max"] {
+        assert!(made.iter().any(|path| path == member), "{member}: {made:?}");
+    }
     let written = written.split('"').skip(1).step_by(2);
     let made = SERVING.split('"').skip(1).step_by(2);
     assert_eq!(made.collect::<Vec<_>>(), written.collect::<Vec<_>>());
@@ -2032,19 +2152,47 @@ fn an_owner_under_one_tenth_of_an_even_share_reads_idle_and_one_above_it_is_summ
 }
 
 #[test]
-fn a_get_is_due_by_its_intended_send_at_the_window_s_last_instant_too_and_delivered_by_its_end() {
+fn a_get_is_due_up_to_the_least_of_the_owners_last_intended_sends_and_delivered_by_its_end_there() {
     let sent = "[7333333,7333337,7333617,\"get\",4,";
-    let late = changed(&samples("ebs"), sent, "[7333333,7666600,7666900,\"get\",4,");
-    for (samples, by, delivered, ppm) in [
-        (samples("ebs"), 284, 9, 818_181),
-        (samples("ebs"), 285, 9, 900_000),
-        (late, 357, 8, 800_000),
+    let ending = |end: u64| {
+        let late = format!("[7333333,7666000,{end},\"get\",4,");
+        changed(&samples("ebs"), sent, &late)
+    };
+    for (samples, by, delivered, ppm, why) in [
+        (
+            samples("ebs"),
+            0,
+            10,
+            833_333,
+            "twelve due: the last of each owner at 7666666, one refused and one answered behind it",
+        ),
+        (
+            samples("ebs"),
+            1,
+            9,
+            900_000,
+            "ten due: one owner's first is ahead of the window and the other's last behind 7666666",
+        ),
+        (
+            ending(7_666_309),
+            357,
+            9,
+            900_000,
+            "a get that ended at 7666666 itself",
+        ),
+        (
+            ending(7_666_310),
+            357,
+            8,
+            800_000,
+            "a get that ended one microsecond behind 7666666",
+        ),
     ] {
         let mut case = Case::new();
         case.units[1].samples = shifted(&samples, by);
         case.write();
         let (code, _, err, record) = case.run();
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{by}");
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{why}");
         numbers(
             &record,
             &[
@@ -2055,6 +2203,163 @@ fn a_get_is_due_by_its_intended_send_at_the_window_s_last_instant_too_and_delive
             ],
         );
     }
+}
+
+#[test]
+fn a_due_get_that_failed_or_was_refused_in_the_offered_time_is_not_delivered() {
+    let hit = "7000284,\"get\",0,1048576,\"hit\"";
+    let premise = "ten due from 6000001 to 7666666, five of each owner; of the first owner's five \
+                   the get sent at 7000000 ended at 7000284 with no answer and the last ended \
+                   refused behind 7666666, and the second owner's five each ended a hit or a miss";
+    for outcome in ["error", "refused"] {
+        let unanswered = format!("7000284,\"get\",0,1048576,\"{outcome}\"");
+        let mut case = Case::new();
+        case.units[0].samples = changed(&case.units[0].samples, hit, &unanswered);
+        case.units[1].samples = shifted(&samples("ebs"), 1);
+        case.write();
+        let (code, _, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{outcome}");
+        let delivered = [
+            at(&record, "delivered.requests"),
+            at(&record, "delivered.ppm"),
+        ];
+        let worked = [&Value::Integer(3 + 5), &Value::Integer(800_000)];
+        assert_eq!(delivered, worked, "{outcome}: {premise}");
+    }
+}
+
+#[test]
+fn an_owner_s_last_intended_send_is_the_greatest_of_its_gets_where_an_earlier_get_is_its_last_row()
+{
+    let in_order = "[7333333,7333337,7333617,\"get\",4,4096,\"hit\"]\n\
+                    [7666666,7666670,7666950,\"get\",9,1048576,\"refused\"]\n\
+                    {\"phase\":\"steady\",\"end_us\":7666950}";
+    let crossed = "[7666666,7666670,7666950,\"get\",9,1048576,\"refused\"]\n\
+                   [7333333,7333337,7666951,\"get\",4,4096,\"hit\"]\n\
+                   {\"phase\":\"steady\",\"end_us\":7666951}";
+    let premise = "the first owner's get sent at 7333333 ends at 7666951, one microsecond behind \
+                   the get it sent last, at 7666666, and is the last row of its steady. Load was \
+                   offered to 7666666, so ten were due from 6000001, five of each owner; the \
+                   first owner's get sent at 7333333 ended behind 7666666 and its last ended \
+                   refused, and the second owner's five each ended a hit or a miss by then";
+    let mut case = Case::new();
+    case.units[0].samples = changed(&case.units[0].samples, in_order, crossed);
+    case.units[1].samples = shifted(&samples("ebs"), 1);
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let delivered = [
+        at(&record, "delivered.requests"),
+        at(&record, "delivered.ppm"),
+    ];
+    let worked = [&Value::Integer(3 + 5), &Value::Integer(800_000)];
+    assert_eq!(delivered, worked, "{premise}");
+}
+
+fn offered(begins: [u64; 2], lag: impl Fn(usize, u64) -> u64) -> Case {
+    let mut case = Case::new();
+    case.units.iter_mut().for_each(short);
+    let rate = "\"requests_per_second\": 3";
+    reworked(&mut case, rate, "\"requests_per_second\": 50");
+    let text = fs::read(case.scratch.0.join("workload.json")).expect("the workload");
+    let workload = Workload::read(&text).expect("a workload");
+    let tape = Tape::of(&workload, 6).expect("a seed of the workload");
+    let bytes = tape.bytes();
+    for (at, unit) in case.units.iter_mut().enumerate() {
+        let later = moved(&unit.samples, 8_000_000, 3_000_000);
+        let (ahead, behind) = later.split_once("{\"phase\":\"steady\"").expect("steady");
+        let (_, behind) = behind
+            .split_once("{\"phase\":\"saturation\"")
+            .expect("saturation");
+        let (begin, mut end, mut rows) = (begins[at], 0, String::new());
+        for (i, (offset, key)) in (0..100).zip(tape.open()) {
+            let intended = begin + offset;
+            let ended = intended + lag(at, i);
+            let started = ended - lag(at, i).min(280);
+            let (size, missed) = (bytes(key), key >= 8);
+            let outcome = if missed { "miss" } else { "hit" };
+            let get =
+                format!("[{intended},{started},{ended},\"get\",{key},{size},\"{outcome}\"]\n");
+            let filled = ended + 10 * u64::from(missed);
+            let fill = format!("[{intended},{ended},{filled},\"fill\",{key},{size},\"acked\"]\n");
+            rows += &get;
+            rows += if missed { &fill } else { "" };
+            end = end.max(filled);
+        }
+        unit.samples = format!(
+            "{ahead}{{\"phase\":\"steady\",\"begin_us\":{begin}}}\n{rows}\
+             {{\"phase\":\"steady\",\"end_us\":{end}}}\n{{\"phase\":\"saturation\"{behind}"
+        );
+    }
+    case
+}
+
+#[test]
+fn the_delivered_share_falls_where_both_owners_answer_behind_the_offered_rate() {
+    let begins = [6_000_000, 6_000_357];
+    let read = |case: &mut Case| {
+        case.write();
+        let (code, out, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        (out, record)
+    };
+    let line = |ppm: u64| {
+        format!(
+            "HOST {{\"target\": \"ebs.steady-delivered-ppm\", \"value\": {ppm}, \"low\": null, \
+             \"high\": null}}\n"
+        )
+    };
+    let due = 99 + 99;
+    let premise = "each owner sends 100 gets 20000 microseconds apart, the first from 6000000 and the \
+                   second from 6000357, so both were offered load from 6000357 to 7980000: 99 of \
+                   each were due, the first's from its second on and the second's up to its last \
+                   but one";
+    let timely: &dyn Fn(usize, u64) -> u64 = &|_, _| 284;
+    let late: &dyn Fn(usize, u64) -> u64 = &|_, _| 200_000;
+    let closed: &dyn Fn(usize, u64) -> u64 = &|at, i| [284, 0][usize::from((at, i) == (0, 99))];
+    for (lag, delivered, ppm, why) in [
+        (
+            timely,
+            due - 1,
+            994_949,
+            "on time: the first owner's last get alone ended behind 7980000",
+        ),
+        (
+            late,
+            89 + 89,
+            898_989,
+            "a tenth of two seconds late: each get due behind 7780000 ended behind 7980000",
+        ),
+        (
+            closed,
+            due,
+            1_000_000,
+            "on time, and the first owner's last get ended in the microsecond of its send",
+        ),
+    ] {
+        let (out, record) = read(&mut offered(begins, lag));
+        numbers(
+            &record,
+            &[("delivered.requests", delivered), ("delivered.ppm", ppm)],
+        );
+        assert!(out.ends_with(&line(ppm)), "{why}: {out}");
+        assert_eq!(delivered * 1_000_000 / due, ppm, "{premise}; {why}");
+    }
+    let apart = "the first owner's later gets end while the second, which begins behind the first's \
+                 last intended send at 7980000, is offered its own: the windows of steady overlap \
+                 and no get was due while both were offered load";
+    let behind = |at: usize, i: u64| match (at, i) {
+        (0, 50..) => 2_000_000 + (i - 49) * 39_800 - i * 20_000,
+        _ => 284,
+    };
+    let (out, record) = read(&mut offered([6_000_000, 8_000_000], behind));
+    numbers(
+        &record,
+        &[("phases.1.begin_us", 8_000_000), ("delivered.requests", 0)],
+    );
+    assert_eq!(*at(&record, "delivered.ppm"), Value::Null, "{apart}");
+    assert_eq!(out.lines().count(), 19, "{apart}: {out}");
+    assert!(!out.contains("steady-delivered-ppm"), "{apart}: {out}");
 }
 
 #[test]
@@ -2211,6 +2516,75 @@ fn io(asked: u32, held: u32) -> String {
         "{{\"table_depth\":24,\"queue\":{{\"pairs_requested\":{asked},\"pairs\":{held},\
          \"entries\":256,\"commands\":1024}}}}"
     )
+}
+
+#[test]
+fn a_record_with_a_member_of_a_later_build_is_refused_as_missing_where_it_lacks_one_of_that_build()
+{
+    for written in [
+        "record[\"pool_bytes\"] = ",
+        "record[\"concurrency\"] = ",
+        "record[\"fills_in_flight\"] = ",
+        "\"node\": provenance.cpus.node(),",
+    ] {
+        assert!(RECORD.contains(written), "{written}");
+    }
+    assert!(DEVICE.contains("io[\"queue\"] = serde_json::Value::Null;"));
+    let placed = "{\"owner\":5,\"recovery\":3,\"node\":0}";
+    let later = |case: &mut Case, member: &str| {
+        let record = &mut case.units[1].record;
+        if member != "cpus" {
+            record.push(("io", "{\"table_depth\":24,\"queue\":null}".to_owned()));
+        }
+        if member != "io" {
+            set(record, "cpus", placed);
+        }
+    };
+    let mut case = Case::new();
+    later(&mut case, "both");
+    case.write();
+    let (code, _, err, _) = case.run();
+    let whole = "premise: a record of the later build that holds the three members";
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{whole}");
+    for (key, member) in [
+        ("pool_bytes", "io"),
+        ("concurrency", "io"),
+        ("fills_in_flight", "cpus"),
+    ] {
+        let reason = format!("cell-record lacks the member {key}\n");
+        refused("missing", SECOND, &reason, |case| {
+            later(case, member);
+            case.units[1].record.retain(|(name, _)| *name != key);
+        });
+    }
+    let mut case = Case::new();
+    let record = &mut case.units[1].record;
+    record.push(("io", "{\"table_depth\":24}".to_owned()));
+    record.retain(|(name, _)| *name != "pool_bytes");
+    case.write();
+    let (code, _, err, _) = case.run();
+    let earlier = "a record whose io holds no queue and whose cpus hold no node lacks pool_bytes";
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{earlier}");
+    let granted = |case: &mut Case| {
+        for unit in &mut case.units {
+            unit.record.push(("io", io(2, 2)));
+            unit.record.retain(|(name, _)| *name != "fills_in_flight");
+        }
+    };
+    let mut case = Case::new();
+    granted(&mut case);
+    case.write();
+    let (code, _, err, _) = case.run();
+    let between = "premise: two units of a build that wrote a granted queue, pool_bytes and \
+                   concurrency, and neither node nor fills_in_flight";
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{between}");
+    for key in ["pool_bytes", "concurrency"] {
+        let reason = format!("cell-record lacks the member {key}\n");
+        refused("missing", SECOND, &reason, |case| {
+            granted(case);
+            case.units[1].record.retain(|(name, _)| *name != key);
+        });
+    }
 }
 
 #[test]
