@@ -19573,6 +19573,40 @@
       "reference": "the reserving driver's log of reservation commands, and the pending Report read before the polls"
     },
     {
+      "id": "one-owner-s-end-leaves-its-siblings-serving-and-its-next-start-waits-for-the-clean-up",
+      "property": "one-owner-s-end-leaves-its-siblings-serving-and-its-next-start-waits-for-the-clean-up",
+      "transition": "host::owners::run over two and three owners of one process, each incarnation on a thread of its own: over a holder and owners of the cases on a clock that steps once every running owner read it, one owner ends by its own stop word, by itself with its authority lost and by an unwind inside its body that drops its tenure's driver with its lease unreturned, each beside a sibling that serves; the process's stop request reaches three owners whose teardowns take 10 s, 20 s and 30 s; a served owner publishes one status and then none; the holder's turn unwinds, and an owner unwinds past its body; an owner's end states that the host's table has no room for what it left mapped; over the scripted native double of the SPDK driver, the loop runs two owners over a Drive whose bodies hold their seats until their words are set; two owners each serve rounds of one fill of three fragments and one hit of it by a second client, through an owner endpoint, a volume and a simulated device of the owner's thread, while one of them is stopped by its word and starts again; a registration leases its device for tenure 2 of range 0 and is offered proofs that name range 1, tenures 1 and 3 of range 0, no tenure, and its own; a lent driver proves its stop in two tenures of one range over one registration; a dropped driver's lease is turned into a proof by the holder behind its drain, at once and behind the range's next tenure",
+      "invariant": "a range's next incarnation starts only behind the end that its joined thread returned, so behind the clean-up of the one before it, at least the first backoff later, with the entry that incarnation returned and under its exit label; the sibling keeps its one incarnation and its stop word stays clear until the process's stop; owner 1 starts first only behind owner 0's mapped arena; a final status that an incarnation returned unpublished reaches that owner's cell; behind an unwind that dropped a tenure's driver the owner's thread receives its range's proof from the holder and returns its lease with it; the process's stop sets every owner's word in one turn, so three teardowns end within the longest, 30 s, and the drive closes behind the last owner's end; a served owner with no status for the restart grace of 60 s has its word set, its sibling's stays clear, and the drive closes one drain bound of 30 s later; an unwind of the holder's turn and an unwind that leaves an owner's body each end every owner and pass on their payload; an end that leaves the table no room stops every owner and starts none again; over a Drive the loop returns behind the controller's proven stop with each range lent once behind one reading of the head's slots and every queue pair freed; every fill of the two serving owners publishes and every hit returns the fill's bytes while one of them ends and starts again; a registration retires a range's lease only on the proof that names the lease's own range and tenure, a refused proof returns no lease, the undo then runs no step and the arena stays held; a lent driver's proof names its range and its tenure, and behind the proofs of both tenures the registration undoes and the arena releases whole with no controller call; the holder makes a dropped driver's proof behind the range's drain under a tenure of that range, and the registration takes it only where that name is its lease's",
+      "job": "workspace",
+      "tests": [
+        "host::owners::tests::one_owner_s_end_leaves_its_sibling_serving_and_its_next_start_waits_for_the_clean_up",
+        "host::owners::tests::the_process_s_stop_ends_the_owners_side_by_side_within_the_longest_teardown",
+        "host::owners::tests::a_served_owner_silent_for_the_restart_grace_is_asked_to_stop_and_the_drive_closes_a_bound_later",
+        "host::owners::tests::an_unwind_of_the_holder_and_an_owner_s_unwind_past_its_frame_each_end_every_owner",
+        "host::owners::tests::an_end_that_leaves_the_table_no_room_ends_the_process_by_plan",
+        "net::owners_loop_tests::two_owners_under_the_loop_each_serve_fills_and_hits_and_one_starts_again_beside_the_other",
+        "storage::device::spdk::disk::drive::tests::the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_stop",
+        "storage::device::spdk::disk::drive::tests::an_owner_s_end_returns_its_arena_on_the_proof_of_its_own_tenure_beside_a_serving_sibling",
+        "storage::device::spdk::disk::drive::tests::the_holder_names_an_ended_range_s_proof_for_the_range_s_last_tenure",
+        "native::registration_tests::a_range_s_lease_returns_only_as_the_proof_that_names_its_own_tenure"
+      ],
+      "controls": [
+        {
+          "test": "host::owners::tests::control_two_owners_on_one_stop_word_are_read",
+          "violation": "the sibling's word stands clear"
+        },
+        {
+          "test": "host::owners::tests::control_an_owner_that_returns_ahead_of_its_clean_up_is_read",
+          "violation": "the next incarnation starts behind its clean-up"
+        },
+        {
+          "test": "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace",
+          "violation": "a silent owner is asked to stop at the restart grace"
+        }
+      ],
+      "reference": "the cases' own log of each owner's begin, mapped arena, served status, told word and ended clean-up with the reading of the cases' clock, written by the owners' bodies and the holder of the cases outside the loop; the teardown times, the grace of 60 s and the drain bound of 30 s written in the cases by hand; the Scripted fixture's call log; the uploaded objects' bytes, which the second client's read is compared with; the registration fake's call list and the arena's release; each control runs its case's arrangement in the form the case refuses: both owners on one stop word, a body that returns ahead of its clean-up, and an owner that publishes at every reading"
+    },
+    {
       "id": "oracle-rejects-each-corrupted-history-by-its-named-rule",
       "property": "P-CHC-N2; P-CHC-N3",
       "transition": "one passing recorded history with one edit of its rows, judged by oracle::check",
