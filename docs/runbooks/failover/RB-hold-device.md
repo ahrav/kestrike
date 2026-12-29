@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 103 |
+| Revision | 104 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1017,7 +1017,9 @@ taken ahead of the first call of either function, and each proof reads the funct
 the open of its device file and ahead of its first write. The proof of the network function
 (`storage/device/spdk/quiet_port.rs`) opens the function's device file, at which the kernel clears bus
 mastering and resets the function, and reads bus mastering clear with no request pending. It then resets the device through the
-device's own registers by two writes, and reads back the reset seen on and then off, the three admin queue
+device's own registers by two writes. A device that still shows the reset of a start that was killed between
+those two writes is taken out of it first, by a write of 0 and a bounded wait until the reset reads off. The proof
+reads back the reset seen on and then off, the three admin queue
 addresses at 0, bus mastering clear and Transactions Pending clear. A function that shows no function-level
 reset, one that another process holds open, and one whose reset at the open did not work are refused ahead
 of every write. The mark is removed behind one certificate for each function that the mappings record and
@@ -1052,8 +1054,9 @@ behind each end that showed that controller stopped or gave it no memory, so a s
 leaves a mark of the running boot. The next soak over the directory then ends with exit status 2 and the line
 `kestrike-soak: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here`:
 a soak makes no proof of a quiet controller and lifts no mark of an earlier start in its boot. Behind a soak that was
-killed, start the owner whose configuration names the state directory once: it takes the proofs above. Where no
-configuration of an owner names it, the reboot is the one way on. The owner's start behind the lift can end
+killed, and behind one that parked once its process has been ended, start the owner whose configuration names the
+state directory once: it takes the proofs above. Where no
+configuration of an owner names it, or that start is refused, the reboot is the one way on. The owner's start behind the lift can end
 `ended rerun: Rerun(Records)` with status 3 over the volume that the soak wrote, as it did on one host: that end is no
 fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
 reboot and, behind it, the bind with `--earlier-boot`
@@ -1077,8 +1080,10 @@ proof refuses
 ahead of every device access, with `the mapped device entry carries no mark of the instance its bind bound`.
 Over a record of format 5 the start goes on to the claims and the proofs above. On one host of
 one instance type, 29 kills of a serving owner each ended with the owner serving again and no boot behind the
-kill. An owner killed inside its own proof can leave the network device in its reset: each later start is then
-refused with `reads a reset in progress ahead of the write`, and the reboot that the line asks for ends it.
+kill. An owner killed inside its own proof can leave the network device in its reset: the next start ends that
+reset and makes a whole one of its own, as above. A device that does not end it is refused at step 6 with
+`reset in progress stayed set in DEV_STS`, and the reboot that the line asks for is the way on. No device ran that
+first write.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.
@@ -1144,7 +1149,7 @@ release held behind one, and a start or an incarnation that unwound print a line
 
 | The line ends | What it means | What it asks |
 | --- | --- | --- |
-| `this process ends with its files left in the hugepage pool and the mark of this boot in place: this owner's next start proves the devices quiet, or asks for a reboot of the host` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start, the files stay, and the mark stays laid. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
+| `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start. The end removes neither the files nor the mark, and the next start goes by what it finds. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices where the mark stands. Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset; the line says so ahead of these words. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
 | `this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process`, or `the process keeps its custody: the host's IOMMU contains its devices, so end the process` | The host has an IOMMU that contains the devices, whatever the configuration's `no_iommu` says. The process is parked for good: its unit reads active, and it serves nothing. For an owner, `kestrike-owner status` shows that start with `phase=KeepsCustody` until its `end` row, and a `line` row whose text opens `custody ` and repeats the line. The IOMMU lets the devices write this process's own memory alone, and takes that away with the process. No stop request ends it. | The end of the process, by a kill or by the timeout of its unit's stop, and its next start. No reboot. |
 | `this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset` | A program that holds no named files, as a hosted client, is parked for good on a host with no IOMMU. A mark of the boot can be lifted by a next start whose proof passes; this process can not. | The reboot, by step M1's request, with this line. Until then leave the process, its files and the mark. A reboot of the host's system signals the process itself, and on one host its kill came about 6 s ahead of the new kernel: for those seconds only the kernel's own reset of the function, which comes with the end of the process, stands between the function and pages that the host uses again. A forced stop of the instance sends the process nothing, and it loses the bytes of a disk that leaves with its instance. |
 
@@ -1199,8 +1204,8 @@ release held behind one, and a start or an incarnation that unwound print a line
   its bring-up: a start's proof lifted the mark; record both runs and stop. The line names step 6 or step 7
   of the proof on each start: the controller does not read as stopped, or the function keeps a request
   pending; ask for the reboot and name the step. The line names
-  `the network function at <address>: step 5` and reads `a reset in progress ahead of the write`: a process was
-  killed inside the device's reset, and no later start ends it. Ask for the reboot at the first such line. The runs behind the reboot end with status 1 and the line
+  `the network function at <address>: step 6` and reads `reset in progress stayed set in DEV_STS`: the device did
+  not end a reset, the start's own or one that a killed start left. Ask for the reboot at the first such line. The runs behind the reboot end with status 1 and the line
   of the mappings that the Expected invariant gives: no bind of the new boot stands; read the state of the
   unit `kestrike-bind.service` where the host has it, and take the bind to
   [the bind at boot](RB-bind-volume.md#the-bind-at-boot). A line that holds `this owner's earlier files keep their pages` asks for the reboot of step M1, with status 1 as well. The runs end with another status than 10 and

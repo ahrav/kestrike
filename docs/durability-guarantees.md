@@ -387,7 +387,7 @@ head of this record gives to every guarantee, holds beside every list as well.
   false.
 - Across a crash the step is the disable of the controller in the restart's connect, and the cell names
   STOPPED-ENDS-LANDING; on a host with no IOMMU, which its configuration then lists as such, the mark of the
-  boot holds that restart until the host boots again (`docs/runbooks/failover/RB-hold-device.md`, the section on
+  boot holds that restart until a start's proofs lift the mark or the host boots again (`docs/runbooks/failover/RB-hold-device.md`, the section on
   a start that the mark of the boot refuses). Behind an orderly end the step is the ended owner's own drain, on the same premise. The
   self preempt behind either settles who holds. It
   names the own key alone, so it preempts no other registration and the cell names no
