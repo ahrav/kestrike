@@ -307,7 +307,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         budget: &mut WorkBudget,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
         let mut kept = Kept::Nothing;
-        let published = self.publish_keeping(volume, expires_at_ticks, tries, budget, &mut kept);
+        let published =
+            self.publish_keeping(volume, (expires_at_ticks, None), tries, budget, &mut kept);
         if let Kept::Fill(fill) = kept {
             let _ = fill.refuse(FillPublishError::Contended);
         }
@@ -316,13 +317,15 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
     /// If the pool gate, shard gate, or capture mutex stays busy through all attempts, `publish_keeping` returns `Contended` and leaves the fill in `kept` for retry.
     ///
+    /// `publish_keeping` uses `turn` to check the age of the volume's provider reading. With `turn` at `None`, the call samples the monotonic clock for that check. It checks the fill's expiry with a separate sample inside the visibility bracket.
+    ///
     /// # Errors
     ///
     /// As [`publish`](Self::publish).
     pub fn publish_keeping<D: Disk>(
         self,
         volume: &mut Volume<'s, 'a, P, D>,
-        expires_at_ticks: u64,
+        (expires_at_ticks, turn): (u64, Option<u64>),
         tries: usize,
         budget: &mut WorkBudget,
         kept: &mut Kept<'s, 'a, P>,
@@ -351,7 +354,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         let authority = volume.serving_token();
         let storage = self.storage();
-        let expiry = volume.portable_expiry(expires_at_ticks);
+        let expiry = volume.portable_expiry(expires_at_ticks, turn);
         let naming = Naming {
             session: volume.session(),
             version: self.record().version.0,

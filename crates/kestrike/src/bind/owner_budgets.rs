@@ -62,6 +62,10 @@ const ENTRY_PREFIX: &str = "budgets.";
 /// HELD-BESIDE: the name of the file beside an entry is the entry's name followed by this suffix.
 const HELD_SUFFIX: &str = ".held";
 
+const CHECKS_SUFFIX: &str = ".checks";
+
+const CHECKS_BYTES: u64 = 4096;
+
 /// The maximum length of an entry's line in bytes.
 const ENTRY_BYTES: u64 = 4096;
 
@@ -84,6 +88,7 @@ pub struct OwnerBudgets {
     /// After [`names_held`] links the file beside the entry, `_held` keeps the file locked for the lifetime of
     /// `OwnerBudgets`.
     _held: Arc<OnceLock<File>>,
+    _checks: Option<File>,
     seat: Seat,
 }
 
@@ -180,6 +185,7 @@ pub struct Seating<'a> {
     pub controller: Option<&'a str>,
     /// NODES-SPREAD: the length in bytes of the 2 MiB hugepages that the caller's arena maps.
     pub arena: u64,
+    pub checks: usize,
     /// `Ok(Some(refused))` means the processor bind succeeded, but the kernel refused `MPOL_LOCAL`.
     pub bind: &'a dyn Fn(u32) -> io::Result<Option<io::Error>>,
 }
@@ -189,6 +195,8 @@ pub struct Seat {
     processor: u32,
     node: Option<u32>,
     recovery: Vec<u32>,
+    checks: Vec<u32>,
+    shares: Option<String>,
     said: Vec<String>,
 }
 
@@ -203,6 +211,15 @@ impl Seat {
 
     pub fn recovery(&self) -> &[u32] {
         &self.recovery
+    }
+
+    pub fn checks(&self) -> &[u32] {
+        &self.checks
+    }
+
+    /// `Some` names the running owners whose check files claim the sole processor in [`Seat::checks`].
+    pub fn shares(&self) -> Option<&str> {
+        self.shares.as_deref()
     }
 
     pub fn said(&self) -> &[String] {
@@ -410,6 +427,7 @@ impl OwnerBudgets {
         let Standing {
             owners: standing,
             processors,
+            checks,
             taken,
             ended,
             own,
@@ -439,7 +457,8 @@ impl OwnerBudgets {
             .filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE)
             .collect();
         let sets = (&permitted, free.as_slice(), cores.as_slice());
-        let Some(mut seat) = seat(host, seating, sets, &standing, &processors) else {
+        let named = (processors.as_slice(), checks.as_slice());
+        let Some(mut seat) = seat(host, seating, sets, &standing, named) else {
             let names = standing.into_iter().map(|(name, _)| name);
             return Err(BudgetsRefusal::Processors {
                 permitted: permitted.len(),
@@ -463,9 +482,19 @@ impl OwnerBudgets {
             ));
         }
         let line = format!("{bytes} \"{processor}\" {name}\n");
+        let number = (0..=u32::MAX).find(|at| !taken.contains(at));
+        let number = number.ok_or_else(|| io::Error::other("every entry number is taken"));
+        let number = number.map_err(|failed| at((None, failed)))?;
+        let name = format!("{ENTRY_PREFIX}{number}");
+        let checks = checked(&table, &name, &seat.checks).map_err(&at)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("budgetsSummed");
-        let (file, name) = made(&table, &taken, &line).map_err(&at)?;
+        let file = made(&table, &name, &line).map_err(|failed| {
+            if checks.is_some() {
+                let _ = table.unlink(OsStr::new(&format!("{name}{CHECKS_SUFFIX}")));
+            }
+            at(failed)
+        })?;
         let inode = file
             .metadata()
             .map_err(|failed| at((Some(name.clone()), failed)))?;
@@ -479,6 +508,7 @@ impl OwnerBudgets {
         Ok(Self {
             _file: file,
             _held: held,
+            _checks: checks,
             seat,
         })
     }
@@ -625,7 +655,7 @@ fn seat(
     seating: &Seating<'_>,
     (permitted, free, cores): (&BTreeSet<u32>, &[u32], &[u32]),
     owners: &[(String, u64)],
-    processors: &[Option<u32>],
+    (processors, files): (&[Option<u32>], &[Option<Vec<u32>>]),
 ) -> Option<Seat> {
     if cores.is_empty() || permitted.len() < 2 {
         return None;
@@ -640,9 +670,26 @@ fn seat(
     let near = near.filter(|near| !near.is_empty());
     let every: Vec<u32> = spread.iter().map(|(processor, _)| *processor).collect();
     let candidates = near.as_deref().unwrap_or(&every);
-    let processor = match candidates.contains(&seating.standing) {
+    let whose = |processor: u32| -> Vec<&str> {
+        let named = owners.iter().zip(files);
+        let named = named.filter(|(_, file)| {
+            let named = file.as_deref().unwrap_or_default();
+            named.contains(&processor)
+        });
+        named.map(|((name, _), _)| name.as_str()).collect()
+    };
+    let unnamed = |processors: &[u32]| -> Vec<u32> {
+        let unnamed = processors.iter().copied();
+        unnamed.filter(|other| whose(*other).is_empty()).collect()
+    };
+    let fewest = candidates.iter().map(|other| whose(*other).len()).min();
+    let preferred = candidates.iter().copied();
+    let preferred: Vec<u32> = preferred
+        .filter(|other| Some(whose(*other).len()) == fewest)
+        .collect();
+    let processor = match preferred.contains(&seating.standing) {
         true => seating.standing,
-        false => *candidates.last()?,
+        false => *preferred.last()?,
     };
     let node = node_of(host, processor);
     let apart = |processors: &mut dyn Iterator<Item = u32>| -> Vec<u32> {
@@ -652,24 +699,42 @@ fn seat(
         Some(node) => format!("processor {processor} of node {node}"),
         None => format!("processor {processor}, for which the host states no node"),
     };
-    let (recovery, taken) = match free {
-        [_] => {
-            let recovery = apart(&mut permitted.iter().copied());
-            let taken = format!(
-                "the owner takes {place}, the last free one of its {} permitted processors; its recovery \
-                 runs on processors {recovery:?}, which running owners hold",
-                permitted.len()
-            );
-            (recovery, taken)
-        }
-        _ => {
-            let recovery = apart(&mut free.iter().copied());
-            let taken = format!(
-                "the owner takes {place}; its recovery runs on processors {recovery:?}, and an owner that \
-                 starts later can take one of them"
-            );
-            (recovery, taken)
-        }
+    let rest = match free {
+        [_] => apart(&mut permitted.iter().copied()),
+        _ => apart(&mut free.iter().copied()),
+    };
+    let kept = match unnamed(&rest) {
+        kept if kept.is_empty() => rest.clone(),
+        kept => kept,
+    };
+    let helpers = kept.first().copied();
+    let open = |other: &u32| Some(*other) != helpers && free.contains(other);
+    let order = |other: &u32| (node_of(host, *other) != node, std::cmp::Reverse(*other));
+    let mut alone: Vec<u32> = unnamed(&kept).into_iter().filter(open).collect();
+    alone.sort_by_key(order);
+    alone.truncate(seating.checks);
+    alone.sort_unstable();
+    let shared = (alone.is_empty() && seating.checks > 1).then(|| {
+        let shared = rest.iter().filter(|other| open(other));
+        let shared = shared.filter(|other| !whose(**other).is_empty());
+        shared.min_by_key(|other| (whose(**other).len(), order(other)))
+    });
+    let shared = shared.flatten().copied();
+    let shares = shared.map(|shared| whose(shared).join(", "));
+    let checks: Vec<u32> = alone.into_iter().chain(shared).collect();
+    let recovery: Vec<u32> = (kept.into_iter())
+        .filter(|other| !checks.contains(other))
+        .collect();
+    let taken = match free {
+        [_] => format!(
+            "the owner takes {place}, the last free one of its {} permitted processors; its recovery \
+             runs on processors {recovery:?}, which running owners hold",
+            permitted.len()
+        ),
+        _ => format!(
+            "the owner takes {place}; its recovery runs on processors {recovery:?}, and an owner that \
+             starts later can take one of them"
+        ),
     };
     let mut said = vec![taken];
     if let Some((address, wanted)) = wanted.filter(|(_, wanted)| node != Some(*wanted)) {
@@ -687,12 +752,63 @@ fn seat(
             ));
         }
     }
+    let theirs = whose(processor);
+    if !theirs.is_empty() {
+        said.push(format!(
+            "the owner's processor {processor} is a body-check processor of {}: each free processor this \
+             start can take is one that a running owner's check file names",
+            theirs.join(", ")
+        ));
+    }
+    said.extend(checks_said(seating.checks, &checks, shares.as_deref()));
+    if !recovery.is_empty() && unnamed(&recovery).is_empty() {
+        said.push(format!(
+            "the owner's recovery processors {recovery:?} are body-check processors of running owners: \
+             its free processors hold no other"
+        ));
+    }
+    let fileless = owners.iter().zip(files).filter(|(_, file)| file.is_none());
+    let fileless: Vec<&str> = fileless.map(|((name, _), _)| name.as_str()).collect();
+    if seating.checks > 0 && !fileless.is_empty() {
+        said.push(format!(
+            "no check file stands beside the entry of {}: this start knows the named body-check \
+             processors alone",
+            fileless.join(", ")
+        ));
+    }
     Some(Seat {
         processor,
         node,
         recovery,
+        checks,
+        shares,
         said,
     })
+}
+
+fn checks_said(asked: usize, checks: &[u32], shares: Option<&str>) -> Option<String> {
+    let alone = checks.len() - usize::from(shares.is_some());
+    let said = match (shares, checks) {
+        _ if asked == 0 => return None,
+        (Some(whose), [shared, ..]) => format!(
+            "body checks: 0 of {asked} threads on processors of their own; one thread runs on processor \
+             {shared}, which the check file of {whose} names as well"
+        ),
+        _ if alone == asked => {
+            format!(
+                "body checks: {alone} of {asked} threads on processors of their own, {checks:?}"
+            )
+        }
+        (_, []) => format!(
+            "body checks: 0 of {asked} threads: no processor is free for one beside the owner's and the \
+             one of its recovery helpers"
+        ),
+        _ => format!(
+            "body checks: {alone} of {asked} threads on processors of their own, {checks:?}: no further \
+             processor is free beside the owner's and the one of its recovery helpers"
+        ),
+    };
+    Some(said)
 }
 
 fn table(locks: &Path, wait: Duration) -> io::Result<(HeldDirectory, File)> {
@@ -727,6 +843,8 @@ fn number(name: &[u8]) -> Option<u32> {
 }
 
 type Stated = ((String, u64), Option<u32>);
+
+type Judged = (Stated, bool, Option<Vec<u32>>);
 
 fn read(text: &str) -> Option<Stated> {
     let (bytes, rest) = text.strip_suffix('\n')?.split_once(' ')?;
@@ -793,6 +911,8 @@ fn stands(dir: &Path) -> bool {
 struct Standing {
     owners: Vec<(String, u64)>,
     processors: Vec<Option<u32>>,
+    /// For a running owner, an absent or unlocked check file yields `None`.
+    checks: Vec<Option<Vec<u32>>>,
     taken: Vec<u32>,
     ended: Vec<bool>,
     /// Whether the entry is an ended one under the name `standing` was given.
@@ -805,33 +925,41 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
     let mut beside = Vec::new();
     let listed = table.names_where(|name| {
         numbers.extend(number(name));
-        let entry = name.strip_suffix(HELD_SUFFIX.as_bytes());
-        beside.extend(entry.and_then(number));
+        for suffix in [HELD_SUFFIX, CHECKS_SUFFIX] {
+            let entry = name.strip_suffix(suffix.as_bytes());
+            beside.extend(entry.and_then(number).map(|at| (at, suffix)));
+        }
         false
     });
     listed.map_err(|failed| (None, failed))?;
     numbers.sort_unstable();
     // HELD-BESIDE: an orphaned `.held` file belongs to an ended owner.
-    for at in beside.into_iter().filter(|at| !numbers.contains(at)) {
-        let name = format!("{ENTRY_PREFIX}{at}{HELD_SUFFIX}");
+    for (at, suffix) in beside.into_iter().filter(|(at, _)| !numbers.contains(at)) {
+        let name = format!("{ENTRY_PREFIX}{at}{suffix}");
         if let Err(failed) = table.unlink(OsStr::new(&name)) {
             return Err((Some(name), failed));
         }
     }
     let (mut owners, mut processors, mut taken) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut ended, mut own) = (Vec::new(), Vec::new());
+    let (mut ended, mut own, mut checks) = (Vec::new(), Vec::new(), Vec::new());
     for at in numbers {
         named.set(false);
         let name = format!("{ENTRY_PREFIX}{at}");
         let held = format!("{name}{HELD_SUFFIX}");
-        let judged = || -> io::Result<Option<(Stated, bool)>> {
+        let checked = format!("{name}{CHECKS_SUFFIX}");
+        let judged = || -> io::Result<Option<Judged>> {
             let entry = table.regular(OsStr::new(&name), false)?;
-            let beside = match table.regular(OsStr::new(&held), false) {
-                Ok(beside) => Some(beside),
-                Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
+            let opened = |name: &str| match table.regular(OsStr::new(name), false) {
+                Ok(beside) => Ok(Some(beside)),
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
             };
+            let beside = opened(&held)?;
+            let checks = opened(&checked)?;
             let ended = |stated: Option<Stated>, beside: Option<&File>| {
+                if checks.is_some() {
+                    table.unlink(OsStr::new(&checked))?;
+                }
                 let stated = stated.zip(beside);
                 let stood = stated.and_then(|(((owner, bytes), processor), beside)| {
                     named.set(owner == start);
@@ -845,7 +973,7 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
                             "{owner} (ended, the file {held} beside its entry reads as no held directory)"
                         ),
                     };
-                    Some((((owner, bytes), processor), true))
+                    Some((((owner, bytes), processor), true, Some(Vec::new())))
                 });
                 if stood.is_none() {
                     if beside.is_some() {
@@ -876,35 +1004,44 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
                                 Err(TryLockError::Error(error)) => return Err(error),
                             },
                             Err(TryLockError::WouldBlock) => {
-                                let at = |unread: io::Error| {
-                                    let line = format!(
-                                        "the file {held} beside the locked entry: {unread}"
-                                    );
-                                    io::Error::new(unread.kind(), line)
-                                };
-                                let text = Host::fitting(beside, HELD_BYTES).map_err(at)?;
-                                if text.and_then(|text| read_held(&text)).is_none() {
-                                    let short = format!(
-                                        "the file {held} beside the locked entry holds another text than \
-                                         one held directory's line"
-                                    );
-                                    return Err(io::Error::new(io::ErrorKind::InvalidData, short));
-                                }
+                                let what = "one held directory's line";
+                                line_beside(beside, &held, HELD_BYTES, what, read_held)?;
                             }
                             Err(TryLockError::Error(error)) => return Err(error),
                         }
                     }
-                    Ok(Some((stated, false)))
+                    let named = match &checks {
+                        Some(file) => match file.try_lock() {
+                            Ok(()) => {
+                                table.unlink(OsStr::new(&checked))?;
+                                None
+                            }
+                            Err(TryLockError::WouldBlock) => {
+                                let what = "one line of body-check processors";
+                                Some(line_beside(
+                                    file,
+                                    &checked,
+                                    CHECKS_BYTES,
+                                    what,
+                                    read_checks,
+                                )?)
+                            }
+                            Err(TryLockError::Error(error)) => return Err(error),
+                        },
+                        None => None,
+                    };
+                    Ok(Some((stated, false, named)))
                 }
                 Err(TryLockError::Error(error)) => Err(error),
             }
         };
         match judged() {
-            Ok(Some(((owner, processor), gone))) => {
+            Ok(Some(((owner, processor), gone, named_checks))) => {
                 owners.push(owner);
                 processors.push(processor);
                 ended.push(gone);
                 own.push(gone && named.get());
+                checks.push(named_checks);
                 taken.push(at);
             }
             Ok(None) => {}
@@ -914,19 +1051,49 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
     Ok(Standing {
         owners,
         processors,
+        checks,
         taken,
         ended,
         own,
     })
 }
 
-fn made(table: &HeldDirectory, taken: &[u32], line: &str) -> Result<(File, String), Failed> {
-    let free = (0..=u32::MAX).find(|at| !taken.contains(at));
-    let free = free.ok_or_else(|| (None, io::Error::other("every entry number is taken")))?;
-    let name = format!("{ENTRY_PREFIX}{free}");
+fn line_beside<T>(
+    file: &File,
+    name: &str,
+    bound: u64,
+    what: &str,
+    read: impl Fn(&str) -> Option<T>,
+) -> io::Result<T> {
+    let at = |unread: io::Error| {
+        let line = format!("the file {name} beside the locked entry: {unread}");
+        io::Error::new(unread.kind(), line)
+    };
+    let text = Host::fitting(file, bound).map_err(at)?;
+    text.and_then(|text| read(&text)).ok_or_else(|| {
+        let short =
+            format!("the file {name} beside the locked entry holds another text than {what}");
+        io::Error::new(io::ErrorKind::InvalidData, short)
+    })
+}
+
+fn read_checks(text: &str) -> Option<Vec<u32>> {
+    let (line, later) = text.split_once('\n')?;
+    let whole = later.is_empty() || later.ends_with('\n');
+    let printable = later
+        .bytes()
+        .all(|byte| byte == b'\n' || (0x20..=0x7e).contains(&byte));
+    let processors = line
+        .split(' ')
+        .map(|one| super::canonical_number(one.as_bytes()));
+    let processors: Vec<u32> = processors.collect::<Option<_>>()?;
+    (whole && printable && processors.is_sorted_by(|low, high| low < high)).then_some(processors)
+}
+
+fn made(table: &HeldDirectory, name: &str, line: &str) -> Result<File, Failed> {
     let written = || -> io::Result<File> {
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
-        let mut entry = table.entry(OsStr::new(&name), flags, 0o600)?;
+        let mut entry = table.entry(OsStr::new(name), flags, 0o600)?;
         entry.try_lock().map_err(|refused| match refused {
             TryLockError::WouldBlock => {
                 let held = "another open file holds the new entry";
@@ -938,7 +1105,27 @@ fn made(table: &HeldDirectory, taken: &[u32], line: &str) -> Result<(File, Strin
         Ok(entry)
     };
     match written() {
-        Ok(entry) => Ok((entry, name)),
+        Ok(entry) => Ok(entry),
+        Err(failed) => Err((Some(name.to_owned()), failed)),
+    }
+}
+
+fn checked(table: &HeldDirectory, entry: &str, checks: &[u32]) -> Result<Option<File>, Failed> {
+    if checks.is_empty() {
+        return Ok(None);
+    }
+    let name = format!("{entry}{CHECKS_SUFFIX}");
+    let line: Vec<String> = checks.iter().map(u32::to_string).collect();
+    let line = format!("{}\n", line.join(" "));
+    let linked = || -> io::Result<File> {
+        let mut file = table.unnamed()?;
+        file.write_all(line.as_bytes())?;
+        file.lock()?;
+        table.link(&file, OsStr::new(&name))?;
+        Ok(file)
+    };
+    match linked() {
+        Ok(file) => Ok(Some(file)),
         Err(failed) => Err((Some(name), failed)),
     }
 }
