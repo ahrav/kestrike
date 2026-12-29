@@ -45,6 +45,7 @@ mod tape;
 
 mod adapter;
 mod hosted;
+mod page;
 mod program;
 mod settings;
 
@@ -54,6 +55,8 @@ mod adapter_tests;
 mod double_tests;
 #[cfg(test)]
 mod hosted_tests;
+#[cfg(test)]
+mod page_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]

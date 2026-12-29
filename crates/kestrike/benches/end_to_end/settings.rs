@@ -50,6 +50,9 @@ pub(crate) struct Settings {
     pub(crate) plan: PathBuf,
     pub(crate) tape: PathBuf,
     pub(crate) samples: PathBuf,
+    /// The command that answers the driver's asks of the volume's statistics page, an
+    /// absolute path, and `None` where the file names none.
+    pub(crate) page_command: Option<PathBuf>,
     pub(crate) tuning: Tuning,
     /// The longest the program waits for the first active session, in microseconds.
     pub(crate) start_wait_us: u64,
@@ -241,12 +244,19 @@ impl Settings {
         for name in OWNER {
             lines.number::<u64>(name)?;
         }
+        // The one name that a file may leave out.
+        let page_command = match lines.values.remove("page_command") {
+            None => None,
+            Some((_, path)) if path.starts_with('/') => Some(PathBuf::from(path)),
+            Some(_) => return Err("page_command is out of its form".to_owned()),
+        };
         match lines.values.values().map(|(at, _)| *at).min() {
             Some(at) => Err(format!("line {at} names no setting")),
             None => Ok(Settings {
                 plan,
                 tape,
                 samples,
+                page_command,
                 tuning,
                 start_wait_us,
                 config,

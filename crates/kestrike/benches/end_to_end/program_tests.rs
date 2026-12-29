@@ -12,6 +12,7 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use kestrike::native::hosted::{
@@ -24,8 +25,9 @@ use super::adapter::Adapter;
 use super::client::{Admission, Bound, Client, Counters, Decided, Decision};
 use super::double_tests::{Call, Double, Step};
 use super::driver::drive;
+use super::page_tests::{command, gone, living, runs};
 use super::plan::Plan;
-use super::program::{Behind, Order, behind, closed, entered, order, ran};
+use super::program::{Behind, Order, Unstarted, behind, closed, entered, order, ran, started};
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
 use super::settings_tests::{LINES, text};
@@ -58,7 +60,7 @@ const DRAWS: u32 = 16;
 
 /// A directory of one case, which the call that returned it created and which is removed with
 /// the value, also where an assertion of the case fails.
-struct CaseDirectory(PathBuf);
+pub(super) struct CaseDirectory(pub(super) PathBuf);
 
 impl Drop for CaseDirectory {
     fn drop(&mut self) {
@@ -71,7 +73,7 @@ impl Drop for CaseDirectory {
 /// a run that was killed leaves its directory, so a name of the PID alone can stand: the name
 /// holds a number drawn from the system as well, the directory is made by a call that fails
 /// on a name that stands, and a name that stands is drawn again.
-fn scratch(name: &str) -> CaseDirectory {
+pub(super) fn scratch(name: &str) -> CaseDirectory {
     let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let mut urandom = fs::File::open("/dev/urandom").expect("premise: /dev/urandom opens");
     for _ in 0..DRAWS {
@@ -892,4 +894,59 @@ fn a_page_command_that_leads_to_no_file_to_run_is_refused_by_its_setting_at_stat
         assert_eq!(read(&command), Some((2, Some(said))));
     }
     assert_eq!(read(&path("runs")), None);
+}
+
+/// NO PROCESS BEHIND THE START: with no `page_command` the program's starts make no child.
+/// With one, the client's start finds both children waiting, one of each edge, and the
+/// command has not run; the children that no ask reached end at their drop. A start that is
+/// refused and one that unwinds each leave no child at the return, and a child that is not
+/// made ends the run at status 2 with the setting's name and the system's word, here for a
+/// path longer than one word of a command line, and calls no start. A program that started
+/// its client first, kept a child across a refused start or named the path fails.
+#[test]
+fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails() {
+    let dir = scratch("started");
+    let command = command(&dir.0, "exit 0", "exit 0");
+    let mut order = ordered(false, &dir.0.join("samples"));
+    assert!(matches!(started(&order, |_| Ok(())), Ok(((), None))));
+    order.settings.page_command = Some(command.clone());
+    let Ok((born, children)) = started(&order, |_| Ok(living(&dir.0))) else {
+        panic!("the children and the client start");
+    };
+    let edges: Vec<&str> = born.iter().map(|(_, words)| &words[4][..]).collect();
+    assert_eq!(
+        BTreeSet::from_iter(edges),
+        BTreeSet::from(["close", "open"])
+    );
+    assert!(born.len() == 2 && children.is_some() && runs(&command).is_empty());
+    drop(children);
+    assert!(living(&dir.0).is_empty() && gone(&born));
+
+    let mut born = Vec::new();
+    let refused = started(&order, |_| -> Result<(), StartError> {
+        born = living(&dir.0);
+        Err(StartError::Started)
+    });
+    assert!(matches!(
+        refused,
+        Err(Unstarted::Client(StartError::Started))
+    ));
+    assert!(born.len() == 2 && living(&dir.0).is_empty() && gone(&born));
+    let unwinds = |_| -> Result<(), StartError> { panic!("the start unwinds") };
+    let unwound = catch_unwind(AssertUnwindSafe(|| started(&order, unwinds).is_ok()));
+    assert!(unwound.is_err() && living(&dir.0).is_empty());
+
+    // One word of a command line holds at most 32 pages, and a page at most 64 KiB.
+    let long = format!("{}/{}", dir.0.display(), "k".repeat(4 << 20));
+    order.settings.page_command = Some(PathBuf::from(long));
+    let unmade = started(&order, |_| -> Result<(), StartError> {
+        panic!("no client is started")
+    });
+    // The system's word for a list of words that is too long, E2BIG.
+    let said = format!(
+        "page_command did not start: {}",
+        io::Error::from_raw_os_error(7)
+    );
+    assert!(matches!(unmade, Err(Unstarted::Children((2, Some(reason)))) if reason == said));
+    assert!(living(&dir.0).is_empty());
 }

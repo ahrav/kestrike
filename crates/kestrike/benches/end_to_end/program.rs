@@ -81,15 +81,16 @@ use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt as _};
 use std::path::Path;
 use std::process::ExitCode;
 
-use kestrike::native::hosted::{StartError, StopReport, start};
+use kestrike::native::hosted::{Config, StartError, StopReport, start};
 use sha2::{Digest as _, Sha256};
 
 use super::adapter::{Adapter, Hosted, Statuses};
 use super::driver::{Stop, drive};
+use super::page::{self, Children};
 use super::plan::Plan;
 use super::samples::{Cause, Pair, Patches, Phase};
 use super::settings::Settings;
@@ -142,11 +143,12 @@ impl<W: Write> Write for Hashed<W> {
 /// # Errors
 ///
 /// The sentence of a usage or an input fault: words outside the usage, a digest out of its
-/// form, a file that is not read or is refused by its reader, and a count of the adapter's
+/// form, a file that is not read or is refused by its reader, a `page_command` that leads to
+/// no regular file with an execute bit, and a count of the adapter's
 /// slots under the plan's concurrency, with which a run could not hold the workload's width.
 /// A fault of the settings file names it by its path, which the words give; a fault of the
-/// plan or of the tape names the setting, and holds no byte of the path the settings file
-/// gives for it.
+/// plan, of the tape or of the command names the setting, and holds no byte of the path the
+/// settings file gives for it.
 pub(super) fn order(args: &[OsString], client: Pair) -> Result<Order, String> {
     let words: Option<Vec<&str>> = args.iter().map(|word| word.to_str()).collect();
     let words = words.ok_or(USAGE)?;
@@ -162,9 +164,11 @@ pub(super) fn order(args: &[OsString], client: Pair) -> Result<Order, String> {
     let named = |reason: &dyn Display| format!("{}: {reason}", file.display());
     let text = fs::read_to_string(file).map_err(|error| named(&error))?;
     let settings = Settings::read(&text).map_err(|reason| named(&reason))?;
+    let unread = |setting: &str, error: &io::Error| {
+        format!("the file of the setting {setting} is not read: {error}")
+    };
     let read = |setting: &str, path: &Path| {
-        let text = fs::read_to_string(path);
-        text.map_err(|error| format!("the file of the setting {setting} is not read: {error}"))
+        fs::read_to_string(path).map_err(|error| unread(setting, &error))
     };
     let refused =
         |setting: &str, reason: String| format!("the file of the setting {setting}: {reason}");
@@ -172,6 +176,15 @@ pub(super) fn order(args: &[OsString], client: Pair) -> Result<Order, String> {
     let plan = plan.map_err(|reason| refused("plan", reason))?;
     let tape = Tape::read(&read("tape", &settings.tape)?, plan);
     let tape = tape.map_err(|reason| refused("tape", reason))?;
+    if let Some(command) = &settings.page_command {
+        // The path is followed to its file, whose kind and mode are read and no byte of it.
+        let file = fs::metadata(command);
+        let file = file.map_err(|error| unread("page_command", &error))?;
+        if !file.is_file() || file.permissions().mode() & 0o111 == 0 {
+            let unfit = "no regular file with an execute bit".to_owned();
+            return Err(refused("page_command", unfit));
+        }
+    }
     let (slots, width) = (settings.tuning.slots, tape.plan().concurrency());
     if slots < width {
         return Err(format!(
@@ -223,6 +236,38 @@ pub(super) fn entered(
     }
     let order = client.and_then(|client| order(args, client));
     order.map_err(|reason| (2, Some(reason)))
+}
+
+/// Why a run has no client.
+pub(super) enum Unstarted {
+    /// A child of `page_command` was not made, and no client was started: the run's end, at
+    /// status 2, whose sentence names the setting and holds the system's word.
+    Children(Ended),
+    /// The client's start was refused, and both children have ended.
+    Client(StartError),
+}
+
+/// The program's starts in their order: the two children of `page_command`, where the
+/// settings name one, and only behind them the client, through `start`, so the program
+/// creates no process behind its client's start. A run with no `page_command` has no child.
+///
+/// # Errors
+///
+/// A child that was not made, ahead of any call of `start`; and the refusal of `start`,
+/// behind the end of both children, which the return drops.
+pub(super) fn started<R>(
+    order: &Order,
+    start: impl FnOnce(Config) -> Result<R, StartError>,
+) -> Result<(R, Option<Children>), Unstarted> {
+    let run = order.tape.plan().run();
+    let command = order.settings.page_command.as_deref();
+    let children = command.map(|command| Children::start(command, run, page::WAIT_US));
+    let children = children.transpose().map_err(|error| {
+        let reason = format!("page_command did not start: {error}");
+        Unstarted::Children((2, Some(reason)))
+    })?;
+    let client = start(order.settings.config.clone()).map_err(Unstarted::Client)?;
+    Ok((client, children))
 }
 
 /// The run of `order` behind the client's start, over `hosted`: waits for the first active
@@ -379,9 +424,10 @@ pub(crate) fn main() -> ExitCode {
             Ok(order) => order,
             Err(ended) => return closed(ended, &mut err),
         };
-        let runtime = match start(order.settings.config.clone()) {
-            Ok(runtime) => runtime,
-            Err(refused) => match behind(Err(&refused)) {
+        let (runtime, children) = match started(&order, start) {
+            Ok(started) => started,
+            Err(Unstarted::Children(ended)) => return closed(ended, &mut err),
+            Err(Unstarted::Client(refused)) => match behind(Err(&refused)) {
                 Behind::Stays(why) => stay(why, &mut err),
                 Behind::Ends(status) => {
                     let reason = format!("the hosted client did not start: {refused:?}");
@@ -391,7 +437,10 @@ pub(crate) fn main() -> ExitCode {
         };
         // The run's lines and its sentence are written ahead of the stop: behind a stop that
         // returns no release the program writes its one sentence more and stays.
-        let status = closed(ran(runtime.handle(), &order, &mut io::stdout()), &mut err);
+        let ended = ran(runtime.handle(), &order, &mut io::stdout());
+        // Both children end here, ahead of the client's stop.
+        drop(children);
+        let status = closed(ended, &mut err);
         match behind(Ok((&runtime.stop(), status))) {
             Behind::Ends(status) => status,
             Behind::Stays(why) => stay(why, &mut err),

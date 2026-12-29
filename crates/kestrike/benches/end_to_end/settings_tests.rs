@@ -93,6 +93,7 @@ fn the_reader_gives_each_value_its_field_and_each_whole_number_its_member() {
     let paths = [&settings.plan, &settings.tape, &settings.samples];
     let named = ["/run/plan", "/run/tape", "/run/samples"];
     assert_eq!(paths.map(|path| path.as_path()), named.map(Path::new));
+    assert_eq!(settings.page_command, None);
     let tuning = settings.tuning;
     let waits = (tuning.get_wait_us, tuning.put_wait_us, tuning.pause_us);
     assert_eq!((tuning.slots, waits), (4, (1_000_001, 1_000_002, 1_003)));
@@ -208,7 +209,10 @@ fn page_command_may_stand_once_as_an_absolute_path_and_adds_no_member() {
     let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
     let with = |value: &str| format!("{}page_command {value}\n", text(&LINES));
     let read = Settings::read(&with("/opt/kestrike/page command"));
-    assert_eq!(read.map(|settings| settings.members.len()), Ok(49));
+    let read = read.expect("a file with the name reads");
+    let command = Path::new("/opt/kestrike/page command");
+    assert_eq!(read.page_command.as_deref(), Some(command));
+    assert_eq!(read.members.len(), 49);
     for value in [key, &format!("bin/{key}"), ""] {
         let refused = Settings::read(&with(value)).err();
         let formed = "page_command is out of its form";

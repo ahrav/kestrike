@@ -1,0 +1,289 @@
+//! The two children that answer the driver's asks of the volume's statistics page, one for the
+//! open of the saturation's span and one for its close, and the form an answer is held to.
+//!
+//! Each child is `/bin/sh -c 'read -r go && exec "$0" "$@"' COMMAND EDGE RUN`: `COMMAND` is
+//! the path the settings file names as `page_command`, `EDGE` is `open` or `close`, and `RUN`
+//! is the plan's run. Its standard input is a pipe, its standard output one end of a socket
+//! pair whose other end this program reads without blocking, and its standard error
+//! `/dev/null`, since a shell that cannot run the command prints the command's path there.
+//! An ask writes one line into its edge's pipe and closes the pipe. The waiting shell then
+//! becomes the command, which finds its standard input at its end. The answer is what the
+//! command wrote on its standard output by its own end: it is taken where the command ended
+//! with status 0, inside the wait, and the bytes are one reading of that edge in the form.
+//!
+//! The form is the raw volume case's own spelling, with no space, each line ended by a line
+//! feed, and the edge's own word in `page`. A reading that returned a page is three lines,
+//! `{"page":EDGE,"asked_us":N,"returned_us":N,"sequence":N,"read":{"ops":N,"bytes":N,
+//! "time_us":N},"write":{"ops":N,"bytes":N,"time_us":N},"exceeded":{"volume_iops_us":N,
+//! "volume_throughput_us":N,"instance_iops_us":N,"instance_throughput_us":N}}`,
+//! `{"page_read_latency":[[N,N,C],...]}` and `{"page_write_latency":[[N,N,C],...]}`: each
+//! number in its own digits within `u64`, and each histogram at most 64 bins of three
+//! numbers, the count within `u32`. A reading that gave none is the one line
+//! `{"page":EDGE,"state":STATE,"failed":REASON}`, with a state of the closed set and a reason
+//! of one character or more that holds no quote, no backslash and no control character.
+//!
+//! Invariants owned by this module:
+//!
+//! - NO PROCESS BEHIND THE START: [`Children::start`] creates both children, and the program
+//!   calls it ahead of its client's start. An ask creates none: the shell that waited becomes
+//!   the command. So the program copies its address space at no time from that start on.
+//! - NO CHILD OUTLIVES ITS RUN: a child whose ask gave no answer is killed and reaped as the
+//!   ask returns. The drop of a child that was not asked closes its pipe, which ends a shell
+//!   that waits, kills the child where it still runs and reaps it, and the drop of
+//!   [`Children`] drops both. A process that the command itself started is the command's to
+//!   end: this program knows none, and one that outlives the command and holds the command's
+//!   standard output writes into a socket that nothing reads.
+//! - A BOUNDED ASK: an ask returns once the command has ended or the caller's clock reads the
+//!   wait or more behind the ask's line, whichever its look finds first. Between two looks
+//!   the thread parks for one millisecond, and a look reads the command's status and then,
+//!   without blocking, what the socket holds, more than 16 KiB of which is no answer.
+//! - ONLY THE FORM: an ask hands over an answer as the lines [`formed`] took and no other, so
+//!   no line of a command reaches the samples file outside the form.
+//! - NO BYTE OF THE PATH: no sentence and no line of this module holds a byte of the
+//!   command's path, which is a value of the settings file.
+
+use std::io::{self, Read as _, Write as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use super::client::Bound;
+
+/// The longest an ask waits for its answer, in microseconds of the caller's clock.
+pub(crate) const WAIT_US: u64 = 20_000_000;
+
+/// The most bytes an answer holds.
+const ANSWER_MAX: usize = 16 * 1024;
+
+/// The most bins a histogram of a page holds, the raw volume case's bound.
+const BINS_MAX: usize = 64;
+
+/// The states of a reading that gave no page, the closed set of the raw volume case's `state`.
+const STATES: [&str; 5] = ["unanswered", "out-of-sequence", "unasked", "lost", "failed"];
+
+/// The pause between two looks at a child that has not ended.
+const PAUSE: Duration = Duration::from_millis(1);
+
+/// What a waiting shell runs: it reads the ask's line and becomes the command, with the edge
+/// and the run as the command's words. A pipe that closes with no line ends the shell.
+const WAITS: &str = r#"read -r go && exec "$0" "$@""#;
+
+/// A page's first line behind the word of its edge, with `#` in the place of each number.
+const COUNTS: &str = r##"","asked_us":#,"returned_us":#,"sequence":#,"read":{"ops":#,"bytes":#,"time_us":#},"write":{"ops":#,"bytes":#,"time_us":#},"exceeded":{"volume_iops_us":#,"volume_throughput_us":#,"instance_iops_us":#,"instance_throughput_us":#}}"##;
+
+/// No answer: the ask's line was not written.
+const NO_ASK: &str = "page_command took no ask";
+
+/// No answer: the command had not ended as the clock read the wait behind the ask's line.
+const PASSED: &str = "page_command passed its wait";
+
+/// No answer: the command ended with a status above 0 or by a signal.
+const STATUS: &str = "page_command ended with another status than 0";
+
+/// No answer: the command's bytes are no reading of the edge in the form, more than
+/// [`ANSWER_MAX`] bytes and bytes that are not read among them.
+const FORM: &str = "page_command answered outside the form";
+
+/// The word of the edge at `bound` of the saturation's span.
+fn word(bound: Bound) -> &'static str {
+    match bound {
+        Bound::Begin => "open",
+        Bound::End => "close",
+    }
+}
+
+/// What stands behind the number that opens `text`, where it is one digit or more with no
+/// zero ahead of another digit and spells a number at or under `max`.
+fn number(text: &str, max: u64) -> Option<&str> {
+    let rest = text.trim_start_matches(|digit: char| digit.is_ascii_digit());
+    let number = &text[..text.len() - rest.len()];
+    let own = number == "0" || !number.starts_with('0');
+    let within = number.parse().is_ok_and(|number: u64| number <= max);
+    (own && within).then_some(rest)
+}
+
+/// Whether `text` is `form` with a number in the place of each `#`, within `u64`, and of each
+/// `%`, within `u32`, as [`number`] takes one.
+fn numbered(text: &str, form: &str) -> bool {
+    let mut rest = Some(text);
+    for part in form.split_inclusive(['#', '%']) {
+        let (spelled, max) = match (part.strip_suffix('#'), part.strip_suffix('%')) {
+            (Some(spelled), _) => (spelled, Some(u64::MAX)),
+            (_, Some(spelled)) => (spelled, Some(u64::from(u32::MAX))),
+            _ => (part, None),
+        };
+        rest = rest.and_then(|rest| rest.strip_prefix(spelled));
+        if let Some(max) = max {
+            rest = rest.and_then(|rest| number(rest, max));
+        }
+    }
+    rest == Some("")
+}
+
+/// Whether `line` is the line of the histogram `name`: at most [`BINS_MAX`] bins, each two
+/// bounds within `u64` and a count within `u32`.
+fn binned(line: &str, name: &str) -> bool {
+    // A line that holds a bin opens `[[` once, and `],[` stands between each two bins.
+    let bins = line.matches("[[").count() + line.matches("],[").count();
+    let form = || format!("{{\"{name}\":[{}]}}", vec!["[#,#,%]"; bins].join(","));
+    bins <= BINS_MAX && numbered(line, &form())
+}
+
+/// Whether `line` is the one line of a reading of the edge `word` that gave no page.
+fn pageless(line: &str, word: &str) -> bool {
+    let reason = STATES.iter().find_map(|state| {
+        let opens = format!("{{\"page\":\"{word}\",\"state\":\"{state}\",\"failed\":\"");
+        line.strip_prefix(&opens[..])?.strip_suffix("\"}")
+    });
+    let escaped = |held: char| held == '"' || held == '\\' || held.is_control();
+    reason.is_some_and(|reason| !reason.is_empty() && !reason.contains(escaped))
+}
+
+/// ONLY THE FORM: the lines of `answer`, each without its line feed, where `answer` is at
+/// most [`ANSWER_MAX`] bytes and one reading of the edge at `bound` in the form the module's
+/// text states, and `None` for every other answer.
+pub(crate) fn formed(answer: &[u8], bound: Bound) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(answer).ok();
+    let text = text.filter(|_| answer.len() <= ANSWER_MAX)?;
+    let lines: Vec<&str> = text.strip_suffix('\n')?.split('\n').collect();
+    let word = word(bound);
+    let taken = match lines[..] {
+        [counts, read, write] => {
+            numbered(counts, &format!("{{\"page\":\"{word}{COUNTS}"))
+                && binned(read, "page_read_latency")
+                && binned(write, "page_write_latency")
+        }
+        [line] => pageless(line, word),
+        _ => false,
+    };
+    taken.then(|| lines.into_iter().map(str::to_owned).collect())
+}
+
+/// Appends to `answer` what `from` holds, without blocking, until `answer` holds more than
+/// [`ANSWER_MAX`] bytes. Returns false where a read fails.
+fn look(from: &mut UnixStream, answer: &mut Vec<u8>) -> bool {
+    let mut bytes = [0; 4096];
+    while answer.len() <= ANSWER_MAX {
+        match from.read(&mut bytes) {
+            Ok(0) => return true,
+            Ok(count) => answer.extend_from_slice(&bytes[..count]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return true,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// One child, from its start to its end: the shell that waits, with the pipe of its ask as
+/// its standard input, and this program's end of the socket pair that the child writes into.
+struct Edge {
+    child: Child,
+    answer: UnixStream,
+}
+
+impl Edge {
+    /// Starts the shell that waits to become `command` with the words `word` and `run`.
+    fn start(command: &Path, word: &str, run: &str) -> io::Result<Edge> {
+        let (answer, written) = UnixStream::pair()?;
+        answer.set_nonblocking(true)?;
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", WAITS]).arg(command).args([word, run]);
+        shell.stdin(Stdio::piped()).stderr(Stdio::null());
+        let child = shell.stdout(OwnedFd::from(written)).spawn()?;
+        Ok(Edge { child, answer })
+    }
+
+    /// A BOUNDED ASK: writes the ask's line, closes the pipe and looks at the child until the
+    /// command has ended or `now_us` reads `wait_us` or more behind the line.
+    ///
+    /// # Errors
+    ///
+    /// The reason of no answer. The child is then killed and reaped as the call returns.
+    fn asked(
+        mut self,
+        bound: Bound,
+        wait_us: u64,
+        now_us: impl Fn() -> u64,
+    ) -> Result<Vec<String>, &'static str> {
+        // The pipe closes behind the line, with the closure's return.
+        let pipe = self.child.stdin.take();
+        if !pipe.is_some_and(|mut pipe| pipe.write_all(b"go\n").is_ok()) {
+            return Err(NO_ASK);
+        }
+        let (began_us, mut answer) = (now_us(), Vec::new());
+        loop {
+            // The status is read ahead of the socket, so the look that finds the command
+            // ended holds every byte the command wrote. A status that is not read is none.
+            let ended = self.child.try_wait().ok().flatten();
+            let read = look(&mut self.answer, &mut answer);
+            match ended {
+                Some(status) if !status.success() => return Err(STATUS),
+                Some(_) => return formed(&answer, bound).filter(|_| read).ok_or(FORM),
+                None if !read || answer.len() > ANSWER_MAX => return Err(FORM),
+                None => {}
+            }
+            if now_us().saturating_sub(began_us) >= wait_us {
+                return Err(PASSED);
+            }
+            std::thread::park_timeout(PAUSE);
+        }
+    }
+}
+
+impl Drop for Edge {
+    /// NO CHILD OUTLIVES ITS RUN: closes the pipe where it is open, kills the child where it
+    /// has not been reaped and reaps it.
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The two children of one run, each until its ask, with the wait of an ask.
+pub(crate) struct Children {
+    open: Option<Edge>,
+    close: Option<Edge>,
+    wait_us: u64,
+}
+
+impl Children {
+    /// NO PROCESS BEHIND THE START: starts the child of the open and the child of the close,
+    /// each waiting to become `command` with its edge's word and `run`. An ask waits `wait_us`
+    /// at the most.
+    ///
+    /// # Errors
+    ///
+    /// The system's word for a socket pair, a pipe or a child that is not made. A child that
+    /// started ahead of the fault has ended.
+    pub(crate) fn start(command: &Path, run: &str, wait_us: u64) -> io::Result<Children> {
+        let open = Edge::start(command, word(Bound::Begin), run)?;
+        let close = Edge::start(command, word(Bound::End), run)?;
+        Ok(Children {
+            open: Some(open),
+            close: Some(close),
+            wait_us,
+        })
+    }
+
+    /// Asks the child of the edge at `bound` and returns the lines of its answer, on the
+    /// clock `now_us`, as [`Edge::asked`] does. An edge takes one ask.
+    ///
+    /// # Errors
+    ///
+    /// The reason of no answer, in words that hold no byte of the command's path.
+    pub(crate) fn ask(
+        &mut self,
+        bound: Bound,
+        now_us: impl Fn() -> u64,
+    ) -> Result<Vec<String>, &'static str> {
+        let edge = match bound {
+            Bound::Begin => self.open.take(),
+            Bound::End => self.close.take(),
+        };
+        edge.ok_or(NO_ASK)?.asked(bound, self.wait_us, now_us)
+    }
+}
