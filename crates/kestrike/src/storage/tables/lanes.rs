@@ -16,11 +16,6 @@
 //!   deadline and, as the pool's kept run, the units of the longest `Held::Direct` extent a lane installed.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so a fold whose `turn` is `None`
 //!   equals installing the same bindings one at a time in lane order.
-//! - TAIL-BY-SESSION: at a load's last install tick, the fold receives the load's writer session and, once every
-//!   lane is spliced, rotates the policy list so that its tail is the first linked slot at or above
-//!   [`drawn_slot`] for that session, wrapping to slot zero. The rotation keeps the list's cyclic order, so the
-//!   policy links equal the one-at-a-time install's rotated to the same tail. The search reads each slot's word at
-//!   most once.
 //! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
 
 use std::sync::MutexGuard;
@@ -35,7 +30,7 @@ use super::super::record::{RecordIdentity, admits};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
-use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY};
+use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY, VISITED};
 use super::Tables;
 
 /// One lane's share of the slot tables for slots `[start, end)`.
@@ -165,8 +160,8 @@ impl<'t> Tables<'t> {
     }
 
     /// Folds the lanes' pending effects into the tables, in lane order, consuming each, and returns whether the earliest deadline
-    /// lowered, which the caller publishes. `turn` holds the writer session at a load's last install tick and `None`
-    /// at every earlier fold (TAIL-BY-SESSION).
+    /// lowered, which the caller publishes. `turn` holds the writer session at the load's last install tick and is
+    /// `None` at every earlier fold.
     pub(in crate::storage) fn fold_lanes(
         &mut self,
         live: &Pool,
@@ -206,11 +201,7 @@ impl<'t> Tables<'t> {
             if self.places() != 0 {
                 self.link_by_place();
             } else {
-                let drawn = drawn_slot(writer, slots);
-                let linked = |&slot: &usize| word::checked(self.records[slot].word()) & LINKED != 0;
-                if let Some(member) = (drawn..slots).chain(0..drawn).find(linked) {
-                    self.cut_at(member as u32);
-                }
+                self.link_from(drawn_slot(writer, slots));
             }
         }
         live.insert_step.store(clock, Ordering::Relaxed);
@@ -256,19 +247,27 @@ impl<'t> Tables<'t> {
         self.domain.hand = POLICY_NONE;
     }
 
-    /// Rotates the domain's list so that `member` is its tail and `member`'s tail-side neighbour its head, which
-    /// joins the old head and the old tail. A `member` that is the tail stays.
-    fn cut_at(&mut self, member: u32) {
-        let (head, tail) = (self.domain.head, self.domain.tail);
-        let below = self.policy_next[member as usize];
-        if below == POLICY_NONE {
-            return;
+    /// Links the domain's members in the order of the slots `from..slots` and then `0..from`: the first linked
+    /// slot in scan order becomes the tail, and `link_from` clears `domain.hand`.
+    fn link_from(&mut self, from: usize) {
+        let slots = self.records.len();
+        let (mut tail, mut newest) = (POLICY_NONE, POLICY_NONE);
+        for slot in (from..slots).chain(0..from) {
+            if word::checked(self.records[slot].word()) & LINKED == 0 {
+                continue;
+            }
+            self.policy_next[slot] = newest;
+            match newest {
+                POLICY_NONE => tail = slot as u32,
+                older => self.records[older as usize].set_prev(slot as u32),
+            }
+            newest = slot as u32;
         }
-        self.records[head as usize].set_prev(tail);
-        self.policy_next[tail as usize] = head;
-        self.policy_next[member as usize] = POLICY_NONE;
-        self.records[below as usize].set_prev(POLICY_NONE);
-        (self.domain.tail, self.domain.head) = (member, below);
+        if newest != POLICY_NONE {
+            self.records[newest as usize].set_prev(POLICY_NONE);
+        }
+        (self.domain.tail, self.domain.head) = (tail, newest);
+        self.domain.hand = POLICY_NONE;
     }
 }
 
@@ -377,8 +376,9 @@ impl Lane<'_> {
         }
         self.next[local] = folded.head;
         folded.head = slot as u32;
-        let installed =
-            u64::from(id.incarnation()) | SlotState::Resident.bits() | MARKER | word::REF | LINKED;
+        let mark = if restored.visited { VISITED } else { 0 };
+        let resident = SlotState::Resident.bits() | MARKER | word::REF | LINKED;
+        let installed = u64::from(id.incarnation()) | resident | mark;
         // The exchange is the release a reader's acquire validation of the slot pairs with, so every fact written above
         // is visible to a reader holding this incarnation's right.
         let exchanged =

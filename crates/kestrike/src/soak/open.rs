@@ -46,9 +46,8 @@ pub(crate) fn format<P: Platform, D: Disk>(
     if !window_open(volume) {
         return Ok(());
     }
-    let id = match nonce_from(os_entropy) {
-        Ok(id) => FormatId(id),
-        Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
+    let Ok(id) = nonce_from(os_entropy) else {
+        return Err(metadata(volume.format_undrawn()));
     };
     if !window_open(volume) {
         return Ok(());
@@ -56,13 +55,12 @@ pub(crate) fn format<P: Platform, D: Disk>(
     #[cfg(test)]
     AT_LABEL_WRITE.with_borrow_mut(|hook| hook.take().map(|mut hook| hook()));
     records
-        .write_label(volume.tenure(), id, LabelState::Pending)
+        .write_label(volume.tenure(), FormatId(id), LabelState::Pending)
         .map_err(|error| self::records(&error))?;
-    let formatted = volume.format_from(|bytes| {
-        *bytes = id.0;
-        Ok(())
-    });
-    formatted.map_err(metadata)
+    match records.enrolled() {
+        Some(read) => volume.format_under(read).map_err(metadata),
+        None => Err(SoakFailure::Label),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,8 +130,8 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
     if !window_open(volume) {
         return Ok(None);
     }
-    match labeled(volume, records, true)? {
-        None => {}
+    let records = match labeled(volume, records, true)? {
+        None => None,
         Some((Own::Matched, records)) => {
             match commit(volume, records)? {
                 Some(true) => {}
@@ -144,11 +142,16 @@ pub(crate) fn begin_replay<P: Platform, D: Disk>(
             if !window_open(volume) {
                 return Ok(None);
             }
+            Some(records)
         }
         Some(_) => return Ok(None),
-    }
+    };
     let feed = volume.storage().feed_contract();
-    Ok(Some(volume.begin_replay(feed, 0).is_ok()))
+    let begun = match records.as_deref().and_then(Renewal::enrolled) {
+        Some(read) => volume.begin_replay_under(read, feed, 0),
+        None => volume.begin_replay(feed, 0),
+    };
+    Ok(Some(begun.is_ok()))
 }
 
 #[cfg(test)]
@@ -264,7 +267,7 @@ pub(super) fn format_kept<P: Platform, D: Disk>(
         StoreLabel::Pending(id) => id,
         _ => match nonce_from(os_entropy) {
             Ok(id) => FormatId(id),
-            Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
+            Err(_) => return Err(metadata(volume.format_undrawn())),
         },
     };
     label

@@ -222,6 +222,8 @@ mod env;
 mod env_latch_tests;
 #[cfg(test)]
 mod env_tests;
+#[cfg(test)]
+mod frame_held_tests;
 mod handoff;
 pub mod hosted;
 #[cfg(test)]
@@ -243,6 +245,8 @@ mod recovery;
 mod registration;
 #[cfg(test)]
 pub(crate) mod registration_tests;
+#[cfg(test)]
+mod registration_threads_tests;
 mod watchdog;
 #[cfg(test)]
 pub(crate) mod watchdog_tests;
@@ -256,7 +260,7 @@ mod wire_tests;
 
 pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
-    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up,
+    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up, short_pool,
 };
 #[cfg(test)]
 pub(crate) use bringup::{Native, Stages, run};
@@ -267,14 +271,15 @@ pub use burst::{
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, start_port,
-    stations, stop_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, marked_eni,
+    start_port, stations, stop_port,
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use device_file::{DeviceFile, Unopened};
-pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode};
+pub(crate) use dma::NativeDma;
+pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, OpenRoads};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
@@ -282,7 +287,7 @@ pub use ena::{
 };
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
-pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
+pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;

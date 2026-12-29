@@ -144,7 +144,9 @@
 //!   `P` counts payload units,
 //!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
 //!   object: each resident of `c` units lowers the free units by `c`, and maintenance looks for
-//!   a victim while the sum of free units and units from evictions in flight is below the low-unit mark. The lab
+//!   a victim while the sum of free units and units from evictions in flight is below the low-unit mark.
+//!   Maintenance also evicts while the longest free run is below the
+//!   storage's kept run, so maintenance can evict even when free units meet the low-unit mark. The lab
 //!   configuration keeps its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
 //!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
@@ -172,10 +174,14 @@ use std::time::Duration;
 use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
+use super::inputs::Inputs;
 use super::lane::Plane;
+use super::supervise::{SPACED_NAME, spaced_of};
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
+use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
+use crate::failover::poll::Holder;
 use crate::failover::records::{
     Layout, MAX_CHAIN, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix, UNIT_ENTRIES,
     VolumeRecord, delta_blocks, prefix_floor, slot_units,
@@ -183,6 +189,7 @@ use crate::failover::records::{
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
+use crate::net::ownership::Shard;
 use crate::net::{
     Caps, EndpointConfig, EndpointConfigError, FRAGMENT_LEN, FollowConfig, OwnerConfig, PutConfig,
     ServeConfig,
@@ -191,7 +198,7 @@ use crate::net::{
 use crate::storage::checkpoint::{
     PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
 };
-use crate::storage::device::MAX_COMMAND;
+use crate::storage::device::{MAX_COMMAND, kind_block_write};
 use crate::storage::page_coverage::loaded_within;
 use crate::storage::portable::{ProviderShape, StartReading};
 
@@ -200,9 +207,9 @@ use crate::storage::{
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
     HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
     PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
-    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
-    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
-    VolumeWatermarks,
+    ReservationLimits, ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage,
+    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
+    VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -249,9 +256,10 @@ const SPARE: u32 = 64;
 /// The retired allowance caps the REMOVE charge at `payload / ALLOWANCE_SHARE` to limit its contribution to the
 /// low-unit mark on small volumes.
 const ALLOWANCE_SHARE: u64 = 128;
-/// Maintenance targets the greater of `slots - keys` and one free slot per `SLOT_SHARE` total slots, with the
-/// proportional target capped at `FREE_SLOTS_MOST`.
-const SLOT_SHARE: usize = 1024;
+/// Maintenance targets the greater of `slots - keys` and one free slot per `share` slots, where `share` is the
+/// device kind's `AttachShape::free_slot_share`. The share-based target counts at most
+/// `SLOT_SHARE * FREE_SLOTS_MOST` slots; `SLOT_SHARE` is the unmapped device's share.
+const SLOT_SHARE: usize = AttachShape::free_slot_share(AttachShape::UNMAPPED);
 const FREE_SLOTS_MOST: usize = 1024;
 const ENGINE_WORDS: &str = "the engine budget is `engine_bytes`; the charge grows with the entry \
     cap, `keys_max` and the spare slots, and with the units of `volume_bytes`, so fewer keys or a \
@@ -345,12 +353,7 @@ fn tick_of(shaped: &Shaped, today: AttachShape) -> TickConfig {
 /// calls it with the lower shape of a driver that keeps fewer commands than the plan asked, whose table the
 /// plan's bursts would pass.
 pub(crate) fn lowered_tick(tick: TickConfig, shaped: &Shaped) -> TickConfig {
-    let depth = u32::from(shaped.shape.table_depth);
-    TickConfig {
-        submit_burst: tick.submit_burst.min(depth),
-        terminal_burst: tick.terminal_burst.min(depth),
-        ..tick
-    }
+    tick.held_to(shaped.shape.table_depth)
 }
 const BUDGET: usize = 1 << 30;
 const COVERAGE_SHARE: usize = 5;
@@ -362,8 +365,8 @@ pub const fn coverage_ceiling() -> u64 {
 }
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
-/// These bounds apply to delta regions of at least [`SUFFIX_REGION`] blocks. A mapped device's kind determines
-/// `flush_ns`; otherwise the plan uses `SUFFIX.limits.flush_ns`.
+/// [`suffix_bounds`] uses [`SUFFIX`] with the device kind's `flush_ns` when `SUFFIX_REGION <= region < held`, where
+/// `held` is the block requirement of the kind's row.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 1,
@@ -384,10 +387,26 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
     margin: 32,
 };
 
-fn suffix_bounds(flush_ns: u64, region: u64) -> SuffixBounds {
-    let bounds = match SUFFIX_REGION <= region {
-        true => SUFFIX,
-        false => SUFFIX_SMALL,
+/// The device kind supplies the row's `uncertified` and `queue` limits through `AttachShape::suffix_uncertified` and
+/// `AttachShape::suffix_queue`. With `step = uncertified` and `margin = uncertified / 2`, `suffix_bounds` returns
+/// the row when `held <= region`, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
+/// arithmetic. A smaller region takes [`SUFFIX`] from [`SUFFIX_REGION`] blocks and [`SUFFIX_SMALL`] below it. Every
+/// result carries `flush_ns`.
+fn suffix_bounds(flush_ns: u64, (uncertified, queue): (u64, usize), region: u64) -> SuffixBounds {
+    let (step, margin) = (uncertified, uncertified / 2);
+    let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
+    let bounds = match (held <= region, SUFFIX_REGION <= region) {
+        (true, _) => SuffixBounds {
+            limits: SuffixLimits {
+                queue_blocks: queue,
+                uncertified,
+                ..SUFFIX.limits
+            },
+            step,
+            margin,
+        },
+        (false, true) => SUFFIX,
+        (false, false) => SUFFIX_SMALL,
     };
     SuffixBounds {
         limits: SuffixLimits {
@@ -436,13 +455,23 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
+/// Returns the calling thread's permitted CPUs other than the returned CPU, and that CPU. The returned CPU is the
+/// one the thread runs on where its number is below the native environment's core limit, and the thread's lowest
+/// permitted CPU below the limit otherwise.
+///
 /// # Errors
 ///
-/// The words of a read that failed, and of a thread that is permitted no second CPU.
+/// The words of a read that failed, of a thread that runs at or above the limit and is permitted no CPU below
+/// it, and of a thread that is permitted no second CPU.
 pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
+    recovery_cpus_below(spdk_sys::RTE_MAX_LCORE)
+}
+
+/// [`recovery_cpus`] with `limit` as the native environment's bound on a core's number.
+pub(crate) fn recovery_cpus_below(limit: u32) -> Result<(CpuSet, u32), String> {
     let mut cpus = CpuSet::current().map_err(|error| format!("recovery CPUs: {error}"))?;
     let owner =
-        crate::soak::current_cpu().ok_or("recovery CPUs: the thread's CPU does not read")?;
+        crate::soak::core_below(limit).map_err(|words| format!("recovery CPUs: {words}"))?;
     cpus.remove(owner as usize);
     if cpus.is_empty() {
         return Err(format!(
@@ -559,7 +588,7 @@ fn warm_terms(
     payload: usize,
     guard: usize,
     buffer_bytes: u32,
-    (side, backing, place): (usize, usize, usize),
+    (side, backing, place, queue): (usize, usize, usize, usize),
 ) -> Option<usize> {
     let entries = layout.entries as usize;
     let limits = LoadLimits {
@@ -601,6 +630,7 @@ fn warm_terms(
         .and_then(|sum| sum.checked_add(side))
         .and_then(|sum| sum.checked_add(backing))
         .and_then(|sum| sum.checked_add(place))
+        .and_then(|sum| sum.checked_add(queue))
         .and_then(|sum| sum.checked_add(BUDGET / COVERAGE_SHARE))?;
     terms.checked_add(terms / TERMS_MARGIN)
 }
@@ -757,6 +787,7 @@ fn watermarked(
     mut config: StorageConfig,
     keys: usize,
     (requests, puts): (u32, u32),
+    share: usize,
 ) -> Result<(StorageConfig, ValidatedConfig), String> {
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
@@ -768,8 +799,8 @@ fn watermarked(
         .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)));
     let apart = (u64::from(requests) + 1).checked_mul(largest);
     let slots = config.volume.slot_count;
-    let free =
-        (slots.checked_sub(keys)).map(|spare| spare.max((slots / SLOT_SHARE).min(FREE_SLOTS_MOST)));
+    let shared = slots.min(SLOT_SHARE * FREE_SLOTS_MOST) / share.max(1);
+    let free = (slots.checked_sub(keys)).map(|spare| spare.max(shared));
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());
@@ -860,6 +891,9 @@ pub struct Plan {
     tick: TickConfig,
     reach: Reach,
     queue_pairs: u32,
+    /// A whole-drive `DeviceKind::Nvme` plan rejects volume names that identify a `Split`.
+    local: bool,
+    range: Option<(Split, Slice)>,
     layout: Layout,
     /// The storage's validated configuration, with the maintenance watermarks [`Plan::owner`] holds a storage
     /// to and the node mask the arena is placed on.
@@ -942,6 +976,10 @@ impl Plan {
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
+        let kept = (
+            AttachShape::suffix_uncertified(kind),
+            AttachShape::suffix_queue(kind),
+        );
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
@@ -966,6 +1004,7 @@ impl Plan {
         let requests = Requests::of(&shaped, config.clients.len());
         let walk_slots = AttachShape::walk_slots(kind);
         let pass = AttachShape::pass_share(kind);
+        let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
@@ -983,7 +1022,7 @@ impl Plan {
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
-        let suffix = suffix_bounds(flush_ns, region);
+        let suffix = suffix_bounds(flush_ns, kept, region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -1015,6 +1054,7 @@ impl Plan {
             read_ahead: shape.read_ahead,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
+            payload_parts,
             metadata_retries: 4,
             clock: CLOCK,
             feed: FEED,
@@ -1040,7 +1080,8 @@ impl Plan {
             volume,
         };
         let marked = (requests.slots(), requests.puts);
-        let (configured, storage) = watermarked(storage, keys, marked).map_err(&sizing)?;
+        let share = AttachShape::free_slot_share(kind);
+        let (configured, storage) = watermarked(storage, keys, marked, share).map_err(&sizing)?;
         let index = index(&storage, requests.puts as usize).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
         let charges = charges.map_err(|error| sizing(format!("storage: {error:?}")))?;
@@ -1084,7 +1125,8 @@ impl Plan {
         let guard = storage.volume().recovery.input_bytes;
         // `warm_terms` includes the charge measured by the first `CapturePolicy::new` call when sizing the
         // warm-start allowance.
-        let fixed = (side.used(), backing, storage.place_bytes());
+        let queue = suffix.limits.queue_blocks.saturating_mul(IO_UNIT);
+        let fixed = (side.used(), backing, storage.place_bytes(), queue);
         let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
         let passes = pass_bytes(&layout);
         let (Some(allowance), Some(headroom)) = (
@@ -1108,6 +1150,8 @@ impl Plan {
             tick: tick_of(&shaped, AttachShape::expected(kind, CHUNK)),
             reach,
             queue_pairs,
+            local: AttachShape::splits(kind),
+            range: None,
             layout,
             storage,
             index,
@@ -1148,6 +1192,50 @@ impl Plan {
         }
         planned.wired().map_err(refused(&WIRE))?;
         Ok(planned)
+    }
+
+    /// `of_range` configures the driver to serve `split.span(mapped.capacity)`.
+    pub fn of_range(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: &NvmeBinding,
+    ) -> Result<Self, Refused> {
+        let named = Split::of(&mapped.volume).filter(|_| AttachShape::splits(mapped.kind));
+        let Some((_, split)) = named else {
+            return Err(refused(&[])(format!(
+                "the mapped entry of kind {:?} under the name {} is no range of an `nvme` drive: a \
+                 range's name is `vol-`, 15 digits, the count and the index",
+                mapped.kind, mapped.volume
+            )));
+        };
+        let Some((base, length)) = split.span(mapped.capacity) else {
+            return Err(refused(&VOLUME)(format!(
+                "a drive of {} bytes leaves one of {} ranges no whole GiB",
+                mapped.capacity,
+                split.count()
+            )));
+        };
+        if config.volume_bytes > length {
+            return Err(refused(&VOLUME)(format!(
+                "the volume of {} bytes passes its range of {length} bytes: range {} of {} of a drive of {} \
+                 bytes",
+                config.volume_bytes,
+                split.index(),
+                split.count(),
+                mapped.capacity
+            )));
+        }
+        let mut planned = Self::of(config, recovery, Some(mapped))?;
+        planned.range = Some((split, Slice { base, length }));
+        Ok(planned)
+    }
+
+    pub fn range(&self) -> Option<Split> {
+        self.range.map(|(split, _)| split)
+    }
+
+    pub fn local(&self) -> bool {
+        self.local
     }
 
     /// Judges the endpoint's fixed memory against `arena` by the endpoint's own constructor: a peer for each
@@ -1270,6 +1358,7 @@ impl Plan {
             queue_pairs: self.queue_pairs,
             timeout_io_us: 30_000_000,
             timeout_admin_us: 30_000_000,
+            slice: self.range.map(|(_, slice)| slice),
         }
     }
 
@@ -1282,6 +1371,7 @@ impl Plan {
             periods,
             capture: Some((self.capture, EngineBudget::new(self.headroom), pass)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
+            spaced: spaced_of(std::env::var_os(SPACED_NAME).as_deref()),
             requests: None,
             status_us: None,
             next_start: Some(Box::new(Next::of(self, hosted))),
@@ -1290,7 +1380,7 @@ impl Plan {
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
     /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
-    /// zero, times the multiple the plan's shape states for its kind, one on each kind today; the minimum reads
+    /// zero, times the multiple the plan's shape states for its kind; the minimum reads
     /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
     /// # Errors
@@ -1316,6 +1406,18 @@ impl Plan {
     fn placement(&self) -> PlacementConfig {
         let control_home = self.storage.volume().nodes.nodes().next().unwrap_or(0);
         PlacementConfig { control_home }
+    }
+
+    pub fn inputs<P: Platform>(
+        &self,
+        shard: Shard,
+        holder: Holder,
+        (storage, mapped): (&Storage<P>, Option<&NvmeBinding>),
+    ) -> Option<Inputs> {
+        let inputs = Inputs::new(shard, holder, self.bounds, self.limits, INTERVALS)?;
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let stated = kind_block_write(kind).and_then(|encoding| storage.stated_limits(encoding));
+        Some(stated.map_or(inputs, |limits| inputs.stating(limits)))
     }
 
     /// The plan's storage, initialized on `platform` with its index.
@@ -1380,13 +1482,34 @@ impl Plan {
     /// show what each side holds. A changed sizing key or a changed constant of this module is refused where it
     /// moves the plan's layout away from a seeded volume's, and passes where the layout stays equal.
     ///
-    /// A mismatch between `shard.reach` and `self.reach` takes precedence over a layout mismatch.
-    pub fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
+    /// `vet` reports mismatches in this order: reach, volume name, layout. A plan of a range requires the volume's
+    /// name to encode the planned range's count and index. For a local whole-drive plan, `vet` rejects a volume
+    /// name that encodes a `Split`.
+    pub(crate) fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
         if shard.reach != self.reach {
             let (recorded, planned) = (shard.reach, self.reach);
             return Err(format!(
                 "the shard record holds another reach than the plan's: {recorded:?} against {planned:?}"
             ));
+        }
+        let name = volume.volume.as_str();
+        let named = Split::of(name).map(|(_, split)| split);
+        match (self.range, named) {
+            (Some((split, _)), named) if named != Some(split) => {
+                return Err(format!(
+                    "the volume {name} is not named as the plan's range {} of {}",
+                    split.index(),
+                    split.count()
+                ));
+            }
+            (None, Some(split)) if self.local => {
+                return Err(format!(
+                    "the volume {name} is named as range {} of {} of a drive, and the plan is of a whole drive",
+                    split.index(),
+                    split.count()
+                ));
+            }
+            _ => {}
         }
         if volume.layout != self.layout {
             let (recorded, planned) = (volume.layout, self.layout);
@@ -1441,25 +1564,39 @@ pub fn judged(path: &Path, recovery: CpuSet, mapped: Option<&NvmeBinding>) -> Re
     (Plan::starting(&config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
 }
 
+/// The reader's end of a composition's asks: each ask carries its number, and the answer carries it back.
 pub struct Reader {
-    asks: Receiver<()>,
-    told: SyncSender<Result<(), String>>,
+    asks: Receiver<u64>,
+    told: SyncSender<(u64, Result<(), String>)>,
 }
 
 impl Reader {
+    const UNWOUND: &str = "the judgment of the configuration unwound";
+
+    /// Answers each ask with `judge`'s judgment until the composition is dropped. A judgment that unwinds is
+    /// answered as a refusal, and the reader takes the next ask.
     pub fn run(self, mut judge: impl FnMut() -> Result<(), String>) {
-        while self.asks.recv().is_ok() && self.told.send(judge()).is_ok() {}
+        while let Ok(ask) = self.asks.recv() {
+            let judged = crate::storage::contain(&mut judge);
+            let judged = judged.unwrap_or_else(|_| Err(Self::UNWOUND.to_owned()));
+            if self.told.send((ask, judged)).is_err() {
+                return;
+            }
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn answer(&self, judge: impl FnOnce() -> Result<(), String>) -> bool {
-        self.asks.try_recv().is_ok() && self.told.try_send(judge()).is_ok()
+        (self.asks.try_recv()).is_ok_and(|ask| self.told.try_send((ask, judge())).is_ok())
     }
 }
 
 struct Asking {
-    asks: SyncSender<()>,
-    told: Receiver<Result<(), String>>,
+    asks: SyncSender<u64>,
+    told: Receiver<(u64, Result<(), String>)>,
+    /// The number of the ask that stands. [`Asking::dropped`] raises it, and an answer to another number is no
+    /// judgment of the ask that stands.
+    ask: u64,
     outstanding: bool,
     taken: bool,
     last: Option<Result<(), String>>,
@@ -1471,7 +1608,7 @@ impl Asking {
 
     fn filed(&mut self, again: bool) -> Filed {
         let arrived = match self.told.try_recv() {
-            Ok(judged) => Some(judged),
+            Ok((ask, judged)) => (ask == self.ask).then_some(judged),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err(Self::ENDED.to_owned())),
         };
@@ -1480,9 +1617,11 @@ impl Asking {
         }
         if again && !self.taken {
             if !self.outstanding {
-                match self.asks.try_send(()) {
-                    Ok(()) | Err(TrySendError::Full(())) => self.outstanding = true,
-                    Err(TrySendError::Disconnected(())) => {
+                match self.asks.try_send(self.ask) {
+                    Ok(()) => self.outstanding = true,
+                    // The reader has not taken an earlier ask: a later call sends this one.
+                    Err(TrySendError::Full(_)) => {}
+                    Err(TrySendError::Disconnected(_)) => {
                         return Filed::Refused(Self::ENDED.to_owned());
                     }
                 }
@@ -1495,6 +1634,13 @@ impl Asking {
             Some(Err(words)) => Filed::Refused(words.clone()),
             None => Filed::Refused(Self::UNREAD.to_owned()),
         }
+    }
+
+    /// Drops the ask that stands and the judgment held for it: the next ask takes the next number, so the
+    /// reader's answer to the dropped one is taken by no later call.
+    fn dropped(&mut self) {
+        self.ask = self.ask.wrapping_add(1);
+        (self.outstanding, self.taken, self.last) = (false, false, None);
     }
 }
 
@@ -1527,6 +1673,7 @@ impl Hosted {
         self.file = Some(Asking {
             asks,
             told: tells,
+            ask: 0,
             outstanding: false,
             taken: false,
             last: None,
@@ -1603,6 +1750,12 @@ impl Composes for Next {
     fn filed(&mut self, again: bool) -> Filed {
         (self.hosted.file.as_mut()).map_or(Filed::Admitted, |file| file.filed(again))
     }
+
+    fn unasked(&mut self) {
+        if let Some(file) = self.hosted.file.as_mut() {
+            file.dropped();
+        }
+    }
 }
 
 /// The buffers of the packet receive pool for `shaped`: the control reserve and data buffers for a window of
@@ -1671,4 +1824,7 @@ pub mod sizing;
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
 #[cfg(test)]
-pub(crate) use tests::planned_shape;
+pub(crate) use tests::{planned_shape, start_refusal};
+#[cfg(test)]
+#[path = "plan_range_tests.rs"]
+mod range_tests;

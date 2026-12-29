@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
-use crate::failover::records::ROOT_UNITS;
+use crate::failover::records::{ACTIVATION_UNIT, ROOT_UNITS};
 
 const FIRST: u8 = 0xA1;
 const SECOND: u8 = 0xB2;
@@ -61,7 +61,7 @@ fn filled(
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    let (_, warm) = tenure_under(plan, bytes, (role, volume), (1, Some(SMALL)), script);
+    let (_, warm) = tenure(plan, bytes, (role, volume), (1, true), script);
     assert_eq!(
         warm, loads,
         "a tenure loads a checkpoint exactly when its record names one"
@@ -87,13 +87,7 @@ fn read_back(plan: &Plan, bytes: u64, volume: &Volume, keys: &[u8]) -> Vec<(Fetc
             round.now,
         ));
     };
-    let (exit, warm) = tenure_under(
-        plan,
-        bytes,
-        (Role::Restart, volume),
-        (1, Some(SMALL)),
-        script,
-    );
+    let (exit, warm) = tenure(plan, bytes, (Role::Restart, volume), (1, true), script);
     assert_eq!((exit, warm), (Exit::Stopped, true));
     served
 }
@@ -118,8 +112,7 @@ fn history(clear: impl FnOnce(&Plan, &Volume), zeroes: bool) -> Served {
 
 fn ended_short(plan: &Plan, bytes: u64, (role, volume): (Role, &Volume)) -> String {
     let idle = &mut |round: &mut Round<'_, '_>| round.stop.store(true, Ordering::Relaxed);
-    let start =
-        AssertUnwindSafe(|| tenure_under(plan, bytes, (role, volume), (1, Some(SMALL)), idle));
+    let start = AssertUnwindSafe(|| tenure(plan, bytes, (role, volume), (1, true), idle));
     let ended = catch_unwind(start).expect_err("the start serves");
     ended.downcast_ref::<String>().cloned().unwrap_or_default()
 }
@@ -310,9 +303,72 @@ fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_
 #[test]
 fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_its_own_objects_alone()
  {
-    let second: Vec<u8> = (11..=74).rev().collect();
+    let second: Vec<u8> = (11..=170).rev().collect();
     let served = history_of((10, 10), &second, |_, _| {}, (true, true));
     assert_eq!(served, OWN_ALONE);
+}
+
+#[test]
+fn a_restart_over_foreign_bytes_where_a_killed_owner_was_writing_is_warm_and_returns_none_of_them()
+{
+    let config = lab();
+    let plan = planned(&config).expect("the lab configuration plans");
+    let bytes = config.volume_bytes;
+    let layout = plan.layout();
+    let keys = [1, 2, 3];
+    let prefix = usize::try_from(layout.units).expect("the prefix fits memory");
+    let journal = prefix - delta_blocks(&layout) as usize;
+    let last = |volume: &Volume, blank: &[u8], units: std::ops::Range<usize>| {
+        let media = volume.media.borrow();
+        let written = |unit: &usize| {
+            let at = unit * IO_UNIT..(unit + 1) * IO_UNIT;
+            media[at.clone()] != blank[at]
+        };
+        units.rev().find(written).expect("the owner wrote there")
+    };
+    for (page, foreign) in crate::storage::foreign_images::host_pages() {
+        for len in [IO_UNIT, IO_UNIT / 2] {
+            for place in 0..7 {
+                let fresh = Volume::fresh(&plan, bytes);
+                let blank = fresh.media.borrow().clone();
+                let owner = (Role::Fresh, &fresh);
+                let killed = filled(&plan, bytes, owner, (FIRST, 0), (&keys, false));
+                let named = killed.shard().checkpoint.expect("a named checkpoint").slot;
+                let slot = layout.prefix_unit(1 - named, 0).expect("a second slot");
+                let filled_unit = last(&killed, &blank, prefix..blank.len() / IO_UNIT);
+                let (name, unit) = [
+                    ("root slot A", 0),
+                    ("root slot B", 1),
+                    ("the activation unit", ACTIVATION_UNIT as usize),
+                    ("the slot no record names", slot as usize),
+                    (
+                        "the suffix's next block",
+                        last(&killed, &blank, journal..prefix) + 1,
+                    ),
+                    ("a payload unit no entry names", filled_unit + 1),
+                    ("a filled payload unit", filled_unit),
+                ][place];
+                let at = unit * IO_UNIT;
+                killed.media.borrow_mut()[at..at + len].copy_from_slice(&foreign[..len]);
+                let case = format!("{page}, {len} bytes at {name}");
+                let served = read_back(&plan, bytes, &killed, &keys);
+                assert_eq!(served.len(), keys.len(), "{case}");
+                let whole = |key: u8, (outcome, bytes): &(Fetched, Vec<u8>)| {
+                    *outcome == Fetched::Complete && *bytes == body(FIRST, key, 0)
+                };
+                let lost: Vec<_> = (keys.iter().zip(&served))
+                    .filter(|(key, served)| !whole(**key, served))
+                    .map(|(_, served)| served.clone())
+                    .collect();
+                let refused = (Fetched::Failed(Status::IntegrityError), Vec::new());
+                let expected = match unit == filled_unit {
+                    true => vec![refused],
+                    false => Vec::new(),
+                };
+                assert_eq!(lost, expected, "{case}");
+            }
+        }
+    }
 }
 
 #[path = "outside_first_format_guard_tests.rs"]

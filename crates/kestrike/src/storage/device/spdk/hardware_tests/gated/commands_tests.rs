@@ -11,7 +11,7 @@ use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::{Scene, fill, judged_under};
 use super::super::cell::ledger::{Book, Header, Ledger};
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Op, Request};
+use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
 use super::super::cell::rules::{
@@ -22,7 +22,7 @@ use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
 use super::owner_tests::{
-    Doubled, Paced, PacedTicks, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened,
+    Doubled, Paced, PacedTicks, Run, SEED, WATCHDOG, rig, shape, shard_record, tenured_by, widened,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -209,15 +209,20 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     let (removing, second) = (asked(&acts, invalidated[first]), asked(&acts, *next));
     let last = asked(&acts, acts.steps().last().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
-    let (raised, removals, killing) = (
+    let acked = Rc::new(Cell::new(false));
+    let (raised, removals, killing, filling) = (
         Arc::clone(&stop),
         Rc::clone(&held.removals),
         Rc::clone(&held.killed),
+        Rc::clone(&acked),
     );
     let link: Link = Box::new(move |(request, ended), _| {
         let Some(request) = request else {
             return;
         };
+        if request.op == Op::Fill && ended == Some(Outcome::Acked) {
+            filling.set(true);
+        }
         if request == removing {
             removals.set(true);
         }
@@ -239,6 +244,17 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
     let dir = setup.state.clone();
     let ended = AtomicBool::new(false);
+    let (turns, named) = (PacedTicks::default(), Cell::new(false));
+    let intake = || {
+        if acked.get() && !named.get() {
+            let checkpoint = shard_record(setup).checkpoint;
+            named.set(checkpoint.is_some_and(|checkpoint| checkpoint.units > 1));
+            if !named.get() && turns.spent() >= SPAN {
+                stop.store(true, Ordering::Release);
+            }
+        }
+        named.get() || !acked.get()
+    };
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _stop = Raised(&stop);
@@ -246,7 +262,6 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)
         });
-        let turns = PacedTicks::default();
         let run = Run {
             pattern,
             stop: Some(&stop),
@@ -254,6 +269,7 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             patience_us: 200_000,
             serving_clock: &Paced::open,
             ticks_ns: &|| turns.read(),
+            intake: &intake,
             ..Run::of(1)
         };
         let tenured = {
@@ -265,11 +281,16 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     unhooked();
     crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(false));
     assert!(
+        named.get() || !acked.get(),
+        "behind an acknowledged fill the shard record named no checkpoint of two units within {SPAN:?} of the \
+         tenure's turns: {tenured:?}"
+    );
+    assert!(
         held.killed.get(),
         "the kill's request did not reach the owner in flight: the tenure ended {tenured:?} and the client's \
          fill {filled:?}"
     );
-    let shard = super::owner_tests::shard_record(setup);
+    let shard = shard_record(setup);
     let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let key = crate::storage::store::Key::Page(shard.shard, 0);
     let page = client
@@ -4647,7 +4668,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         line(serde_json::json!({
             "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
-            "seed": SEED, "keys": KEYS,
+            "seed": SEED, "keys": KEYS, "queue": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };

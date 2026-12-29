@@ -253,10 +253,6 @@ pub struct ServiceReport {
     /// Slot positions the park pass covered from `park_first`, as
     /// `covered` counts them.
     pub park_covered: usize,
-    /// Summary and bitmap words the passes examined, each one probe funded
-    /// before the read. A scan of empty summary words loads them eight at a
-    /// time within the funded run and charges the words up to and including
-    /// the first marked one.
     pub probes: usize,
     /// Slots the passes visited, each with its whole bundle funded before
     /// the slot was touched.
@@ -2076,6 +2072,7 @@ mod tests {
         tables.queue().link(slot);
         let payload = live.held_charge(&mut tables, slot).0;
         tables.publish_payload(payload);
+        tables.record_in(slot);
         tables.state.ledger.filling -= 1;
         tables.state.ledger.resident += 1;
     }
