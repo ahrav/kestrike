@@ -741,7 +741,7 @@
           "names `{directory_file}` and the error that the journal names",
           "and with no `--lost`: the candidate is compared with no earlier directory",
           "each with `--uncompared`",
-          "Every host but the one that the error names keeps its row and both its keys, and the candidate lists no further host.",
+          "Every host and every shard that it lists stays listed, one that it lists twice once. Every host but the one that the error names keeps its row and both its keys, every shard but the one that the error names keeps its layout, and the candidate lists no further host or shard.",
           "Its `version` lies above the failing file's.",
           "this rule gives no repair: keep the unit stopped and escalate"]},
   {"case": "the_committed_directory_file_stands_in_a_directory_of_its_own_that_is_no_parent_of_the_configuration_file",
