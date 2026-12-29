@@ -6059,12 +6059,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let spares = |version| {
             fencing.is_some_and(|(fencing, interval)| fencing.spares((*key, interval), version))
         };
-        let invalidation =
-            (self.volume.storage()).invalidate_sparing(key, spares, tries, budget)?;
-        self.maintain_rest_until_us = None;
-        if invalidation.revoked.is_some() {
+        let removed = (self.volume.storage()).invalidate_sparing(key, spares, tries, budget);
+        if matches!(
+            removed,
+            Ok(Invalidation {
+                revoked: Some(_),
+                ..
+            }) | Err(InvalidateError::History)
+        ) {
             self.put.revoked();
         }
+        let invalidation = removed?;
+        self.maintain_rest_until_us = None;
         Ok(invalidation)
     }
 

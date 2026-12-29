@@ -2,6 +2,7 @@
 
 use super::frame::{Kind, Status};
 use super::owner::{DrainStage, OwnerConfig};
+use super::owner_drain_tests::fenced;
 use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::put::{PutConfig, take_progress_visits};
 use super::put_ahead_tests::{NAME, PEER, acting, kinds, set};
@@ -9,15 +10,15 @@ use super::put_claim_wait_tests::{JOURNAL, asks_until, open_log, open_log_over};
 use super::put_record_wait_tests::{granted, supplied};
 use super::put_tests::{
     Scene, cancel, error, fragmentable_storage, one_extent, pin_holes, prepare, request,
-    run_wait_scene, scene_with,
+    run_wait_scene, scene_with, versions,
 };
 use crate::failover::sim::layout;
 use crate::storage::checkpoint::SuffixLimits;
 use crate::storage::device::sim::Fault;
 use crate::storage::owner_fixture::{storage_for_puts, write_tokens};
 use crate::storage::{
-    CaptureConfig, CapturePolicy, DeviceStatus, EngineBudget, IO_UNIT, SUFFIX_BUSY, SuffixLog,
-    SuffixShort, WorkBudget,
+    CaptureConfig, CapturePolicy, DeviceStatus, EngineBudget, IO_UNIT, InvalidateError,
+    SUFFIX_BUSY, SuffixLog, SuffixShort, WorkBudget,
 };
 
 /// The journal blocks of `failover::sim::layout`: 64 units less 9 and three slots of three.
@@ -688,6 +689,59 @@ fn a_log_that_reaches_its_tenure_s_bound_ends_a_waiting_put_at_once() {
             ),
             (vec![(Kind::PutError, Some(Status::ObjectPressure))], 0, 1),
             "four blocks under the bound hold no widest record, and no step of the tenure raises it: {report:?}"
+        );
+    });
+}
+
+fn begun_at(scene: &mut Scene<'_, '_>, peer: usize, name: u8, version: u64) -> (u64, u64) {
+    let at = request(1, 1);
+    let begin = scene.frame(peer, Kind::PutBegin, at, name, |header| {
+        header.offset = version
+    });
+    let serial = scene.one(peer, &begin).allocation;
+    let shape = prepare(serial, 100, 60_000);
+    let header = scene.frame(peer, Kind::PutPrepare, at, name, shape);
+    scene.inject(peer, &header);
+    scene.polls(3);
+    (at, serial)
+}
+
+#[test]
+fn an_invalidate_the_full_journal_refuses_still_ends_an_upload_whose_body_is_written() {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        let _store = fenced(&mut scene);
+        let resident = begun_at(&mut scene, 0, 10, 2);
+        supplied(&mut scene, 0, 10, resident);
+        let put = begun_at(&mut scene, 1, 10, 8);
+        open_log(&scene, 0);
+        supplied(&mut scene, 1, 10, put);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (report.record_waiters, report.published, scene.visible(10)),
+            (1, 1, true),
+            "premise: version 2 is resident, and version 8 waits with its body written: {report:?}"
+        );
+        let _ = scene.replies(1);
+        let mut budget = WorkBudget::new(1 << 12);
+        let refused = scene
+            .owner
+            .invalidate_interval(&key(10), versions(1, 8), 4, &mut budget);
+        assert_eq!(
+            refused.map(drop),
+            Err(InvalidateError::History),
+            "premise: the journal takes no record of the removal"
+        );
+        log(&scene, |log| log.extend(16));
+        scene.turns(12);
+        assert_eq!(
+            (
+                answers(&mut scene, 1),
+                scene.owner.put_report().published,
+                scene.live(),
+                scene.visible(10)
+            ),
+            (vec![(Kind::PutError, Some(Status::Contended))], 1, 0, true),
+            "the journal's room comes and version 8 is never published, and version 2 stays"
         );
     });
 }
