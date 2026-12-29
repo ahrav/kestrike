@@ -1,16 +1,22 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::super::device::Operation;
-use super::super::device::sim::Fault;
+use super::super::MetadataOutcome;
+use super::super::device::sim::{Fault, Media};
+use super::super::device::{BufferArena, Operation};
 use super::super::failed_read_leaves_tests::held;
 use super::super::lease::ExtentLease;
+use super::super::lookup_tests::lookup;
 use super::super::maintain_tests::generous;
 use super::super::owner::Storage;
 use super::super::owner_fixture::{held_units, units_free};
 use super::super::publish_tests::{TRIES, budget, key};
+use super::super::recovery::session_at;
+use super::super::store_tests::record;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{Device, Unit, arena, receive_all, settle};
+use super::super::volume_fixture::{
+    Device, Unit, arena, arena_with, attach_under, bootstrap, receive_all, settle,
+};
 use super::super::writable_tests::{bytes, reserve};
 use super::ReadStatus;
 use super::authority_tests::Clock;
@@ -19,7 +25,10 @@ use super::rewrite_tests::{
     Ends, faulted, media, missing, primed, ranges, read_times, report, steps, tokens,
     until_rewrite_out, writes,
 };
+use super::touches::PAGE_TOUCHES;
+use super::warm_sim::{CAPS, TenureA, layout, storage as warm_storage, tenure_a_with, warm_device};
 use crate::bind::DeviceKind;
+use crate::failover::records::ShardRecord;
 use crate::failover::serving::Event;
 
 fn publish_beside<'s>(
@@ -250,4 +259,172 @@ fn an_invalidation_under_a_rewrite_keeps_the_place_until_the_terminal_and_the_hi
     filled.push(next);
     drop(filled);
     settle(&mut dev.volume, &dev.control);
+}
+
+fn content(n: u8) -> Vec<u8> {
+    [&key(n)[..4], &vec![n; THREE_UNITS - 4][..]].concat()
+}
+
+struct Capped;
+
+impl Capped {
+    fn hold() -> Self {
+        CAPS.with(|caps| caps.set(Some((16, 4 * 4_096))));
+        Self
+    }
+}
+
+impl Drop for Capped {
+    fn drop(&mut self) {
+        CAPS.with(|caps| caps.set(None));
+    }
+}
+
+fn warm<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    a: &TenureA,
+    attempt: u32,
+) -> Device<'s, 'a> {
+    let record = ShardRecord {
+        checkpoint: Some(a.named),
+        ..record()
+    };
+    let named = (&record, layout(), session_at(3, attempt));
+    let mut dev = warm_device(storage, buffers, &a.media, named, None, None).expect("warm");
+    assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
+    dev.volume.rewrite_in_place(true);
+    dev
+}
+
+fn restored<'s>(storage: &'s Storage<TestPlatform>) -> Vec<ExtentLease<'s, TestPlatform>> {
+    let mut reader = storage.register().unwrap();
+    (1..=3)
+        .map(|n| lookup(&mut reader, &key(n), 4).expect("a restored object"))
+        .collect()
+}
+
+#[test]
+fn a_record_of_an_earlier_tenure_goes_back_with_the_bytes_and_the_session_it_was_read_with() {
+    let _caps = Capped::hold();
+    let _kind = held(DeviceKind::Nvme);
+    let a = tenure_a_with(3, content);
+    let storage = warm_storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = warm(&storage, &buffers, &a, 4);
+    assert_eq!(
+        report(&dev).earlier,
+        None,
+        "a warm load leaves the touches before it unknown"
+    );
+    let leases = restored(&storage);
+    let start = first_byte(&storage, &leases[0]);
+    let before = media(&dev, start);
+    let earlier = dev.volume.report().complete_earlier;
+    let rewritten = (1..=3 * PAGE_TOUCHES).find(|_| {
+        assert_eq!(dev.read(&leases[0]), content(1));
+        report(&dev).rewrites == 1
+    });
+    assert!(rewritten.is_some(), "the restored object reaches its bar");
+    assert!(
+        dev.volume.report().complete_earlier > earlier,
+        "premise: the record carries the session of the tenure that wrote it"
+    );
+    assert_eq!(media(&dev, start), before);
+    for (n, lease) in (1..=3).zip(&leases) {
+        assert_eq!(dev.read(lease), content(n), "object {n} behind the rewrite");
+    }
+    drop(leases);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_rewrite_cut_by_a_kill_or_a_reset_reads_whole_at_a_warm_open_and_is_gone_at_a_cold_one() {
+    for (sectors, reset) in [
+        (0, false),
+        (1, false),
+        (7, false),
+        (18, false),
+        (0, true),
+        (7, true),
+    ] {
+        let _caps = Capped::hold();
+        let _kind = held(DeviceKind::Nvme);
+        let a = tenure_a_with(3, content);
+        let storage = warm_storage(1);
+        let buffers = arena_with(4, 9);
+        let mut dev = warm(&storage, &buffers, &a, 4);
+        let leases = restored(&storage);
+        let start = first_byte(&storage, &leases[0]);
+        let before = a.media.borrow().clone();
+        let mut ends = Ends::default();
+        let mut cut = false;
+        for _ in 0..3 * PAGE_TOUCHES {
+            let sent = writes(&dev);
+            dev.control.clear_capture();
+            let hit = dev.volume.read(leases[0].duplicate(), u64::MAX).unwrap();
+            for _ in 0..8 {
+                if writes(&dev) > sent || ends.status(hit).is_some() {
+                    break;
+                }
+                steps(&mut dev, 1, &mut ends);
+            }
+            if writes(&dev) > sent {
+                let rewrite = tokens(&dev, Operation::Write)[0];
+                dev.control.fault(rewrite, Fault::TornWrite { sectors });
+                dev.control.tick(64);
+                cut = true;
+                break;
+            }
+        }
+        assert!(cut, "premise: a rewrite was out at the cut");
+        drop(leases);
+        if reset {
+            let _ = dev.volume.close();
+            steps(&mut dev, 6, &mut ends);
+            let statuses: Vec<ReadStatus> = ends.done.iter().map(|(_, status)| *status).collect();
+            assert_eq!(
+                statuses.last(),
+                Some(&ReadStatus::Quiesced),
+                "the held hit of a volume that closes"
+            );
+        }
+        drop(dev);
+        assert!(
+            *a.media.borrow() == before,
+            "{sectors} sectors landed and the medium holds the bytes that stood"
+        );
+        let next = warm_storage(1);
+        let mut dev = warm(&next, &buffers, &a, 5);
+        let leases = restored(&next);
+        assert_eq!(first_byte(&next, &leases[0]), start, "the same place");
+        for (n, lease) in (1..=3).zip(&leases) {
+            assert_eq!(dev.read(lease), content(n), "{sectors}: object {n}");
+        }
+        drop(leases);
+        settle(&mut dev.volume, &dev.control);
+        drop(dev);
+        let empty = warm_storage(1);
+        let mut dev = cold_over(&empty, &buffers, &a.media);
+        for n in 1..=3 {
+            assert!(missing(&empty, n), "{sectors}: a cold open lists nothing");
+        }
+        let fresh = publish(&empty, &mut dev, 9, THREE_UNITS);
+        assert_eq!(dev.read(&fresh), bytes(THREE_UNITS, 9), "{sectors}");
+        drop(fresh);
+        settle(&mut dev.volume, &dev.control);
+    }
+}
+
+fn cold_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    media: &Media,
+) -> Device<'s, 'a> {
+    let session = session_at(3, 6);
+    session.continue_fixture_sequence();
+    let authority = crate::storage::ServingAuthority::fixture_under(session).laid_out(layout());
+    let (mut volume, control) = attach_under(storage, buffers, media, authority).expect("attach");
+    bootstrap(&mut volume, &control);
+    Device { volume, control }
 }
