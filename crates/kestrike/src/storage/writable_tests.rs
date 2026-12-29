@@ -1408,7 +1408,8 @@ fn the_submit_of_a_fill_s_first_segment_requests_the_lines_its_publication_store
 
 #[test]
 fn a_fill_hints_its_placement_window_and_its_bucket_before_revalidation() {
-    const CLAIM_HINTS: usize = 5;
+    const CLAIM_HINTS: usize = 4;
+    const WINDOW_HINTS: usize = 5;
     const BUCKET_HINTS: usize = 3;
     thread_local! {
         static AT_REVALIDATION: Cell<usize> = const { Cell::new(0) };
@@ -1429,7 +1430,7 @@ fn a_fill_hints_its_placement_window_and_its_bucket_before_revalidation() {
         let hinted = WRITE_HINTS.with(Cell::get) - before;
         assert_eq!(
             before_revalidation,
-            CLAIM_HINTS + BUCKET_HINTS + if RMW_WAITS_FOR_HINTS { 0 } else { CLAIM_HINTS }
+            CLAIM_HINTS + BUCKET_HINTS + if RMW_WAITS_FOR_HINTS { 0 } else { WINDOW_HINTS }
         );
         assert_eq!(hinted, before_revalidation);
         fill.abort();
