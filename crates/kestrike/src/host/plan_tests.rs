@@ -6407,6 +6407,21 @@ enum Classed {
     EbsRated,
 }
 
+fn rotating(plan: &Plan, bytes: u64) -> Volume {
+    let entry = mapped(DeviceKind::Hdd);
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let reach = crate::bind::identity_reach(entry.kind, entry.pci);
+    let shard = first_generation(single(fresh_tests::shard_record(0), reach));
+    Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(bytes),
+        registry: shared_table(Vec::new()),
+    }
+}
+
 fn classed(of: Classed, keys_max: u64) -> (Classed, Config, Plan, Volume) {
     let config = Config {
         keys_max,
@@ -6420,20 +6435,7 @@ fn classed(of: Classed, keys_max: u64) -> (Classed, Config, Plan, Volume) {
     };
     let plan = planned.expect("the configuration plans");
     let volume = match of {
-        Classed::Hdd => {
-            let entry = mapped(DeviceKind::Hdd);
-            let record = VolumeRecord {
-                layout: plan.layout(),
-                ..volume_record()
-            };
-            let reach = crate::bind::identity_reach(entry.kind, entry.pci);
-            let shard = first_generation(single(fresh_tests::shard_record(0), reach));
-            Volume {
-                store: created(shard, |shared| fresh_tests::store(shared, record)),
-                media: media(config.volume_bytes),
-                registry: shared_table(Vec::new()),
-            }
-        }
+        Classed::Hdd => rotating(&plan, config.volume_bytes),
         Classed::Ebs | Classed::EbsRated => Volume::fresh(&plan, config.volume_bytes),
     };
     (of, config, plan, volume)
@@ -11226,6 +11228,9 @@ mod age;
 
 #[path = "plan_pace_tests.rs"]
 mod pace;
+
+#[path = "plan_spread_tests.rs"]
+mod spread;
 
 #[path = "plan_limit_tests.rs"]
 mod limit;
