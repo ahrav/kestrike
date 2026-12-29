@@ -8139,12 +8139,12 @@ pull request that cites a mutation report, follow
   `scripts/rust-lane.sh asan` sets them. A lab case of the workspace
   lane's lab step is a unit test of the binary target `kestrike-owner`
   that compiles under the lab cfg alone, and `reproduce-test` sets no
-  cfg of its own: run the case again on the host of the failure from
-  the test executable that `lab-test` built there, the file its
-  `Running` line in `lab-test.txt` names under the step's directory, as
-  `<that file> --exact <case>`; where the executable must be built
-  again, run the lane's lab step on that host, which sets the cfg and
-  the marker in its own commands. No command typed by hand sets either.
+  cfg of its own. The lane removes the step's directory at its end, and
+  with it the test executable that `lab-test` built, the file its
+  `Running` line in `lab-test.txt` names: run the case again by the
+  lane's lab step on the host of the failure, which builds the
+  executable again and sets the cfg and the marker in its own commands.
+  No command typed by hand sets either.
   Cite in the PR the command, the count
   of runs, each exit status and the case's result line of each run in
   place of an `artifact.json`; a run that prints no result line for the
