@@ -23,7 +23,6 @@ const ONE: &str = "MOUNT_CASE=unit::two\n";
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 const SEARCH: &str = "/usr/bin:/bin";
 const UNHELD: &str = "unheld.txt";
-const CHANGED: &str = "unheld.txt changed since the receipt or is missing";
 const NO_DIGEST: &str = "the receipt binds no digest for unheld.txt";
 
 type Change<'c> = &'c dyn Fn(&Path);
@@ -282,13 +281,22 @@ fn bound(evidence: &Path, file: &str) -> Option<String> {
         .map(string)
 }
 
-/// `assert_credited` holds both paths to a credit of `copy` with no refusal, and the saved
-/// receipt to the digest of `held`, an evidence file's name and its bytes.
+/// `judged` is the credit of `copy` on both paths, with the digest that the receipt of the direct
+/// path binds for `file`. The direct credit saves its receipt in the evidence, the digest is read
+/// from that file ahead of every other command, and the imported path reads that very file, so
+/// no later command writes the receipt the digest is read from.
+fn judged(copy: &Copy, file: &str) -> ([(&'static str, Report); 2], Option<String>) {
+    let direct = Bench::direct(copy);
+    let saved = bound(&copy.evidence, file);
+    let imported = Bench::saved(copy);
+    ([("direct", direct), ("import", imported)], saved)
+}
+
+/// `assert_credited` holds both paths to a credit of `copy` with no refusal, and the receipt the
+/// direct credit saved to the digest of `held`, an evidence file's name and its bytes.
 pub(super) fn assert_credited(name: &str, copy: &Copy, held: (&str, &[u8])) {
-    for (path, report) in [
-        ("direct", Bench::direct(copy)),
-        ("import", Bench::imported(copy)),
-    ] {
+    let (reports, saved) = judged(copy, held.0);
+    for (path, report) in reports {
         assert_eq!(
             (report.code, report.refusals().len()),
             (Some(0), 0),
@@ -301,26 +309,20 @@ pub(super) fn assert_credited(name: &str, copy: &Copy, held: (&str, &[u8])) {
             "{name} on the {path} path"
         );
     }
-    assert_eq!(
-        bound(&copy.evidence, held.0),
-        Some(hexdigest(held.1)),
-        "{name}"
-    );
+    assert_eq!(saved, Some(hexdigest(held.1)), "{name}");
 }
 
 /// `assert_refused` holds both paths to one refusal of `copy`, a `missing-result` of a completed
-/// receipt whose reason `holds` takes, and the saved receipt to the digest of `held`, an evidence
-/// file's name and its bytes.
+/// receipt whose reason `holds` takes, and the receipt the direct credit saved to the digest of
+/// `held`, an evidence file's name and its bytes.
 pub(super) fn assert_refused(
     name: &str,
     copy: &Copy,
     held: (&str, &[u8]),
     holds: &dyn Fn(&str) -> bool,
 ) {
-    for (path, report) in [
-        ("direct", Bench::direct(copy)),
-        ("import", Bench::imported(copy)),
-    ] {
+    let (reports, saved) = judged(copy, held.0);
+    for (path, report) in reports {
         assert_eq!(
             (report.code, report.completion(), report.codes()),
             (
@@ -336,12 +338,8 @@ pub(super) fn assert_refused(
             reasons.len() == 1 && holds(&reasons[0]),
             "{name} on the {path} path: {reasons:?}"
         );
-        assert_eq!(
-            bound(&copy.evidence, held.0),
-            Some(hexdigest(held.1)),
-            "{name} on the {path} path"
-        );
     }
+    assert_eq!(saved, Some(hexdigest(held.1)), "{name}");
 }
 
 fn assert_refused_as(bench: &mut Bench, cases: &[String], name: &str, outcomes: &[String]) {
@@ -490,69 +488,79 @@ fn evidence_without_the_output_is_refused_on_each_path() {
     }
 }
 
+/// The rows of the mounted cases' output and of the lab step's log: each file is changed, removed
+/// and unbound behind an honest import, and each row's one `missing-result` names that file.
 #[test]
 fn an_output_changed_or_removed_behind_the_receipt_and_a_receipt_that_binds_none_are_refused_on_import()
  {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let kept = |evidence: &Path| {
-        let text = format!("{green}a line written behind the lane's read\n");
-        fs::write(evidence.join("unheld.txt"), text).expect("unheld.txt is written");
-    };
-    let removed = |evidence: &Path| {
-        fs::remove_file(evidence.join("unheld.txt")).expect("unheld.txt is removed");
-    };
-    let unbinding = |evidence: &Path| {
-        let path = evidence.join("receipt.json");
-        let mut receipt =
-            json::parse(&fs::read_to_string(&path).expect("the receipt reads")).expect("JSON");
-        let Value::Object(members) = &mut receipt else {
-            panic!("the receipt is an object");
-        };
-        let Some(Value::Object(inputs)) = members.get_mut("inputs") else {
-            panic!("the receipt holds inputs");
-        };
-        inputs
-            .remove("unheld.txt")
-            .expect("the receipt binds unheld.txt");
-        fs::write(&path, json::line(&receipt)).expect("the receipt is written");
-    };
-    let rows: [(&str, Change<'_>, &str); 3] = [
-        ("changed", &kept, CHANGED),
-        ("removed", &removed, CHANGED),
-        ("unbound", &unbinding, NO_DIGEST),
+    let lab = lab_cases();
+    let log = super::lab::log(&passing(&lab));
+    let files = [
+        (UNHELD, green.as_str(), unbound(&cases)),
+        (super::lab::LOG, log.as_str(), super::lab::unbound(&lab)),
     ];
     let mut bench = Bench::new();
-    for (name, change, reason) in rows {
-        let copy = bench.listing(green.as_bytes());
-        let honest = Bench::imported(&copy);
-        assert_eq!(
-            (honest.code, honest.refusals().len()),
-            (Some(0), 0),
-            "{name}: {:?}",
-            honest.report
-        );
-        change(&copy.evidence);
-        let report = Bench::saved(&copy);
-        assert_eq!(
-            (report.code, report.codes()),
-            (
-                Some(1),
-                vec!["missing-result".to_owned(), "unbound-input".to_owned()]
-            ),
-            "{name}: {:?}",
-            report.report
-        );
-        assert!(
-            report.reasons("unbound-input").contains(&reason.to_owned()),
-            "{name}: {:?}",
-            report.report
-        );
-        assert_eq!(
-            report.reasons("missing-result"),
-            [unbound(&cases)],
-            "{name}"
-        );
+    for (file, whole, unread) in files {
+        let kept = |evidence: &Path| {
+            let text = format!("{whole}a line written behind the lane's read\n");
+            fs::write(evidence.join(file), text).expect("the file is written");
+        };
+        let removed = |evidence: &Path| {
+            fs::remove_file(evidence.join(file)).expect("the file is removed");
+        };
+        let unbinding = |evidence: &Path| {
+            let path = evidence.join("receipt.json");
+            let mut receipt =
+                json::parse(&fs::read_to_string(&path).expect("the receipt reads")).expect("JSON");
+            let Value::Object(members) = &mut receipt else {
+                panic!("the receipt is an object");
+            };
+            let Some(Value::Object(inputs)) = members.get_mut("inputs") else {
+                panic!("the receipt holds inputs");
+            };
+            inputs.remove(file).expect("the receipt binds the file");
+            fs::write(&path, json::line(&receipt)).expect("the receipt is written");
+        };
+        let changed = format!("{file} changed since the receipt or is missing");
+        let no_digest = format!("the receipt binds no digest for {file}");
+        let rows: [(&str, Change<'_>, &str); 3] = [
+            ("changed", &kept, &changed),
+            ("removed", &removed, &changed),
+            ("unbound", &unbinding, &no_digest),
+        ];
+        for (name, change, reason) in rows {
+            let copy = bench.listing(green.as_bytes());
+            let honest = Bench::imported(&copy);
+            assert_eq!(
+                (honest.code, honest.refusals().len()),
+                (Some(0), 0),
+                "{file} {name}: {:?}",
+                honest.report
+            );
+            change(&copy.evidence);
+            let report = Bench::saved(&copy);
+            assert_eq!(
+                (report.code, report.codes()),
+                (
+                    Some(1),
+                    vec!["missing-result".to_owned(), "unbound-input".to_owned()]
+                ),
+                "{file} {name}: {:?}",
+                report.report
+            );
+            assert!(
+                report.reasons("unbound-input").contains(&reason.to_owned()),
+                "{file} {name}: {:?}",
+                report.report
+            );
+            assert_eq!(
+                report.reasons("missing-result"),
+                [unread.clone()],
+                "{file} {name}"
+            );
+        }
     }
 }
 

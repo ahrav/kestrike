@@ -8,6 +8,8 @@ mod credit;
 mod lab;
 pub(crate) mod lane;
 
+pub(crate) use lab::END;
+
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
