@@ -332,7 +332,7 @@ pub(crate) struct Tight<'a, const POLLS: usize> {
     pub(crate) seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
-    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, one per buffer-sized chunk of the delta region.
+    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, two per buffer-sized chunk of the delta region.
     survey: usize,
     warmed: bool,
     fallback: bool,
@@ -354,7 +354,7 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
             fail_at: None,
             seen: Default::default(),
             ahead: None,
-            survey: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
+            survey: 2 * region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
             warmed: false,
             fallback: false,
         }
@@ -2626,7 +2626,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     assert_eq!((views, changed), (vec![true], true));
 }
 
-const COLD_STEPS: usize = 17;
+const COLD_STEPS: usize = 26;
 const COLD_STEPS_START: usize = 6;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
@@ -2644,7 +2644,11 @@ fn cold_open_read<const EXACT: usize, const SHORT: usize>() {
     let mut rig = Tight::<{ 1 << 20 }>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || Ok(()));
-    assert_eq!((record.open, rig.steps), (Opened::Cold, EXACT));
+    assert_eq!(
+        (record.open, rig.steps),
+        (Opened::Cold, EXACT),
+        "a cold open takes one poll for each of its commands, the reads of its delta region twice among them"
+    );
     stop(&mut rig, tenure.unwrap()).unwrap();
 
     let exact = Scratch::new();
@@ -6755,6 +6759,7 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
         queue_blocks: 8,
         oldest_ns: 2,
         uncertified: 1 << 20,
+        rest_ns: 50_000_000,
     };
     let suffix = crate::failover::records::Suffix {
         session,

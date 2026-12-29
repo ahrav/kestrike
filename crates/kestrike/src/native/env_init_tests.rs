@@ -188,7 +188,7 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
     });
     let steps = std::mem::take(&mut script.steps);
     // A refusal counts as probed exactly where the steps reached the native initialization.
-    if let Err(refused) = result {
+    if let Err(refused) = &result {
         let reached = steps.contains(&Step::Init);
         assert_eq!(refused.probed(), reached, "{refused:?} behind {steps:?}");
     }
@@ -292,7 +292,7 @@ enum Mismatch {
 
 fn judge(case: &Case, observed: &Observed, allowed: &[PciAddress]) -> Result<(), Mismatch> {
     if observed.result != case.result {
-        return Err(Mismatch::Result(observed.result));
+        return Err(Mismatch::Result(observed.result.clone()));
     }
     if observed.steps != case.steps {
         return Err(Mismatch::Steps(observed.steps.clone()));
@@ -311,7 +311,7 @@ fn judge(case: &Case, observed: &Observed, allowed: &[PciAddress]) -> Result<(),
 /// leaves the latch set.
 fn judge_retry(observed: &Observed) -> Result<(), Mismatch> {
     if observed.result != Err(EnvError::AlreadyInitialized) {
-        return Err(Mismatch::Result(observed.result));
+        return Err(Mismatch::Result(observed.result.clone()));
     }
     if !observed.steps.is_empty() {
         return Err(Mismatch::Steps(observed.steps.clone()));
@@ -738,8 +738,14 @@ fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_n
     };
     assert_eq!(script.options, Some(named));
 
+    let unheld = placed(&config, None);
+    assert!(matches!(unheld, Err(EnvError::Directory(_))), "{unheld:?}");
     let mut script = Script::healthy(CORE);
-    Environment::initialize_files(&config, &mut script, None, None, Files::Unlinked).unwrap();
+    let pool = EnvConfig {
+        hugepage_dir: Path::new("/dev/hugepages"),
+        ..config
+    };
+    Environment::initialize_files(&pool, &mut script, None, None, Files::Unlinked).unwrap();
     let unlinked = script.options.unwrap();
     assert!(!unlinked.single_segments && unlinked.shm_id == -1);
 }
@@ -753,28 +759,71 @@ fn a_held_start_places_the_library_in_its_directory_with_named_files_and_no_star
         ..config(&ALLOWED)
     };
     let (unheld, files) = placed(&pool, None).unwrap();
-    assert_eq!(
-        (unheld.hugepage_dir, files),
-        (scratch.pool(), Files::Unlinked)
-    );
+    let resolved = scratch.pool().canonicalize().unwrap();
+    assert_eq!((unheld, files), (resolved, Files::Unlinked));
 
     let start = scratch.lock.held_start(scratch.pool()).unwrap();
     let (held, files) = placed(&pool, Some(&start)).unwrap();
     let made = start
         .made()
         .expect("the placement makes the start's directory");
-    assert_eq!((held.hugepage_dir, files), (made.path(), Files::Named));
+    assert_eq!((held.as_path(), files), (made.path(), Files::Named));
     assert_ne!(
-        held.hugepage_dir,
+        held,
         scratch.pool(),
         "the library is told the start's directory"
-    );
-    assert_eq!(
-        (held.core, held.allowed.len()),
-        (pool.core, pool.allowed.len())
     );
 
     let absent = scratch.pool().join("absent");
     let unmade = scratch.lock.held_start(&absent).unwrap();
     assert_eq!(placed(&pool, Some(&unmade)).err(), Some(EnvError::Config));
+}
+
+/// Rejects a placement that hands a start with no held directory whatever directory its configuration names, and one that judges the configured text alone, which a link passes.
+#[test]
+fn a_start_that_holds_nothing_is_refused_the_directory_of_a_held_start_and_admitted_to_the_pool() {
+    let scratch = crate::bind::ScratchStart::new("env-apart");
+    let (held, pool) = (scratch.held.path(), scratch.pool().canonicalize().unwrap());
+    let [alias, link, absent] = ["alias", "link", "absent"].map(|name| scratch.pool().join(name));
+    std::os::unix::fs::symlink(held, &alias).unwrap();
+    std::os::unix::fs::symlink(&pool, &link).unwrap();
+    let below = held.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let unheld = |directory: &Path| {
+        let config = EnvConfig {
+            hugepage_dir: directory,
+            ..config(&ALLOWED)
+        };
+        placed(&config, None)
+    };
+    for admitted in [scratch.pool(), &link] {
+        let handed = (pool.clone(), Files::Unlinked);
+        assert_eq!(
+            unheld(admitted),
+            Ok(handed),
+            "the resolved path is handed on"
+        );
+    }
+    for refused in [held, &alias, &below, held.parent().unwrap(), &absent] {
+        let Err(EnvError::Directory(line)) = unheld(refused) else {
+            panic!("{} is admitted", refused.display());
+        };
+        let named = line.starts_with(&format!("{}: ", refused.display()));
+        assert!(
+            named && line.ends_with("name the mount of the hugepage pool"),
+            "{line}"
+        );
+    }
+    std::fs::write(held.join("map_0"), "").unwrap();
+    let inside = scratch.lock.held_start(held).unwrap();
+    let (nested, _) = placed(&config(&ALLOWED), Some(&inside)).unwrap();
+    let (above, files) = (
+        nested.parent().and_then(Path::parent),
+        std::fs::read_dir(&nested).unwrap(),
+    );
+    assert_eq!(
+        (above, files.count()),
+        (Some(held), 0),
+        "a held start in a held directory gets an empty one two levels below"
+    );
 }
