@@ -1663,6 +1663,10 @@ impl Plan {
         carried(middle)?.checked_add(carried(fast)?)
     }
 
+    pub fn body_checks_asked(&self) -> usize {
+        self.checks.asked
+    }
+
     pub fn body_check_cpus(&self) -> &[usize] {
         &self.checks.cpus
     }
@@ -1689,14 +1693,18 @@ impl Plan {
     }
 
     /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
-    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
+    pub fn seated(
+        mut self,
+        recovery: CpuSet,
+        checks: &[usize],
+        node: Option<u32>,
+    ) -> Result<Self, String> {
         let nodes = match node {
             Some(node) => NodeMask::from_nodes(&[node as usize])
                 .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
             None => node_zero(),
         };
-        let (recovery, checks) = checking(recovery, self.checks.asked);
-        self.checks = checks;
+        self.checks.cpus = checks.to_vec();
         let placed = self.storage.placed(nodes, recovery);
         self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
         self.configured.volume.nodes = nodes;

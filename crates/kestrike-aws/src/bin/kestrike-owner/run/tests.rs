@@ -306,6 +306,7 @@ fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
         processor,
         node: None,
         recovery,
+        checks: Vec::new(),
         said: Vec::new(),
     })
 }
@@ -840,6 +841,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         let seating = Seating {
             permitted: &[0, 1],
             standing: 0,
+            checks: 0,
             controller: None,
             arena: 0,
             bind: &|_| Ok(None),
@@ -872,6 +874,33 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         "a run that drops its entry behind the enter admits a start beside it while it runs"
     );
     assert_eq!(beside(), Ok(()), "the run's entry stands behind its return");
+    record(&state, Some(&mapping(DeviceKind::Nvme, 0xcd01)));
+    let meminfo = "MemTotal: 1073741824 kB\nMemAvailable: 1073741824 kB\n";
+    std::fs::write(host.proc.join("meminfo"), meminfo).expect("the host's meminfo");
+    let run = || {
+        let permitted = CpuSet::current().expect("the thread's affinity mask");
+        let (mut direct, checks) = (Vec::<u8>::new(), Cell::new(0));
+        let handoffs = || {
+            let entries = std::fs::read_dir(&locks).expect("the table's directory");
+            let entries = entries.map(|entry| entry.expect("an entry").path());
+            let lines = entries.map(|entry| std::fs::read_to_string(entry).unwrap_or_default());
+            checks.set(lines.filter(|line| line.starts_with("0 \"")).count());
+            patient(Kept::default(), Kept::default())
+        };
+        let line = words(&line(&config, "1", "none"));
+        let _status = on(&host, &locks, &line, &mut direct, &handoffs);
+        let direct = String::from_utf8(direct).expect("the lines are text");
+        (checks.get(), permitted.cpus().count(), direct)
+    };
+    let (checks, permitted, direct) = {
+        let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+    };
+    assert_eq!(
+        checks,
+        permitted.saturating_sub(2).min(3),
+        "a start that asks the table for no body check leaves its three processors to a later owner: {direct}"
+    );
     std::fs::remove_dir_all(trees).expect("the host's trees");
     removed([files, state]);
 }

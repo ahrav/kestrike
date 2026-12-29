@@ -1051,11 +1051,11 @@ starts as before. Its plan names what it lacks, as
 `body-check`. Each fragment of an upload goes to
 the thread that owes fewer bytes of bodies, and the first thread checks the
 hits as well, one part of a hit ahead of each fragment. The host's table of
-owner budgets names an owner's own CPU alone. Owners that start under one set
-of permitted CPUs therefore plan their body-check threads on the same CPUs,
-the highest of the set, and a later owner can take one of them as its own;
-give each owner of a local drive a set of five that no other owner is
-permitted.
+owner budgets names an owner's own CPU and those of its body checks. So owners
+that start under one set of permitted CPUs take CPUs apart from each other
+while any is free; permit the owners of a host's local drives five CPUs each,
+together or apart. Where every permitted CPU is named, a later owner takes one
+on which another owner checks bodies and checks its own on its own thread.
 
 Its low-unit mark is 20,468 units where the mark of an owner of 4 puts is 18,386,
 both under an `object_bytes` of 253,888. Each holds the 16,119 units that a mapped
