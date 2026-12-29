@@ -7366,6 +7366,7 @@
             "net::takeover_history_tests::fleet::zone_tests::a_zone_log_naming_the_returning_host_deposed_fails_deposed_served",
             "net::takeover_history_tests::fleet::zone_tests::a_zone_run_has_its_own_identity",
             "net::takeover_history_tests::fleet::zone_tests::an_outage_counts_real_commits_and_closes_when_the_whole_zone_runs_again",
+            "net::takeover_history_tests::fleet::zone_tests::an_outage_leaves_out_the_commits_that_a_shard_s_own_duties_saw_committed",
             "net::takeover_history_tests::fleet::zone_tests::an_outage_reads_an_ended_tenure_of_another_zone_as_changed",
             "net::takeover_history_tests::fleet::zone_tests::az_places_small_and_tiny_in_two_zones_and_settles_with_no_fault",
             "net::takeover_history_tests::fleet::zone_tests::control_a_leftover_end_another_writer_committed_fails_the_served_ends_witness",

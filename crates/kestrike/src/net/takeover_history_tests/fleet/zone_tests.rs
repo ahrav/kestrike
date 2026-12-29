@@ -928,6 +928,60 @@ fn an_outage_counts_real_commits_and_closes_when_the_whole_zone_runs_again() {
     assert!(!fleet.zone_returned(&live), "the outage closes once");
 }
 
+#[test]
+fn an_outage_leaves_out_the_commits_that_a_shard_s_own_duties_saw_committed() {
+    use crate::storage::store::{Key, Outcome, Store, Write};
+    let config = Config::zone_loss(1);
+    let moved = |during: &dyn Fn(&Fleet<'_>)| {
+        let mut fleet = started(&config);
+        let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        for member in 0..6 {
+            fleet.hosts[member].up = hosts::Up::Down;
+        }
+        fleet.zone_down(&live);
+        during(&fleet);
+        for member in 0..6 {
+            fleet.hosts[member].up = hosts::Up::Running;
+        }
+        assert!(fleet.zone_returned(&live));
+        fleet.zone_log.other_moved.clone()
+    };
+    let at = 6;
+    let record = |fleet: &Fleet<'_>| Key::Shard(fleet.cells[at].placement.shard);
+    let by_duties_of = |fleet: &Fleet<'_>, member: usize| {
+        let key = record(fleet);
+        let item = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored record");
+        let write = Write::Exact {
+            expect: item.version,
+            value: item.value,
+        };
+        let mut store = DutyCounted {
+            host: Some(fleet.topology.members[member].host),
+            cell: Some(at),
+            ..fleet.duty_store()
+        };
+        let outcome = Store::write(&mut store, &key, &write);
+        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+    };
+    let holder = |fleet: &Fleet<'_>| fleet.cells[at].holder;
+    let beside = |fleet: &Fleet<'_>| match holder(fleet) {
+        6 => 7,
+        _ => 6,
+    };
+    let none: [u32; 0] = [];
+    let own = moved(&|fleet| by_duties_of(fleet, holder(fleet)));
+    assert_eq!(own, none, "a commit of s7's record by its own duties");
+    let other = moved(&|fleet| rewrite(fleet, record(fleet)));
+    assert_eq!(other, [7], "the same words committed by another writer");
+    let both = moved(&|fleet| {
+        by_duties_of(fleet, holder(fleet));
+        rewrite(fleet, record(fleet));
+    });
+    assert_eq!(both, [7], "another writer's commit behind the duties' own");
+    let deposed = moved(&|fleet| by_duties_of(fleet, beside(fleet)));
+    assert_eq!(deposed, [7], "a commit by the duties of another host");
+}
+
 /// The outage compares each other zone's serving tenures: s7's tenure ends while zone 1 is down, with no store
 /// write, and the zone log names s7 alone.
 #[test]

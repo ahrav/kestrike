@@ -4419,6 +4419,7 @@ struct Fleet<'c> {
     /// The reads and the writes of every tenure's serving duties, by key.
     duty_counts: DutyCounts,
     duty_hosts: DutyHosts,
+    duty_commits: DutyCommits,
     /// The volume-record writes of every tenure's serving duties that are drops of ended pairs, by key.
     duty_drops: DutyDrops,
     duty_moves: DutyMoves,
@@ -4826,6 +4827,7 @@ impl<'c> Fleet<'c> {
             degraded: Default::default(),
             duty_counts: DutyCounts::default(),
             duty_hosts: DutyHosts::default(),
+            duty_commits: DutyCommits::default(),
             duty_drops: DutyDrops::default(),
             duty_moves: DutyMoves::default(),
             stale_read: StaleRead::default(),
@@ -6844,6 +6846,7 @@ impl<'c> Fleet<'c> {
             inner: DutyCounted {
                 counts: counts.keys.clone(),
                 hosts: DutyHosts::default(),
+                commits: DutyCommits::default(),
                 drops: DutyDrops::default(),
                 moves: DutyMoves::default(),
                 unknowns: DutyUnknowns::default(),
@@ -6869,6 +6872,7 @@ impl<'c> Fleet<'c> {
             inner: self.store.clone(),
             counts: self.duty_counts.clone(),
             hosts: self.duty_hosts.clone(),
+            commits: self.duty_commits.clone(),
             drops: self.duty_drops.clone(),
             moves: self.duty_moves.clone(),
             unknowns: self.duty_unknowns.clone(),
@@ -7884,6 +7888,10 @@ pub(crate) struct Sent {
     drops: u64,
 }
 
+pub(crate) type DutyCommits = std::rc::Rc<
+    std::cell::RefCell<std::collections::BTreeSet<(Host, Key, crate::storage::store::Version)>>,
+>;
+
 #[derive(Debug, Default)]
 pub(crate) struct Moves {
     held: std::collections::BTreeMap<(Option<Host>, Key), (crate::storage::store::Version, u64)>,
@@ -8010,6 +8018,7 @@ pub(crate) struct DutyCounted {
     pub(crate) inner: Shared,
     pub(crate) counts: DutyCounts,
     pub(crate) hosts: DutyHosts,
+    pub(crate) commits: DutyCommits,
     pub(crate) drops: DutyDrops,
     pub(crate) moves: DutyMoves,
     pub(crate) unknowns: DutyUnknowns,
@@ -8147,6 +8156,14 @@ impl Store for DutyCounted {
             handoff_faults::Act::Answer(outcome) => outcome,
         };
         handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
+        if let (Some(host), Outcome::Committed(version)) = (self.host, outcome) {
+            let store = self.inner.0.borrow();
+            let versions = store.versions(key);
+            let last = versions.last().map(|item| item.version);
+            if versions.len() > before.1 && last == Some(version) {
+                self.commits.borrow_mut().insert((host, *key, version));
+            }
+        }
         if let (Key::Volume(_), Outcome::Committed(version)) = (key, outcome) {
             self.moves.borrow_mut().raise(&(self.host, *key), version);
         }
