@@ -248,11 +248,12 @@ pub enum Blocker {
     StandbyStalled,
     /// `MoveBound` applies when the shard needs a standby and `walk.count >= MOVES_MAX`.
     MoveBound,
+    OwnerRetired,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 24;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -279,6 +280,7 @@ impl Blocker {
         Self::ForeignVolume,
         Self::StandbyStalled,
         Self::MoveBound,
+        Self::OwnerRetired,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -309,6 +311,7 @@ impl Blocker {
             foreign_volume,
             standby_stalled,
             move_bound,
+            owner_retired,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -334,6 +337,7 @@ impl Blocker {
             Self::ForeignVolume => foreign_volume,
             Self::StandbyStalled => standby_stalled,
             Self::MoveBound => move_bound,
+            Self::OwnerRetired => owner_retired,
         }
     }
 }
