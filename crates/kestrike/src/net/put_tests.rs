@@ -7396,6 +7396,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
     const PAYLOAD: usize = 1;
     const CLEAN: usize = 2;
     const RETIRED: usize = 3;
+    const WRITES: usize = 4;
     let rows = [
         (Fill(Error::TornDown), Status::OwnerUnavailable, None),
         (
@@ -7426,6 +7427,11 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             Fill(Error::RetiredPressure),
             Status::StoragePressure,
             Some(RETIRED),
+        ),
+        (
+            Fill(Error::WritesFailed),
+            Status::StoragePressure,
+            Some(WRITES),
         ),
         (Fill(Error::Superseded), Status::Contended, None),
         (Fill(Error::Bootstrapping), Status::Contended, None),
@@ -7481,12 +7487,17 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             "{refusal:?}: the pressure causes are the StoragePressure refusals"
         );
         let report = core.report();
-        let mut expected = [0; 4];
+        let mut expected = [0; 5];
         if let Some(part) = part {
             expected[part] = 1;
         }
+        let [slots, payload, clean, retired] = refusal_parts(&report);
+        let writes = report.reserve_refused_writes_failed;
         assert_eq!(
-            (report.reserve_refused, refusal_parts(&report)),
+            (
+                report.reserve_refused,
+                [slots, payload, clean, retired, writes]
+            ),
             (1, expected),
             "{refusal:?}"
         );
@@ -7513,6 +7524,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
                 reserve_refused_payload: 0,
                 reserve_refused_clean_reserve: 0,
                 reserve_refused_retired: 0,
+                reserve_refused_writes_failed: 0,
                 reserve_refused_bootstrapping: 0,
                 reserve_refused_history_unready: 0,
                 reserve_refused_history_full: 0,
