@@ -61,7 +61,7 @@ use crate::storage::{
     SpdkConfig, Storage,
 };
 
-pub(super) const OWNER_CODE: &str = "of the product";
+pub(super) use super::record::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 pub(super) const STORE_MS: u64 = 20;
 const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, or a pass is under way";

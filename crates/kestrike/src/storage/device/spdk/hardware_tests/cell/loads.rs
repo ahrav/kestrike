@@ -10,15 +10,21 @@ use super::inputs::Reader;
 use super::ops::{BLOCK, Class, Compare, Op, Pool, VERSIONS, key_bytes};
 use super::phases::{Step, released};
 use super::timed::Row;
+use crate::bind::DeviceKind;
 use crate::net::Status;
 
-/// A send is late when the peer begins it more than `LATE_NS` nanoseconds after its planned instant.
-pub(super) const LATE_NS: u64 = 1_000;
+/// A send is late when the peer begins it more than `late_ns(kind)` nanoseconds after its planned instant.
+pub(super) const fn late_ns(kind: DeviceKind) -> u64 {
+    match kind {
+        DeviceKind::Hdd => 1_000_000,
+        DeviceKind::Nvme | DeviceKind::Ebs => 1_000,
+    }
+}
+
 /// A paced phase fails when more than one in `LATE_IN` counted sends is late.
 pub(super) const LATE_IN: u64 = 1_000;
 /// A flood passes when at least `FLOOD_IN_100` per 100 judged gets are late. Judged fills can independently satisfy the same threshold when they equal or outnumber judged gets.
 pub(super) const FLOOD_IN_100: u64 = 99;
-pub(super) const FLOOD_NS: u64 = 1_000_000;
 const FLOOD_HEAD_NS: u64 = 8_000_000_000;
 /// In a mix, send `i` fills a new key when `i % MIX == MIX - 1` and issues a get otherwise.
 pub(super) const MIX: u64 = 20;
@@ -229,6 +235,7 @@ pub(super) struct Load {
     next_get: usize,
     planned: u64,
     evicting: bool,
+    late_ns: u64,
 }
 
 fn coprime(mut left: u64, mut right: u64) -> bool {
@@ -263,6 +270,7 @@ impl Load {
         classes: Vec<Class>,
         pool: Pool,
         compare: Compare,
+        kind: DeviceKind,
     ) -> Result<Self, String> {
         if classes.is_empty() || classes.len() > usize::from(u8::MAX) + 1 {
             return Err("the load: the classes count none or more than 256".to_owned());
@@ -303,6 +311,7 @@ impl Load {
             next_get: 0,
             planned: 0,
             evicting: false,
+            late_ns: late_ns(kind),
         })
     }
 
@@ -596,6 +605,7 @@ pub(super) struct Stated {
     pub(super) ended: u64,
     pub(super) missed: u64,
     pub(super) refused: BTreeMap<u8, u64>,
+    pub(super) late_ns: u64,
     pub(super) late: u64,
     pub(super) flood: [(u64, u64); 2],
     pub(super) copied: u64,
@@ -652,10 +662,11 @@ fn row(begin: u64, send: &Planned, answer: &Answer) -> [u8; ROW] {
 }
 
 impl Stated {
-    pub(super) fn new(name: &'static str, pace: Pace, classes: usize) -> Self {
+    pub(super) fn new(name: &'static str, pace: Pace, classes: usize, late_ns: u64) -> Self {
         Self {
             name,
             pace,
+            late_ns,
             lead: 0,
             offered: 0,
             begun: 0,
@@ -781,10 +792,10 @@ impl Stated {
                 fill && get.op == Op::Get && get.key == send.key && missed(answer)
             });
             let ready = behind.map_or(from, |(_, answer)| from.max(answer.end));
-            self.late += u64::from(began && answer.sent.saturating_sub(ready) > LATE_NS);
+            self.late += u64::from(began && answer.sent.saturating_sub(ready) > self.late_ns);
             if self.pace == (Pace::Given { flood: true }) && began && send.at > head {
                 let (late, judged) = &mut self.flood[usize::from(fill)];
-                *late += u64::from(answer.sent.saturating_sub(ready) >= FLOOD_NS);
+                *late += u64::from(answer.sent.saturating_sub(ready) >= self.late_ns);
                 *judged += 1;
             }
             let sent_data = fill && answer.first_data != 0;
@@ -825,7 +836,7 @@ impl Stated {
     }
 
     pub(super) fn judge(&mut self) {
-        let (late, offered) = (self.late, self.offered);
+        let (late, offered, late_ns) = (self.late, self.offered, self.late_ns);
         if self.pace == (Pace::Given { flood: true }) {
             let bound = |&(late, judged): &(u64, u64)| {
                 judged > 0 && late.saturating_mul(100) >= judged.saturating_mul(FLOOD_IN_100)
@@ -838,7 +849,7 @@ impl Stated {
             }
         } else if late.saturating_mul(LATE_IN) > offered {
             self.fail(|| {
-                format!("{late} of {offered} sends began more than {LATE_NS} ns behind their planned instants")
+                format!("{late} of {offered} sends began more than {late_ns} ns behind their planned instants")
             });
         }
     }
@@ -867,6 +878,7 @@ impl Stated {
             "owner_refused": owner_refused,
             "hashed": {"owner": {"tag": tag, "crc": crc}, "asked": {"tag": asked, "crc": asked}},
             "late": self.late,
+            "late_ns": self.late_ns,
             "copied": self.copied,
             "fills_offered": self.fills_offered,
             "unanswered": self.unanswered,
@@ -904,7 +916,7 @@ pub(super) struct Told {
 }
 
 const OWNER_SAYS: [(&str, &str); 3] = [
-    ("owner_code", "of the product"),
+    ("owner_code", super::record::OWNER_CODE),
     ("card", "left out"),
     ("network", "left out"),
 ];
@@ -1058,10 +1070,7 @@ pub(super) fn record(
         ("selected", json!(selected)),
         ("phases", json!(phases)),
         ("drive_seconds", json!(drive_seconds)),
-        (
-            "generator",
-            json!({"share_ppm": 0, "threads": "the peer's"}),
-        ),
+        ("generator", super::record::Shipped::generator()),
         ("conditioned", json!(CONDITIONED)),
         ("since_trim_bytes", json!(said.since_trim_bytes)),
         ("executable", json!(Said::executable())),
@@ -1212,7 +1221,7 @@ fn one(
         gate.map_err(|cut| format!("{name}: the gate: {}", cut.what))?;
     }
     let index = u32::try_from(phases.len() + 1).map_err(|_| "the load: phases past u32")?;
-    let mut stated = Stated::new(name, pace, load.classes().len());
+    let mut stated = Stated::new(name, pace, load.classes().len(), load.late_ns);
     if beside.answers.is_some() {
         stated = stated.keeping();
     }

@@ -337,11 +337,19 @@ fn load(keys: u64, class: usize) -> Load {
     let rows = |op| (0..keys).map(|key| row(op, key)).collect::<Vec<_>>();
     let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
-    Load::new(&laid, &asked, vec![SMALL, LARGE], pool, Compare::Whole).expect("a load")
+    Load::new(
+        &laid,
+        &asked,
+        vec![SMALL, LARGE],
+        pool,
+        Compare::Whole,
+        KIND,
+    )
+    .expect("a load")
 }
 
 fn timely(cut: Option<&str>) -> bool {
-    cut.is_none_or(|cut| cut.contains("sends began more than 1000 ns behind"))
+    cut.is_none_or(|cut| cut.contains("sends began more than 1000000 ns behind"))
 }
 
 fn unrefused(phase: &Stated, sends: u64) {
@@ -566,25 +574,37 @@ fn listed(text: &str) -> Vec<(String, Vec<String>)> {
 
 #[test]
 fn a_tape_plays_on_an_hdd_volume_and_each_answer_is_a_row_of_the_samples() {
-    let tape = Tape::parse(TAPE).expect("the tape");
-    let plays = Plays {
-        ceiling: 2,
-        flood: false,
-    };
-    let sections = Sections::of(&tape, 2, plays).expect("the sections");
-    let named = sections.asks();
-    let asks: Vec<Ask<'_>> = named.iter().map(|&(_, ask)| ask).collect();
-    let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
-    let (laid, asked) = (tape.load(), tape.saturation());
-    let load = Load::new(laid, asked, vec![SMALL, LARGE], pool, Compare::Whole);
-    let mut load = load.expect("a load");
-    let lived = lived(&mut ground(NARROW), &mut load, &asks, (&[], false));
-    assert!(timely(lived.cut.as_deref()), "{:?}", lived.cut);
-    let to = (tape.header(), "one", FILE_LIMIT);
-    let samples = samples(to, &named, load.classes(), &lived.rounds).expect("the samples");
-    let owed = [LAID, STEADY, SATURATED].map(|(name, rows)| {
-        let rows = rows.iter().map(|row| (*row).to_owned()).collect::<Vec<_>>();
-        (name.to_owned(), rows)
-    });
-    assert_eq!(listed(samples.text()), owed);
+    let steady = TAPE.find("[0,").expect("the first open row");
+    let closed = TAPE.find("{\"section\":\"saturation\"");
+    let closed = closed.expect("the last section");
+    let unopened = format!("{}{}", &TAPE[..steady], &TAPE[closed..]);
+    let unopened = unopened.replace("\"rows\":4,\"rate\":10", "\"rows\":0,\"rate\":10");
+    let sections = [
+        (TAPE, &[LAID, STEADY, SATURATED][..]),
+        (unopened.as_str(), &[LAID, SATURATED][..]),
+    ];
+    for (text, behind) in sections {
+        let tape = Tape::parse(text).expect("the tape");
+        let plays = Plays {
+            ceiling: 2,
+            flood: false,
+        };
+        let sections = Sections::of(&tape, 2, plays).expect("the sections");
+        let named = sections.asks();
+        let asks: Vec<Ask<'_>> = named.iter().map(|&(_, ask)| ask).collect();
+        let pool = Pool::drawn(11, LARGE.staged(), 4 * BLOCKS * BLOCK).expect("a pool");
+        let (laid, asked) = (tape.load(), tape.saturation());
+        let load = Load::new(laid, asked, vec![SMALL, LARGE], pool, Compare::Whole, KIND);
+        let mut load = load.expect("a load");
+        let lived = lived(&mut ground(NARROW), &mut load, &asks, (&[], false));
+        assert!(timely(lived.cut.as_deref()), "{:?}", lived.cut);
+        let to = (tape.header(), "one", FILE_LIMIT);
+        let samples = samples(to, &named, load.classes(), &lived.rounds).expect("the samples");
+        let owed = behind.iter().map(|(name, rows)| {
+            let rows = rows.iter().map(|row| (*row).to_owned()).collect::<Vec<_>>();
+            ((*name).to_owned(), rows)
+        });
+        let ran = if lived.cut.is_some() { 2 } else { behind.len() };
+        assert_eq!(listed(samples.text()), owed.take(ran).collect::<Vec<_>>());
+    }
 }

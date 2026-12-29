@@ -4,9 +4,13 @@ use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
 use super::counted::{asked, beside, logged, said, seated, stand, unattended};
-use super::loads::{Ask, Load, Pace, Said, Tenure, record};
+use super::loads::{Ask, Load, Pace, Tenure};
+use super::measure_tests::{inputs, provenance, released, whole};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
+use super::owner_tests::Scratch;
+use super::phases::Ran;
+use super::record::{Attached, Provenance, Shipped, cell_ended};
 use super::shipped::{
     Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sizes, life,
 };
@@ -260,13 +264,24 @@ fn load() -> Load {
     };
     let pool = Pool::drawn(7, 200_064, BLOCKS * BLOCK * 64).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
-    Load::new(&laid, &asked, CLASSES.to_vec(), pool, Compare::Whole).expect("a load")
+    Load::new(
+        &laid,
+        &asked,
+        CLASSES.to_vec(),
+        pool,
+        Compare::Whole,
+        DeviceKind::Nvme,
+    )
+    .expect("a load")
 }
 
 /// The load compares each body with the bytes it drew, so the warm life's hits show that the first life's stop left
 /// every object readable, and the third life's hits show the same of a life that ended with a fault.
 #[test]
 fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_stop_and_a_fault() {
+    let turned = asked(&words(&product())).expect("the words read");
+    let turned = turned.expect("the product's owner is named");
+    let mut records = Vec::new();
     let kind = DeviceKind::Nvme;
     let _supplied = crate::storage::device::assume_supplies(kind);
     let (mut ground, mut load) = (ground(kind, 0), load());
@@ -291,7 +306,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             let counts = (phase.offered, phase.ended, phase.missed, phase.unlike);
             assert_eq!(counts, (KEYS, KEYS, 0, 0), "{start}: {}", phase.name);
         }
-        let report = tenure.report.expect("the owner's report");
+        let report = tenure.report.clone().expect("the owner's report");
         logged(&report, &mut tenure.phases);
         let failed: Vec<_> = tenure
             .phases
@@ -299,11 +314,6 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             .filter_map(|phase| phase.failed.clone())
             .collect();
         assert_eq!(failed, Vec::<String>::new(), "{start}");
-        let said = Said::checked(0, Some("the simulated drive".into())).expect("the run's words");
-        let owner = serde_json::to_value(&report).expect("the report as a value");
-        let made = record(Default::default(), &said, &owner, &mut tenure.phases, None);
-        let made = made.expect("the life's record");
-        assert_eq!(made["exit"], 0, "{start}: {made:#}");
         let last = asks.len() - 1;
         let bytes = KEYS / 2 * (4_160 + 200_064);
         assert_eq!(
@@ -328,7 +338,51 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.journal,
         ];
         assert_eq!(phased.map(Vec::len), [asks.len(); 4], "{report:?}");
+        let (passed, record) = said(&turned, incarnation as usize, tenure);
+        assert!(passed, "{record}");
+        records.push(record);
     }
+
+    let scratch = Scratch::new();
+    let ran = Ran {
+        shipped: Some(Shipped::of(&records)),
+        ..whole(&scratch)
+    };
+    let unprobed = Provenance {
+        generator: serde_json::Value::Null,
+        ..provenance()
+    };
+    let ended = cell_ended(
+        (&inputs(scratch.path()), "nvme"),
+        Ok(&ran),
+        released(),
+        || Ok(Vec::new()),
+        unprobed,
+        Attached::scripted(),
+    );
+    let of = |name: &str| ended.record.get(name).cloned();
+    assert_eq!(
+        (ended.exit, of("cut")),
+        (0, Some(serde_json::Value::Null)),
+        "{}",
+        ended.record
+    );
+    let words = [
+        (
+            "generator",
+            serde_json::json!({"share_ppm": 0, "threads": "the peer's"}),
+        ),
+        ("clock", "the caller's".into()),
+        ("journal", "open".into()),
+        ("store", records[2]["store"].clone()),
+        ("owner_code", "of the product".into()),
+        ("owner_record", "cell-shipped".into()),
+        ("late_ns", 1_000.into()),
+    ];
+    for (name, word) in words {
+        assert_eq!(of(name), Some(word), "{name}");
+    }
+    assert!(records[2]["store"]["calls"].as_u64() > Some(0));
 }
 
 /// Two nodes of eight processors, two a core: `n` and `n + 8` share a core, and node 1 holds the odd numbers.
@@ -362,6 +416,13 @@ fn words<'w>(pairs: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi
         let (_, word) = pairs.iter().find(|(named, _)| *named == short)?;
         Some(word.into())
     }
+}
+
+fn product() -> [(&'static str, String); 2] {
+    [
+        ("OWNER", "product".to_owned()),
+        ("SINCE_TRIM_BYTES", "0".to_owned()),
+    ]
 }
 
 #[test]

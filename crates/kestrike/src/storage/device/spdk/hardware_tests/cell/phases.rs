@@ -100,6 +100,7 @@ pub(crate) struct Ran {
     pub(crate) concurrency: u32,
     pub(crate) fills: u32,
     pub(crate) journal: Journaled,
+    pub(crate) shipped: Option<super::record::Shipped>,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -1348,6 +1349,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
             concurrency: plan.shape.concurrency,
             fills: plan.fills.unwrap_or(plan.shape.concurrency),
             journal: Journaled::default(),
+            shipped: None,
             cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
@@ -1397,6 +1399,7 @@ pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
         concurrency: plan.shape.concurrency,
         fills: plan.fills.unwrap_or(plan.shape.concurrency),
         journal: runner.journals.stated,
+        shipped: None,
         cut,
     }
 }

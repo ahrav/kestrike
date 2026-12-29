@@ -16,6 +16,7 @@ use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
 use super::peer::{Peer, Setup, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
+use super::record::{SHIPPED, Shipped};
 use super::samples::Samples;
 use super::shipped::{
     Behind, Card, Control, Custody, ENGINE_BYTES, Marks, Plan, Report, STORE_MS, Seats, Sizes,
@@ -466,7 +467,14 @@ fn turn(
             .copied()
             .collect(),
     };
-    let load = Load::new(tape.load(), &gets, classes, pool, Compare::Whole)?;
+    let load = Load::new(
+        tape.load(),
+        &gets,
+        classes,
+        pool,
+        Compare::Whole,
+        plan.mapped().kind,
+    )?;
     let mut load = match turned.young_keys {
         Some(keys) => load.youngest(keys)?,
         None => load,
@@ -611,7 +619,7 @@ pub(crate) fn ran(
         let lives = turn(&turned, bench, (phases, tape, step), var)?;
         Ok((turned, lives))
     });
-    let mut sampled = None;
+    let (mut sampled, mut records) = (None, Vec::new());
     let cut = match lived {
         Ok((turned, lives)) => {
             sampled = lives.samples;
@@ -619,8 +627,9 @@ pub(crate) fn ran(
             for (at, (tenure, clean)) in lives.lived.into_iter().enumerate() {
                 let (passed, stated) = said(&turned, at + 1, tenure);
                 whole &= clean && passed;
-                let stated = stated.to_string();
-                let _ = super::measure::tagged(&mut super::tools::Printed, "cell-shipped", &stated);
+                let line = stated.to_string();
+                let _ = super::measure::tagged(&mut super::tools::Printed, SHIPPED, &line);
+                records.push(stated);
             }
             (!whole).then(|| Cut::new("a life of the shipped owner failed or did not close clean"))
         }
@@ -638,6 +647,7 @@ pub(crate) fn ran(
         concurrency: phases.shape.concurrency,
         fills: phases.fills.unwrap_or(phases.shape.concurrency),
         journal: super::journal::Journaled::default(),
+        shipped: Some(Shipped::of(&records)),
         cut,
     })
 }

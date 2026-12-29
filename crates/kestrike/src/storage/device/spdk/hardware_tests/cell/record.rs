@@ -13,6 +13,8 @@ use super::seconds::Second;
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
 pub(crate) const RECORD: &str = "cell-record";
+pub(crate) const SHIPPED: &str = "cell-shipped";
+pub(crate) const OWNER_CODE: &str = "of the product";
 pub(crate) const LOAD_SOURCE: &str = "/proc/loadavg";
 const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays bound: \
                               reboot the host before the next bind";
@@ -38,6 +40,55 @@ fn probe_form(generator: &Value) -> bool {
         members.len() == GENERATOR.len()
             && (GENERATOR.iter()).all(|name| members.get(*name).is_some_and(Value::is_u64))
     })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Shipped {
+    generator: Value,
+    clock: Value,
+    journal: Value,
+    store: Value,
+    late_ns: Value,
+}
+
+impl Shipped {
+    pub(crate) fn generator() -> Value {
+        json!({"share_ppm": 0, "threads": "the peer's"})
+    }
+
+    pub(crate) fn of(lives: &[Value]) -> Self {
+        let agreed = |name: &str| {
+            let stated = lives.first().map(|life| &life[name]);
+            let stated = stated.filter(|stated| lives.iter().all(|life| life[name] == **stated));
+            stated.cloned().unwrap_or_default()
+        };
+        let phased = |name: &str| {
+            let phases = lives.iter().map(|life| life[name].as_array().cloned());
+            let phases: Option<Vec<Vec<Value>>> = phases.collect();
+            phases.unwrap_or_default().concat()
+        };
+        let phases = phased("journal");
+        let ends = (phases.iter()).flat_map(|phase| [&phase["begin"], &phase["end"]]);
+        let ends: Option<Vec<bool>> = ends.map(|end| end["open"].as_bool()).collect();
+        let ends = ends.unwrap_or_default();
+        let journal = match (ends.contains(&true), ends.contains(&false)) {
+            (true, false) => json!(Word::Plan.word()),
+            (false, true) => json!(Word::Closed.word()),
+            _ => Value::Null,
+        };
+        let bounds = phased("phases");
+        let mut bounds = bounds.iter().map(|phase| &phase["late_ns"]);
+        let late = bounds
+            .next()
+            .filter(|first| bounds.all(|bound| bound == *first));
+        Self {
+            generator: agreed("generator"),
+            clock: agreed("clock"),
+            journal,
+            store: (lives.last()).map_or(Value::Null, |life| life["store"].clone()),
+            late_ns: late.cloned().unwrap_or_default(),
+        }
+    }
 }
 
 /// `width` counts the bytes `serde_json` writes for `one` inside a string.
@@ -330,7 +381,12 @@ fn ended_with(
     rows: impl Fn(&Ran) -> Vec<Value>,
     (install_patches, commit_patches): (Option<&str>, &str),
 ) -> Ended {
-    let ungenerated = |ran: &Ran| ran.samples.whole() && !probe_form(&provenance.generator);
+    let shipped = (ran.as_ref().ok()).and_then(|ran| ran.shipped.clone());
+    let generated = match &shipped {
+        Some(shipped) => shipped.generator == Shipped::generator(),
+        None => probe_form(&provenance.generator),
+    };
+    let ungenerated = |ran: &Ran| ran.samples.whole() && !generated;
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
         Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit()))
@@ -414,7 +470,7 @@ fn ended_with(
             "storage_node": provenance.cpus.memory_node(),
         },
         "warm": {"install_run": provenance.install_run},
-        "generator": provenance.generator,
+        "generator": shipped.as_ref().map_or(&provenance.generator, |said| &said.generator),
         "hugepages": provenance.hugepages,
         "opens": opens,
         "gets_reported_from_draining": drained,
@@ -461,11 +517,20 @@ fn ended_with(
         record["in_flight"] = json!(ran.map_or_else(Default::default, placed));
     }
     record["journal"] = json!(attached.journal.word());
-    if attached.journal == Word::Plan {
+    if attached.journal == Word::Plan && shipped.is_none() {
         let read = ran.map(|ran| &ran.journal);
         record["store"] = json!("memory");
         record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
         record["journal_phases"] = json!(read.map_or_else(Default::default, Journaled::phased));
+    }
+    if let Some(shipped) = shipped {
+        record["owner_code"] = json!(OWNER_CODE);
+        record["owner_record"] = json!(SHIPPED);
+        record["clock"] = shipped.clock;
+        record["clock_cause"] = Value::Null;
+        record["journal"] = shipped.journal;
+        record["store"] = shipped.store;
+        record["late_ns"] = shipped.late_ns;
     }
     let (word, laid) = &attached.bodies;
     let (bodies, fragments) = laid.clone().unzip();
