@@ -227,6 +227,7 @@ pub(super) fn widened(shape: &Shape) -> Wide<'_> {
     Wide {
         shape,
         width: shape.concurrency,
+        cut: None,
     }
 }
 
@@ -473,6 +474,7 @@ where
     let wide = Wide {
         width: run.width.unwrap_or(shape.concurrency),
         shape: &shape,
+        cut: None,
     };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
@@ -1884,6 +1886,7 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         let wide = Wide {
             shape: &shape,
             width,
+            cut: None,
         };
         sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
     };

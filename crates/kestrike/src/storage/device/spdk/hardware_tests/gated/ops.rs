@@ -205,6 +205,14 @@ impl Stage {
         }
     }
 
+    /// Whether the client took a frame of this operation's INVALIDATE. A fill and a GET read true.
+    pub(super) fn offered(&self) -> bool {
+        match self {
+            Self::Invalidate(asked) => !asked.sent.is_empty(),
+            Self::Fill(_) | Self::Get(_) => true,
+        }
+    }
+
     pub(super) fn acknowledged(&self, invalidated: &Invalidated) -> bool {
         match self {
             Self::Invalidate(asked) => {

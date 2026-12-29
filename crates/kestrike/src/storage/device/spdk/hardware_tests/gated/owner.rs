@@ -1813,9 +1813,8 @@ where
         (STORE_DEADLINE_US, LISTING_DEADLINE_US),
     )
     .map_err(|error| bounded(&error))?;
-    let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
+    let sized = sizing::sized(gated.shape, gated.pattern, &gated.shape.bounds())
         .map_err(Ending::named("sizing-pattern"))?;
-    super::cut::laid(sized.layout.units.saturating_mul(IO_UNIT as u64));
     if crate::storage::contain(gated.ticks_ns)
         .unwrap_or(None)
         .is_none()
@@ -1844,6 +1843,7 @@ where
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, RECEIVE_RESERVE)
         .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     inside.laid(&sized_on.1);
+    super::cut::laid(sized_on.1.units.saturating_mul(IO_UNIT as u64));
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook();
@@ -1875,7 +1875,7 @@ where
     let pool = memory.pool().map_err(Ending::named("wire"))?;
     let (near, owner_end, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
     let carried = super::cut::carried(owner_end).map_err(Ending::named("wire"))?;
-    let principals = &crate::net::owner_tests::PRINCIPALS[..carried.peers()];
+    let principals = &crate::net::owner_tests::PRINCIPALS[..super::cut::peers() as usize];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
@@ -2095,7 +2095,7 @@ where
         budget: &mut budget,
         serving: incarnation::Serving {
             plane: None,
-            bounds: BOUNDS,
+            bounds: gated.shape.bounds(),
             periods,
             capture: Some((
                 captured,
@@ -2364,7 +2364,7 @@ where
         let gates = (&gate, StandbyGate::qualified());
         let starts = (vet, lane, opened);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
-        let open_writes = super::cut::armed_here().and_then(|armed| armed.open_writes);
+        let open_writes = super::cut::armed_here().map(|armed| armed.open_writes);
         let incarnated = incarnate(
             gates,
             incarnation,

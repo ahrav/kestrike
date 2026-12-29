@@ -637,10 +637,10 @@ pub(crate) fn carried(
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
     let base = &exercise.base;
-    let (shape, puts) = super::cut::shaped(&base.state, sizing::kinded(shape)?)?;
+    let (shape, cut) = super::cut::shaped(&base.state, sizing::kinded(shape)?)?;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
-        .map(|width| puts.unwrap_or(width))
+        .map(|width| cut.map_or(width, |(puts, _)| puts))
         .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
@@ -654,9 +654,10 @@ pub(crate) fn carried(
     let wide = Wide {
         shape: &shape,
         width,
+        cut: cut.map(|(_, fills)| fills),
     };
-    let sized =
-        sizing::sized(&wide, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;
+    let sized = sizing::sized(&wide, pattern, &wide.bounds())
+        .map_err(|why| format!("the sizing: {why}"))?;
     let storage = sizing::storage(&wide, pattern, &sized.layout)
         .map_err(|why| format!("the sizing: {why}"))?;
     let planned = shape.pools().map_err(|why| format!("the arena: {why}"))?;
@@ -935,11 +936,12 @@ pub(crate) fn served(
     armed: hold::Armed,
     clock: Provider,
 ) -> i32 {
-    let _cut = match super::cut::armed_in(&exercise.base.state, ordinal) {
+    let state = &exercise.base.state;
+    let named = (exercise.base.run.clone(), exercise.base.cycle);
+    let _cut = match super::cut::armed_in(state, ordinal, &named) {
         Ok(cut) => cut,
         Err(why) => return usage(&why),
     };
-    let state = &exercise.base.state;
     let kinded = sizing::kinded(shape.clone()).and_then(|kinded| super::cut::shaped(state, kinded));
     let kinded = match kinded {
         Ok((kinded, _)) => kinded,
@@ -1140,7 +1142,7 @@ pub(super) fn holding(
     park: Box<dyn FnMut()>,
 ) -> Arming {
     if let Arming::Recorded(writes) = &mut arming
-        && let Ok(sized) = sizing::sized(shape, pattern, &BOUNDS)
+        && let Ok(sized) = sizing::sized(shape, pattern, &shape.bounds())
         && writes.arm(&sized.layout, park).is_some()
     {
         // The record states the regions its hold was armed by, ahead of the tenure's first driver: a
@@ -1155,7 +1157,8 @@ pub(super) fn holding(
 /// the workload's PUT width, beside the pattern. The tenure's sizing, its check of the arena and its endpoint
 /// read the width from the wide shape, and the shape's own concurrency stays the exercise's.
 pub(super) fn handed(shape: &Shape, (pattern, width): (Pattern, u32)) -> (Wide<'_>, Pattern) {
-    (Wide { shape, width }, pattern)
+    let cut = super::cut::armed_here().map(|armed| armed.fills);
+    (Wide { shape, width, cut }, pattern)
 }
 
 pub(super) fn ceiling(armed: hold::Armed, limit_s: u64) -> u64 {
@@ -1384,7 +1387,7 @@ pub(super) fn connecting(
         return None;
     }
     let values = shape.values();
-    let sized = sizing::sized(shape, pattern, &BOUNDS).ok();
+    let sized = sizing::sized(shape, pattern, &shape.bounds()).ok();
     let line = serde_json::json!({
         "run": base.run,
         "cycle": base.cycle,

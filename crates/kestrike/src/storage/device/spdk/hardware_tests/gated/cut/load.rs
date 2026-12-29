@@ -3,15 +3,18 @@ use std::net::{SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::ops::{Class, Op, Outcome, Request, Verified, content};
 use super::super::ops::{Deadlines, Retire, Stage};
+use super::ring::{Named, now_ns};
 use super::wire::Udp;
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::{
     Caps, Client, ClientConfig, ClientMemory, ClientRequest, EndpointConfig, EndpointMemory,
-    FetchConfig, Releases, SessionState, ShardRoutes, UploadConfig,
+    FetchConfig, PeerId, Releases, SessionState, ShardRoutes, UploadConfig,
 };
 use crate::storage::EngineBudget;
 
@@ -20,7 +23,48 @@ const WINDOW: u32 = 4;
 const BATCH: u32 = 16;
 const SILENCE_US: u64 = 1_500_000;
 
+/// One line of a client's log. `at_ns` is the client host's monotonic time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "e", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum Line {
+    /// A log's first line: the run it belongs to and the workload it states.
+    Profile {
+        run: String,
+        cycle: u64,
+        seed: u64,
+        keys: u64,
+        class: (usize, usize),
+        verify: Option<u64>,
+        at_ns: u64,
+    },
+    /// A fill or a GET that the load scheduled, or an invalidation whose first frame the client took.
+    Sent {
+        seq: u64,
+        op: String,
+        key: u64,
+        version: u64,
+        at_ns: u64,
+    },
+    Ended {
+        seq: u64,
+        op: String,
+        key: u64,
+        version: u64,
+        out: String,
+        at_ns: u64,
+    },
+    Burst {
+        at_ns: u64,
+    },
+    /// A log's last line, with the word of how the run ended.
+    Boundary {
+        word: String,
+        at_ns: u64,
+    },
+}
+
 pub(crate) struct Given {
+    pub(crate) named: Named,
     pub(crate) bind: SocketAddr,
     pub(crate) owner: SocketAddr,
     pub(crate) log: PathBuf,
@@ -46,6 +90,7 @@ struct Key {
 
 struct Flight {
     seq: u64,
+    logged: bool,
     request: Request,
     end_us: u64,
     doing: Stage,
@@ -57,13 +102,6 @@ pub(crate) struct Tally {
     pub(crate) hits: u64,
     pub(crate) acked_invalidations: u64,
     pub(crate) ended: u64,
-}
-
-pub(crate) fn unix_ns() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
-    })
 }
 
 struct Load<'g> {
@@ -84,10 +122,23 @@ struct Load<'g> {
 }
 
 impl Load<'_> {
-    fn line(&mut self, line: std::fmt::Arguments<'_>) {
-        if let Err(error) = writeln!(self.log, "{line}") {
+    fn line(&mut self, line: &Line) {
+        let written = serde_json::to_string(line)
+            .map_err(|error| error.to_string())
+            .and_then(|line| writeln!(self.log, "{line}").map_err(|error| error.to_string()));
+        if let Err(error) = written {
             self.failed.get_or_insert(format!("log: {error}"));
         }
+    }
+
+    fn sent(&mut self, seq: u64, request: Request) {
+        self.line(&Line::Sent {
+            seq,
+            op: request.op.word().to_owned(),
+            key: request.key,
+            version: request.version,
+            at_ns: now_ns(),
+        });
     }
 
     fn in_flight(&self, op: Op) -> u32 {
@@ -110,10 +161,10 @@ impl Load<'_> {
             return;
         };
         self.seq += 1;
-        let (seq, word, at_ns) = (self.seq, op.word(), unix_ns());
-        self.line(format_args!(
-            r#"{{"e":"sent","seq":{seq},"op":"{word}","key":{key},"version":{version},"at_ns":{at_ns}}}"#
-        ));
+        let (seq, logged) = (self.seq, op != Op::Invalidate);
+        if logged {
+            self.sent(seq, request);
+        }
         let state = &mut self.keys[key as usize];
         match op {
             Op::Fill => {
@@ -125,6 +176,7 @@ impl Load<'_> {
         }
         self.flights.push(Flight {
             seq,
+            logged,
             request,
             end_us: now_us.saturating_add(WAIT_US),
             doing,
@@ -138,19 +190,17 @@ impl Load<'_> {
         } = flight.request;
         let (seed, staged) = (self.given.seed, self.given.class.staged());
         let top = self.given.verify.unwrap_or(self.keys[key as usize].sent);
+        let taken = verified.is_some();
         let found = verified.and_then(|verified| {
             let equal = |version: &u64| content(seed, key, *version, staged) == verified.bytes;
             (1..=top).rev().find(equal)
         });
-        let (word, version) = match (op, outcome, found) {
-            (Op::Get, Outcome::Hit, Some(found)) => ("hit", found),
-            (Op::Get, Outcome::Hit, None) => ("mismatched", 0),
-            (_, Outcome::Hit, _) => ("hit", version),
-            (_, Outcome::Miss, _) => ("miss", version),
-            (_, Outcome::Acked, _) => ("acked", version),
-            (_, Outcome::Refused, _) => ("refused", version),
-            (_, Outcome::Error, _) => ("error", version),
-            (_, Outcome::Mismatched, _) => ("mismatched", version),
+        // A GET whose bytes equal no version's, or whose answer has another shape than the class, is mismatched.
+        let (outcome, version) = match (op, outcome, found) {
+            (Op::Get, Outcome::Hit, Some(found)) => (outcome, found),
+            (Op::Get, Outcome::Hit, None) => (Outcome::Mismatched, 0),
+            (Op::Get, Outcome::Error, _) if taken => (Outcome::Mismatched, 0),
+            _ => (outcome, version),
         };
         let state = &mut self.keys[key as usize];
         state.busy &= op == Op::Get;
@@ -164,10 +214,16 @@ impl Load<'_> {
             _ => {}
         }
         self.tally.ended += 1;
-        let (seq, op, at_ns) = (flight.seq, op.word(), unix_ns());
-        self.line(format_args!(
-            r#"{{"e":"ended","seq":{seq},"op":"{op}","key":{key},"version":{version},"out":"{word}","at_ns":{at_ns}}}"#
-        ));
+        if flight.logged {
+            self.line(&Line::Ended {
+                seq: flight.seq,
+                op: op.word().to_owned(),
+                key,
+                version,
+                out: outcome.word().to_owned(),
+                at_ns: now_ns(),
+            });
+        }
     }
 
     fn turn<'m>(&mut self, client: &mut Client<'m, Udp>, now_us: u64) -> u32 {
@@ -187,6 +243,12 @@ impl Load<'_> {
                 end_us: flight.end_us,
             };
             let step = flight.doing.step(client, flight.request, deadlines, (0, 0));
+            let offered = !flight.logged && flight.doing.offered();
+            flight.logged |= offered;
+            let (seq, request) = (flight.seq, flight.request);
+            if offered {
+                self.sent(seq, request);
+            }
             self.retiring.extend(step.retire);
             match step.outcome {
                 Some(outcome) => self.end(at, outcome, step.verified),
@@ -216,7 +278,7 @@ impl Load<'_> {
             }
             self.seeded_us = Some(now_us);
         }
-        while self.in_flight(Op::Get) < given.gets {
+        while self.in_flight(Op::Get) < given.gets && self.failed.is_none() {
             self.asked = (self.asked + 1) % keys;
             self.start(Op::Get, self.asked, 0, now_us);
         }
@@ -232,11 +294,14 @@ impl Load<'_> {
         if let Some(key) = due.filter(|_| self.in_flight(Op::Invalidate) == 0) {
             self.start(Op::Invalidate, key, self.keys[key as usize].acked, now_us);
         }
+        // Ahead of the burst one refill is in flight for the steady time behind the seeding.
+        let steady = given.steady_ms.saturating_mul(1_000);
+        let refilling = (self.seeded_us).is_some_and(|at| now_us < at.saturating_add(steady));
         let puts = match self.burst {
             true => given.puts,
-            false => u32::from(given.control.is_none()),
+            false => u32::from(refilling),
         };
-        while self.fills_left > 0 && self.in_flight(Op::Fill) < puts {
+        while self.fills_left > 0 && self.in_flight(Op::Fill) < puts && self.failed.is_none() {
             let ring = (0..keys).map(|step| (self.refill + step) % keys);
             let next = ring
                 .filter(|key| key % 8 != 3)
@@ -304,7 +369,7 @@ pub(crate) fn run(given: &Given) -> Result<Tally, String> {
         sources,
         routes: Arc::new(routes),
     };
-    let udp = Udp::bound(given.bind, &[given.owner], 0)?;
+    let udp = Udp::bound(given.bind, given.owner, PeerId(0))?;
     let key = [entries()[1]];
     let mut client = Client::initialize(config, memory, udp, &key, 1, &mut budget)
         .map_err(|refusal| format!("client: {:?}", refusal.error))?;
@@ -336,6 +401,16 @@ pub(crate) fn run(given: &Given) -> Result<Tally, String> {
         tally: Tally::default(),
         failed: None,
     };
+    load.line(&Line::Profile {
+        run: given.named.0.clone(),
+        cycle: given.named.1,
+        seed: given.seed,
+        keys: given.keys,
+        class: (given.class.metadata, given.class.body),
+        verify: given.verify,
+        at_ns: now_ns(),
+    });
+    let held = super::word("held", &given.named);
     let started = Instant::now();
     let (mut heard, limit_us) = (None, given.limit_s.saturating_mul(1_000_000));
     client.session(0);
@@ -351,13 +426,13 @@ pub(crate) fn run(given: &Given) -> Result<Tally, String> {
             SessionState::Failed => break "session-failed",
             SessionState::Active => {
                 let told =
-                    (control.as_ref()).is_some_and(|socket| socket.recv_from(&mut [0; 16]).is_ok());
+                    (control.as_ref()).is_some_and(|socket| super::heard(socket, &held, None));
                 let steady = given.steady_ms.saturating_mul(1_000);
                 let timed = control.is_none()
                     && (load.seeded_us).is_some_and(|at| now_us >= at.saturating_add(steady));
                 if !load.burst && (told || timed) {
                     load.burst = true;
-                    load.line(format_args!(r#"{{"e":"burst","at_ns":{}}}"#, unix_ns()));
+                    load.line(&Line::Burst { at_ns: now_ns() });
                 }
                 load.schedule(now_us);
             }
@@ -373,13 +448,15 @@ pub(crate) fn run(given: &Given) -> Result<Tally, String> {
             break "limit";
         }
     };
-    load.line(format_args!(
-        r#"{{"e":"boundary","word":"{word}","at_ns":{}}}"#,
-        unix_ns()
-    ));
+    load.line(&Line::Boundary {
+        word: word.to_owned(),
+        at_ns: now_ns(),
+    });
     (load.log.flush()).map_err(|error| format!("log: {error}"))?;
+    let unfinished = word == "session-failed" || (given.verify.is_some() && word != "verified");
     match load.failed.take() {
         Some(why) => Err(why),
+        None if unfinished => Err(format!("the client ended by {word}")),
         None => Ok(load.tally),
     }
 }

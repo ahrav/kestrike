@@ -6,21 +6,29 @@
 //!   serves over its in-memory link alone.
 //! - ONE-ARMING: [`arming`] installs one [`Armed`] on a thread, and the guard it returns removes that value on
 //!   drop.
-//! - HELD-BEFORE-PREEMPT: [`Hold::park`] sends `held` only after `cell-cut-held.<ordinal>` publishes
-//!   successfully and waits for a datagram only after the send succeeds.
+//! - HELD-BEFORE-PREEMPT: [`Hold::park`] sends `held` only after it created `cell-cut-went.<ordinal>` and
+//!   published `cell-cut-held.<ordinal>`, and waits for the former owner's word only after the send succeeds.
+//! - OWN-RUN-WORD: a datagram releases a hold or starts a client's burst only where its bytes are [`word`] for
+//!   the receiver's own run and cycle.
+//! - ONE-READ: a thread that holds an arming takes the shape, the PUT cap and the fills from it, so one start
+//!   reads `cell-cut` once.
 
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::net::{SocketAddr, UdpSocket};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use crate::bind::DeviceKind;
+use crate::net::PeerId;
 use crate::storage::{AttachShape, DriverGrant, HostGrant, ReportShare, Shaped};
 
+use super::super::cell::binding::members_of;
+use super::super::cell::commands::told;
 use super::super::cell::owner::{CHUNK_LEN, Shape};
 use super::super::cell::shape::Record;
 use super::super::cell::state;
@@ -83,17 +91,52 @@ struct Parked {
 pub(crate) struct Armed {
     pub(crate) listen: SocketAddr,
     pub(crate) peer: SocketAddr,
+    /// The derived shape with its read operations raised to the stated GETs.
+    shape: AttachShape,
+    puts: u32,
     pub(crate) fills: u64,
-    pub(crate) open_writes: Option<u32>,
+    pub(crate) open_writes: u32,
     pub(crate) ring: Option<Rc<ring::Ring>>,
     pub(crate) hold: Option<Rc<Hold>>,
+}
+
+/// The datagram `prefix` of the run and cycle `named`: `held` from a hold, `full` from a former owner.
+pub(crate) fn word(prefix: &str, named: &ring::Named) -> Vec<u8> {
+    format!("{prefix} {} {}", named.0, named.1).into_bytes()
+}
+
+/// Whether `socket` takes the datagram `word`. With `until` each read waits for what is left of that time;
+/// with none the socket is read as it is set. Every other datagram is dropped.
+pub(crate) fn heard(socket: &UdpSocket, word: &[u8], until: Option<Instant>) -> bool {
+    let mut taken = [0; 128];
+    loop {
+        if let Some(until) = until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || socket.set_read_timeout(Some(left)).is_err() {
+                return false;
+            }
+        }
+        match socket.recv_from(&mut taken) {
+            Ok((len, _)) if taken[..len] == *word => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+fn created(path: &Path) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    let created = options.read(true).write(true).create_new(true).mode(0o600);
+    (created.open(path)).map_err(|error| format!("{}: {:?}", path.display(), error.kind()))
 }
 
 pub(crate) struct Hold {
     socket: UdpSocket,
     tell: SocketAddr,
+    wait: Duration,
     dir: PathBuf,
     ordinal: u64,
+    named: ring::Named,
     parked: Cell<bool>,
 }
 
@@ -102,19 +145,27 @@ impl Hold {
         if self.parked.replace(true) {
             return;
         }
+        let went = created(&self.dir.join(format!("cell-cut-went.{}", self.ordinal)));
         let held_ns = ring::now_ns();
         let name = format!("cell-cut-held.{}", self.ordinal);
         let line = format!("{{\"held_ns\":{held_ns}}}\n");
-        let told = state::publish(&self.dir, &name, line.as_bytes()).is_ok()
-            && self.socket.send_to(b"held", self.tell).is_ok();
-        let by = match told && self.socket.recv_from(&mut [0; 16]).is_ok() {
+        let told_held = went.is_ok()
+            && state::publish(&self.dir, &name, line.as_bytes()).is_ok()
+            && (self.socket.send_to(&word("held", &self.named), self.tell)).is_ok();
+        let until = Instant::now() + self.wait;
+        let by = match told_held && heard(&self.socket, &word("full", &self.named), Some(until)) {
             true => "signal",
             false => "limit",
         };
-        let went_ns = ring::now_ns();
-        let name = format!("cell-cut-went.{}", self.ordinal);
-        let line = format!("{{\"held_ns\":{held_ns},\"went_ns\":{went_ns},\"by\":\"{by}\"}}\n");
-        let _ = std::fs::write(self.dir.join(name), line);
+        let line = serde_json::json!({
+            "run": self.named.0, "cycle": self.named.1, "held_ns": held_ns,
+            "went_ns": ring::now_ns(), "by": by,
+        });
+        let written =
+            went.and_then(|mut file| writeln!(file, "{line}").map_err(|error| error.to_string()));
+        if let Err(why) = written {
+            told(format_args!("cut: the went record: {why}"));
+        }
     }
 }
 
@@ -142,10 +193,6 @@ pub(crate) fn arming(armed: Armed) -> Arming {
 
 pub(crate) fn armed_here() -> Option<Armed> {
     ARMED.with_borrow(Clone::clone)
-}
-
-pub(crate) fn fills() -> u64 {
-    armed_here().map_or(0, |armed| armed.fills)
 }
 
 pub(crate) fn laid(prefix: u64) {
@@ -186,23 +233,19 @@ pub(crate) fn derived(queue: u32, operations: u64, bytes: u64) -> Result<Shaped,
 fn ring_of(
     dir: &Path,
     ordinal: u64,
-    (stated, full): (&Stated, ring::Held),
+    (stated, full, named): (&Stated, ring::Held, &ring::Named),
 ) -> Result<Option<Rc<ring::Ring>>, String> {
     let Some(counted) = &stated.ring else {
         return Ok(None);
     };
-    let name = dir.join(format!("cell-cut-ring.{ordinal}"));
-    let mut options = std::fs::OpenOptions::new();
-    let created = options.read(true).write(true).create_new(true).mode(0o600);
-    let file =
-        (created.open(&name)).map_err(|error| format!("{}: {:?}", name.display(), error.kind()))?;
+    let file = created(&dir.join(format!("cell-cut-ring.{ordinal}")))?;
     let tell = match &counted.tell {
         None => None,
         Some(told) => {
             let socket = UdpSocket::bind((stated.listen.ip(), 0))
                 .map_err(|error| format!("signal socket: {error}"))?;
-            let to = told.to;
-            let hook: ring::Hook = Box::new(move || drop(socket.send_to(b"full", to)));
+            let (to, full) = (told.to, word("full", named));
+            let hook: ring::Hook = Box::new(move || drop(socket.send_to(&full, to)));
             Some(ring::At {
                 fulls: told.fulls,
                 hook,
@@ -213,22 +256,27 @@ fn ring_of(
         fulls,
         hook: Box::new(ended),
     });
-    Ok(Some(Rc::new(ring::Ring::mapped(&file, full, (tell, end))?)))
+    let ring = ring::Ring::mapped(&file, (full, named), (tell, end))?;
+    Ok(Some(Rc::new(ring)))
 }
 
-fn hold_of(dir: &Path, ordinal: u64, stated: &Stated) -> Result<Option<Rc<Hold>>, String> {
+fn hold_of(
+    dir: &Path,
+    ordinal: u64,
+    (stated, named): (&Stated, &ring::Named),
+) -> Result<Option<Rc<Hold>>, String> {
     let Some(parked) = &stated.hold else {
         return Ok(None);
     };
     let refused = |error: std::io::Error| format!("hold socket {}: {error}", parked.bind);
     let socket = UdpSocket::bind(parked.bind).map_err(refused)?;
-    let wait = Duration::from_millis(parked.wait_ms.clamp(1, 900));
-    socket.set_read_timeout(Some(wait)).map_err(refused)?;
     Ok(Some(Rc::new(Hold {
         socket,
         tell: parked.tell,
+        wait: Duration::from_millis(parked.wait_ms.clamp(1, 900)),
         dir: dir.to_owned(),
         ordinal,
+        named: named.clone(),
         parked: Cell::new(false),
     })))
 }
@@ -240,44 +288,68 @@ fn stated_in(dir: &Path) -> Result<Option<Stated>, String> {
     read.map(parsed).transpose()
 }
 
-pub(crate) fn shaped(dir: &Path, shape: Shape) -> Result<(Shape, Option<u32>), String> {
-    let Some(stated) = stated_in(dir)? else {
-        return Ok((shape, None));
-    };
+/// The derived shape with its read operations raised to the stated GETs, and the derived open writes.
+fn planned(stated: &Stated) -> Result<(AttachShape, u32), String> {
     let rated = &stated.rated;
-    let plan = derived(rated.queue, rated.operations, rated.bytes)?.shape;
-    let members = serde_json::json!({
-        "read_ops": rated.gets.max(plan.read_ops), "read_commands": plan.read_commands,
-        "read_ahead": plan.read_ahead, "buffer_bytes": plan.buffer_bytes,
-        "table_depth": plan.table_depth, "metadata_commands": plan.metadata_commands,
-    });
-    let record = Record::parse(members.to_string().as_bytes())?;
+    let plan = derived(rated.queue, rated.operations, rated.bytes)?;
+    let shape = AttachShape {
+        read_ops: rated.gets.max(plan.shape.read_ops),
+        ..plan.shape
+    };
+    Ok((shape, plan.open_writes))
+}
+
+fn full((shape, open_writes): (AttachShape, u32)) -> Result<ring::Held, String> {
+    let count = |count: u32| u16::try_from(count).map_err(|_| format!("{ARMING}: {count}"));
+    Ok(ring::Held {
+        reads: count(shape.read_commands)?,
+        writes: count(open_writes)?,
+        ..ring::Held::default()
+    })
+}
+
+/// The full load that the record `text` derives: the shape's read commands and its open writes.
+pub(crate) fn full_of(text: &str) -> Result<ring::Held, String> {
+    let stated = serde_json::from_str(text).map_err(|error| format!("{ARMING}: {error}"))?;
+    full(planned(&stated)?)
+}
+
+/// A start's shape under the directory's record, with the PUT cap and the fills the journal is sized for
+/// beyond the pattern's; `shape` and `None` where the directory holds no record.
+pub(crate) fn shaped(dir: &Path, shape: Shape) -> Result<(Shape, Option<(u32, u64)>), String> {
+    let (members, puts, fills) = match armed_here() {
+        Some(armed) => (armed.shape, armed.puts, armed.fills),
+        None => match stated_in(dir)? {
+            Some(stated) => (planned(&stated)?.0, stated.rated.puts, stated.fills),
+            None => return Ok((shape, None)),
+        },
+    };
+    let record = Record::parse(members_of(&members).to_string().as_bytes())?;
     let shape = Shape {
         record: Some(record),
         ..shape
     };
-    Ok((shape, Some(rated.puts)))
+    Ok((shape, Some((puts, fills))))
 }
 
-pub(crate) fn armed_in(dir: &Path, ordinal: u64) -> Result<Option<Arming>, String> {
+pub(crate) fn armed_in(
+    dir: &Path,
+    ordinal: u64,
+    named: &ring::Named,
+) -> Result<Option<Arming>, String> {
     let Some(stated) = stated_in(dir)? else {
         return Ok(None);
     };
-    let rated = &stated.rated;
-    let plan = derived(rated.queue, rated.operations, rated.bytes)?;
-    let count = |count: u32| u16::try_from(count).map_err(|_| format!("{ARMING}: {count}"));
-    let full = ring::Held {
-        reads: count(plan.shape.read_commands)?,
-        writes: count(plan.open_writes)?,
-        ..ring::Held::default()
-    };
+    let planned = planned(&stated)?;
     Ok(Some(arming(Armed {
         listen: stated.listen,
         peer: stated.peer,
+        shape: planned.0,
+        puts: stated.rated.puts,
         fills: stated.fills,
-        open_writes: Some(plan.open_writes),
-        ring: ring_of(dir, ordinal, (&stated, full))?,
-        hold: hold_of(dir, ordinal, &stated)?,
+        open_writes: planned.1,
+        ring: ring_of(dir, ordinal, (&stated, full(planned)?, named))?,
+        hold: hold_of(dir, ordinal, (&stated, named))?,
     })))
 }
 
@@ -286,7 +358,7 @@ pub(crate) fn armed_in(dir: &Path, ordinal: u64) -> Result<Option<Arming>, Strin
 /// `carried` returns the socket error as a `String` if binding to [`Armed::listen`] fails.
 pub(crate) fn carried(link: crate::net::link::LinkEnd<'_>) -> Result<wire::Carrier<'_>, String> {
     let udp = match armed_here() {
-        Some(armed) => Some(wire::Udp::bound(armed.listen, &[armed.peer], 1)?),
+        Some(armed) => Some(wire::Udp::bound(armed.listen, armed.peer, PeerId(1))?),
         None => None,
     };
     Ok(wire::Carrier::over(link, udp))

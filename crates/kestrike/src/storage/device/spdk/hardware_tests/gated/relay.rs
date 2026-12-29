@@ -69,7 +69,9 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_read(token, device, memory) };
-        self.counted(token, Kind::Read, &submitted);
+        let kind = (self.ring.as_ref())
+            .map_or(Kind::Read, |(ring, _)| ring.at(device.start(), Kind::Read));
+        self.counted(token, kind, &submitted);
         self.sample();
         submitted
     }
@@ -82,8 +84,9 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_write(token, device, memory) };
-        let kind =
-            (self.ring.as_ref()).map_or(Kind::Write, |(ring, _)| ring.write_at(device.start()));
+        let kind = (self.ring.as_ref()).map_or(Kind::Write, |(ring, _)| {
+            ring.at(device.start(), Kind::Write)
+        });
         self.counted(token, kind, &submitted);
         self.sample();
         submitted

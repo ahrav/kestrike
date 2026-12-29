@@ -9,9 +9,9 @@ use std::ptr::NonNull;
 
 use crate::storage::{Completion, ControllerEvent, DeviceStatus};
 
-const FORM: u64 = 0x6b63_7574_0000_0001;
+const FORM: u64 = 0x6b63_7574_0000_0002;
 pub(crate) const ENTRIES: usize = 4096;
-const HEAD: usize = 16;
+const HEAD: usize = 24;
 pub(crate) const LEN: usize = (HEAD + 2 * ENTRIES) * 8;
 pub(crate) const UNSET: u64 = u64::MAX;
 const FULL: usize = 1;
@@ -21,13 +21,19 @@ const SHUT_WORD: usize = 4;
 const LOOK_NS: usize = 5;
 const OPEN: usize = 6;
 const SIGNAL_NS: usize = 7;
-const SHUT_UNIX_NS: usize = 8;
-const TOLD_AT: usize = 9;
+const TOLD_AT: usize = 8;
+const CYCLE: usize = 9;
+/// The run's name stands in the header's last eight words, padded with zero bytes.
+const RUN: usize = 16;
+
+/// The run and the cycle that a record of a cut states.
+pub(crate) type Named = (String, u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Read,
     Write,
+    /// A read or a write below the metadata prefix of the layout the tenure runs on.
     Metadata,
     Reservation,
 }
@@ -59,9 +65,13 @@ pub(crate) fn now_ns() -> u64 {
 impl Ring {
     pub(crate) fn mapped(
         file: &File,
-        full: Held,
+        (full, named): (Held, &Named),
         (tell, end): (Option<At>, Option<At>),
     ) -> Result<Self, String> {
+        let mut run = [0; 64];
+        (run.get_mut(..named.0.len()))
+            .ok_or_else(|| format!("ring: the run {:?} passes 64 bytes", named.0))?
+            .copy_from_slice(named.0.as_bytes());
         (file.set_len(LEN as u64)).map_err(|error| format!("ring length: {error}"))?;
         // SAFETY: The kernel selects an available address range for the `LEN`-byte shared mapping, so every
         // existing mapping of the process stays in place.
@@ -93,18 +103,13 @@ impl Ring {
             fulls: Cell::new(0),
             shut: Cell::new(false),
         };
-        for (at, word) in [(0, FORM), (FULL, full.word()), (NEXT, 0)] {
+        for (at, word) in [(0, FORM), (FULL, full.word()), (NEXT, 0), (CYCLE, named.1)] {
             ring.set(at, word);
         }
-        for at in [
-            SHUT_AT,
-            SHUT_WORD,
-            SHUT_UNIX_NS,
-            LOOK_NS,
-            OPEN,
-            SIGNAL_NS,
-            TOLD_AT,
-        ] {
+        for (at, word) in run.as_chunks::<8>().0.iter().enumerate() {
+            ring.set(RUN + at, u64::from_le_bytes(*word));
+        }
+        for at in [SHUT_AT, SHUT_WORD, LOOK_NS, OPEN, SIGNAL_NS, TOLD_AT] {
             ring.set(at, UNSET);
         }
         Ok(ring)
@@ -121,10 +126,11 @@ impl Ring {
         self.prefix.set(prefix);
     }
 
-    pub(crate) fn write_at(&self, start: u64) -> Kind {
+    /// `kind` for a command that starts at or beyond the prefix, and a metadata command below it.
+    pub(crate) fn at(&self, start: u64, kind: Kind) -> Kind {
         match start < self.prefix.get() {
             true => Kind::Metadata,
-            false => Kind::Write,
+            false => kind,
         }
     }
 
@@ -162,9 +168,9 @@ impl Ring {
             };
             self.set(SHUT_AT, index);
             self.set(SHUT_WORD, word);
-            self.set(SHUT_UNIX_NS, super::load::unix_ns());
+            return;
         }
-        if held.reads < self.full.reads || held.writes < self.full.writes {
+        if !held.holds(self.full) {
             return;
         }
         self.fulls.set(self.fulls.get() + 1);
@@ -199,6 +205,11 @@ pub(crate) struct Held {
 }
 
 impl Held {
+    /// Whether the reads and the payload writes each stand at `full`'s or above.
+    pub(crate) fn holds(self, full: Self) -> bool {
+        self.reads >= full.reads && self.writes >= full.writes
+    }
+
     fn with(mut self, kind: Kind, by: i16) -> Self {
         let count = match kind {
             Kind::Read => &mut self.reads,
@@ -229,10 +240,12 @@ impl Held {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stated {
+    pub(crate) named: Named,
     pub(crate) full: Held,
     pub(crate) first: u64,
     pub(crate) entries: Vec<(u64, Held)>,
-    pub(crate) shut: Option<(u64, u64, u64)>,
+    /// The shut-out's entry and its status word.
+    pub(crate) shut: Option<(u64, u64)>,
     pub(crate) end: Option<(u64, Held, u64)>,
     pub(crate) told: Option<u64>,
 }
@@ -263,14 +276,26 @@ impl Stated {
             }
             partial => return Err(format!("ring: the end's words are partial: {partial:?}")),
         };
-        let shut =
-            (word(SHUT_AT) != UNSET).then(|| (word(SHUT_AT), word(SHUT_WORD), word(SHUT_UNIX_NS)));
-        if shut.is_some_and(|(at, ..)| at < first || at >= next) {
+        let shut = match [SHUT_AT, SHUT_WORD].map(word) {
+            [UNSET, UNSET] => None,
+            [at, status] if at != UNSET && status != UNSET => Some((at, status)),
+            partial => {
+                return Err(format!(
+                    "ring: the shut-out's words are partial: {partial:?}"
+                ));
+            }
+        };
+        if shut.is_some_and(|(at, _)| at < first || at >= next) {
             return Err(format!(
                 "ring: the shut-out's entry {shut:?} lies outside {first}..{next}"
             ));
         }
+        let run: Vec<u8> = (bytes[RUN * 8..HEAD * 8].iter().copied())
+            .take_while(|byte| *byte != 0)
+            .collect();
+        let run = String::from_utf8(run).map_err(|_| "ring: the run's name".to_owned())?;
         Ok(Self {
+            named: (run, word(CYCLE)),
             full: Held::of(word(FULL)),
             first,
             entries: (first..next).map(entry).collect(),
