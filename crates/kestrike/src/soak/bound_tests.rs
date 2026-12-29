@@ -3363,6 +3363,8 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
     drop(claim);
 }
 
+const ANOTHER_MARK: &str = "attach: SpdkAttachError::Identity part=instance\nkestrike-soak: attach: the function at the recorded address shows another mark than the record states, or none; keep the record as it is, release nothing by address, and compare the attachment with the record by kestrike-inspect bind-record";
+
 /// The run's claim stands ahead of its environment for every reach. The store's open takes no claim for a shared
 /// reach, so the run takes it then. Another device took the recorded address: the claim refuses under the device
 /// lock with the pair the host read, in the words of the run's attach, and the lock is free behind it, so the run
@@ -3416,7 +3418,6 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     );
     let shows = |mark: &str| fs::write(function.join(crate::bind::INSTANCE_MARK), mark).unwrap();
     let recorded = Some(crate::bind::InstanceMark::of(41));
-    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
     for (shown, what) in [
         ("7\n", "another volume of the recorded pair"),
         ("none\n", "no mark"),
@@ -3424,7 +3425,7 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
         shows(shown);
         assert_eq!(
             claimed(&host, &nvme, recorded, None).err(),
-            Some(format!("attach: {instance}")),
+            Some(ANOTHER_MARK.to_owned()),
             "{what}"
         );
         assert!(
@@ -3446,10 +3447,8 @@ fn a_run_takes_the_mark_of_its_claim_from_the_record_it_read_for_a_single_and_a_
     use crate::bind::InstanceMark;
     use crate::bind::authority_tests::Setup;
     use crate::failover::records::Reach;
-    use crate::storage::IdentityPart;
     use crate::storage::device::DeviceClaim;
-    let instance = SpdkAttachError::Identity(IdentityPart::Instance);
-    let refusal = format!("attach: {instance}");
+    let refusal = ANOTHER_MARK.to_owned();
     let recorded = Some(InstanceMark::of(41));
     let rows = [
         (recorded, "7\n", true, "another volume of the recorded pair"),
