@@ -933,7 +933,7 @@ impl loads::Peer for Peer<'_> {
             .threads
             .iter()
             .map(ready)
-            .fold(true, |all, one| all && one))
+            .fold(true, |all, one| all & one))
     }
 
     fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
