@@ -10,8 +10,8 @@
 //!   refill, as [`through_both`] reads them. Where the acts behind the last key's fill hold no refill or no such
 //!   invalidation, `mutate` exits 2 ahead of its connection.
 //! - ROW-BEHIND-ACK: each act takes its ledger row behind the owner's acknowledgment under that session, through
-//!   the cell's [`acted`], and `mutate` exits 0 only once the owner's record counts every acknowledged act of
-//!   the session as owed.
+//!   the cell's [`acted`], and `mutate` exits 0 only once the owner's record counts as many acknowledged acts as
+//!   the ledger holds rows and each of them as owed.
 //! - FORM-WORDED: `settle` takes one of the two words of [`Form`] from `KESTRIKE_CELL_FORM` and refuses an unset
 //!   variable and every other value ahead of any read of the cycle.
 
@@ -154,9 +154,10 @@ impl Stood {
 /// It sends the acts that [`through_both`] reads of the acts that [`unsent`] returns, each through [`acted`],
 /// which appends the act's row behind the owner's acknowledgment under the session of the last start's open.
 /// Behind the last act it lets go of the ledger and asks for the owner's record, as [`settled`] does, until that
-/// record counts every row of the ledger as an acknowledged act that is owed: an act is owed once its sample of
-/// the journal's end lies at or below the persisted prefix, so each fill it sent then has its journal record
-/// inside that prefix. It then prints `MUTATED` with the count of the acts it sent and the session.
+/// record counts as many acknowledged acts as the ledger holds rows and each of them as owed: an act is owed
+/// once its sample of the journal's end lies at or below the persisted prefix, so each fill it sent then has its
+/// journal record inside that prefix. It then prints `MUTATED` with the count of the acts it sent and the
+/// session.
 ///
 /// It exits 2 ahead of its connection for a state directory it cannot hold, for what [`Stood::read`] refuses
 /// with that status, for a ledger that [`unsent`] refuses and where [`through_both`] finds no refill or no

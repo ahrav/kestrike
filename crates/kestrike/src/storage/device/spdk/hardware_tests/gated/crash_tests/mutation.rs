@@ -354,7 +354,9 @@ fn a_mutation_ends_at_an_act_with_no_acknowledgment_with_a_row_for_each_act_befo
     let (filled, exit, out) = served(&cycle, || {
         let filled = left(exercise);
         let mut out = Vec::new();
-        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        // The mutation ends at the act and reads no clock: a wait for the owner's record would end at once on
+        // this one, which gives no reading.
+        let timing: Timing<'_> = (&mut || None, &mut |_| {});
         let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
             Ok(Unacked {
                 call: commands::remote(exercise, acts, opening)?,
@@ -446,8 +448,8 @@ fn an_invalidation_sent_again_at_its_key_and_version_is_acknowledged_and_takes_i
             version,
             class: acts.class(gone.key),
         };
-        // The first invalidation takes no row, as one that a held Publish leaves with no acknowledgment takes
-        // none; the owner of this tenure holds no Publish and acknowledges it.
+        // The case sends the first invalidation outside `acted`, so it takes no row. The owner acknowledges it,
+        // and the second one stands behind an acknowledged invalidation of the same key and version.
         let first = call
             .call(asked(Op::Invalidate, gone.version))
             .unwrap()
