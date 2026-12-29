@@ -72,9 +72,17 @@ fn late(line: &Line, deadline_us: u64) -> bool {
     !timely(line, deadline_us) && (line.handed || line.release_us.is_some())
 }
 
+/// The microseconds of `from..to` that lie in the stretches `away`.
+fn away_in(away: &[(u64, u64)], from: u64, to: u64) -> u64 {
+    (away.iter())
+        .map(|&(left, back)| back.min(to).saturating_sub(left.max(from)))
+        .sum()
+}
+
+/// `away` holds the stretches in which the owner picked no completion. An owner that waits for a `Report` picks completions in every turn, so a request's time in such a stretch is no wait for a `Report`, and neither the deadline nor [`ROAD_US`] counts it.
 pub(crate) fn judged(
     history: History,
-    requests: &[Asked],
+    (requests, away): (&[Asked], &[(u64, u64)]),
     lines: &[Line],
     (window_us, deadline_us): (u64, u64),
 ) -> Result<Judged, String> {
@@ -133,7 +141,8 @@ pub(crate) fn judged(
     };
     for asked in requests {
         let (submitted, answered) = (asked.submitted_us, asked.answered_us);
-        let behind = submitted >= end || answered > end.saturating_add(ROAD_US);
+        let road = (answered.saturating_sub(end)).saturating_sub(away_in(away, end, answered));
+        let behind = submitted >= end || road > ROAD_US;
         if asked.admitted() && closed && answered <= back && behind {
             found(&mut findings, "admitted behind the computed end", asked);
         }
@@ -141,7 +150,9 @@ pub(crate) fn judged(
         if !asked.admitted() && !across {
             found(&mut findings, "refused while the window stood", asked);
         }
-        if answered.saturating_sub(submitted) > deadline_us && !across {
+        let kept =
+            (answered.saturating_sub(submitted)).saturating_sub(away_in(away, submitted, answered));
+        if kept > deadline_us && !across {
             let what = "kept longer than the Report deadline while the window stood";
             found(&mut findings, what, asked);
         }
@@ -161,7 +172,12 @@ pub(crate) fn judged(
         None if history == History::Past && returned.is_some() => {
             findings.push("no request is admitted behind the return".to_owned());
         }
-        Some((_, answered)) if closed && answered.saturating_sub(back) > deadline_us => {
+        Some((_, answered))
+            if closed
+                && (answered.saturating_sub(back))
+                    .saturating_sub(away_in(away, back, answered))
+                    > deadline_us =>
+        {
             findings.push(format!(
                 "the first admission behind the return at {back} is answered at {answered}, more than \
                  the Report deadline behind it"
