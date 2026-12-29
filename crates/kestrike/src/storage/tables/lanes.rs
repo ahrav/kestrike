@@ -245,6 +245,7 @@ impl<'t> Tables<'t> {
         }
         (self.domain.tail, self.domain.head) = (high[0], older);
         self.domain.hand = POLICY_NONE;
+        self.domain.clearing = POLICY_NONE;
     }
 
     /// Links the domain's members in the order of the slots `from..slots` and then `0..from`: the first linked
@@ -268,6 +269,7 @@ impl<'t> Tables<'t> {
         }
         (self.domain.tail, self.domain.head) = (tail, newest);
         self.domain.hand = POLICY_NONE;
+        self.domain.clearing = POLICY_NONE;
     }
 }
 
