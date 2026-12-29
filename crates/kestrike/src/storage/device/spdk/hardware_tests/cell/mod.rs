@@ -63,6 +63,14 @@ pub(super) mod measure;
 mod measure_steps_tests;
 #[cfg(test)]
 pub(super) mod measure_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the command that runs the shipped owner in the cell alone builds the rings"
+    )
+)]
+pub(super) mod memory;
 pub(super) mod merge;
 #[cfg(test)]
 mod merge_tests;
@@ -71,6 +79,14 @@ pub(super) mod owner;
 #[cfg(test)]
 mod owner_tests;
 pub(super) mod pattern;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the command that runs the shipped owner in the cell alone starts the peer"
+    )
+)]
+pub(super) mod peer;
 pub(super) mod phases;
 #[cfg(test)]
 mod phases_tests;

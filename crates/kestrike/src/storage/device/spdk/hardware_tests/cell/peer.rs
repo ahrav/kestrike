@@ -1,0 +1,854 @@
+//! The measuring cell's peer runs two product client sessions on a dedicated thread. Both use ports on the same owner's rings.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{Scope, ScopedJoinHandle};
+
+use super::loads::{self, Answer, End, Planned};
+use super::memory::{Far, PEERS, Port, Posted};
+use super::ops::{Class, Op};
+use crate::net::{
+    Caps, Client, ClientConfig, ClientMemory, ClientRequest, DatagramError, Datagrams,
+    EndpointConfig, FRAGMENT_LEN, FRAME_OVERHEAD, FetchConfig, FragmentGeometry, HEADER_LEN,
+    KEY_AT, KIND_AT, KeyEntry, Kind, Outcome, Outgoing, OwnerConfig, PacketLease, PacketPool,
+    PeerId, PrepareRefused, Received, Releases, RequestId, SMALL_FRAGMENTS, SessionState,
+    ShardRoutes, SupplyRefused, UploadConfig, UploadOutcome, sources,
+};
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::{
+    BufferArena, BufferConfig, CacheVersion, CpuSet, EngineBudget, HugepageSize, NodeMask,
+    PoolKind, PoolSpec,
+};
+
+pub(crate) struct Wire {
+    pub(crate) endpoint: u32,
+    pub(crate) peers: [(u32, [u8; 32]); PEERS],
+    pub(crate) epoch: u32,
+    pub(crate) config: OwnerConfig,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Event {
+    kind: u8,
+    key: [u8; 32],
+    at: u64,
+}
+
+const TAPPED_OUT: [Kind; 4] = [Kind::Get, Kind::PutBegin, Kind::PutData, Kind::Invalidate];
+const TAPPED_IN: [Kind; 2] = [Kind::PutReady, Kind::PutAck];
+
+fn tapped(frame: &[u8], kinds: &[Kind]) -> Option<(u8, [u8; 32])> {
+    let kind = *frame.get(KIND_AT)?;
+    let key = frame.get(KEY_AT..KEY_AT + 32)?;
+    (kinds.iter().any(|tapped| *tapped as u8 == kind))
+        .then(|| (kind, key.try_into().unwrap_or([0; 32])))
+}
+
+struct Link {
+    port: Port,
+    clock: fn() -> Option<u64>,
+    spare: Vec<Posted>,
+    events: RefCell<Vec<Event>>,
+    took: Cell<u64>,
+    held_back: Cell<u64>,
+}
+
+impl<'m> Datagrams<'m> for Link {
+    fn receive<'p>(
+        &mut self,
+        pool: &'p PacketPool<'m>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        let want = into.len().min(meta.len());
+        let layout = pool.layout();
+        let Some(room) = layout.data_room.checked_sub(FRAME_OVERHEAD) else {
+            return Err(DatagramError::Failed { code: None });
+        };
+        if want == 0 {
+            return Ok(0);
+        }
+        let mut inside = self.port.enter()?;
+        self.took.set((self.clock)().unwrap_or(0));
+        let mut count = 0;
+        while count < want {
+            let Ok(posted) = pool.post() else {
+                break;
+            };
+            // SAFETY: `layout.data_room >= FRAME_OVERHEAD`, so the address points within the buffer or one byte past its last byte.
+            let at = unsafe {
+                posted
+                    .device_addr()
+                    .add(layout.data_offset + FRAME_OVERHEAD)
+            };
+            let events = self.events.get_mut();
+            let took = self.took.get();
+            let read = inside.take(|pieces| {
+                if let Some((kind, key)) = tapped(pieces[0], &TAPPED_IN) {
+                    events.push(Event {
+                        kind,
+                        key,
+                        at: took,
+                    });
+                }
+                let mut len = 0;
+                for piece in pieces {
+                    let kept = piece.len().min(room - len);
+                    // SAFETY: `len + kept <= room`, the data room behind `at`, and the posted buffer is this call's alone until `received`.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(piece.as_ptr(), at.as_ptr().add(len), kept);
+                    }
+                    len += kept;
+                }
+                (
+                    len,
+                    pieces.iter().map(|piece| piece.len()).sum::<usize>() > room,
+                )
+            });
+            let Some((len, truncated)) = read else {
+                // SAFETY: This call retains exclusive access to the posted buffer.
+                unsafe { posted.unpost() };
+                break;
+            };
+            // SAFETY: This call finished writing the posted buffer.
+            let mut lease = unsafe { pool.received(posted, FRAME_OVERHEAD + len) };
+            lease.keep(FRAME_OVERHEAD..FRAME_OVERHEAD + len);
+            into[count] = Some(lease);
+            meta[count] = Received {
+                peer: Some(PeerId(0)),
+                truncated,
+            };
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.port.carried().1
+    }
+
+    fn reclaim(&mut self) {}
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'm>]) -> Result<usize, DatagramError> {
+        if batch.is_empty() {
+            return Ok(0);
+        }
+        let mut inside = self.port.enter()?;
+        let mut count = 0;
+        for datagram in batch {
+            let Some(mut posted) = self.spare.pop().or_else(|| inside.acquire()) else {
+                self.held_back.set(self.held_back.get() + 1);
+                break;
+            };
+            let mut len = 0;
+            let mut fits = datagram.peer == PeerId(0);
+            for piece in std::iter::once(datagram.header)
+                .chain(datagram.payload.iter().map(|piece| piece.bytes()))
+            {
+                fits = fits && inside.write(&mut posted, len, piece);
+                len += piece.len();
+            }
+            if !fits {
+                self.spare.push(posted);
+                if count == 0 {
+                    return Err(DatagramError::Failed {
+                        code: Some(libc::EMSGSIZE),
+                    });
+                }
+                break;
+            }
+            inside.hand(posted, len);
+            let mut at = None;
+            for frame in datagram.header.chunks_exact(HEADER_LEN) {
+                if let Some((kind, key)) = tapped(frame, &TAPPED_OUT) {
+                    let at = *at.get_or_insert_with(|| (self.clock)().unwrap_or(0));
+                    self.events.get_mut().push(Event { kind, key, at });
+                }
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+}
+
+pub(crate) struct Setup<'e> {
+    pub(crate) far: Far,
+    pub(crate) wire: Wire,
+    pub(crate) bodies: &'e [u8],
+    pub(crate) classes: &'e [Class],
+    pub(crate) cpu: Option<usize>,
+}
+
+const IDLE: u8 = 0;
+const OPENING: u8 = 1;
+const READY: u8 = 2;
+
+const LEAD_NS: u64 = 2_000_000;
+const WAIT_US: u64 = 10_000_000;
+const TTL_MS: u32 = 3_600_000;
+const OPENINGS: u32 = 64;
+const BOXES: u32 = 4096;
+const SOURCES: u32 = 1024;
+const BATCH: u32 = 16;
+
+#[derive(Default)]
+struct Mail {
+    offer: Option<(u64, Vec<Planned>)>,
+    answers: VecDeque<Answer>,
+    owed: usize,
+    failed: Option<String>,
+}
+
+#[derive(Default)]
+struct Shared {
+    go: AtomicBool,
+    stop: AtomicBool,
+    state: AtomicU8,
+    most: [AtomicU32; 3],
+    mail: Mutex<Mail>,
+}
+
+impl Shared {
+    fn mail(&self) -> std::sync::MutexGuard<'_, Mail> {
+        self.mail.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub(crate) struct Peer<'s> {
+    shared: Arc<Shared>,
+    thread: Option<ScopedJoinHandle<'s, ()>>,
+}
+
+impl<'s> Peer<'s> {
+    pub(crate) fn start<'e>(scope: &'s Scope<'s, 'e>, setup: Setup<'e>) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared::default());
+        let theirs = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("cell-peer".to_owned())
+            .spawn_scoped(scope, move || {
+                if let Err(failed) = run(setup, &theirs) {
+                    theirs.mail().failed.get_or_insert(failed);
+                }
+            })?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    fn failed(&self) -> Result<(), String> {
+        match &self.shared.mail().failed {
+            Some(failed) => Err(failed.clone()),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn stop(mut self) -> Result<(), String> {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            return Err("the peer's thread panicked".to_owned());
+        }
+        self.failed()
+    }
+}
+
+impl Drop for Peer<'_> {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+    }
+}
+
+struct Session<'m> {
+    client: Client<'m, Link>,
+    held: [u32; 3],
+}
+
+struct Flight {
+    send: usize,
+    session: usize,
+    id: Option<RequestId>,
+    invalidate: u64,
+    op: Op,
+    kind: usize,
+    prepared: bool,
+    supplied: u32,
+    got: usize,
+    like: bool,
+    sent: u64,
+    first_data: u64,
+    ready: u64,
+    last_data: u64,
+    acked: bool,
+}
+
+struct Phase {
+    begin: u64,
+    sends: Vec<Planned>,
+    next: usize,
+    answers: Vec<Option<Answer>>,
+    published: usize,
+}
+
+const GETS: usize = 0;
+const LARGE: usize = 1;
+const SMALL: usize = 2;
+
+fn wire_status(status: crate::net::Status) -> End {
+    match status {
+        crate::net::Status::TimedOut => End::Unanswered,
+        status => End::Refused(status as u16 as u8),
+    }
+}
+
+fn stream<'e>(bodies: &'e [u8], planned: &Planned) -> Result<&'e [u8], String> {
+    let (at, len) = (planned.body.0 as usize, planned.body.1 as usize);
+    at.checked_add(len)
+        .and_then(|end| bodies.get(at..end))
+        .ok_or_else(|| format!("a send names {len} bytes at {at}, outside the load's bodies"))
+}
+
+fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
+    let Setup {
+        far,
+        wire,
+        bodies,
+        classes,
+        cpu,
+    } = setup;
+    if let Some(cpu) = cpu {
+        CpuSet::from_cpus(&[cpu])
+            .ok_or_else(|| format!("the peer's processor {cpu} is outside a seat's range"))?
+            .apply_current()
+            .map_err(|error| format!("the peer's seat on processor {cpu}: {error}"))?;
+    }
+    let slots = wire.config.caps.slots.min(wire.config.peer_requests).max(1);
+    let window = wire.config.caps.window.max(1);
+    let boxes = slots.saturating_mul(window).min(BOXES);
+    let reserve = 2 * BATCH;
+    let pools = [
+        PoolSpec {
+            kind: PoolKind::PacketReceive,
+            count: boxes + reserve,
+            buffer_len: 16_384,
+        },
+        PoolSpec {
+            kind: PoolKind::PacketHeader,
+            count: 4,
+            buffer_len: 4096,
+        },
+        PoolSpec {
+            kind: PoolKind::ReadResponse,
+            count: SOURCES,
+            buffer_len: FRAGMENT_LEN,
+        },
+    ];
+    let nodes = NodeMask::from_nodes(&[0]).ok_or("the peer's arena names no node")?;
+    let config = BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes,
+        pools: &pools,
+    }
+    .validate()
+    .map_err(|refused| format!("the peer's arena: {refused:?}"))?;
+    let endpoint = EndpointConfig {
+        peers: 1,
+        request_slots: slots,
+        peer_requests: slots,
+        receive_reserve: reserve,
+        batch: BATCH,
+    }
+    .validate::<ClientRequest>(&config)
+    .map_err(|refused| format!("the peer's endpoint: {refused:?}"))?;
+    let mut budget = EngineBudget::new(usize::MAX);
+    let mut arenas = Vec::with_capacity(PEERS);
+    for _ in 0..PEERS {
+        let arena = BufferArena::initialize(&config, TestPlatform::heap(4096), &mut budget)
+            .map_err(|failure| format!("the peer's arena: {failure:?}"))?;
+        arenas.push(arena);
+    }
+    let (mut views, mut tables, mut boards) = (Vec::new(), Vec::new(), Vec::new());
+    for arena in &arenas {
+        let memory = endpoint
+            .initialize(arena, &mut budget)
+            .map_err(|refused| format!("the peer's request table: {refused:?}"))?;
+        views.push(memory.receive);
+        tables.push(memory.requests);
+        let board = Releases::new(slots, &mut budget)
+            .map_err(|refused| format!("the peer's release board: {refused:?}"))?;
+        boards.push(board);
+    }
+    let routes = NonZeroU32::new(4)
+        .and_then(|capacity| ShardRoutes::new(capacity, &mut budget).ok())
+        .map(Arc::new)
+        .ok_or("the peer's shard routes")?;
+    let mut sessions = Vec::with_capacity(PEERS);
+    for (at, (port, requests)) in far.ports.into_iter().zip(tables).enumerate() {
+        let (principal, key) = wire.peers[at];
+        let memory = ClientMemory {
+            receive: &views[at],
+            releases: &boards[at],
+            requests,
+            sources: sources(&arenas[at], SOURCES, &mut budget)
+                .map_err(|refused| format!("the peer's source slots: {refused:?}"))?,
+            routes: Arc::clone(&routes),
+        };
+        let link = Link {
+            port,
+            clock: loads::clock,
+            spare: Vec::new(),
+            events: RefCell::default(),
+            took: Cell::new(0),
+            held_back: Cell::new(0),
+        };
+        let config = ClientConfig {
+            endpoint: wire.endpoint,
+            principal,
+            caps: Caps { slots, window },
+            fetch: FetchConfig {
+                retry_us: FetchConfig::DEFAULT_RETRY_US,
+                attempts: FetchConfig::DEFAULT_ATTEMPTS,
+                window,
+                boxes,
+            },
+            upload: UploadConfig {
+                retry_us: 3_000,
+                attempts: 20,
+            },
+            bootstrap_retry_us: 5_000,
+            bootstrap_attempts: 8,
+            batch: BATCH,
+        };
+        let entry = [KeyEntry {
+            principal,
+            key: &key,
+        }];
+        let client = Client::initialize(config, memory, link, &entry, wire.epoch, &mut budget)
+            .map_err(|refused| format!("the peer's client {at}: {:?}", refused.error))?;
+        sessions.push(Session {
+            client,
+            held: [0; 3],
+        });
+    }
+    let puts = &wire.config.put;
+    let bounds = [
+        slots,
+        puts.peer_puts.saturating_sub(puts.peer_small_puts),
+        puts.peer_small_puts,
+    ];
+    let mut turn = Turn {
+        sessions,
+        bounds,
+        bodies,
+        classes,
+        flights: Vec::new(),
+        keys: HashMap::new(),
+        retiring: Vec::new(),
+        phase: None,
+        openings: 0,
+        free: Vec::new(),
+        steps: 0,
+    };
+    while !shared.stop.load(Ordering::Acquire) {
+        let now = loads::clock().ok_or("the load's clock gave no reading")?;
+        turn.step(now, shared)?;
+        std::hint::spin_loop();
+    }
+    Ok(())
+}
+
+struct Turn<'m, 'e> {
+    sessions: Vec<Session<'m>>,
+    bounds: [u32; 3],
+    bodies: &'e [u8],
+    classes: &'e [Class],
+    flights: Vec<Option<Flight>>,
+    free: Vec<usize>,
+    keys: HashMap<[u8; 32], Vec<usize>>,
+    retiring: Vec<(usize, RequestId)>,
+    phase: Option<Phase>,
+    openings: u32,
+    steps: u64,
+}
+
+impl Turn<'_, '_> {
+    fn step(&mut self, now: u64, shared: &Shared) -> Result<(), String> {
+        let now_us = now / 1_000;
+        self.steps += 1;
+        let mut stirred = self.steps.is_multiple_of(4096);
+        for session in &mut self.sessions {
+            let report = Client::poll(&mut session.client, now_us);
+            stirred |= report.received > 0 || report.decided > 0;
+        }
+        self.open(now_us, shared)?;
+        self.note();
+        let sessions = &mut self.sessions;
+        self.retiring
+            .retain(|(session, id)| !sessions[*session].client.retire(*id));
+        if self.phase.is_none()
+            && let Some((begin, sends)) = shared.mail().offer.take()
+        {
+            for most in &shared.most {
+                most.store(0, Ordering::Relaxed);
+            }
+            self.phase = Some(Phase {
+                begin,
+                answers: vec![None; sends.len()],
+                sends,
+                next: 0,
+                published: 0,
+            });
+        }
+        let Some(mut phase) = self.phase.take() else {
+            return Ok(());
+        };
+        let admitted = self.admit(&mut phase, now, now_us)?;
+        for (kind, most) in shared.most.iter().enumerate() {
+            let held = self.sessions.iter().map(|session| session.held[kind]).sum();
+            most.fetch_max(held, Ordering::Relaxed);
+        }
+        if stirred || admitted {
+            self.progress(&mut phase)?;
+        }
+        let from = phase.published;
+        while phase
+            .answers
+            .get(phase.published)
+            .is_some_and(Option::is_some)
+        {
+            phase.published += 1;
+        }
+        if phase.published != from {
+            let mut mail = shared.mail();
+            mail.answers
+                .extend(phase.answers[from..phase.published].iter().flatten());
+        }
+        if phase.published != phase.sends.len() {
+            self.phase = Some(phase);
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, now_us: u64, shared: &Shared) -> Result<(), String> {
+        let state = shared.state.load(Ordering::Relaxed);
+        if state == READY || !shared.go.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut active = 0;
+        for (at, session) in self.sessions.iter_mut().enumerate() {
+            match session.client.state() {
+                SessionState::Active => active += 1,
+                SessionState::Opening => {}
+                SessionState::Idle | SessionState::Failed => {
+                    self.openings += 1;
+                    if self.openings > OPENINGS {
+                        return Err(format!(
+                            "session {at} is not open behind {OPENINGS} openings"
+                        ));
+                    }
+                    session.client.session(now_us);
+                }
+            }
+        }
+        let state = if active == PEERS { READY } else { OPENING };
+        shared.state.store(state, Ordering::Release);
+        Ok(())
+    }
+
+    fn note(&mut self) {
+        for (at, session) in self.sessions.iter().enumerate() {
+            let mut events = session.client.transport().events.borrow_mut();
+            for event in events.drain(..) {
+                let kind = event.kind;
+                let op = match kind {
+                    kind if kind == Kind::Get as u8 => Op::Get,
+                    kind if kind == Kind::Invalidate as u8 => Op::Invalidate,
+                    _ => Op::Fill,
+                };
+                let slots = self.keys.get(&event.key).map_or(&[][..], Vec::as_slice);
+                for &slot in slots {
+                    let Some(flight) = self.flights[slot].as_mut() else {
+                        continue;
+                    };
+                    if flight.session != at || flight.op != op {
+                        continue;
+                    }
+                    if kind == Kind::PutData as u8 {
+                        if flight.first_data == 0 {
+                            flight.first_data = event.at;
+                        }
+                        if !flight.acked {
+                            flight.last_data = event.at;
+                        }
+                    } else if kind == Kind::PutReady as u8 {
+                        if flight.ready == 0 {
+                            flight.ready = event.at;
+                        }
+                    } else if kind == Kind::PutAck as u8 {
+                        flight.acked = true;
+                    } else if flight.sent == 0 {
+                        flight.sent = event.at;
+                    } else {
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn class(&self, planned: &Planned) -> Result<Class, String> {
+        let class = self.classes.get(usize::from(planned.class)).copied();
+        class
+            .filter(|class| class.staged() == planned.body.1 as usize)
+            .filter(|class| {
+                u32::try_from(class.metadata).is_ok() && u32::try_from(class.body).is_ok()
+            })
+            .ok_or_else(|| format!("a send's class {} does not split its bytes", planned.class))
+    }
+
+    fn admit(&mut self, phase: &mut Phase, now: u64, now_us: u64) -> Result<bool, String> {
+        let from = phase.next;
+        while let Some(planned) = phase.sends.get(phase.next).copied() {
+            let due = phase.begin.saturating_add(planned.at);
+            if due > now {
+                break;
+            }
+            let class = self.class(&planned)?;
+            let (metadata, body) = (class.metadata as u32, class.body as u32);
+            let small = FragmentGeometry::fragments(class.staged() as u64)
+                <= u64::from(SMALL_FRAGMENTS)
+                && self.bounds[SMALL] > 0;
+            let kind = match planned.op {
+                Op::Fill if small => SMALL,
+                Op::Fill => LARGE,
+                Op::Get | Op::Invalidate => GETS,
+            };
+            let mut placed = None;
+            for turn in 0..PEERS {
+                let at = (phase.next + turn) % PEERS;
+                let session = &mut self.sessions[at];
+                let held: u32 = session.held.iter().sum();
+                if held >= self.bounds[GETS]
+                    || (kind != GETS && session.held[kind] >= self.bounds[kind])
+                {
+                    continue;
+                }
+                let client = &mut session.client;
+                let started = match planned.op {
+                    Op::Get => client
+                        .get_intended(planned.key, metadata, body, due / 1_000, now_us, WAIT_US)
+                        .ok()
+                        .map(|id| (Some(id), 0)),
+                    Op::Fill => client
+                        .put(planned.key, CacheVersion(0), now_us, WAIT_US)
+                        .ok()
+                        .map(|id| (Some(id), 0)),
+                    Op::Invalidate => client
+                        .invalidate(planned.key, 0, 0)
+                        .ok()
+                        .map(|request| (None, request)),
+                };
+                if let Some((id, invalidate)) = started {
+                    session.held[kind] += 1;
+                    placed = Some(Flight {
+                        send: phase.next,
+                        session: at,
+                        id,
+                        invalidate,
+                        op: planned.op,
+                        kind,
+                        prepared: false,
+                        supplied: 0,
+                        got: 0,
+                        like: true,
+                        sent: 0,
+                        first_data: 0,
+                        ready: 0,
+                        last_data: 0,
+                        acked: false,
+                    });
+                    break;
+                }
+            }
+            let Some(flight) = placed else {
+                break;
+            };
+            let slot = match self.free.pop() {
+                Some(slot) => slot,
+                None => {
+                    self.flights.push(None);
+                    self.flights.len() - 1
+                }
+            };
+            self.flights[slot] = Some(flight);
+            self.keys.entry(planned.key).or_default().push(slot);
+            phase.next += 1;
+        }
+        Ok(phase.next != from)
+    }
+
+    fn progress(&mut self, phase: &mut Phase) -> Result<(), String> {
+        let mut invalidated = Vec::new();
+        for (at, session) in self.sessions.iter_mut().enumerate() {
+            while let Some(done) = session.client.take_invalidated() {
+                invalidated.push((at, done));
+            }
+        }
+        for (at, done) in invalidated {
+            let slots = self.keys.get(&done.key).map_or(&[][..], Vec::as_slice);
+            let found = slots.iter().copied().find(|&slot| {
+                self.flights[slot].as_ref().is_some_and(|flight| {
+                    flight.session == at && flight.id.is_none() && flight.invalidate == done.request
+                })
+            });
+            if let Some(slot) = found {
+                self.end(phase, slot, End::Stored);
+            }
+        }
+        for slot in 0..self.flights.len() {
+            let Some(flight) = self.flights[slot].as_mut() else {
+                continue;
+            };
+            let planned = phase.sends[flight.send];
+            let bytes = stream(self.bodies, &planned)?;
+            let client = &mut self.sessions[flight.session].client;
+            let ended = match (flight.op, flight.id) {
+                (Op::Get, Some(id)) => {
+                    while let Some(lease) = client.take(id) {
+                        let at = usize::try_from(lease.offset()).unwrap_or(usize::MAX);
+                        let (same, _) = loads::alike(planned.compare, bytes, at, lease.bytes());
+                        flight.like &= same;
+                        flight.got += lease.bytes().len();
+                    }
+                    client.outcome(id).map(|outcome| match outcome {
+                        Outcome::Complete if flight.like && flight.got == bytes.len() => End::Hit,
+                        Outcome::Complete => End::Unlike,
+                        Outcome::Missing => End::Miss,
+                        Outcome::Pressure(status)
+                        | Outcome::Failed(status)
+                        | Outcome::Incomplete(status) => wire_status(status),
+                    })
+                }
+                (Op::Fill, Some(id)) => {
+                    let class = self.classes[usize::from(planned.class)];
+                    if !flight.prepared {
+                        let (metadata, body) = (class.metadata as u32, class.body as u32);
+                        match client.prepare(id, metadata, body, TTL_MS) {
+                            Ok(()) => flight.prepared = true,
+                            Err(PrepareRefused::Phase) => {}
+                            Err(refused) => {
+                                return Err(format!("a fill's PREPARE is refused: {refused:?}"));
+                            }
+                        }
+                    }
+                    if let Some(first) = client.put_first(id) {
+                        let total = bytes.len() as u64;
+                        while u64::from(flight.supplied)
+                            < FragmentGeometry::cut_fragments(first, total)
+                        {
+                            let range =
+                                FragmentGeometry::cut_fragment(first, flight.supplied, total);
+                            let piece = &bytes[range.start as usize..range.end as usize];
+                            match client.supply(id, flight.supplied, piece) {
+                                Ok(_) => flight.supplied += 1,
+                                Err(SupplyRefused::Slots | SupplyRefused::Prefix(_)) => break,
+                                Err(refused) => {
+                                    return Err(format!(
+                                        "a fill's fragment is refused: {refused:?}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    client.put_outcome(id).map(|outcome| match outcome {
+                        UploadOutcome::Published => End::Stored,
+                        UploadOutcome::Failed(status) => wire_status(status),
+                        UploadOutcome::NotStarted | UploadOutcome::Unknown => End::Unanswered,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(end_kind) = ended {
+                self.end(phase, slot, end_kind);
+            }
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, phase: &mut Phase, slot: usize, end_kind: End) {
+        let Some(flight) = self.flights[slot].take() else {
+            return;
+        };
+        let session = &mut self.sessions[flight.session];
+        let own = match flight.ready {
+            0 => 0,
+            ready => flight.last_data.saturating_sub(ready),
+        };
+        phase.answers[flight.send] = Some(Answer {
+            sent: flight.sent,
+            first_data: flight.first_data,
+            end: session.client.transport().took.get(),
+            own,
+            copied: flight.op == Op::Fill,
+            end_kind,
+        });
+        session.held[flight.kind] -= 1;
+        if let Some(id) = flight.id
+            && !session.client.retire(id)
+        {
+            self.retiring.push((flight.session, id));
+        }
+        let key = phase.sends[flight.send].key;
+        if let Some(slots) = self.keys.get_mut(&key) {
+            slots.retain(|&held| held != slot);
+            if slots.is_empty() {
+                self.keys.remove(&key);
+            }
+        }
+        self.free.push(slot);
+    }
+}
+
+impl loads::Peer for Peer<'_> {
+    fn ready(&mut self) -> Result<bool, String> {
+        self.shared.go.store(true, Ordering::Release);
+        self.failed()?;
+        Ok(self.shared.state.load(Ordering::Acquire) == READY)
+    }
+
+    fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
+        self.failed()?;
+        let mut mail = self.shared.mail();
+        if mail.owed != 0 || mail.offer.is_some() {
+            return Err("the phase before has sends with no answer taken".to_owned());
+        }
+        let now = loads::clock().ok_or("the load's clock gave no reading")?;
+        let begin = now.saturating_add(LEAD_NS);
+        mail.owed = sends.len();
+        mail.offer = Some((begin, sends.to_vec()));
+        Ok(begin)
+    }
+
+    fn take(&mut self, into: &mut Vec<Answer>) -> Result<bool, String> {
+        self.failed()?;
+        let mut mail = self.shared.mail();
+        mail.owed -= mail.answers.len();
+        into.extend(mail.answers.drain(..));
+        Ok(mail.owed == 0 && mail.offer.is_none())
+    }
+
+    fn most(&self) -> (u32, u32, u32) {
+        let [gets, large, small] = &self.shared.most;
+        let read = |count: &AtomicU32| count.load(Ordering::Relaxed);
+        (read(gets), read(large), read(small))
+    }
+}

@@ -588,6 +588,8 @@ pub use fetch::{
     FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
     OutcomeCounts, Releases, Terminal, Wanted,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use frame::KEY_AT;
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError,
     HEADER_TAG_INPUT_LEN, HEADER_TAG_LABEL, Header, HeaderTagInput, Kind, MAGIC, MAX_SLOT_CAP,
