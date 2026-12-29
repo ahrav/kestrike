@@ -577,6 +577,11 @@ impl AttachShape {
         }
     }
 
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn named(kind: &str) -> Option<KindFacts> {
+        DeviceKind::parse(kind).map(Self::facts)
+    }
+
     pub(crate) const fn facts(kind: DeviceKind) -> KindFacts {
         match kind {
             DeviceKind::Ebs => KindFacts {

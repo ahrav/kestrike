@@ -236,14 +236,15 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     assert!(nvme.is_some() && ebs.is_some(), "{nvme:?} {ebs:?}");
     let joined = ebs.map(|ebs| Values {
         table_depth: 48,
-        write_join: 262_144,
+        best_fit: false,
+        hold_full: false,
         write_buffers: Some(96),
         ..ebs
     });
     assert_eq!(
         hdd, joined,
-        "hdd holds the reads and the read buffers of ebs at a table of 48, with 96 write buffers and \
-         joined writes"
+        "hdd holds the reads, the read buffers and the join of ebs at a table of 48, with 96 write buffers, \
+         the order by place and the hold at two standing commands"
     );
     assert_ne!(nvme, ebs);
     assert_eq!(of("made"), None);
@@ -809,7 +810,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let body = body.expect("a body of one unit");
     let mut reserved = Vec::new();
     let mut open = Vec::new();
-    for _ in 0..33 {
+    for write in 0..33 {
         let mut work = crate::storage::WorkBudget::new(1 << 20);
         let reservation = storage.reserve(Some(0), Some(body), &mut work).expect("an extent");
         let locator = reservation.locator();
@@ -818,10 +819,15 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
         let written = volume.write_at(set.expect("a set"), buffer, 0).map_err(|(_, refusal)| refusal);
         open.push((written, volume.write_room()));
         reserved.push(reservation);
+        if write < 32 {
+            let apart = storage.reserve(Some(0), Some(body), &mut work).expect("an extent");
+            reserved.push(apart);
+        }
     }
     let admitted: Vec<_> = (0..32).rev().map(|room| (Ok(()), room)).collect();
     assert_eq!(open[..32], admitted[..], "32 open writes");
     assert_eq!(open[32], (Err(Refusal::TableFull { abandoned: 0 }), 0), "write 33");
+    volume.flush_writes();
     assert_eq!(volume.table_report().free_slots, 160, "the bound refuses, with the table's slots free");
 }
 

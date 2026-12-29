@@ -153,8 +153,9 @@ a regular file of at most 1 MiB,
 its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
 and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
-absent write_join reads 0. A tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands and
-write_join, and each of its recovery limits holds at least one read window:
+absent write_join reads 0; and optionally best_fit and hold_full, each true or false, an absent one false. A
+tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands,
+write_join, best_fit and hold_full, and each of its recovery limits holds at least one read window:
 buffer_bytes, at most 256 KiB, in, and 24 times that out; a warm plan's limits hold the smaller of 16 and
 table_depth such windows, beside two guards in. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,

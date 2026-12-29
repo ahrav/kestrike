@@ -59,6 +59,10 @@ pub(crate) struct Values {
     /// A zero `write_join` preserves the six-member JSON form.
     #[serde(skip_serializing_if = "is_zero")]
     pub(crate) write_join: u32,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) best_fit: bool,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) hold_full: bool,
     /// The buffers of the read and the write pool, where the host's plan states them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_buffers: Option<u32>,
@@ -66,6 +70,10 @@ pub(crate) struct Values {
     pub(crate) write_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
+}
+
+fn is_unset(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -82,6 +90,8 @@ impl Values {
             table_depth: TABLE_DEPTH,
             metadata_commands: METADATA_COMMANDS,
             write_join: 0,
+            best_fit: false,
+            hold_full: false,
             read_buffers: None,
             write_buffers: None,
             fills: None,
@@ -205,7 +215,7 @@ impl Record {
                     table_depth,
                     metadata_commands,
                 ],
-                [write_join],
+                [write_join, best_fit, hold_full],
             ) = Field::root(&root).members_with(
                 [
                     "read_ops",
@@ -215,7 +225,7 @@ impl Record {
                     "table_depth",
                     "metadata_commands",
                 ],
-                ["write_join"],
+                ["write_join", "best_fit", "hold_full"],
             )?;
             Ok(Values {
                 read_ops: whole(&read_ops, u32::MAX)?,
@@ -225,6 +235,8 @@ impl Record {
                 table_depth: whole(&table_depth, u16::MAX)?,
                 metadata_commands: whole(&metadata_commands, u32::MAX)?,
                 write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
+                best_fit: best_fit.map_or(Ok(false), |field| field.boolean())?,
+                hold_full: hold_full.map_or(Ok(false), |field| field.boolean())?,
                 read_buffers: None,
                 write_buffers: None,
                 fills: None,
@@ -249,11 +261,14 @@ impl Record {
         let record = members.map(read).transpose()?;
         let (read_buffers, write_buffers) = super::binding::buffers(kind, rated)?.unzip();
         let tick = super::binding::tick(kind, rated)?;
+        let row = crate::storage::AttachShape::named(kind);
         Ok(record.map(|record| Self {
             tick,
             values: Values {
                 read_buffers,
                 write_buffers,
+                best_fit: row.is_some_and(|row| row.best_fit),
+                hold_full: row.is_some_and(|row| row.hold_full),
                 ..record.values
             },
             ..record

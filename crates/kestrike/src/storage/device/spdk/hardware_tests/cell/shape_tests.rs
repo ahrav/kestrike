@@ -183,6 +183,8 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         table_depth: 8,
         metadata_commands: 1,
         write_join: 0,
+        best_fit: false,
+        hold_full: false,
         read_buffers: None,
         write_buffers: None,
         fills: None,
@@ -671,6 +673,38 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
             unknown.as_ref().is_some_and(|text| text.ends_with(why)),
             "{unknown:?}"
         );
+    }
+}
+
+#[test]
+fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_states_both() {
+    let absent = plan().shape;
+    let plain = with(&absent, DEFAULT);
+    let fit = member(DEFAULT, "best_fit", "true");
+    let stated = with(&absent, &member(&fit, "hold_full", "true"));
+    let json = |shape: &Shape| shape.record.as_ref().map(Record::json).unwrap();
+    for (shape, set) in [(&plain, false), (&stated, true)] {
+        let values = shape.values();
+        assert_eq!((values.best_fit, values.hold_full), (set, set));
+        let (_, validated, _) = shape.plan(false).unwrap();
+        let volume = validated.volume();
+        assert_eq!((volume.best_fit, volume.hold_full), (set, set));
+        let record = json(shape);
+        let shown = set.then_some(&serde_json::Value::Bool(true));
+        assert_eq!(
+            (record.get("best_fit"), record.get("hold_full")),
+            (shown, shown)
+        );
+    }
+    let number = Record::parse(member(DEFAULT, "best_fit", "1").as_bytes()).err();
+    let why = "best_fit: is not a boolean";
+    assert!(
+        number.as_ref().is_some_and(|text| text.ends_with(why)),
+        "{number:?}"
+    );
+    for (kind, set) in [("ebs", true), ("hdd", false), ("nvme", false)] {
+        let values = Record::selected(kind, None).unwrap().expect(kind).values();
+        assert_eq!((values.best_fit, values.hold_full), (set, set), "{kind}");
     }
 }
 
