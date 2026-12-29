@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-payload-ahead-of-its-body-s-check-model-holds-each-unit-until-no-later-start-can-name-it",
+  "kind": "contract-change",
+  "changed": "The property, the transition and the invariant of payload-ahead-of-its-body-s-check-model in verification/obligations.json. The old property UncheckedOverNoNamed held for a page sent ahead of its body's check alone: no such page goes to a place that a later load can name for another object. HandedOutIsUnnamed stands in its place and holds for every fill: no place that an upload holds, or that a write of it can still reach, lies under another object that a later load can name. EntryHoldsCheckedBytes holds for every live entry, where it left out the entries that some start had misread. A start serves ahead of every store write of its own and opens its log in two later writes, where it wrote its own suffix in the step of its load. A load ends its read of a followed suffix at the certified end, where it could read past it. The premise that two senders' bodies differ in their checksum is gone, so the property on a read rests on no check value. The searches payload-exclusion-alone and payload-identity-and-checksum-alone leave with it, and payload-keyed-read-alone and the two searches of a misread block are new. The limits name the storage's own hold, which no run reads, two roads of the product that are no step of the model, and the end of a wait for room, which is no property of it.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/payload.qnt",
+    "reference": "HandedOutIsUnnamed",
+    "reason": "The older model gave a start its own suffix in the step of its load, so no search met a fill over units that a start took for free and that a later start still names. HandedOutIsUnnamed reads the parts that a load reads and no condition of a step. Fifteen controls stand on the rule; payload-control-empty-index-taken-for-a-closed-log hands out units behind a start that installed nothing and breaks HandedOutIsUnnamed, and payload-control-fill-ahead-of-the-closed-end hands them out ahead of the tenure's own suffix and ends in HitReturnsItsOwnBytes."
+  }
+}
