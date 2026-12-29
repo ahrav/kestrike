@@ -10650,6 +10650,9 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
 #[path = "outside_used_media_tests.rs"]
 mod outside_used_media;
 
+#[path = "plan_lay_tests.rs"]
+mod lay;
+
 #[path = "plan_pace_tests.rs"]
 mod pace;
 
