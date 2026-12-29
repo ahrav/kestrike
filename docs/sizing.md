@@ -133,7 +133,11 @@ a controller's Identify data is recorded that tells the types apart.
 With `--engine-bytes <n>` the command plans under that engine budget
 in place of 268,435,456, and prints the value on its first line. Its line
 `budgets` gives the start's allowance, the capture's headroom and their sum
-with the engine budget.
+with the engine budget. With `--volume-iops <n>` and
+`--volume-bytes-per-sec <n>`, both or neither, it plans an owner whose file
+states those two rates ([Under a stated rate](#under-a-stated-rate)), and its
+line `arena` gives the huge pages that the owner's arena maps, their size and
+their bytes.
 
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
@@ -861,7 +865,7 @@ renews its window with each one in time, and no cell held such a volume.
 An owner's file may hold the two rates its volume is provisioned for,
 `volume_iops` and `volume_bytes_per_sec`, both or neither, and the loader
 reads them. An owner on an `ebs` volume starts from them, and
-`kestrike-inspect plan`, which takes no rate, plans through the same function
+`kestrike-inspect plan`, given the two, plans through the same function
 (`Plan::starting`). An owner on `hdd` or on `nvme` whose file states either key
 is refused at its start, by both keys: the two keys move no count of a plan
 on those kinds, so the start refuses the statement. The rest of this section
