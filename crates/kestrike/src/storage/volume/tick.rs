@@ -457,7 +457,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     .is_ok()
             });
             let unlisted = verifying.is_some_and(|(_, unlisted)| unlisted);
-            let verdict = match self.rewrite {
+            let verdict = match self.touches.is_some() {
                 true => (self.reads.slot(slot))
                     .filter(|record| {
                         matches!(record.stage, Stage::Verifying(_)) && self.rewrite_due(record)

@@ -126,7 +126,6 @@ pub(super) struct Plan {
     read_share: ReadShare,
     whole_unit: bool,
     one_copy: bool,
-    counts: bool,
     small_join: Option<u32>,
     lends_large: bool,
     order: super::write::ReadOrder,
@@ -420,7 +419,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) whole_unit: bool,
     pub(super) one_copy: bool,
     pub(super) touches: Option<super::touches::Touches>,
-    pub(super) rewrite: bool,
+    pub(super) touches_taken: bool,
     pub(super) rewrites: super::rewrite::Rewrites,
     pub(super) fill_waits: bool,
     pub(super) small_join: Option<u32>,
@@ -639,7 +638,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 read_share,
                 whole_unit,
                 one_copy,
-                counts,
                 small_join,
                 lends_large,
                 order,
@@ -769,13 +767,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             whole_unit,
             one_copy,
-            rewrite: false,
+            touches_taken: false,
             rewrites: super::rewrite::Rewrites::new(),
             fill_waits: false,
-            touches: counts.then(|| {
-                let bytes = composed.geometry.volume_units() * IO_UNIT as u64;
-                super::touches::Touches::new(composed.slot_count, bytes)
-            }),
+            touches: None,
             small_join,
             lends_large,
             order,
@@ -1103,11 +1098,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ]
         .into_iter()
         .fold(0usize, usize::saturating_add);
-        let counts = AttachShape::facts(facts.kind).read_count;
-        let arrays = arrays.saturating_add(match counts {
-            true => super::touches::Touches::bytes(composed.slot_count, raw_bytes),
-            false => 0,
-        });
         let command = size_of::<Option<super::metadata::Command<'a>>>();
         let table = CommandTable::<D>::metadata_bytes(depth)
             .saturating_add(reservation_slot_bytes(driven.reservation));
@@ -1177,7 +1167,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share: facts.read_share,
             whole_unit: AttachShape::facts(facts.kind).whole_unit,
             one_copy: AttachShape::facts(facts.kind).one_copy,
-            counts,
             small_join: AttachShape::facts(facts.kind).small_join,
             lends_large,
             order: super::write::ReadOrder::of(facts),

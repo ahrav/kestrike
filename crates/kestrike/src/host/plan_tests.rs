@@ -2467,6 +2467,8 @@ thread_local! {
     /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
     static PUTS: Cell<Option<crate::net::PutReport>> = const { Cell::new(None) };
     static LENDS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static REWRITES: Cell<bool> = const { Cell::new(false) };
+    static READ_COUNT: Cell<Option<crate::storage::ReadCount>> = const { Cell::new(None) };
 }
 
 thread_local! {
@@ -3160,7 +3162,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     };
     let link = crate::host::link::Link::default();
     let unread = unread(&link);
-    let owner = inline(|| {
+    let mut owner = inline(|| {
         bring_up(
             (&gate, &Source::INITIAL),
             recovered,
@@ -3181,6 +3183,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let live = turn.get();
     budget = budget.stating(0);
     assert_eq!(owner.readiness(), Readiness::Live);
+    if REWRITES.take() {
+        owner.turn_rewrites_on();
+    }
     let write_room = owner.volume_write_room();
     let seats = owner.get_limits();
     let installed = owner.recovery_report().warm.installed;
@@ -3319,6 +3324,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     PUTS.set(Some(owner.put_report()));
                     let volume = owner.volume_report();
                     LENDS.set((volume.lends, volume.lends_checked));
+                    READ_COUNT.set(owner.read_count());
                     PUBLISHED.set((owner.put_report().published, None));
                     let duties = duties.as_mut()?;
                     if let Some(writes) = PASS_WRITES.get() {
@@ -3747,6 +3753,31 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
         nvme_owner_room(None),
         23 + 1,
         "23 write slots and the unclaimed metadata slot"
+    );
+}
+
+#[test]
+fn an_owner_from_an_nvme_plan_counts_no_read_until_its_rewrites_are_on() {
+    let hits_counted = |on| {
+        REWRITES.set(on);
+        nvme_owner(None);
+        READ_COUNT.take()
+    };
+    assert_eq!(hits_counted(false), None);
+    let on = hits_counted(true).expect("the rewrites are on");
+    assert_eq!(
+        on.bytes,
+        2 * 497 * 512,
+        "two records, each 253,888 bytes and its header to the end of a sector"
+    );
+    assert!(
+        (8..=12).contains(&on.blocks),
+        "each record is read by two commands, of two or three blocks each: {on:?}"
+    );
+    assert_eq!(
+        on.earlier,
+        Some(0),
+        "the owner turned them on ahead of its first read"
     );
 }
 
