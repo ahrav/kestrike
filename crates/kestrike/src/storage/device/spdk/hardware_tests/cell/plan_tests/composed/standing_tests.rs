@@ -113,15 +113,23 @@ fn a_tape_of_more_new_keys_than_the_table_holds_runs_under_the_planned_turn_to_i
     assert_eq!(ran.cell.cut, None);
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
         let line = phased(&ran, phase);
-        assert_eq!(line["refused"], json!({}), "{line}");
+        let waiting = match phase {
+            "restart" => count(&line["issued"]["fill"]),
+            _ => 0,
+        };
+        let held = match waiting {
+            0 => json!({}),
+            fills => json!({"reserve Bootstrapping": fills}),
+        };
+        assert_eq!(line["refused"], held, "{line}");
         for word in ["get", "fill", "invalidate", "replace"] {
             let ended = &line["ended"][word];
             let odd = (count(&ended["mismatched"]), count(&ended["error"]));
             assert_eq!(odd, (0, 0), "{line}");
         }
         let unfilled = count(&line["ended"]["fill"]["refused"]);
-        assert_eq!(unfilled, count(&line["history"]), "{line}");
-        assert_eq!(count(&line["history"]) > 0, phase == "restart", "{line}");
+        assert_eq!(unfilled, count(&line["history"]) + waiting, "{line}");
+        assert_eq!(unfilled > 0, phase == "restart", "{line}");
     }
     let gets = |line: &Value| {
         let ended = &line["ended"]["get"];
@@ -230,13 +238,13 @@ fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_w
     assert_eq!(drive_planned(DRIVE_MOST, (true, none)), Ok(()));
     assert_eq!(
         drive_planned(DRIVE_MOST + 1, (true, none)),
-        Err(format!("{ENVELOPE}268438824 }})")),
+        Err(format!("{ENVELOPE}268438864 }})")),
         "one key more passes the engine budget"
     );
     assert_eq!(
         drive_planned(DRIVE_MOST, (false, none)),
         Err(format!(
-            "{ENVELOPE}331734312 }}): the input check plans 2019425 keys, the 1801225 of the population, 210000 expected new keys of the open rows, 8200 above them and 0 spare slots, and the largest count that this plan holds is 1801225"
+            "{ENVELOPE}331734352 }}): the input check plans 2019425 keys, the 1801225 of the population, 210000 expected new keys of the open rows, 8200 above them and 0 spare slots, and the largest count that this plan holds is 1801225"
         ))
     );
     let fits = DRIVE_MOST - 210_000 - 8_200;
@@ -255,7 +263,7 @@ fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_w
     assert_eq!(
         drive_planned(population, (true, asked)),
         Err(format!(
-            "{ENVELOPE}268438824 }}): under KESTRIKE_CELL_TURN=plan the input check plans {count} keys, the {population} of the population and {spare} spare slots, since the fill behind a get of a new key takes a slot that an eviction freed, and the largest count that this plan holds, the population and those spare slots, is {DRIVE_MOST}"
+            "{ENVELOPE}268438864 }}): under KESTRIKE_CELL_TURN=plan the input check plans {count} keys, the {population} of the population and {spare} spare slots, since the fill behind a get of a new key takes a slot that an eviction freed, and the largest count that this plan holds, the population and those spare slots, is {DRIVE_MOST}"
         ))
     );
 }
@@ -272,17 +280,17 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
     let entries = small.layout.entries;
     assert_eq!(
         (u64::from(entries), small.engine_charge),
-        (SLOTS, 268_311_848)
+        (SLOTS, 268_336_464)
     );
     let refused = Sizing::of(DRIVE, SLOTS - 64, 241_011, ENGINE_BYTES).unwrap_err();
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272731432 }";
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272731472 }";
     assert!(refused.refusal.starts_with(asked), "{refused}");
     let lifted = Sizing::of(DRIVE, SLOTS - 64, 241_011, 1 << 29);
     let plan = lifted.unwrap_or_else(|refused| panic!("{refused}"));
     let entries = plan.layout.entries;
     assert_eq!(
         (u64::from(entries), plan.engine_charge),
-        (SLOTS, 272_731_432)
+        (SLOTS, 272_756_048)
     );
 
     let composed = Composed::parse(drive_file(SLOTS - 1, DRIVE_RATE).as_bytes()).unwrap();
@@ -300,7 +308,7 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
         .and_then(|rest| rest.strip_suffix(" })"))
         .and_then(|bytes| bytes.parse::<usize>().ok());
     let cell = cell.unwrap_or_else(|| panic!("{refused}"));
-    assert_eq!(cell, 272_719_144);
+    assert_eq!(cell, 272_719_184);
     assert!(cell <= plan.engine_charge && plan.engine_charge - cell < 16_384);
 }
 
@@ -342,6 +350,6 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(
         refused,
-        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 857351"
+        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 856613"
     );
 }
