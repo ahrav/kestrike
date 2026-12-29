@@ -1104,6 +1104,11 @@ impl<'m> PutCore<'m> {
         self.awaits_command
     }
 
+    /// Returns `true` while a PUT's placement is marked as waiting for a free run.
+    pub(super) fn waits_for_run(&self) -> bool {
+        self.marked_waiters.iter().any(|word| *word != 0)
+    }
+
     pub(super) fn take_released(&mut self) -> bool {
         std::mem::take(&mut self.released)
     }

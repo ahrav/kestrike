@@ -488,6 +488,28 @@ pub(crate) fn storage_filling(read_ops: u32, fills: usize) -> Storage<TestPlatfo
     )
 }
 
+/// The fixture supports `fills` concurrent fills of distinct keys and uses `min_free_slots` as its free-slot watermark.
+pub(crate) fn storage_filling_watched(
+    fills: usize,
+    slots: usize,
+    min_free_slots: usize,
+) -> Storage<TestPlatform> {
+    let shape = Shape { slots, ..FIXTURE };
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
+    config.lease_limit = config.lease_limit.max(2 * fills + 4);
+    let marks = config.volume.maintenance.expect("the fixture's watermarks");
+    config.volume.maintenance = Some(super::VolumeWatermarks {
+        min_free_slots,
+        ..marks
+    });
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[slots],
+        &[fills],
+    )
+}
+
 /// [`storage_filling`] at `read_ops` read records whose index keeps a fill record for each of `puts` PUTs and whose
 /// `low_units` is the structural floor of `puts` promises, for an owner whose PUT cap passes [`PUTS`].
 pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform> {
