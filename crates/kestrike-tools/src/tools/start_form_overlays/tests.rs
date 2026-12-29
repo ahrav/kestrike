@@ -154,6 +154,7 @@ impl Fixture {
         }
         fixture.write("Cargo.lock", LOCK);
         fixture.write("native/digest.sh", "#!/bin/sh\n");
+        fixture.write("native/beside.txt", "a file beside the digest script\n");
         fixture.committed();
         installed(&fixture.root.join("bin/tools"), SUPERVISOR);
         installed(&fixture.root.join("bin/cargo"), CARGO);
@@ -163,8 +164,9 @@ impl Fixture {
     /// `admitted` is [`Fixture::new`] where the tool's two rules of a scratch directory admit the
     /// fixture's, and `None` where they refuse it for a directory above the test executable, as
     /// on a host whose build directory stands below a directory that others can write. A case
-    /// then holds what such a host leaves it: the one line ahead of every row, exit 3 and no
-    /// build.
+    /// then holds what such a host leaves it, the one line ahead of every row, exit 3 and no
+    /// build, and does not run its body: it prints one line that opens with `skipped:` and names
+    /// the premise, and it fails where `KESTRIKE_REQUIRE_BODY` requires the body.
     fn admitted() -> Option<Self> {
         let fixture = Self::new();
         let refused = {
@@ -184,6 +186,16 @@ impl Fixture {
             "{out}"
         );
         assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+        let premise = format!(
+            "the tool refuses a scratch directory beside the test executable, {}: {}",
+            fixture.tmp.display(),
+            out.trim_end()
+        );
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {premise}"
+        );
+        println!("skipped: {premise}");
         None
     }
 
@@ -547,13 +559,13 @@ fn a_laid_file_changed_and_not_committed_is_refused_ahead_of_the_worktree() {
         records: "records",
         script: "native/digest.sh",
     });
-    fixture.write("native/digest.sh", "a change beside the digest script\n");
-    let beside = "one: no verdict: native/digest.sh is changed and not committed\n";
+    fixture.write("native/beside.txt", "a change beside the digest script\n");
+    let beside = "one: no verdict: native/beside.txt is changed and not committed\n";
     assert_eq!(
         fixture.run(&[installed]),
         (NO_VERDICT, beside.to_owned(), String::new())
     );
-    fixture.git(&["checkout", "--quiet", "--", "native/digest.sh"]);
+    fixture.git(&["checkout", "--quiet", "--", "native/beside.txt"]);
     for (path, row) in [
         ("src/kind/measure.rs", fixture.row("one")),
         ("native/digest.sh", installed),
@@ -792,7 +804,9 @@ fn a_lay_that_its_checks_refuse_gets_no_verdict_and_leaves_no_tree() {
 /// against two directories; one that holds a brace, which Cargo reads as a template in the places
 /// the tool names for it; and one below a directory that others can write, where another user
 /// could put a Cargo or rustup configuration above the start tree. The sticky bit, under which
-/// the scratch rule admits such a directory, does not admit it here.
+/// the scratch rule admits such a directory, does not admit it here, and a scratch directory
+/// that its own group can write gets the same line and not the scratch rule's advice of a sticky
+/// bit.
 #[test]
 fn a_scratch_directory_the_tool_cannot_take_is_refused_ahead_of_every_row() {
     let Some(fixture) = Fixture::admitted() else {
@@ -822,16 +836,21 @@ fn a_scratch_directory_the_tool_cannot_take_is_refused_ahead_of_every_row() {
     );
     let open = made("open", 0o1777);
     let below = made("open/tmp", 0o700);
-    refused(
-        &below,
-        &format!(
+    let fence = |entry: &Path| {
+        format!(
             "another user owns or can write {}, and so can configure Cargo or rustup for the \
              build; set TMPDIR to a directory that only you can write, below directories that \
              only you can write",
-            open.display()
-        ),
-    );
-    for scratch in [&braced, &below] {
+            entry.display()
+        )
+    };
+    refused(&below, &fence(&open));
+    // A scratch directory that its group can write, with no sticky bit: the scratch rule's own
+    // advice for it names the sticky bit, which the fence does not admit, so the fence's line
+    // is the one the run prints.
+    let shared = made("shared", 0o775);
+    refused(&shared, &fence(&shared));
+    for scratch in [&braced, &below, &shared] {
         assert_eq!(names_in(scratch), [""; 0], "nothing is made");
     }
     assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");

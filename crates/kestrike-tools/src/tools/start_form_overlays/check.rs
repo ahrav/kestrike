@@ -16,8 +16,9 @@
 //! ends the build through the supervisor, which takes SIGTERM and stops its process group, and
 //! then takes the same way out. The kernel sends the supervisor SIGTERM when the tool's process
 //! ends, so a SIGKILL of the tool while the build runs ends the build as well; the directory then
-//! stays. The steps ahead of the build, Git, the digest script and `cargo metadata`, run to their
-//! end, and a recorded signal takes effect behind the one that runs.
+//! stays. The steps ahead of the build, the lay, the install's reads and `cargo metadata`, run to
+//! their end with no read of the record of signals between them: a signal recorded during them
+//! takes effect behind the last of them, ahead of the build, which then does not start.
 //!
 //! The check takes no refusal of a Cargo configuration file outside the start tree: it publishes
 //! no executable, so it holds no flag of one, and it reads the operator's own configuration as it
@@ -175,12 +176,15 @@ impl RowTree {
 /// The refusals of `environment::refused` and `environment::supported`; `TOP is no checkout's
 /// root`; Git's refusal of a `HEAD` that names no commit; `TMPDIR, PATH, is no absolute path`,
 /// since Git would make the worktree against the checkout's top and the tool its files against
-/// its working directory; the sentence of `scratch_refusal` for a scratch directory that it
-/// refuses; the path and the error's kind for one that does not resolve; `the scratch directory
-/// PATH holds a brace, which Cargo reads as a template`; and, for the first entry that
+/// its working directory; for a scratch directory that resolves, and for the first entry that
 /// `foreign_toolchain_paths` names, `another user owns or can write ENTRY, and so can configure
 /// Cargo or rustup for the build; set TMPDIR to a directory that only you can write, below
-/// directories that only you can write`, which holds for a plain `/tmp`.
+/// directories that only you can write`, which holds for a plain `/tmp`; the sentence of
+/// `scratch_refusal` for a scratch directory that it refuses; the path and the error's kind for
+/// one that does not resolve; and `the scratch directory PATH holds a brace, which Cargo reads as
+/// a template`. The fence's refusal stands ahead of the scratch rule's, whose advice for a
+/// directory that others can write names the sticky bit, which the fence does not admit: a
+/// directory the fence admits gives the scratch rule no such directory to advise on.
 fn ahead(run: &Run<'_>, children: &Environ) -> Result<(String, PathBuf), String> {
     refused(run.caller, children)?;
     supported(children)?;
@@ -204,23 +208,26 @@ fn ahead(run: &Run<'_>, children: &Environ) -> Result<(String, PathBuf), String>
             Path::new(&named).display()
         ));
     }
+    let resolved = fs::canonicalize(&named);
+    if let Ok(scratch) = &resolved {
+        let foreign = foreign_toolchain_paths(scratch).map_err(|error| error.to_string())?;
+        if let Some(entry) = foreign.first() {
+            return Err(format!(
+                "another user owns or can write {}, and so can configure Cargo or rustup for \
+                 the build; set TMPDIR to a directory that only you can write, below \
+                 directories that only you can write",
+                entry.display()
+            ));
+        }
+    }
     if let Some(sentence) = scratch_refusal(Some(named.clone()), "run") {
         return Err(sentence);
     }
-    let scratch = fs::canonicalize(&named).map_err(|error| unread(Path::new(&named), &error))?;
+    let scratch = resolved.map_err(|error| unread(Path::new(&named), &error))?;
     if scratch.to_string_lossy().contains(['{', '}']) {
         return Err(format!(
             "the scratch directory {} holds a brace, which Cargo reads as a template",
             scratch.display()
-        ));
-    }
-    let foreign = foreign_toolchain_paths(&scratch).map_err(|error| error.to_string())?;
-    if let Some(entry) = foreign.first() {
-        return Err(format!(
-            "another user owns or can write {}, and so can configure Cargo or rustup for the \
-             build; set TMPDIR to a directory that only you can write, below directories that \
-             only you can write",
-            entry.display()
         ));
     }
     Ok((head.trim_end().to_owned(), scratch))
@@ -376,7 +383,8 @@ fn pinned(children: &Environ, tree: &Path) -> Environ {
 }
 
 /// `built` lays the row's overlay of `head` into the row's directory, readies the install's
-/// record and the lock, and compiles. A recorded signal ends it ahead of its next step.
+/// record and the lock, and compiles. It reads the record of signals once, behind those steps
+/// and ahead of the build: a signal recorded by then ends the row with no build.
 fn built(
     run: &Run<'_>,
     row: &Row<'_>,

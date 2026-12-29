@@ -4771,7 +4771,11 @@ What the tool asks of the host:
   operator's and root owns or that its group or others can write, a sticky one included, and a Cargo
   or rustup configuration entry there that another account owns or can write, root's among them:
   Cargo and rustup read their configuration from each directory above the start tree, so such an
-  account could name the program the build starts. The rules say what stood when they read.
+  account could name the program the build starts. The tool reads that rule first and prints its line,
+  which asks for a private `TMPDIR`: the scratch rule's own advice for a directory that others can
+  write names the sticky bit, which this tool does not admit, and a directory that the first rule
+  admits gives the scratch rule no such directory to advise on. The rules say what stood when they
+  read.
 - Memory for one compile of the kernel crate's library test target at a time, and the disk of one
   check build: the tool builds its rows in turn, and each row's build directory goes with its tree.
 
@@ -4781,14 +4785,16 @@ committed, or a file that Git's status lists as not tracked, under a laid path, 
 row `cell` or under `crates/spdk-sys/native/`
 gives its row no verdict ahead of the worktree, and so does a file there that carries an index mark,
 so no pass is read for bytes no build read. A file that an ignore rule covers is not listed and not
-laid.
+laid. The two reads take each path as UTF-8, so a tracked name under such a path that is no UTF-8,
+a name beside the digest script among them, gives the rows that read it no verdict.
 
 The row's directory goes on every way out of the row, a refusal and a recorded signal included: the
 worktree through `git worktree remove --force --force`, then the directory with Cargo's messages, its
 log and the build directory. A directory that cannot be removed is named on standard error as
 `start-form-overlays: TREE stays: WORDS`, and a run that would exit 0 then exits 3. The steps ahead of
-the build, Git, the digest script and `cargo metadata`, run to their end, and a recorded signal takes
-effect behind the one that runs. The kernel sends the
+the build, the lay, the install's reads and `cargo metadata`, run to their end with no read of the
+record of signals between them: a signal recorded during them takes effect behind the last of them,
+ahead of the build, which then does not start. The kernel sends the
 supervisor SIGTERM when the tool's process ends, so a SIGKILL of the tool while the build runs ends
 Cargo and the compiler
 too, and the directory then stays: remove it with
@@ -4827,7 +4833,9 @@ recorded signal and a refused line of a passing run, the table against the cell'
 for start forms, and SIGINT, SIGHUP, SIGTERM and SIGKILL sent to a second process of the test
 executable while its stand-in supervisor runs. The fixtures stand beside the test executable, in the
 build's own directory, since the tool refuses a scratch directory below a shared one; on a host that
-refuses that directory as well, each case holds the one line ahead of every row and no more. The cases of
+refuses that directory as well, each case holds the one line ahead of every row, prints a line that
+opens with `skipped:` and names the premise, and fails where `KESTRIKE_REQUIRE_BODY` requires its
+body. The cases of
 `cargo test -p kestrike-tools --test tools -- start_form_overlays::` start the built tool for its usage
 line, for a checkout that holds neither start commit and for a standard output that refuses the rows'
 lines. No
