@@ -3265,6 +3265,7 @@ mod tests {
         let shard_golden = unhex(SHARD_GOLDEN);
         let volume_golden = unhex(VOLUME_GOLDEN);
         let page_golden = unhex(PAGE_GOLDEN);
+        let page_golden_2 = unhex(PAGE_GOLDEN_2);
         let bare_shard = ShardRecord {
             spare: None,
             checkpoint: None,
@@ -3305,11 +3306,33 @@ mod tests {
                     }
                 }
             }
-            for at in 0..page_golden.len() {
-                let mut bytes = page_golden.clone();
-                bytes[at] ^= mask;
-                if let Ok(value) = CoveragePage::decode(&bytes) {
-                    assert_eq!(value.encode(), bytes, "page byte {at} mask {mask:#x}");
+            // Both page goldens, through the decoder that borrows and the one the store's reads use. The format a
+            // decoded page names is the one its two version bytes state, read here from the bytes: a flip that turns
+            // version 1 into 2 or 2 into 1 decodes to the other format, and every other version refuses as such.
+            for golden in [&page_golden, &page_golden_2] {
+                for at in 0..golden.len() {
+                    let mut bytes = golden.clone();
+                    bytes[at] ^= mask;
+                    let row = format!("page byte {at} mask {mask:#x}");
+                    let decoded = CoveragePage::decode(&bytes);
+                    assert_eq!(CoveragePage::decode_owned(bytes.clone()), decoded, "{row}");
+                    let named = match u16::from_be_bytes([bytes[4], bytes[5]]) {
+                        1 => Some(PageFormat::Prefix),
+                        2 => Some(PageFormat::Hashed),
+                        _ => None,
+                    };
+                    if (4..6).contains(&at) {
+                        let refused = decoded == Err(CodecError::Version);
+                        assert_eq!(
+                            (decoded.is_ok(), refused),
+                            (named.is_some(), named.is_none()),
+                            "{row}"
+                        );
+                    }
+                    if let Ok(value) = decoded {
+                        assert_eq!(Some(value.format), named, "{row}");
+                        assert_eq!(value.encode(), bytes, "{row}");
+                    }
                 }
             }
         }
