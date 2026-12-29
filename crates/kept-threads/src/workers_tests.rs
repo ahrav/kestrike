@@ -4,9 +4,10 @@
 //! under every interleaving of other tests' drops. A case that reads the
 //! whole process, or starves it, runs alone in a child process.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::panic;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use super::{LIVE_ORPHANS, ORPHANS, Workers, lock};
 use crate::child;
 use crate::detaches::{detaches, process_detaches};
-use crate::starts::{before_next_start, without_room_for_a_stack};
+use crate::starts::{before_next_start, refuse_start_after, without_room_for_a_stack};
 use crate::wait::{WAIT, eventually};
 
 /// Bounds the run of a case's child process.
@@ -144,6 +145,114 @@ fn a_set_at_its_cap_refuses_a_job_and_serves_again_once_a_worker_is_free() {
     }));
     assert_eq!(answered(&set), first);
     assert_eq!(detaches() - before, 0);
+}
+
+/// A reserved worker stands idle and takes an offered job on its own
+/// thread. `reserve` starts one thread, which runs no job, and the set
+/// holds one worker that reads idle; a second reserve of a set of cap 1
+/// is refused with `WouldBlock`. The offered job then runs on the
+/// reserved worker's thread, under the set's name, and the offer starts
+/// no thread: the act the case arms for the calling thread's next start
+/// does not run, and the set still holds one worker. The calling thread
+/// detaches nothing.
+#[test]
+fn a_reserved_worker_takes_an_offered_job_and_the_offer_starts_no_thread() {
+    let set = Workers::new("name lookup", 1);
+    let before = detaches();
+    set.reserve().unwrap();
+    let reserved = {
+        let workers = lock(&set.workers);
+        assert_eq!(workers.len(), 1);
+        assert!(!workers[0].busy.load(Ordering::Acquire));
+        workers[0].handle.thread().id()
+    };
+    let full = set.reserve();
+    assert_eq!(full.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    let started = Rc::new(Cell::new(false));
+    let starts = Rc::clone(&started);
+    before_next_start(move || starts.set(true));
+    let (sender, receiver) = mpsc::channel();
+    set.offer(move || {
+        let name = fs::read_to_string("/proc/thread-self/comm").unwrap();
+        sender.send((thread::current().id(), name)).unwrap();
+    })
+    .unwrap();
+    let (ran_on, name) = receiver.recv_timeout(WAIT).unwrap();
+    assert!(!started.get(), "the offer started a thread");
+    assert_eq!(ran_on, reserved);
+    assert_ne!(ran_on, thread::current().id());
+    assert_eq!(name, "name lookup\n");
+    assert_eq!(lock(&set.workers).len(), 1);
+    assert!(eventually(|| idle(&set)));
+    drop(set);
+    assert_eq!(detaches() - before, 0);
+}
+
+/// An offer to a set with no idle worker is refused with `WouldBlock` and
+/// starts no thread, where `run` starts a worker: for an empty set, and
+/// for a set of cap 2 whose one reserved worker is inside a job. The job
+/// runs nowhere, the calling thread drops what it captured, once, the act
+/// the case arms for the calling thread's next start does not run, and
+/// the set holds the workers it held. With the worker free again the set
+/// takes an offer, on that worker's thread. The calling thread detaches
+/// nothing.
+#[test]
+fn an_offer_to_a_set_with_no_idle_worker_is_refused_and_starts_no_thread() {
+    let set = Workers::new("credential refresh", 2);
+    let before = detaches();
+    let refused = |held: usize| {
+        let started = Rc::new(Cell::new(false));
+        let starts = Rc::clone(&started);
+        before_next_start(move || starts.set(true));
+        let dropped = Arc::new(Mutex::new(Vec::new()));
+        let captured = Dropped(Arc::clone(&dropped));
+        let ran = Arc::new(AtomicBool::new(false));
+        let runs = Arc::clone(&ran);
+        let refused = set.offer(move || {
+            let _captured = captured;
+            runs.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert!(!started.get(), "the offer started a thread");
+        assert_eq!(*dropped.lock().unwrap(), [thread::current().id()]);
+        assert!(!ran.load(Ordering::SeqCst));
+        assert_eq!(lock(&set.workers).len(), held);
+    };
+    refused(0);
+    set.reserve().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let (release, holds) = mpsc::channel::<()>();
+    set.offer(move || {
+        sender.send(thread::current().id()).unwrap();
+        let _ = holds.recv_timeout(WAIT);
+    })
+    .unwrap();
+    let worker = receiver.recv_timeout(WAIT).unwrap();
+    refused(1);
+    drop(release);
+    assert!(eventually(|| idle(&set)));
+    let (sender, receiver) = mpsc::channel();
+    set.offer(move || sender.send(thread::current().id()).unwrap())
+        .unwrap();
+    assert_eq!(receiver.recv_timeout(WAIT).unwrap(), worker);
+    assert_eq!(detaches() - before, 0);
+}
+
+/// A reserve whose worker's thread the operating system refuses returns
+/// that error and leaves the set as it stood: empty, with the refused
+/// worker's place free, so the next reserve of a set of cap 1 starts its
+/// worker. A reserve that kept the place taken would refuse that call
+/// with `WouldBlock`.
+#[test]
+fn a_reserve_whose_thread_cannot_start_leaves_its_place_in_the_set_free() {
+    let set = Workers::new("name lookup", 1);
+    refuse_start_after(0, || ());
+    let refused = set.reserve();
+    // `EAGAIN` on Linux.
+    assert_eq!(refused.unwrap_err().raw_os_error(), Some(11));
+    assert!(lock(&set.workers).is_empty());
+    set.reserve().unwrap();
+    assert_eq!(lock(&set.workers).len(), 1);
 }
 
 /// A panic in a job ends the job and not its worker: the unwind drops the

@@ -95,6 +95,11 @@ const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
 /// DynamoDB `TableId`.
 const OPENED: &str = "kestrike-reconciler: store table \"kestrike-store\" at dynamodb.zz-fixture-1.amazonaws.com: \
                       opened, TableId 07070707-0707-0707-0707-070707070707";
+
+fn opened(scratch: &Scratch) -> String {
+    format!("{OPENED}, state {}", scratch.path().join("state").display())
+}
+
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
 /// The format 2 fixture contains a watermark with marks.
@@ -3847,7 +3852,7 @@ mod runs {
         }
         // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `room` bytes
         // free in that buffer, the two lines a run prints ahead of its first tick.
-        let room = times.len() + OPENED.len() + 1;
+        let room = times.len() + opened(&scratch).len() + 1;
         // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
         assert!(room < page, "{room} bytes");
@@ -3902,7 +3907,11 @@ mod runs {
                          report_period_us=3000001 (3.000001 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
-            assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
+            assert_eq!(
+                log.lines().nth(1),
+                Some(&*opened(&scratch)),
+                "{name}: {log}"
+            );
             assert_eq!(log.matches("opened, TableId").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
@@ -5531,7 +5540,7 @@ mod verdicts {
         assert_eq!(entries(&scratch), files);
         let (written, errors, code) = run(&scratch, "complete");
         let lines = [
-            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=4\n",
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=complete observations=1 loss_run=2 listed=4\n",
             "volume=vol-f state=Available status=InsufficientData verdict=none\n",
             "volume=vol-0a state=InUse status=Ok verdict=Available\n",
             "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
@@ -5577,7 +5586,7 @@ mod verdicts {
         let (written, errors, code) = run(&scratch, "failed");
         assert_eq!(
             written,
-            "kestrike-reconciler: verdict zone=7 volumes=incomplete observations=1 loss_run=3\n"
+            "kestrike-reconciler: verdict zone=7 name=zz-fixture-1a volumes=incomplete observations=1 loss_run=3\n"
         );
         assert_eq!(
             errors,
@@ -5604,13 +5613,13 @@ mod verdicts {
         let (written, errors, code) = run(&scratch, "between");
         assert_eq!(
             written,
-            "kestrike-reconciler: verdict zone=1 volumes=incomplete observations=1 loss_run=2\n"
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=incomplete observations=1 loss_run=2\n"
         );
         assert_eq!(errors, "");
         assert_eq!(code, Some(5));
         let (written, errors, code) = run(&scratch, "one-form");
         let lines = [
-            "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=2 listed=2\n",
+            "kestrike-reconciler: verdict zone=1 name=zz-fixture-1a volumes=complete observations=1 loss_run=2 listed=2\n",
             "volume=vol-0a state=InUse status=Ok verdict=Available\n",
             "volume=vol-0b state=InUse status=Ok verdict=Available\n",
         ];
@@ -6441,6 +6450,8 @@ mod long_ticks {
 mod unread_shards {
     use std::cell::Cell;
 
+    use kestrike::failover::attachments::InstanceId;
+    use kestrike::failover::records::{AttachmentEvent, ERA, EventKind, VolumeState};
     use kestrike::failover::report::status::ZonePart;
     use kestrike::failover::zone_loop::evidence::{
         ListedVolumeState, VolumeCondition, VolumeStatus,
@@ -6466,6 +6477,7 @@ mod unread_shards {
         ticks: usize,
         losses: Vec<(u32, usize, Option<usize>)>,
         unread: (u32, usize, usize),
+        bound: Option<u64>,
     }
 
     fn volume_of(shard: u32) -> String {
@@ -6573,7 +6585,17 @@ mod unread_shards {
                 ..shard_record()
             };
             items.insert(format!("shard#{shard}"), item(record.encode()));
-            let record = volume_record(&volume, shard);
+            let mut record = volume_record(&volume, shard);
+            if let Some(number) = history.bound {
+                (record.state, record.next) = (VolumeState::Active, 1);
+                record.events.push(AttachmentEvent {
+                    seq: 0,
+                    kind: EventKind::Attach,
+                    host: Host::new(10 + u64::from(shard.min(2))).unwrap(),
+                    era: ERA,
+                    instance: InstanceId::new(&format!("i-{number:017x}")),
+                });
+            }
             items.insert(format!("volume#{volume}"), item(record.encode()));
         }
         let reads = Rc::new(Cell::new(0));
@@ -6604,6 +6626,11 @@ mod unread_shards {
 
     fn sealed(name: &str, history: &History) -> Vec<ZonePart> {
         let scratch = Scratch::new(name);
+        ran(&scratch, name, history);
+        runs::sealed_parts(&scratch, history.ticks)
+    }
+
+    fn ran(scratch: &Scratch, name: &str, history: &History) -> String {
         let config = scratch.config(|config| config["tick_us"] = json!(TICK_US));
         let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
         scratch.directory(|directory| {
@@ -6630,7 +6657,7 @@ mod unread_shards {
         let code = exit_code(&mut child);
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         assert_eq!(code, Some(0), "{name}: {log}");
-        runs::sealed_parts(&scratch, history.ticks)
+        log
     }
 
     fn pages(id: &str, parts: &[ZonePart]) -> Vec<u64> {
@@ -6687,6 +6714,7 @@ mod unread_shards {
             ticks: 110,
             losses: vec![(1, 21, Some(60)), (2, 71, None)],
             unread: (3, 1, 110),
+            bound: None,
         };
         let parts = sealed("second-loss", &second);
         assert!(
@@ -6699,12 +6727,38 @@ mod unread_shards {
             ticks: 110,
             losses: vec![(1, 21, None)],
             unread: (1, 40, 49),
+            bound: None,
         };
         let parts = sealed("own-shard-unread", &own);
         let unread = parts.iter().filter(|part| !part.flags.store);
         let unread: Vec<u64> = unread.map(|part| part.tick).collect();
         assert_eq!(unread, (40..=49).collect::<Vec<u64>>());
         assert_eq!(pages("volume-lost", &parts), [22]);
+    }
+
+    #[test]
+    fn a_run_over_a_table_that_binds_no_instance_of_the_directory_names_both_once() {
+        for (name, bound, named) in [("bound-elsewhere", 0x900, 1), ("bound-here", 11, 0)] {
+            let scratch = Scratch::new(name);
+            let history = History {
+                ticks: 4,
+                losses: Vec::new(),
+                unread: (0, 0, 0),
+                bound: Some(bound),
+            };
+            let log = ran(&scratch, name, &history);
+            let line = format!(
+                "kestrike-reconciler: tick 1: no live attach entry in store table \"kestrike-store\" names an instance \
+                 of directory file {}, so the loop holds every step\n",
+                scratch.path().join("directory.json").display()
+            );
+            assert_eq!(log.matches(&line).count(), named, "{name}: {log}");
+            assert_eq!(
+                log.matches("holds every step").count(),
+                named,
+                "{name}: {log}"
+            );
+        }
     }
 }
 

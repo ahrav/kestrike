@@ -252,6 +252,27 @@ pub(super) fn scene_roomy_windowed(
     );
 }
 
+/// [`scene_roomy`] over a volume on the attach shape `shape`, whose largest object is one whole extent.
+pub(super) fn scene_roomy_on(
+    shape: AttachShape,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let drawn = Drawn {
+        nonces: [1, 2, 3].map(|actor| [16 + actor; 16]),
+        draws: &draws,
+        links: [5, 6],
+    };
+    let storage = crate::storage::owner_fixture::storage_of_extents(shape);
+    ROOMY.set(true);
+    scenes_drawn(vec![(storage, Some(shape), drawn)], config, put, |scenes| {
+        ROOMY.set(false);
+        body(scenes.next().expect("the one scene"));
+    });
+}
+
 /// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records.
 pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
@@ -1851,6 +1872,114 @@ fn a_prepare_whose_end_lies_ahead_is_granted() {
             "the PREPARE is granted"
         );
         assert_eq!(scene.live(), 1, "the upload stays live");
+    });
+}
+
+/// Two PREPAREs of one turn count their lives from one sample. The clock reads 9.9995 s at the first and 10.0005 s behind it, and each asks for 5 s. By hand: 14.9995 s rounds down to an end of 14 s for both, ahead of the 15.0005 s to which the second one's life runs. A reservation that reads the clock at each PREPARE ends the second at 15 s and serves it at 14 s.
+#[test]
+fn the_prepares_of_a_turn_count_their_lives_from_one_sample() {
+    scene(&PRINCIPALS, |mut scene| {
+        let prepares = [(0, 5), (1, 6)].map(|(peer, name)| {
+            let at = request(1, 1);
+            let serial = scene.begin(peer, at, name);
+            let edit = prepare(serial, 0, 5_000);
+            (peer, scene.frame(peer, Kind::PutPrepare, at, name, edit))
+        });
+        set_clock(scene.storage, &[Some(9_999_500_000), Some(10_000_500_000)]);
+        for (peer, header) in &prepares {
+            scene.inject(*peer, header);
+        }
+        scene.turns(8);
+        assert_eq!(scene.owner.put_report().published, 2, "premise");
+        for (clock, live) in [(13_999_999_999, true), (14_000_000_000, false)] {
+            set_clock(scene.storage, &[Some(clock)]);
+            let found = [5, 6].map(|name| scene.visible(name));
+            assert_eq!(found, [live; 2], "the clock at {clock}");
+        }
+    });
+}
+
+/// A life that ends within a second is judged on a sample taken for its own PREPARE, behind another PREPARE of the turn. By hand: 400 ms from 2.6005 s end at 3 s, which lies ahead, so the upload is granted, where the turn's sample of 2.5995 s gives an end of 2 s that has passed. 1 ms from 3.0005 s ends at 3 s, which has passed, so the upload is refused, where the turn's sample of 2.9995 s gives an end of 3 s that lies ahead.
+#[test]
+fn a_life_that_ends_within_a_second_is_judged_on_its_own_sample() {
+    let cases = [
+        ([2_599_500_000, 2_600_500_000], 400, None),
+        ([2_999_500_000, 3_000_500_000], 1, Some(Status::Expired)),
+    ];
+    for (clocks, ttl_ms, refusal) in cases {
+        scene(&PRINCIPALS, |mut scene| {
+            let prepares = [(0, 5, 60_000), (1, 6, ttl_ms)].map(|(peer, name, ttl_ms)| {
+                let at = request(1, 1);
+                let serial = scene.begin(peer, at, name);
+                let edit = prepare(serial, 100, ttl_ms);
+                (peer, scene.frame(peer, Kind::PutPrepare, at, name, edit))
+            });
+            set_clock(scene.storage, &clocks.map(Some));
+            for (peer, header) in &prepares {
+                scene.inject(*peer, header);
+            }
+            scene.turns(4);
+            let told = [0, 1].map(|peer| {
+                let replies = scene.replies(peer);
+                replies.iter().map(error).collect::<Vec<_>>()
+            });
+            assert_eq!(told, [vec![None], vec![refusal]], "{clocks:?}");
+        });
+    }
+}
+
+/// The publications of one turn judge the age of the volume's wall-clock reading on one sample. The reading's own sample stands at 5 s. In a turn whose first sample reads 999,999 ns past it and whose later ones read 1,000,001 ns past it, two uploads publish. By hand: the reading is under its millisecond at the turn's sample, so it serves both, and the report keeps 5 s. A publication that reads the clock for the age takes a new reading for the second. The next turn's sample reads past the millisecond, so its publication takes a new reading.
+#[test]
+fn the_publications_of_a_turn_judge_the_wall_clock_reading_s_age_on_one_sample() {
+    const READ_AT: u64 = 5_000_000_000;
+    const PAST: u64 = READ_AT + 1_000_001;
+    scene(&PRINCIPALS, |mut scene| {
+        let trusted_at = |scene: &Scene<'_, '_>| scene.owner.volume_report().clock.last_trusted_at;
+        let prepared = |scene: &mut Scene<'_, '_>, peer: usize, generation: u64| {
+            let (at, name) = (
+                request(1, generation),
+                10 * peer as u8 + generation as u8 + 10,
+            );
+            scene.replies(peer);
+            let serial = scene.begin(peer, at, name);
+            scene.frame(peer, Kind::PutPrepare, at, name, prepare(serial, 0, 60_000))
+        };
+        set_clock(scene.storage, &[Some(READ_AT)]);
+        let header = prepared(&mut scene, 1, 1);
+        scene.inject(1, &header);
+        scene.turns(8);
+        assert_eq!(
+            (scene.owner.put_report().published, trusted_at(&scene)),
+            (1, Some(READ_AT)),
+            "premise: the first publication takes the reading"
+        );
+        let headers = [(0, 1), (1, 2)]
+            .map(|(peer, generation)| (peer, prepared(&mut scene, peer, generation)));
+        for (peer, header) in &headers {
+            scene.inject(*peer, header);
+        }
+        let mut counts = Vec::new();
+        for _ in 0..8 {
+            set_clock(scene.storage, &[Some(READ_AT + 999_999), Some(PAST)]);
+            scene.turns(1);
+            counts.push(scene.owner.put_report().published);
+        }
+        counts.dedup();
+        assert_eq!(counts, [1, 3], "premise: both publish in one turn");
+        assert_eq!(
+            trusted_at(&scene),
+            Some(READ_AT),
+            "the reading serves both publications of the turn"
+        );
+        set_clock(scene.storage, &[Some(PAST)]);
+        let header = prepared(&mut scene, 1, 3);
+        scene.inject(1, &header);
+        scene.turns(8);
+        assert_eq!(
+            (scene.owner.put_report().published, trusted_at(&scene)),
+            (4, Some(PAST)),
+            "a later turn takes a new reading"
+        );
     });
 }
 
@@ -8909,9 +9038,10 @@ pub(super) fn run_wait_scene(
 }
 
 /// On a fragmented volume a three-extent PREPARE keeps its promise and waits:
-/// no reply over many polls, one run wait per poll in `run_waits` and none in
-/// `place_waits`, the escrow at the charge and one run waiter; a resent
-/// PREPARE changes none of it. Once three pins return, their holes join into
+/// one run wait per poll in `run_waits` and none in `place_waits`, the escrow
+/// at the charge and one run waiter. A resent PREPARE draws the PUT AUTHORITY
+/// and changes none of it; every other poll sends the client nothing. Once
+/// three pins return, their holes join into
 /// runs that hold the extents, and the PUT reaches READY with the escrow and
 /// the waiter counter back to zero. No poll counts a refusal or a failure,
 /// and the PUT is the one live request throughout.
@@ -8953,7 +9083,21 @@ fn a_fragmented_prepare_waits_for_a_run_and_reaches_ready_once_runs_form() {
                 scene.inject(1, &resent);
             }
             scene.polls(1);
-            assert!(scene.replies(1).is_empty());
+            let replies = scene.replies(1);
+            let drawn: Vec<_> = replies
+                .iter()
+                .map(|reply| (reply.kind, reply.allocation))
+                .collect();
+            let owed = if poll == 5 {
+                vec![(Kind::PutAuthority, serial)]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                drawn, owed,
+                "{poll}: the placement's PREPARE that comes again draws the PUT's AUTHORITY, and a poll with no \
+                 frame of its client draws nothing; the wrong form leaves that PREPARE unanswered"
+            );
             let report = scene.owner.put_report();
             assert_eq!(
                 (report.run_waits, report.place_waits),
@@ -11465,7 +11609,7 @@ fn serving_and_fill_paths_hold_no_store_client() {
 
 impl Scene<'_, '_> {
     /// The frames of `kind` the owner sent toward `peer`, taken off the link undelivered.
-    fn sent_of(&mut self, peer: usize, kind: Kind) -> Vec<Header> {
+    pub(super) fn sent_of(&mut self, peer: usize, kind: Kind) -> Vec<Header> {
         let crc = Crc32c::detect();
         let mut sent = Vec::new();
         self.nets[peer]
@@ -16869,4 +17013,66 @@ fn a_recorded_upload_replayed_in_every_order_behind_each_end_begins_nothing_and_
             }
         }
     }
+}
+
+/// Fragments `storage` into four free runs of 20 units, each behind a one-unit pin, and holds every other unit
+/// that a claim of 40 units or fewer takes. Returns the pins and the fillers.
+fn holes_of_twenty(
+    storage: &Storage<TestPlatform>,
+) -> Vec<crate::storage::ExtentReservation<'_, TestPlatform>> {
+    let (mut held, mut cut) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        cut.push(claim(storage, 20).unwrap());
+        held.push(claim(storage, 1).unwrap());
+    }
+    for units in (1..=40).rev() {
+        while let Ok(filler) = claim(storage, units) {
+            held.push(filler);
+        }
+    }
+    for hole in cut {
+        hole.cancel().unwrap();
+    }
+    held
+}
+
+#[test]
+fn a_body_under_half_of_the_kept_run_that_waits_for_units_is_no_upload_waiting_for_a_run() {
+    run_wait_scene(fragmentable_storage(), capped(2), |mut scene| {
+        let held = holes_of_twenty(scene.storage);
+        let large = request(1, 1);
+        let serial = scene.begin(1, large, 10);
+        let header = scene.frame(1, Kind::PutPrepare, large, 10, one_extent(serial, 50));
+        scene.inject(1, &header);
+        scene.polls(2);
+        assert_eq!(
+            (
+                run_waiters(&scene),
+                scene.owner.waits_for_runs(),
+                scene.storage.domain_report().unwrap().kept_run,
+            ),
+            (1, 1, 50),
+            "premise: the body of 50 units finds no run among the holes of 20 and the volume keeps a run of 50"
+        );
+        let small = request(1, 1);
+        let serial = scene.begin(0, small, 12);
+        let header = scene.frame(0, Kind::PutPrepare, small, 12, one_extent(serial, 24));
+        scene.inject(0, &header);
+        scene.polls(3);
+        assert!(
+            scene.replies(0).is_empty() && scene.replies(1).is_empty(),
+            "premise: both PREPAREs wait"
+        );
+        assert_eq!(
+            run_waiters(&scene),
+            2,
+            "premise: the body of 24 units finds no run either"
+        );
+        assert_eq!(
+            scene.owner.waits_for_runs(),
+            1,
+            "a kept run of 50 units holds two bodies of 24, so the second waiter waits for units"
+        );
+        drop(held);
+    });
 }

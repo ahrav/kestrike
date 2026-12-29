@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 pub(crate) use super::capture::KEYED_ALONE;
-use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
+use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Behind, Pass, STALE_EPOCH, Unit};
 use super::step_tests::{STEP_US, fill, step_duties_on, tick_fills};
 use super::tests::{
     Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite, unnamed_volume,
@@ -73,7 +73,7 @@ use crate::storage::{
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
-pub(crate) const EVERY_INPUT: u16 = (1 << 14) - 1;
+pub(crate) const EVERY_INPUT: u16 = (1 << 15) - 1;
 
 pub(crate) fn ahead_turns() -> (u64, u64, u64) {
     super::capture::AHEAD_TURNS.with(Cell::take)
@@ -393,6 +393,7 @@ fn one_transition(from: (u8, Option<Unit>), to: (u8, Option<Unit>)) -> bool {
         Some(Unit::Reading(at, end)) => (3, at, end),
         Some(Unit::Rewrite(at, end)) => (4, at, end),
         Some(Unit::Rewritten(at, end)) => (5, at, end),
+        Some(Unit::Ended) => (6, 0, 0),
         None => (0, 0, 0),
     };
     match (from, to) {
@@ -3352,7 +3353,12 @@ fn a_unit_write_while_the_publish_holds_the_set_fails_the_single_holder_check() 
                     vec![Box::new([0; UNIT_LEN])],
                 );
                 let planted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    duties.unit(owner, (1, staged), (Unit::Write(0), 0), now + VIEW_US);
+                    duties.unit(
+                        owner,
+                        (1, staged),
+                        (Unit::Write(0), 0, Behind::None),
+                        (now + VIEW_US, false),
+                    );
                 }));
                 failure = planted
                     .err()
@@ -5995,6 +6001,106 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
     });
 }
 
+/// A fixed capture number and a fresh set let the test compare encoded units byte for byte.
+fn cut_units(cut: &Cut, tenure: (crate::net::ownership::Shard, u64)) -> Vec<Box<[u8; UNIT_LEN]>> {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::{Crc32c, EngineBudget};
+    let checkpoint = Checkpoint {
+        shard: tenure.0,
+        session: tenure.1,
+        capture: 9,
+    };
+    let mut set = PossiblyNamed::new(tenure, layout(), None);
+    let reservation = set.reserve_stage(checkpoint, cut).expect("a free slot");
+    let seal = (Crc32c::detect(), BlockWrite::Atomic);
+    let staged = StagedCheckpoint::encode(
+        seal,
+        reservation,
+        (cut, &mut Vec::new()),
+        &EngineBudget::unlimited(),
+    );
+    let staged = staged.map_err(|(refusal, _)| refusal);
+    staged.expect("the cut encodes").units().to_vec()
+}
+
+/// After a pass drops a partially walked `cut`, the next pass matches a fresh walk in cut length and encoded units.
+#[test]
+fn a_pass_dropped_in_its_walk_leaves_the_next_pass_the_stage_of_a_copy_into_fresh_memory() {
+    use super::capture::{Walked, walk_turn};
+    use crate::host::duties::step_tests::NEVER;
+    KEYED_ALONE.set(true);
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let walking = policy_sized(NEVER, (1 << 12, 1 << 12), 1 << 12).walking(8);
+        let mut duties = capture_duties_under(&stage, walking.unwrap());
+        let storage = stage.storage;
+        let (mut passes, mut was_idle) = (0_u32, true);
+        let (mut whole, mut dropped_at) = (None, None);
+        let (mut kept, mut fresh) = (None, None);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let tenure = (owner.tenure().shard(), owner.tenure().get());
+                let capture = duties.capture.as_mut().unwrap();
+                let idle = matches!(capture.pass, Pass::Idle);
+                passes += u32::from(was_idle && !idle);
+                was_idle = idle;
+                match &capture.pass {
+                    Pass::Idle if passes < 3 => capture.publish_due = true,
+                    Pass::Idle if fresh.is_none() => {
+                        let counter = storage.start_capture(usize::MAX, true, usize::MAX);
+                        let counter = counter.expect("no pass is in flight");
+                        let mut cut = Cut::new();
+                        let cut = loop {
+                            let slots = (counter, 8);
+                            match walk_turn(storage, EngineBudget::unlimited(), slots, cut) {
+                                Walked::More(more) => cut = more,
+                                Walked::Done(done, _) => break done,
+                                Walked::Abandoned { .. } => panic!("a walk under no budget ends"),
+                            }
+                        };
+                        let mut scratch = policy();
+                        scratch.started(0).unwrap();
+                        storage.finish_capture(&mut scratch, counter).unwrap();
+                        fresh = Some((cut.len(), cut_units(&cut, tenure)));
+                        ended.set(true);
+                    }
+                    Pass::Walking { cut, .. } if passes == 2 && !cut.is_empty() => {
+                        dropped_at.get_or_insert(cut.len());
+                        capture.dropped = true;
+                    }
+                    Pass::Walked { cut, .. } if passes == 1 => whole = Some(cut.len()),
+                    Pass::Walked { cut, .. } if passes == 3 => {
+                        kept = Some((cut.len(), cut_units(cut, tenure)));
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let abandoned = duties.capture.as_ref().unwrap().abandoned;
+        let (kept, fresh) = (kept.expect("a third walk"), fresh.expect("a fresh walk"));
+        assert!(
+            dropped_at.is_some_and(|copied| copied > 0) && abandoned == 1 && whole == Some(fresh.0),
+            "premise: the second pass ended dropped behind {dropped_at:?} copied members of {whole:?}, and the \
+             members stood: {abandoned} abandoned, {} in the fresh copy",
+            fresh.0
+        );
+        assert_eq!(
+            kept.0, fresh.0,
+            "the wrong form hands the dropped pass's copy back with its members"
+        );
+        assert!(kept.1 == fresh.1, "the third stage's units");
+    });
+    KEYED_ALONE.set(false);
+}
+
 /// A walk visits its batch of slots a turn, empty slots included. A walk of one slot a turn counts the storage's
 /// slots, and the walks of 7, of 41 and of 410 slots a turn copy the same members in that count's share of turns.
 #[test]
@@ -6868,7 +6974,12 @@ fn unit_write_of(
                 let abandoned = duties.capture.as_ref().unwrap().abandoned;
                 control.clear_capture();
                 let before = control.accepted(Operation::Write);
-                let pass = duties.unit(owner, (counter, staged), (Unit::Write(0), 0), now);
+                let pass = duties.unit(
+                    owner,
+                    (counter, staged),
+                    (Unit::Write(0), 0, Behind::None),
+                    (now, false),
+                );
                 let capture = duties.capture.as_ref().unwrap();
                 written = Some(UnitWritten {
                     step: step_of(&pass),

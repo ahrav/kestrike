@@ -8,7 +8,7 @@ use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use serde_json::{Value, json};
 
-use super::{Change, Checked, Prior, Refused, Words};
+use super::{Change, Checked, Prior, Refused, Unlost, Words};
 use crate::base::Unbased;
 use crate::base::tests::{document, published, refusing};
 use crate::change::Unkept;
@@ -493,8 +493,7 @@ fn a_retirement_is_admitted_for_a_host_the_compared_directory_lists_draining_and
         "{neighbour}"
     );
     assert_eq!(neighbour.to_string(), rule(undrained));
-    let other = "`--lost 11` names a host that it does not set to `retired` over a compared directory that does \
-                 not list it `draining`";
+    let other = "`--lost 11` names a host that it does not set to `retired`";
     assert_eq!(
         with(&retiring, &[12], &[11]).unwrap_err().to_string(),
         rule(&format!("{undrained}; {other}"))
@@ -517,8 +516,8 @@ fn a_retirement_is_admitted_for_a_host_the_compared_directory_lists_draining_and
         matches!(&drained.change, Change::Succeeds(phrases) if phrases[1] == "host 12 state draining -> retired"),
         "{drained}"
     );
-    let unneeded = "`--lost 12` names a host that it does not set to `retired` over a compared directory that does \
-                    not list it `draining`";
+    let unneeded = "`--lost 12` names a host that the compared directory lists `draining`, which `--retire 12` \
+                    alone retires";
     assert_eq!(
         with(&retiring, &[12], &[12]).unwrap_err().to_string(),
         rule(unneeded)
@@ -544,6 +543,28 @@ fn a_retirement_is_admitted_for_a_host_the_compared_directory_lists_draining_and
     };
     assert_eq!(over(&[]).unwrap_err().to_string(), rule(undrained));
     assert_eq!(over(&[12]).unwrap().compared, kept);
+}
+
+#[test]
+fn a_lost_word_for_a_drained_host_is_refused_in_words_that_hold_for_that_host() {
+    let scratch = Scratch::new("check-lost-drained-words");
+    let config = scratch.config(|_| {});
+    scratch.directory(|directory| directory["hosts"][1]["state"] = json!("draining"));
+    let retiring = candidate(&scratch, |directory| {
+        directory["version"] = json!(2);
+        directory["hosts"][1]["state"] = json!("retired");
+    });
+    let host = Host::new(12).unwrap();
+    let words = Words {
+        retire: vec![host],
+        lost: vec![host],
+        ..Words::default()
+    };
+    let refused = super::check(&config, &retiring, &words).unwrap_err();
+    let line = refused.to_string();
+    assert!(line.contains("`--lost 12` names a host"), "{line}");
+    assert!(!line.contains("does not set to `retired`"), "{line}");
+    assert!(!line.contains("does not list it `draining`"), "{line}");
 }
 
 #[test]
@@ -643,8 +664,13 @@ fn the_word_uncompared_admits_a_candidate_over_a_compared_file_that_fails_a_chec
     };
     let unlost = super::check(&config, &retired, &lost).unwrap_err();
     assert!(
-        matches!(&unlost, Refused::Retire { undrained, unlost, .. } if undrained.is_empty() && *unlost == [host]),
+        matches!(&unlost, Refused::Retire { undrained, unlost, .. } if undrained.is_empty() && *unlost == [(host, Unlost::Uncompared)]),
         "{unlost}"
+    );
+    assert_eq!(
+        unlost.to_string(),
+        "refused by the retirement rule: `--lost 11` names a host where the candidate is compared with no earlier \
+         directory, which lists no state for it; every later directory keeps a retired host retired"
     );
 }
 
