@@ -1538,6 +1538,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         work(DeviceKind::Hdd),
         work(DeviceKind::Hdd)
     ));
+    page.states(
+        "With the bound on a run of marked objects, a full owner of 1,780,000 objects that gets had each read \
+         once took 4 puts a turn on `nvme` and let none wait in 12,000 turns, where the hand without the bound \
+         let one wait 1,118 turns; on `ebs`, at 11 puts in 4 turns, those figures are none and 2,708. One run \
+         each on a simulated device.",
+    );
     let on = |kind| {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));

@@ -191,6 +191,12 @@ turn of 10 microseconds 4 times the least refused none. Gets of the newest
 25,600 keys beside those puts found none gone at 1, 4, 6, 8 and 16 times
 the least. One run each; no device ran for these figures.
 
+With the bound on a run of marked objects, a full owner of 1,780,000 objects
+that gets had each read once took 4 puts a turn on `nvme` and let none wait in
+12,000 turns, where the hand without the bound let one wait 1,118 turns; on
+`ebs`, at 11 puts in 4 turns, those figures are none and 2,708. One run each on
+a simulated device.
+
 Gets that come back to more than nine tenths of a full volume's objects lose
 some of them to eviction. In a simulation of 58,300 objects with one put of a
 new object to 19 gets, a set of 95 in 100 that was read all the time missed
