@@ -2005,8 +2005,6 @@ fn a_kept_run_beside_a_part_s_edge_is_made_inside_that_part() {
     let _ = storage.certify(&mut work()).unwrap();
     storage.service(&mut work()).unwrap();
     assert_eq!(runs(&storage), (776, 13, 0));
-    // The window spares an object that fewer publications than half the members followed. As many publications as
-    // there are members pass here, so every object is old.
     let live = storage.live_pool().unwrap();
     live.insert_step.fetch_add(keys as u64, Ordering::Relaxed);
     let mut reader = storage.register().unwrap();

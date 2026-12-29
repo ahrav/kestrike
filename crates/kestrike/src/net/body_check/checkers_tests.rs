@@ -10,7 +10,7 @@ use crate::storage::{CpuSet, Crc32c};
 use super::checker::Checker;
 use super::checker_tests::{body, job, keyed, packet, sealed, within};
 use super::checkers::{BodyCheckers, Checkers};
-use super::job::{Job, Verdict, pass};
+use super::job::{Job, Verdict};
 use super::worker::Empty;
 
 fn last_two() -> Vec<usize> {
@@ -114,7 +114,7 @@ fn an_upload_s_fragment_goes_to_the_checker_that_owes_the_fewest_bytes_of_hits_a
     assert_eq!(set.owed(), 1_400, "the hits' bytes are no upload's");
 }
 
-/// Four jobs of 8,192 bytes go out with none taken: by the bytes owed the first and the third to one checker and the second and the fourth to the other. `end` returns four verdicts, each place once and each passed, and every buffer is free once the leases drop. A set that ended one checker alone would return two verdicts.
+/// With two checkers, each owes two 8,192-byte jobs, so `end` must collect verdicts from both to return all four.
 #[test]
 fn the_end_of_two_threads_returns_the_verdict_of_every_job_out() {
     let ring = keyed(&KEY, 1);
@@ -142,16 +142,13 @@ fn the_end_of_two_threads_returns_the_verdict_of_every_job_out() {
     assert_eq!(pool.report().free, 8);
 }
 
-/// The second of two threads panics in its first pass. Place 0 goes to the first thread and comes back, so the next take begins at the second. Place 1, of 8,192 bytes, goes to the first thread, which owes nothing, and place 2 to the second, which then owes less. The set reads failed, the take resumes the thread's panic with both jobs still out, and the set's drop frees their buffers. A set that read its first thread alone would not read failed, and one that passed over an ended thread would leave place 2 out with no verdict.
 #[test]
 fn a_thread_of_two_that_panics_fails_the_set_and_resumes_its_panic_in_take() {
     let ring = keyed(&KEY, 1);
     let pool = test_pool(4, 1).unwrap();
     let cpu = *last_two().last().expect("a permitted CPU");
     let planted = |_: &BodyKeys, _: &Job<u32>| -> Verdict<u32> { panic!("planted in the pass") };
-    // SAFETY: the checker keeps each job's hold until this case takes its verdict or drops the set.
-    let checked = |keys: &BodyKeys, job: &Job<u32>| unsafe { pass(keys, job) };
-    let first = Checker::started(4, cpu, &ring, checked, Empty).expect("the first starts");
+    let first = Checker::start(4, Some(cpu), &ring).expect("the first starts");
     let second = Checker::started(4, cpu, &ring, planted, Empty).expect("the second starts");
     let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![first, second]);
     let mut leases = Vec::new();

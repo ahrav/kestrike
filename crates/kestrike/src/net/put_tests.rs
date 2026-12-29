@@ -255,7 +255,6 @@ pub(super) fn scene_roomy_capped(
     );
 }
 
-/// [`scene_roomy`] over a volume on the attach shape `shape`, whose largest object is one whole extent.
 pub(super) fn scene_roomy_on(
     shape: AttachShape,
     config: OwnerConfig,

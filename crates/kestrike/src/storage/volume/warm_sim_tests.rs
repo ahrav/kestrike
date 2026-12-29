@@ -842,9 +842,7 @@ enum Lent {
     Owed,
     /// Both, and the fill is refuted.
     Refuted,
-    /// The record's one command, which carries its header and its whole payload, with every piece owed.
     Whole,
-    /// The same command, and the fill is refuted.
     WholeRefuted,
 }
 
@@ -857,7 +855,6 @@ thread_local! {
 const LENT: u8 = 0xC7;
 /// The payload bytes of that fill: two commands of the fixture's write length, in three pieces.
 const LENT_LEN: usize = BUFFER as usize + 6000;
-/// The payload bytes of a lent fill of one command, in two pieces.
 const WHOLE_LEN: usize = 14_000;
 
 impl Lent {

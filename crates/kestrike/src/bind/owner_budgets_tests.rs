@@ -1928,10 +1928,6 @@ fn shared(processor: u32, whose: &str) -> String {
     )
 }
 
-/// The expected seats are worked by hand from the rule: the owner takes the highest free processor that the
-/// fewest check files name, its checks take the two highest free ones above the lowest that no file names,
-/// and the rest recovers. A table that names an owner's own processor alone gives the second owner the
-/// processors 5 and 4 for its checks and its own processor 6, which is the first owner's check processor.
 #[test]
 fn owners_of_a_local_drive_under_one_set_of_eight_take_check_processors_that_do_not_meet_while_the_set_holds_them()
  {
@@ -2003,8 +1999,6 @@ fn an_owner_of_two_nodes_takes_its_check_processors_on_its_own_node_first() {
     assert_eq!(b.seat().node(), Some(1));
 }
 
-/// An owner permitted two processors takes one for its turn, and the other holds its recovery helpers: no
-/// thread checks beside them. An owner permitted three runs one of its two threads.
 #[test]
 fn an_owner_permitted_too_few_processors_starts_with_fewer_check_threads_and_says_how_many() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
@@ -2048,8 +2042,6 @@ fn an_owner_permitted_too_few_processors_starts_with_fewer_check_threads_and_say
     );
 }
 
-/// An owner that asks one thread takes a processor for it that no other owner's entry or check file names,
-/// and runs without the thread where none is left: its seat names no shared processor.
 #[test]
 fn an_owner_that_asks_one_check_thread_runs_it_on_a_processor_of_its_own_or_runs_none() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
@@ -2079,7 +2071,6 @@ fn an_owner_that_asks_one_check_thread_runs_it_on_a_processor_of_its_own_or_runs
     );
 }
 
-/// Standalone-entry builds take a file beside an entry for a held directory's by this suffix alone.
 fn earlier_beside(name: &[u8]) -> Option<u32> {
     earlier_number(name.strip_suffix(b".held")?)
 }
@@ -2146,7 +2137,7 @@ fn an_ended_owner_s_check_processors_are_free_and_its_check_file_is_removed_wher
     let b = start(B).expect("every processor is free again");
     assert_eq!(seats(&b), (7, vec![5, 6], vec![0, 1, 2, 3, 4]));
     assert_eq!(b.seat().said().len(), 2, "{:?}", b.seat().said());
-    // An ended owner's check file beside the locked entry of a build that writes none, and one whose entry is gone.
+    // `start(D)` removes both unlocked check files and preserves the locked `budgets.1` entry.
     let line = format!("2000 \"4\" {C}\n");
     fs::write(locks.join("budgets.1"), &line).unwrap();
     let other = File::open(locks.join("budgets.1")).unwrap();

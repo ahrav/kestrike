@@ -471,7 +471,6 @@ impl Source for Units {
     }
 }
 
-/// Two units wait with no job pushed, and the thread takes both. Job 0 finds no unit and its pass waits at the case's gate, while jobs 1 and 2 are pushed and three units arrive. Behind the gate the thread takes one unit ahead of the pass of job 1, one ahead of the pass of job 2 and the third with no job left. A thread that passed every waiting job ahead of the source would record jobs 1 and 2 ahead of the three units.
 #[test]
 fn the_thread_takes_one_unit_of_the_source_ahead_of_each_job_s_pass_and_the_rest_where_no_job_waits()
  {
