@@ -3481,6 +3481,66 @@ fn a_witnessed_attempt_that_fits_no_clock_makes_no_entry_live_only() {
     );
 }
 
+/// An attempt at B at version nine whose own sample fits no clock of its
+/// tenure landed nowhere, so it supersedes no A and explains no hit of B.
+/// The tenure missed a lookup at second five ahead of it. At second five
+/// the attempt may have landed, and each history has its other verdict.
+///
+/// In T0 it stands behind the attempt at A that the cut captured. At second
+/// one T1 owes A. A timed-out cover of A's version and of B's at version
+/// three, with a hit of B behind it, changes nothing: B's attempt at version
+/// three supplied the hit, so the cover took no hold.
+///
+/// In T1 the same cover and hit stand ahead of an end of the live-only A by
+/// expiry. The cover took no hold there either, so the end reports nothing
+/// and shows that T1 held A.
+#[test]
+fn an_attempt_at_another_label_that_fits_no_clock_removes_and_explains_nothing() {
+    use super::tenure_golden::{CUT, T1};
+    let open = |s: &mut Script, seconds: u64| {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(5));
+        s.end_lookup(miss, MISSING, None);
+        let mut attempt = s.begin_publish(K, B, BODY, None);
+        attempt.set_version(9);
+        attempt.set_clock(ClockSample::Seconds(seconds));
+        attempt.set_target(Place::AtLeast(Tenure::INITIAL));
+        attempt
+    };
+    let covers_and_reads_b = |s: &mut Script| {
+        let mut cover = s.begin_invalidate(K);
+        cover.set_covers(Cover::Range { lo: 1, hi: 3 });
+        s.close_custody(cover, TIMED_OUT);
+        let read = s.begin_lookup(K, ClockSample::Seconds(5));
+        s.end_lookup(read, HIT, Some(B));
+    };
+    let shown = Due::LiveOnly(ActionKind::VisibilityEnded);
+    for (seconds, omitted, ended) in [(1, Due::Lost, shown), (5, Due::Passes, Due::Passes)] {
+        for covered in [false, true] {
+            let mut s = Script::new();
+            attempt_of_b(&mut s, 3, None);
+            attempt(&mut s, 1, None);
+            let ninth = open(&mut s, seconds);
+            s.captured(RECOVERED, (K, A), CUT, (0, 1));
+            if covered {
+                covers_and_reads_b(&mut s);
+            }
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            s.close_custody(ninth, TIMED_OUT);
+            let case = format!("in T0 at {seconds}, covered {covered}");
+            judges(&case, &s.finish(), omitted);
+        }
+        let in_t1 = live_only_beside_c(OMITS, |s| {
+            restore_c(s);
+            attempt_of_b(s, 3, None);
+            let ninth = open(s, seconds);
+            s.close_custody(ninth, TIMED_OUT);
+            covers_and_reads_b(s);
+            s.ended(K, A, super::outcome::VisibilityCause::Expiry);
+        });
+        judges(&format!("in T1 at {seconds}"), &in_t1, ended);
+    }
+}
+
 /// A timed-out retry of A filled in T1 with no recorded segment samples no
 /// known clock, and the cut of T0 holds none of it. Its second nine says
 /// nothing of B, which T1 may still publish by second five and a hit of B at
