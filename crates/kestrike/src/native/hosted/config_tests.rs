@@ -1092,11 +1092,16 @@ fn each_refusal_carries_the_validator_s_own_error() {
         ConfigError::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve))
     );
     let ring = EndpointConfigError::Ring {
-        reserve: 8,
+        reserve: 23,
         ring: 16,
         batch: 8,
     };
     assert_eq!(ConfigError::Endpoint(ring).field(), "dataplane.reserve");
+    // Three values that differ, so a line that exchanges two of them reads another sentence.
+    assert_eq!(
+        ConfigError::Endpoint(ring).to_string(),
+        "dataplane.reserve: the reserve of 23 buffers is below the stated receive ring of 16 plus one batch, `clients.batch`, of 8"
+    );
     assert_eq!(refusal(|config| config.entries = 1), ConfigError::Entries);
     assert_eq!(
         refusal(|config| {
