@@ -712,7 +712,10 @@ member of either line.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. There a run starts its environment only
 where every hugepage of the host stands in a reserved pool: it refuses, with a reason that starts with
 hugepages, an overcommit setting (/proc/sys/vm/nr_overcommit_hugepages), or a size's nr_overcommit_hugepages
-or surplus_hugepages (under /sys/kernel/mm/hugepages), that reads above 0 or as no count. A run the
+or surplus_hugepages (under /sys/kernel/mm/hugepages), that reads above 0 or as no count. There it also
+refuses, ahead of its environment and with a reason that starts with registration: Frames:, a host whose
+kernel can move a huge page by itself: a host with no IOMMU needs cma=0 with no numa_cma= on its kernel's
+command line and vm.enable_soft_offline=0, and the reason names what stood and the act. A run the
 controller ends at its limit there is a killed owner, and it leaves the stop mark of this boot: reboot the
 host before the next bind. A run whose RECORD holds `unstopped` ended with a driver's stop unproven, an arena
 registration that failed with its error retained or a registration's undo that failed, or found the stop mark

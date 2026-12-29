@@ -1042,7 +1042,7 @@ fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_ge
 }
 
 #[test]
-fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_value() {
+fn each_key_that_the_merge_compares_but_three_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
         .split_once("const COMPARED: [&str; 21] = [")
         .expect("the keys");

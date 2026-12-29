@@ -9,6 +9,8 @@
 //! - ONE-NAME: [`named`] alone names the directory, from the device and inode numbers of the owner's state
 //!   directory.
 //! - UNDER-THE-OWNER-LOCK: The opener holds the owner lock.
+//! - POOL-KEPT: [`started`] takes a pool directory whose sticky bit is set or whose write right is its
+//!   owner's alone.
 //! - OWN-DIRECTORY: Creation is exclusive and sets mode 0700. For an existing entry, the opener uses
 //!   `O_NOFOLLOW` and requires a directory on the pool's file system owned by the calling thread's user,
 //!   with mode bits for the group and other users clear.
@@ -207,7 +209,15 @@ impl HeldStart {
         self.made.get()
     }
 
-    pub fn short_pool(&self, wanted: u64, page: u64, free: Option<u64>) -> String {
+    /// `free` gives the reported pool total in pages; each `nodes` entry pairs a memory node ID with its free
+    /// page count.
+    pub fn short_pool(
+        &self,
+        wanted: u64,
+        page: u64,
+        free: Option<u64>,
+        nodes: &[(u32, u64)],
+    ) -> String {
         let pool = self.pool.display();
         let count = free.map_or("an unread count of".to_owned(), |free| free.to_string());
         let mut stood = Vec::new();
@@ -243,7 +253,30 @@ impl HeldStart {
         }
         let stood: String = stood.iter().map(|part| format!("; {part}")).collect();
         let asked = format!("the arena takes {wanted} pages of {page} bytes and {count} are free");
+        let by_node: Vec<String> = nodes
+            .iter()
+            .map(|(node, count)| format!("{count} on node {node}"))
+            .collect();
+        let under = nodes.len() > 1 && nodes.iter().any(|(_, count)| *count < wanted);
         match free {
+            Some(free) if free >= wanted && under => {
+                let reboot = match earlier {
+                    true => {
+                        "; this owner's earlier files keep their pages until the instance reboots by a \
+                         platform reset, the reboot that step M1 of RB-hold-device asks for, and a stop and \
+                         start of the instance loses a local disk"
+                    }
+                    false => "",
+                };
+                format!(
+                    "the hugepage pool {pool} holds the pages and the mapping still ended for want of \
+                     memory: {asked}, {}{stood}; the mapping met a shortage on the memory nodes this start \
+                     takes pages from, or a limit on this start, as the hugetlb limit of its control group, \
+                     and a reboot of the host lifts a shortage that files keep and no limit of a control \
+                     group{reboot}",
+                    by_node.join(" and ")
+                )
+            }
             Some(free) if free >= wanted => format!(
                 "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: \
                  {asked}{stood}; the mapping met a limit on this start, as the hugetlb limit of its control \
@@ -291,13 +324,29 @@ impl HeldStart {
     }
 }
 
+/// `kept_pool` returns `PermissionDenied` for a pool directory that its group or other users can write while
+/// its sticky bit is clear.
+fn kept_pool(above: &HeldDirectory, pool: &Path) -> io::Result<()> {
+    let mode = above.metadata()?.mode();
+    if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+        return Err(refused(
+            pool,
+            "the pool's group or other users can write it and its sticky bit is clear, so another user can \
+             rename this owner's directory",
+        ));
+    }
+    Ok(())
+}
+
 fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
     let above = HeldDirectory::open(pool)?;
+    kept_pool(&above, pool)?;
     match make(&above, OsStr::new(owner)) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
         _ => {}
     }
     let (owner, at) = own(&above, pool, OsStr::new(owner))?;
+    super::owner_budgets::names_held(&at)?;
     let numbers = owner.names_where(|_| true)?;
     let highest = numbers
         .iter()
