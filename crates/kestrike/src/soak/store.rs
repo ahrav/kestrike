@@ -505,6 +505,8 @@ impl LocalStore {
     /// `read_settled` propagates errors from [`LocalStore::open`], [`current`], the write-back's write and sync, and
     /// [`LocalStore::named`]. It returns `InvalidData` if the record's name stops identifying the opened file
     /// before the write-back, and an error for a key in `unsynced`. On any error, `settled` excludes the key.
+    /// `read_settled` propagates `InvalidData` when [`LocalStore::renewed`] reads a record whose `(at, item)` pair
+    /// differs from the expected pair.
     fn read_settled(&mut self, key: &Key) -> io::Result<Option<Item>> {
         let kept = self.settled.remove(key);
         if self.unsynced.contains(key) {
@@ -524,7 +526,7 @@ impl LocalStore {
             #[cfg(test)]
             let back = !tests::failed_sync::planted();
             if back && !self.entered.contains(key) {
-                self.renewed(key, &file, &item)?;
+                self.renewed(key, &file, at, &item)?;
             } else {
                 if back {
                     write_slot(&file, &slot(at, &item), at)?;
@@ -541,10 +543,17 @@ impl LocalStore {
 
     /// A sync of an unchanged directory entry can succeed after a failed writeback while the entry is still off the
     /// device.
-    fn renewed(&mut self, key: &Key, file: &File, item: &Item) -> io::Result<File> {
+    ///
+    /// `renewed` publishes bytes from a single read of `file` only if their selected record matches `item` at `at`,
+    /// and returns `InvalidData` otherwise.
+    fn renewed(&mut self, key: &Key, file: &File, at: u64, item: &Item) -> io::Result<File> {
         let name = record_name(key);
-        self.cleared(&name, item);
         let bytes = Mappings::read_opened(file, RECORD_LIMIT, |_| true)?;
+        let (read_at, read) = record_in(&bytes[..])?;
+        if (read_at, &read) != (at, item) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.cleared(&name, item);
         let renewed = Mappings::renewed_in(&self.held, (&name, STAGING_SUFFIX), &bytes, file);
         if renewed.as_ref().is_err_and(unconfirmed) {
             self.unsynced.insert(*key);
@@ -823,9 +832,13 @@ thread_local! {
 /// the slot's item.
 fn current(file: &File) -> io::Result<(u64, Item)> {
     sync_slots(file)?;
+    record_in(file)
+}
+
+fn record_in(bytes: &(impl SlotBytes + ?Sized)) -> io::Result<(u64, Item)> {
     let mut held: Option<(u64, Item)> = None;
     for at in [0, SECOND] {
-        if let Some(item) = read_slot(file, at)?
+        if let Some(item) = read_slot(bytes, at)?
             && held
                 .as_ref()
                 .is_none_or(|(_, kept)| item.version > kept.version)
@@ -930,9 +943,9 @@ fn slot_synced(file: &File) {
 }
 
 /// The item the slot at offset `at` holds, or `None` when it holds none.
-fn read_slot(file: &File, at: u64) -> io::Result<Option<Item>> {
+fn read_slot(bytes: &(impl SlotBytes + ?Sized), at: u64) -> io::Result<Option<Item>> {
     let mut head = [0; SLOT_HEAD];
-    if !read_exact_at(file, &mut head, at)? {
+    if !bytes.filled(&mut head, at)? {
         return Ok(None);
     }
     let (mut version, mut len, mut digest) = ([0; 8], [0; 4], [0; 32]);
@@ -947,7 +960,7 @@ fn read_slot(file: &File, at: u64) -> io::Result<Option<Item>> {
     #[cfg(test)]
     headed(at);
     let mut value = vec![0; len];
-    if !read_exact_at(file, &mut value, at + SLOT_HEAD as u64)? {
+    if !bytes.filled(&mut value, at + SLOT_HEAD as u64)? {
         return Ok(None);
     }
     let item = Item { version, value };
@@ -960,6 +973,25 @@ fn read_exact_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<bool> {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
         Err(error) => Err(error),
+    }
+}
+
+trait SlotBytes {
+    fn filled(&self, buf: &mut [u8], at: u64) -> io::Result<bool>;
+}
+
+impl SlotBytes for File {
+    fn filled(&self, buf: &mut [u8], at: u64) -> io::Result<bool> {
+        read_exact_at(self, buf, at)
+    }
+}
+
+impl SlotBytes for [u8] {
+    fn filled(&self, buf: &mut [u8], at: u64) -> io::Result<bool> {
+        let held = usize::try_from(at)
+            .ok()
+            .and_then(|at| self.get(at..)?.get(..buf.len()));
+        Ok(held.map(|held| buf.copy_from_slice(held)).is_some())
     }
 }
 
@@ -1064,7 +1096,7 @@ impl Store for LocalStore {
                 // overwrites the target slot.
                 let settled = kept == Some((at, held.version));
                 let renewed = (!settled && !self.entered.contains(key))
-                    .then(|| self.renewed(key, file, &held));
+                    .then(|| self.renewed(key, file, at, &held));
                 let file = match &renewed {
                     Some(Ok(renewed)) => renewed,
                     Some(Err(_)) => return Outcome::NotCommitted(Refusal::Unsent),
@@ -1314,8 +1346,6 @@ fn headed(at: u64) {
     }
 }
 
-/// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside
-/// a clone of that hold, so the path names that directory for as long as the log is in use.
 pub(super) struct HeldLog {
     log: FileLog,
     dir: HeldDir,
@@ -1324,10 +1354,6 @@ pub(super) struct HeldLog {
 impl HeldLog {
     /// The log of `watermark` in `dir`, behind the sweep of the log's staging entries in `dir`, which unlinks
     /// each entry it removes and syncs the directory.
-    ///
-    /// # Errors
-    ///
-    /// [`FileLog::new`]'s, and an error of kind `Other` that lists the entries the sweep kept.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::in_dir(dir.0.as_fd(), "watermark")?;
         let (removed, kept) = log.swept(dir.0.as_fd());
@@ -2116,8 +2142,7 @@ type Named = (Shard, Host, Namespace);
 /// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
 /// line names it:
 ///
-/// 1. A mapping whose reach is not `Shared`, by the comparison the bound soak makes before it opens its store
-///    (`policy::admitted`) and with that refusal's text and code, since a lab owner fences through
+/// 1. A mapping of reach `Instance` or `Attached`, since a lab owner fences through
 ///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
 ///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
 ///    driver attaches the mapping.
@@ -3028,6 +3053,15 @@ const TENANCY_WINDOW_US: u64 = 10_000_000;
 #[cfg(any(test, feature = "measure"))]
 const TENANCY_PERIOD_US: u64 = 100_000;
 
+/// The reservation limits a rig starts the driver of a [`draw_bounded`] tenancy under: 2 registrants, 2 commands,
+/// and 1,000,000 us for a Report and for a Register or an Acquire. The draw's bounds take their registrant bound
+/// and their Report deadline from this value, so the driver's limits and the authority's bounds agree.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn bounded_limits() -> crate::storage::ReservationLimits {
+    crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000)
+        .expect("two registrants, two commands and deadlines above zero")
+}
+
 #[cfg(any(test, feature = "measure"))]
 pub(crate) struct RecordsRefused;
 
@@ -3085,6 +3119,41 @@ impl Draw {
 
 #[cfg(any(test, feature = "measure"))]
 pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
+    drawn(lock, own, |session| {
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        crate::storage::ServingAuthority::fixture_limits_under(limits, session)
+    })
+}
+
+/// [`draw`] whose shared-reach authority is the soak's bounded tenure of `own` on
+/// [`BootClock`](crate::storage::BootClock): one retry, a window of `TENANCY_WINDOW_US`, a Report period of
+/// `TENANCY_PERIOD_US`, a clock error of 0, and the registrant bound and Report deadline of [`bounded_limits`].
+/// The attach gate's Report opens its window, and it sends a Report each period.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn draw_bounded(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
+    drawn(lock, own, |session| {
+        let limits = bounded_limits();
+        let bounds = crate::failover::bounds::Bounds::new(
+            limits.registrants(),
+            1,
+            TENANCY_WINDOW_US,
+            limits.report_timeout(),
+            TENANCY_PERIOD_US,
+            0,
+        )
+        .expect("a window above the period and the deadline");
+        let clock = Box::new(crate::storage::BootClock::default());
+        super::bound::tenure(bounds, session, own, clock, None)
+    })
+}
+
+/// A draw whose shared-reach authority `shared` builds from the session the store gives.
+#[cfg(any(test, feature = "measure"))]
+fn drawn(
+    lock: &mut OwnerLock,
+    own: crate::failover::evidence::Pair,
+    shared: impl FnOnce(Session) -> crate::storage::ServingAuthority,
+) -> Draw {
     let nvme = lock
         .mappings()
         .unwrap()
@@ -3092,7 +3161,6 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
         .expect("the mappings record a volume");
     let reach = reach(&nvme);
     if reach == Reach::Shared {
-        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
         let session = match shared_opened(lock, &nvme) {
             Ok(opened) => opened.session,
             Err(Unopened::Records(text)) => {
@@ -3103,9 +3171,8 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
             }
             Err(Unopened::Other(text)) => panic!("{text}"),
         };
-        let authority = crate::storage::ServingAuthority::fixture_limits_under(limits, session);
         return Draw::Drawn(Box::new(Tenancy {
-            authority,
+            authority: shared(session),
             records: None,
         }));
     }

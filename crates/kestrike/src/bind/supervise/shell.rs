@@ -13,7 +13,7 @@
 //!   (`Core::end` of `host::supervise`): its count of ends starts over behind an incarnation that served,
 //!   behind a planned end and behind a run longer than the restart grace.
 //!   The shell marks the end as planned when the caller's table classifies the child's exit code
-//!   as [`Exited::planned`], and the core then restarts behind its first backoff.
+//!   as [`Exited::planned`].
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
 //!   constructor in one function (`Shell::end`) with the incarnation that start carried. The end of a child
 //!   comes from the wait through that child's own descriptor. A start that made no child is answered at
@@ -83,7 +83,7 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::incarnation::OPEN;
-use crate::host::link::{Incarnation, Status, StatusCell};
+use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, State, Terms,
     Unpublished,
@@ -100,9 +100,9 @@ pub const START_US: u64 = 10_000_000;
 /// The shell's restart policy: the core's backoff, cap and publish tries with the two bounds above. The
 /// three times of one restart, the run behind the last status, the backoff's cap and the start, sum to the
 /// restart grace: 42 s, 8 s and 10 s. The compiler evaluates it, so terms the core refuses fail the build.
-/// The shell gives the core each status of the running child (CORE-DECIDES), so under this policy the
-/// backoff is 1 s behind an incarnation that served, as it is behind a planned end and behind a run longer
-/// than the restart grace, and doubles to 8 s over the consecutive ends the core counts (`Core::end` of
+/// The shell gives the core each status of the running child (CORE-DECIDES). Under this policy the backoff
+/// after an unplanned end is 1 s for an incarnation that served or ran longer than the restart grace, and
+/// doubles to 8 s over the consecutive ends the core counts (`Core::end` of
 /// `host::supervise`).
 pub const POLICY: Policy = {
     let terms = Terms {
@@ -300,6 +300,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         read_us: 0,
         child: None,
         wake: None,
+        spaced: false,
         forward: false,
         last: None,
     };
@@ -335,6 +336,8 @@ struct Shell<'s> {
     child: Option<Child>,
     /// The time of the tick the core asked for.
     wake: Option<u64>,
+    /// [`Core::spaced`] at the last tick the shell gave the core, for the start that tick asked for.
+    spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
@@ -455,7 +458,7 @@ impl Shell<'_> {
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
         let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
-        match launch(self.program.path, &words, incarnation, ended) {
+        match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();
                 let started = leader_start_tick(Path::new("/proc"), child.pid);
@@ -504,6 +507,7 @@ impl Shell<'_> {
         };
         if due {
             self.wake = None;
+            self.spaced = self.core.spaced(now_us);
             if let Some(output) = self.core.step(Event::Tick { now_us }) {
                 return Ok(Some(output));
             }
@@ -598,8 +602,21 @@ impl Shell<'_> {
                 }
                 Ok(status) => status,
                 Err(refused) => {
+                    let versioned = refused == LinkError::Version;
+                    if versioned {
+                        self.cell.count_other_version();
+                        if std::mem::replace(&mut child.versioned, true) {
+                            continue;
+                        }
+                    }
+                    let counted = match versioned {
+                        true => {
+                            "; the child's later frames of another link version are counted and not said"
+                        }
+                        false => "",
+                    };
                     self.say(format_args!(
-                        "a frame of incarnation {}'s status pipe is refused and dropped: {refused:?}",
+                        "a frame of incarnation {}'s status pipe is refused and dropped: {refused:?}{counted}",
                         running.get()
                     ));
                     continue;

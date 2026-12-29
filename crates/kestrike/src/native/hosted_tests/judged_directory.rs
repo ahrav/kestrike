@@ -197,12 +197,7 @@ fn a_start_holds_its_state_path_to_the_one_directory_its_two_paths_share() {
         private_dir(&other);
         plant_in(&other, "later");
         let mappings = client.state.join("mappings");
-        let key_file = client.root.join("principal.key");
-        let changed = [
-            ("--mappings", mappings.to_str().unwrap()),
-            ("--key-file", key_file.to_str().unwrap()),
-        ];
-        client.start = start_with(step, &link, ROUTED, &changed).1;
+        client.start = Client::start_in(&client.root, step, &link, &mappings).1;
         client.went_on(&client.admit(DEADLINE), step);
         client.plant();
         let (named, target) = (link.clone(), other.clone());
@@ -751,17 +746,22 @@ fn unread_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
     real_unless_file(held, Err(std::io::Error::from_raw_os_error(libc::EIO)))
 }
 
+fn served_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
+    real_unless_file(held, Ok(0x6969))
+}
+
 const PROC: &str =
     "is an entry of a proc file system, which reads as another file to another process";
 const UNREAD: &str = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
+const SERVED: &str = "is to stand on a local file system type: its file system's type reads 0x6969";
 
-/// The mappings path passes the name check, so each refusal tests the file-system type check on the pinned file.
 #[test]
 fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     let _live = Live::enter();
     for (reader, rule) in [
         (proc_for_a_file as Reader, PROC),
         (unread_for_a_file, UNREAD),
+        (served_for_a_file, SERVED),
     ] {
         let client = Client::new("serve", false);
         let entry = client.bound.join("mappings");
@@ -777,6 +777,12 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
         };
         let stood = files(&client.state);
         assert!(!stood.is_empty(), "premise: an earlier start's records");
+        let locks = || [&client.state, &client.bound].map(|held| held.join("bind.lock").exists());
+        assert_eq!(
+            locks(),
+            [false; 2],
+            "premise: a fresh client holds no lock file"
+        );
         let judged = Rc::new(std::cell::Cell::new(false));
         let asked = Rc::clone(&judged);
         super::super::hosted::JUDGED.set(Some(Box::new(move |_: &std::fs::Metadata| {
@@ -793,6 +799,11 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
             "{rule}: the records stand"
         );
         assert!(!judged.get(), "{rule}: the file was not opened for data");
+        assert_eq!(
+            locks(),
+            [true; 2],
+            "{rule}: the refused start left both lock files, so its refusal came behind the lock step"
+        );
         assert!(free_lock(&client.bound), "{rule}: the mappings' lock");
         let (_locks, given, _) = admit().expect("the control: the pin's own type");
         assert_eq!(given, inventory, "the control decodes the pinned file");
@@ -806,16 +817,23 @@ fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     for (reader, rule) in [
         (proc_for_a_file as Reader, PROC),
         (unread_for_a_file, UNREAD),
+        (served_for_a_file, SERVED),
     ] {
         let client = Client::new("serve", false);
         let config = client.start.hosted(&credential());
         let entry = client.bound.join("mappings");
         let inventory = mappings(false);
         inventory.write(&entry).unwrap();
+        let lock = client.bound.join("bind.lock");
+        assert!(!lock.exists(), "premise: a fresh client holds no lock file");
         crate::bind::STAND_IN_TYPE.set(Some(reader));
         let refused = linked_start(&config).map(drop);
         crate::bind::STAND_IN_TYPE.set(None);
         assert_eq!(refused, Err(format!("{entry:?} {rule}")));
+        assert!(
+            lock.exists(),
+            "{rule}: the refused start left the lock file, so its refusal came behind the lock step"
+        );
         assert!(free_lock(&client.bound), "{rule}: the mappings' lock");
         let rig = linked_start(&config).expect("the control: the pin's own type");
         assert_eq!(

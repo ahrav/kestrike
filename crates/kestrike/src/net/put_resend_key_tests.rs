@@ -1,5 +1,3 @@
-//! The owner compares a resend of a consumed PUT fragment by the fragment's digest under its resend key, the second draw of its start.
-//!
 //! RESEND-KEY: a resend whose body differs from the consumed fragment's ends the upload `ConflictingData`, also where the two bodies share their length, their crc32c and their digest under the session's data key, which a holder of the peer's key can build.
 //!
 //! Each second body here is built by `colliding`: the digest and the crc32c are linear in a body's bits at a fixed length, so a set of bit flips that keeps every word of a syndrome is a dependency among the syndrome changes of single flips, found by elimination. The syndromes come from `net::tag_reference` and the bitwise crc32c of `net::frame_reference`.
@@ -13,7 +11,8 @@ use super::frame_reference::bitwise_crc32c;
 use super::geometry::FRAGMENT_LEN;
 use super::owner::DropReason;
 use super::owner_tests::{OWNER, PRINCIPALS, entries, payload};
-use super::put_tests::{Scene, error, ready_upload, scene};
+use super::packet::PacketUse;
+use super::put_tests::{Scene, error, ready_upload, ready_upload_from, request, scene};
 use super::restart::{MANIFEST, Run, restart_scene};
 use super::restart_tests::{kill, relaunch};
 use super::tag_reference::{data_key, polyval};
@@ -25,6 +24,10 @@ const PEER: usize = 1;
 
 fn comparisons() -> usize {
     super::put::RESEND_COMPARISONS.with(std::cell::Cell::get)
+}
+
+fn digests() -> usize {
+    super::put::RESEND_DIGESTS.with(std::cell::Cell::get)
 }
 
 fn acks(replies: &[Header]) -> Vec<(u32, u64, u32)> {
@@ -264,4 +267,181 @@ fn a_relaunched_owner_s_resends_meet_no_fragment_of_the_dead_owner_s_attempt() {
             assert!(!scene.visible(NAME), "and the key is unpublished");
         },
     );
+}
+
+/// The owner has consumed the six fragments of `object` under its ring of four: fragments 4 and 5 took the slots of fragments 0 and 1.
+fn wrapped_upload(scene: &mut Scene<'_, '_>, object: &[u8]) -> (u64, u64) {
+    let (at, serial) = ready_upload(scene, object);
+    for window in [0..4, 4..6] {
+        for index in window {
+            let (header, body) = scene.fragment(at, serial, object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+        }
+        scene.polls(4);
+        let replies = scene.replies(PEER);
+        assert_eq!(errors(&replies), [], "premise: {replies:?}");
+    }
+    assert_eq!(scene.live(), 1, "premise: the upload lives");
+    (at, serial)
+}
+
+/// While the lane holds the fragment, it compares resend bytes directly and leaves the resend-key digest count unchanged. An exact match repeats the ACK; a one-bit change in the first, middle, or last byte yields `ConflictingData`.
+#[test]
+fn a_resend_of_a_fragment_the_lane_holds_is_compared_by_its_bytes_and_takes_no_digest() {
+    let full = FRAGMENT_LEN as usize;
+    for flipped in [None, Some(0), Some(full / 2), Some(full - 1)] {
+        scene(&PRINCIPALS, |mut scene| {
+            let taken = digests();
+            let object = payload(3 * full, 35);
+            let (at, serial) = consumed_upload(&mut scene, &object, 3);
+            let compared = comparisons();
+            let (header, mut body) = scene.fragment(at, serial, &object, 1);
+            if let Some(byte) = flipped {
+                body[byte] ^= 0x10;
+            }
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(PEER);
+            match flipped {
+                None => {
+                    assert_eq!(errors(&replies), [], "{replies:?}");
+                    assert_eq!(
+                        acks(&replies),
+                        [(3, 0, 3)],
+                        "the equal resend repeats the ACK"
+                    );
+                }
+                Some(byte) => {
+                    assert_eq!(errors(&replies), [Status::ConflictingData], "byte {byte}");
+                    assert_eq!(acks(&replies), [], "byte {byte}");
+                }
+            }
+            assert_eq!(comparisons(), compared + 1, "one comparison");
+            assert_eq!(digests(), taken, "no digest under the resend key");
+        });
+    }
+}
+
+/// After the lane releases a copied fragment, it compares a resend with the digest taken at the release, so the upload's two digests are those of fragments 0 and 1. An exact match of fragment 0 repeats the ACK; a one-bit change, or a second body with the first one's length, crc32c and session digest, yields `ConflictingData`.
+#[test]
+fn a_resend_of_a_fragment_the_lane_released_is_compared_by_the_digest_taken_then() {
+    let full = FRAGMENT_LEN as usize;
+    for resend in ["equal", "first byte", "last byte", "colliding"] {
+        scene(&PRINCIPALS, |mut scene| {
+            let taken = digests();
+            let object = payload(6 * full, 36);
+            let (at, serial) = wrapped_upload(&mut scene, &object);
+            assert_eq!(digests(), taken + 2, "fragments 0 and 1 were released");
+            let (header, first) = scene.fragment(at, serial, &object, 0);
+            let mut body = first.clone();
+            match resend {
+                "first byte" => body[0] ^= 1,
+                "last byte" => body[full - 1] ^= 0x80,
+                "colliding" => body = colliding(&first, &|body| session_words(&header, body)),
+                _ => {}
+            }
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(PEER);
+            if resend == "equal" {
+                assert_eq!(errors(&replies), [], "{replies:?}");
+                assert_eq!(
+                    acks(&replies),
+                    [(6, 0, 6)],
+                    "the equal resend repeats the ACK"
+                );
+            } else {
+                assert_ne!(body, first, "{resend}: the second body differs");
+                assert_eq!(errors(&replies), [Status::ConflictingData], "{resend}");
+                assert_eq!(acks(&replies), [], "{resend}");
+            }
+            assert_eq!(digests(), taken + 3, "{resend}: the resend's own digest");
+        });
+    }
+}
+
+#[test]
+fn a_refused_data_lease_releases_one_copied_fragment_and_its_resend_compares_by_digest() {
+    let full = FRAGMENT_LEN as usize;
+    for changed in [false, true] {
+        scene(&PRINCIPALS, |mut scene| {
+            let first = payload(5 * full, 37);
+            let (at, serial) = consumed_upload(&mut scene, &first, 2);
+            let (header, body) = scene.fragment(at, serial, &first, 4);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(PEER);
+            assert_eq!(
+                acks(&replies).last().copied(),
+                Some((2, 0b10, 5)),
+                "premise: fragment 4 waits in slot 0, ahead of the copied fragment 1: {replies:?}"
+            );
+            let second = payload(3 * full, 38);
+            let other = request(1, 1);
+            let other_serial = ready_upload_from(&mut scene, 0, other, 6, &second);
+            for index in 0..2 {
+                let (header, body) = scene.fragment_from(0, other, other_serial, 6, &second, index);
+                scene.inject_edited(0, &header, &body, |_| {});
+            }
+            scene.polls(4);
+            let replies = scene.replies(0);
+            assert_eq!(
+                acks(&replies).last().copied(),
+                Some((2, 0, 3)),
+                "premise: the owner consumed two fragments of peer 0: {replies:?}"
+            );
+            let taken = digests();
+            let pool = scene.owner.receive_pool();
+            let mut spent = Vec::new();
+            while let Ok(lease) = pool.acquire(PacketUse::Data) {
+                spent.push(lease);
+            }
+            assert!(!spent.is_empty(), "premise: the case holds data leases");
+            let (header, body) = scene.fragment_from(0, other, other_serial, 6, &second, 2);
+            scene.inject_edited(0, &header, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(0);
+            assert_eq!(
+                acks(&replies).last().copied(),
+                Some((3, 0, 3)),
+                "the refused fragment is taken: {replies:?}"
+            );
+            assert_eq!(digests(), taken + 1, "one copied fragment was released");
+            drop(spent);
+            for index in 2..4 {
+                let (header, body) = scene.fragment(at, serial, &first, index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+            }
+            scene.polls(4);
+            let replies = scene.replies(PEER);
+            assert_eq!(
+                acks(&replies).last().copied(),
+                Some((5, 0, 5)),
+                "the waiting fragment 4 was kept: {replies:?}"
+            );
+            let (again, mut body) = scene.fragment(at, serial, &first, 1);
+            if changed {
+                body[9] ^= 4;
+            }
+            scene.inject_edited(PEER, &again, &body, |_| {});
+            scene.polls(4);
+            let replies = scene.replies(PEER);
+            if changed {
+                assert_eq!(errors(&replies), [Status::ConflictingData], "{replies:?}");
+                assert_eq!(acks(&replies), [], "the changed resend is not acknowledged");
+            } else {
+                assert_eq!(errors(&replies), [], "{replies:?}");
+                assert_eq!(
+                    acks(&replies),
+                    [(5, 0, 5)],
+                    "the equal resend repeats the ACK"
+                );
+            }
+            assert_eq!(
+                digests(),
+                taken + 2,
+                "the released fragment's resend is digested"
+            );
+        });
+    }
 }

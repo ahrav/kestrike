@@ -8,15 +8,15 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script as Record, Scripted as
 const MARK: &str = "cell-unstopped";
 const REBOOT: &str = "reboot the host before the next start";
 
-struct State(PathBuf);
+pub(super) struct State(PathBuf);
 
 impl State {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let base = crate::bind::fixture::disk_temp_base();
         Self(crate::scratch::own_dir(&base, "bringup-mark", 0o700))
     }
 
-    fn process(&self) -> Process {
+    pub(super) fn process(&self) -> Process {
         let mut process = Process::new();
         let lock = OwnerLock::acquire(&self.0);
         process.lock = Some(lock.expect("the case's own directory locks"));
@@ -27,7 +27,7 @@ impl State {
         std::fs::write(self.0.join(MARK), held).expect("the case's own directory");
     }
 
-    fn mark(&self) -> Option<Vec<u8>> {
+    pub(super) fn mark(&self) -> Option<Vec<u8>> {
         match std::fs::read(self.0.join(MARK)) {
             Ok(held) => Some(held),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -344,4 +344,46 @@ fn a_start_whose_lift_fails_ends_as_released_and_its_mark_refuses_the_next_start
     let line = refusal(&next, ended, &log);
     assert!(line.contains(REBOOT), "{line}");
     assert_eq!(state.mark(), laid(), "the refused start");
+}
+
+/// A start that keeps the boot's mark itself and that its DMA policy refuses on the host's posture lays no mark: it takes no record step, and its directory holds no mark behind it. With the port back in the IOMMU posture, the directory's next start in the same boot is admitted, and lifts its own mark behind its port's proven stop. On a marked boot the mark refuses such a start ahead of its read of the posture, as it refuses a hosted start.
+///
+/// The case rejects a start that lays its mark ahead of its read of the posture. No release lifts a mark behind that refusal, so the directory then holds this boot's mark and the next start is refused for it. It rejects a start that reads the posture ahead of the mark: on a marked boot that start is refused for its posture.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_the_posture_refuses_lays_no_mark_and_the_boot_s_next_start_is_admitted() {
+    let _live = Live::enter();
+    let state = State::new();
+    let mut process = state.process();
+    let taken = watched(&process, Vec::new());
+    // The no-IOMMU posture on the scripted DMA port, under the bring-up cases' policy, which admits no such host.
+    process.stages.fake.physical();
+    let (ended, log) = process.served(None, None);
+    SCRIPT.set(None);
+    let refused = ended.body.expect_err("the policy admits no address mode");
+    assert!(matches!(refused, StartError::Dma(_)), "{refused:?}");
+    assert_eq!(log, [], "no stage is called");
+    assert_eq!(*taken.borrow(), [], "no record step");
+    assert_eq!(state.mark(), None, "the refused start laid no mark");
+    // The port back in the IOMMU posture: VA, a guest IOMMU, VFIO out of no-IOMMU mode.
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Va, Some(true), Some(false));
+    let (ended, _) = process.served(None, None);
+    ended.body.expect("no mark refuses the boot's next start");
+    ended.release.expect("the release ran to its end");
+    assert_eq!(state.mark(), None, "a proven stop lifts the mark");
+    // A mark of the running boot on the forbidden posture: the mark's refusal stands ahead of the posture's.
+    let state = State::new();
+    state.marked(BOOT);
+    let mut process = state.process();
+    process.stages.fake.physical();
+    let (ended, log) = process.served(None, None);
+    let line = refusal(&process, ended, &log);
+    assert!(line.contains(REBOOT), "{line}");
+    assert_eq!(process.stages.observations, 0, "no read of the posture");
 }

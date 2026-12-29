@@ -19,6 +19,7 @@
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! kestrike-client --version
+//! kestrike-client format-set
 //! ```
 //!
 //! `docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
@@ -26,6 +27,17 @@
 //! `main` answers through `version::answer` and returns its status where `--version` or `-V` stands among
 //! the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
 //! `stop` runs.
+//!
+//! `format-set` addresses no client: it prints the format set this build
+//! declares under the SHA-256 of the regular file at `/proc/self/exe`, which
+//! on the kernel's own `/proc` is the file the kernel started, this program's
+//! own executable where the program is started by its path, in the form
+//! `kestrike-inspect format-set` prints its own
+//! (`kestrike::failover::rollout::print::word`), and exits 0, or 2 with no
+//! set where the executable could not be read and 2 where the set could not
+//! be written. It takes no lock and reads no state directory, and a word
+//! behind it is refused with exit 2, except `--version` and `-V`, which
+//! answer the version.
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
@@ -92,7 +104,8 @@
 //! as the kernel's overflow user ID (`/proc/sys/kernel/overflowuid`), the
 //! ID every user unmapped in the process's user namespace shows, counts as
 //! another user for a directory, a record and the mappings file alike,
-//! and a step that cannot read that ID is refused. A start holds the lock of
+//! and a step that names a directory and cannot read that ID is refused;
+//! `format-set` names none and reads no such ID. A start holds the lock of
 //! `<bind dir>` and the lock of `<dir>`, so a second start that names
 //! either leaves the records of a unit that is up as they are. A start that
 //! finds the lock of `<dir>` in another holder's hands waits for it up to
@@ -197,16 +210,16 @@
 //! --hugepage-dir <dir>            the hugepage mount of the environment
 //! --engine-bytes <bytes>          the bytes the start may charge: first the
 //!                                 entries of the start's table, each its buffer,
-//!                                 its record and its waiter, which
-//!                                 the configuration's checks debit ahead of
-//!                                 every stage, so a budget short of them is a
-//!                                 word those checks refuse; then the arena's
+//!                                 its record and its waiter; then the arena's
 //!                                 page-rounded hugepage backing and its pool
 //!                                 records, then the heap state the transport
 //!                                 retains, then the program's own client, whose
 //!                                 charge grows with the count of read-response
-//!                                 buffers; a stage whose charge passes it
-//!                                 refuses the start
+//!                                 buffers; the configuration's checks hold the
+//!                                 whole against it ahead of every stage, so a
+//!                                 budget short of any part is a word those
+//!                                 checks refuse, with the bytes needed and the
+//!                                 first part past it
 //! --recovery-ms <n>               the deadline of an in-place recovery of the port,
 //!                                 1000 to 86400000
 //! --teardown-ms <n>               the deadline of the release's watched steps,
@@ -507,7 +520,8 @@
 //! among them, with the usage line, before any
 //! effect. The usage line is a best effort: the step waits at most two
 //! seconds on an error stream that does not take the line, and exits 2
-//! whether or not the line went out. A start, a stop and a check exit 1 where the step could not run
+//! whether or not the line went out. A `format-set` exits 2 as well where it printed no set whole, with its
+//! own line, a best effort as the usage line is, and no usage line. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
@@ -539,8 +553,7 @@
 //! `unstarted`; beside the bring-up's stages a start names `Thread`,
 //! `Memory` and `Driver`, the stages of its client's runtime around
 //! them: the polling thread the system refused, the client's memory
-//! and the client's driver, which a budget that holds the bring-up's
-//! stages and not the client fails at; and `Service` for a served start
+//! and the client's driver; and `Service` for a served start
 //! that came up and whose service of the request words then failed), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
 //! that size the `--pool` words back the arena with, or `none` where the
@@ -665,6 +678,7 @@
 //! The thread writes a line only if it blocks SIGXFSZ, SIGPIPE and SIGTTOU. The process reports readiness only if it writes the `READY` line.
 //! On AArch64 Linux, the CPU check runs before `main`. If the host CPU lacks a required feature, the check attempts to write its own refusal line to standard error and exits with status 126 regardless of the write result (`crates/spdk-sys/src/lib.rs`, under "CPU check", and `docs/client-host.md`).
 //! A `check` and every step whose words are refused block SIGXFSZ on the writing thread. If a `RESULT` or usage line reaches the process's file size limit, the write fails and the step exits with status 1 or 2.
+//! A `format-set` ignores SIGXFSZ ahead of its set: a set that meets that limit fails as a write, and the step exits 2.
 //! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the `ready` record's publication, up to two seconds for the `READY`
