@@ -39,7 +39,8 @@
 //! behind the activation that no publication in that tenure or above it can
 //! explain. A `Binding` row states that neither holds: with no exclusion
 //! beside it, an entry that the retained set holds once the invalidations
-//! the row speaks of are left out is a member. An entry that unknown
+//! that the row speaks of and that can take hold below the activated tenure
+//! alone are left out is a member. An entry that unknown
 //! outcomes alone remove stays inconclusive with no such row, with a binding
 //! that leaves another unknown removal of it standing, and with both rows
 //! where neither that restore nor that hit stands. Whoever records a fact
