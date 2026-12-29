@@ -236,8 +236,10 @@ pub unsafe trait Platform: Sync {
     fn map_inaccessible(&self, len: usize) -> Result<NonNull<u8>, OsCode>;
 
     /// Maps `len` bytes of private anonymous hugetlb memory with no access
-    /// permissions. `len` is a positive multiple of `size`, the hugepage size
-    /// requested; no normal page ever substitutes for a hugepage.
+    /// permissions and no populated pages: the mapping is new, and nothing
+    /// populates a page of it ahead of its return. `len` is a positive
+    /// multiple of `size`, the hugepage size requested; no normal page ever
+    /// substitutes for a hugepage.
     ///
     /// # Errors
     ///
