@@ -27,7 +27,8 @@
 //! - [`stop_allowed`] is the stop of a start that claimed no function and
 //!   attached no port: it shows stopped each function the environment was
 //!   allowed that stands on `vfio-pci` or on no driver. It clears one the
-//!   start is shown to control, with the clear's read-back as its proof,
+//!   start is shown to control, resets the network function through the port
+//!   that holds it,
 //!   and reads one it is not shown to control, writing nothing; on either
 //!   arm the function counts as stopped only where it then shows no request
 //!   pending.
@@ -48,6 +49,7 @@ use std::sync::Arc;
 use super::burst::Unproven;
 use super::dma::DmaReport;
 use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport, identified};
+use super::ena_reset::{DeviceRegisters, reset_behind};
 use super::env::{Environment, PciAddress};
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Command};
@@ -263,6 +265,18 @@ pub(crate) fn current_eni<'m>(
     mappings.eni.as_ref().ok_or(DataplaneError::NoEni)
 }
 
+pub fn marked_eni(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
+    let Some(binding) = mappings.eni.as_ref() else {
+        return Ok(());
+    };
+    match mappings.marks.eni {
+        Some(recorded) if host.instance_mark(&binding.eni.bdf) != Some(recorded) => {
+            Err(DataplaneError::Inventory("function"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The recorded network function as a hosted start claims it ahead of its environment's native initialization: its address, the MAC the inventory records for it, and the checked access to its command register.
 ///
 /// A claim is no control of the function. It shows that the inventory is this host's, from this boot, that the function stood on `vfio-pci` when its driver link was read and showed an ENA's PCI id, and that its `config` opened: enough to refuse a start over a record that no completed bind left, ahead of any native step, and to hold the access a later [`stop`](Self::stop) needs. Control is shown by a port of the start's own environment at this address, which `stop` is told.
@@ -296,9 +310,7 @@ pub(crate) fn claim(
     {
         return Err(DataplaneError::Inventory("device"));
     }
-    if (mappings.marks.eni).is_some_and(|recorded| host.instance_mark(&eni.bdf) != Some(recorded)) {
-        return Err(DataplaneError::Inventory("function"));
-    }
+    marked_eni(host, mappings)?;
     let command = open(host, &eni.bdf)
         .map_err(|refused| DataplaneError::Port(PortError::Pci(refused.kind())))?;
     Ok(Claimed {
@@ -450,8 +462,8 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 ///   holds its device claim of that function
 ///   ([`CallerStage::holds`](super::bringup::CallerStage::holds)). A stage that claimed nothing
 ///   holds none. The stop takes no lock of its own.
-/// - A function with control shown is cleared, and the clear's read-back is its proof once the function
-///   shows no request pending behind it.
+/// - A function with control shown is cleared. The network function is then reset through that port,
+///   and the reset read back is its proof (`reset_behind`).
 /// - A function with no control shown takes no write. It counts as stopped where its command
 ///   register reads bus mastering off and, read behind that, it shows no request pending, and makes the
 ///   stop unproven where the register reads on or cannot be read: another holder may drive it, and a
@@ -496,38 +508,58 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 ///
 /// # Errors
 ///
-/// [`Unproven`] where a recorded function's address or `config` path is refused, its driver link
+/// [`String`] where a recorded function's address or `config` path is refused, its driver link
 /// cannot be read or names a UIO driver, and as [`stop_functions`] over `open` of each function it
 /// opens.
-pub(crate) fn stop_allowed(
+pub(crate) fn stop_allowed<R: DeviceRegisters>(
     host: &Host,
     mappings: &Mappings,
     port: impl Fn(&str) -> PortReading,
     controller: bool,
     open: impl Fn(&Host, &str) -> io::Result<Command>,
-) -> Result<(), Unproven> {
+    registers: impl Fn(&str) -> io::Result<R>,
+    probed: impl Fn(&str) -> bool,
+) -> Result<(), String> {
     let interface = mappings.eni.as_ref().map(|eni| eni.eni.bdf.as_str());
-    let probed = allowed(mappings).filter_map(|(bdf, _)| {
-        let unjudged = || Some(Err(io::Error::from(io::ErrorKind::Other)));
+    let functions = allowed(mappings).filter_map(|(bdf, _)| {
+        let refused = |why: &str| Some((bdf, Err(io::Error::other(why))));
+        let unjudged = || refused("its config path or its driver link is refused");
         let Ok(config) = host.function_config(bdf) else {
             return unjudged();
         };
         match host.driver_link(bdf) {
             None => unjudged(),
-            Some(Some(driver)) if UIO.contains(&driver.as_str()) => unjudged(),
+            Some(Some(driver)) if UIO.contains(&driver.as_str()) => {
+                refused(&format!("it stands on the driver {driver}"))
+            }
             Some(Some(driver)) if driver != VFIO => None,
             Some(None) if absent(&config) => None,
             Some(_) => {
-                let held = if interface == Some(bdf) {
-                    controls(&port(bdf))
+                let stop = if interface == Some(bdf) {
+                    match port(bdf) {
+                        own if controls(&own) => registers(bdf).map(Stop::Reset),
+                        PortReading::Absent if !probed(bdf) => Ok(Stop::Read),
+                        _ => return refused("its probe left no port that can reset it"),
+                    }
+                } else if controller {
+                    Ok(Stop::Clear)
                 } else {
-                    controller
+                    Ok(Stop::Read)
                 };
-                Some(open(host, bdf).map(|command| (command, held)))
+                let opened = open(host, bdf).and_then(|command| Ok((command, stop?)));
+                Some((bdf, opened))
             }
         }
     });
-    stop_functions(probed)
+    stop_functions(functions)
+}
+
+/// Selects how [`stop_functions`] stops one function.
+#[derive(Debug)]
+pub(crate) enum Stop<R> {
+    Read,
+    Clear,
+    Reset(R),
 }
 
 /// Whether the function whose `config` stands at `config`, a path the bind module judged, has left
@@ -543,15 +575,7 @@ fn absent(config: &Path) -> bool {
 /// a function with control shown is cleared through [`Command::set_bus_master`], which
 /// refuses unless the clear reads back and the function then shows no request pending, and a function
 /// with none is read and not written, and passes only where its bus mastering reads off and it then
-/// shows no request pending ([`Command::no_request_pending`]). The read-back, or that read, is the
-/// proof that the function issues no further memory request, and the wait behind it that no read the
-/// function issued earlier is still unanswered. That rests on the premises of [`pci`](super::pci), that
-/// a cleared enable stops a function's memory requests and that a function keeps Transactions Pending
-/// set while a read of its own is unanswered: that module asks host evidence for the first on receive
-/// buffers, and nothing here shows it for what a function with no port can still write. The proof
-/// covers this release alone: a function whose bus mastering reads off can still hold the queue
-/// addresses the environment's probe programmed, so it shows nothing of what the function's next user
-/// finds programmed. Each clear is one write of the function's command register between two reads of
+/// shows no request pending ([`Command::no_request_pending`]). Each clear is one write of the function's command register between two reads of
 /// it, and the wait behind it is reads of the function's Device Status; each is a configuration
 /// access, and the stop waits on no thread of this process. The wait is bounded by its reads, about a
 /// second where the bit stays set, and no access has a deadline: a configuration access can wait
@@ -561,18 +585,30 @@ fn absent(config: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// [`Unproven`] where a function did not open, its clear failed or did not read back, with no
+/// [`String`] where a function did not open, its clear failed or did not read back, with no
 /// control shown its command register reads bus mastering on or cannot be read, or, on either arm,
 /// its Transactions Pending stays set through the wait or cannot be read.
-pub(crate) fn stop_functions(
-    functions: impl IntoIterator<Item = io::Result<(Command, bool)>>,
-) -> Result<(), Unproven> {
-    let mut proven = true;
-    for function in functions {
-        let stopped = function.and_then(|(command, held)| shown_stopped(&command, held));
-        proven &= stopped.is_ok();
+pub(crate) fn stop_functions<'a, R: DeviceRegisters>(
+    functions: impl IntoIterator<Item = (&'a str, io::Result<(Command, Stop<R>)>)>,
+) -> Result<(), String> {
+    let mut unproven = Vec::new();
+    for (bdf, function) in functions {
+        let stopped = function.and_then(|(command, stop)| match stop {
+            Stop::Read => shown_stopped(&command, false),
+            Stop::Clear => shown_stopped(&command, true),
+            Stop::Reset(registers) => {
+                shown_stopped(&command, true)?;
+                reset_behind(&command, &registers)
+            }
+        });
+        if let Err(why) = stopped {
+            unproven.push(format!("the function at {bdf}: {why}"));
+        }
     }
-    if proven { Ok(()) } else { Err(Unproven) }
+    match unproven.is_empty() {
+        true => Ok(()),
+        false => Err(unproven.join("; ")),
+    }
 }
 
 #[cfg(test)]

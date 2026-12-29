@@ -83,7 +83,7 @@ fn opened(a: &TenureA, label: Labeled) -> Opened {
     let outcome = volume.metadata_outcome();
     let format = volume.format_id();
     let live = outcome == MetadataOutcome::Open
-        && match volume.begin_replay(storage.feed_contract(), 0) {
+        && match crate::storage::store_tests::replay_fixture(&mut volume) {
             Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
             began => began == Ok(Readiness::Live),
         };

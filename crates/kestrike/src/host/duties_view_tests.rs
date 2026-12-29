@@ -497,7 +497,8 @@ fn a_flip_and_a_retirement_between_a_pair_s_shard_first_answers_end_the_tenure_d
 
 #[test]
 fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
-    use super::step_tests::{Churn, wide};
+    use super::step_tests::{Churn, plan_reserve_in_small, wide};
+    let _reserve = plan_reserve_in_small();
     staged_over(warm_volume_certified(0), |mut stage| {
         designate(&stage.store, Some(b_host()));
         let stepping = crate::storage::checkpoint::SuffixBounds { step: 16, ..wide() };
@@ -575,6 +576,95 @@ fn a_takeover_ends_a_step_by_need_at_its_write_and_the_next_view_deposes() {
             (views_before + 2, Some(&views_before)),
             "the first view after the takeover ended the tenure: B's enrollment moved the volume record, so that \
              view read the shard record in its pair and once more"
+        );
+    });
+}
+
+#[test]
+fn the_first_write_of_a_step_lands_behind_a_takeover_and_the_step_ends_unknown_with_no_end_moved() {
+    use super::step_tests::{Churn, STEP_US, plan_reserve_in_small, step_duties_on};
+    use crate::storage::checkpoint::WriteRefused;
+    use crate::storage::store::sim::Asking;
+    use crate::storage::store::{Ask, Pace, Refusal, StoreError};
+    let _reserve = plan_reserve_in_small();
+    staged_over(warm_volume_certified(0), |mut stage| {
+        designate(&stage.store, Some(b_host()));
+        let asking = Asking::over(&stage.store);
+        let mut duties = step_duties_on(&stage, asking.clone(), None, STEP_US);
+        let (store, registry) = (stage.store.clone(), stage.registry.clone());
+        let storage = stage.storage;
+        let taken = Rc::new(Cell::new(false));
+        let at_takeover = Rc::clone(&taken);
+        let takeover = move || {
+            enroll_b(&store);
+            let mut b = store_client(&store);
+            let read = b.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            b.take_over(&read, Target::of(read.value()), b_host())
+                .expect("B's takeover write");
+            registry.borrow_mut().entries = vec![
+                registrant(own(), 1, true),
+                registrant(c_pair(), 2, false),
+                registrant(b_pair(), 3, false),
+            ];
+            at_takeover.set(true);
+        };
+        let mut takeover = Some(Box::new(takeover) as Box<dyn FnOnce()>);
+        let mut churn = Churn::new();
+        let ends = || storage.with_suffix(|log| log.recorded()).unwrap();
+        let (mut before, mut unknown, mut ended) = (None, None, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let stepping = duties.stepping;
+                let brisk = (asking.asks.borrow().last())
+                    .is_some_and(|&(_, ask, pace)| (ask, pace) == (Ask::Short, Pace::Brisk));
+                if brisk
+                    && !stepping
+                    && let Some(takeover) = takeover.take()
+                {
+                    asking.record.borrow_mut().push_back(Arm::Hold);
+                    *asking.rest.borrow_mut() = Some(takeover);
+                    before = Some((ends(), asking.asks.borrow().len()));
+                }
+                let exit = duties.turn(owner, now);
+                if stepping && !duties.stepping && taken.get() && unknown.is_none() {
+                    unknown = Some((duties.step_refusal, ends()));
+                }
+                if exit.is_some() {
+                    ended = Some(owner.authority_report());
+                } else if duties.open == Open::Opened {
+                    churn.step(owner, storage, now);
+                }
+                exit
+            },
+        );
+        let (before, asked) = before.expect("a step was armed behind a brisk short ask");
+        assert!(taken.get(), "the takeover ran ahead of no second ask");
+        assert_eq!(
+            asking.asks.borrow()[asked..]
+                .iter()
+                .map(|&(_, ask, pace)| (ask, pace))
+                .collect::<Vec<_>>(),
+            [(Ask::Short, Pace::Silent), (Ask::Rest, Pace::Brisk)],
+            "the step sent its write twice and nothing behind the takeover"
+        );
+        assert_eq!(
+            unknown,
+            Some((Some(WriteRefused::Store(StoreError::Unknown)), before)),
+            "the second ask's failed condition reads as no refusal, and no end of the log moved"
+        );
+        assert_eq!(served.exit, Exit::Deposed, "no retirement request");
+        let ended = ended.expect("the duty returned the exit");
+        assert_eq!(
+            (ended.state, ended.withdrawal, ended.flip),
+            (State::Withdrawn, Some(Cause::Flipped), None)
+        );
+        let landed = stage.store.release();
+        assert_eq!(landed, [Outcome::NotCommitted(Refusal::Condition)]);
+        assert_eq!(shard_now(&stage.store).owner, b_host());
+        assert_eq!(
+            duties.lane.monitors().map(|monitors| monitors.silent),
+            Some(1)
         );
     });
 }

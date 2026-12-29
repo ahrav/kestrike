@@ -36,6 +36,9 @@ use crate::storage::{
 
 const VIEW_US: u64 = TEST_VIEW_US;
 
+#[path = "duties_open_retry_tests.rs"]
+mod open_retry_tests;
+
 pub(crate) const TEST_VIEW_US: u64 = 2_500;
 
 pub(crate) fn periods() -> Periods {
@@ -254,14 +257,18 @@ pub(super) fn fill_bytes_until<'w, D: Disk>(
     expires_at_ticks: u64,
 ) -> Option<Result<(), FillPublishError>> {
     if filling.is_none() {
-        let fill = reserve_at(
+        let reserved = reserve_at(
             storage,
             &object_key(n),
             CacheVersion(0),
             4,
             payload.len() - 4,
-        )
-        .expect("a FILL reserves while the log is closed");
+        );
+        let fill = match reserved {
+            Ok(fill) => fill,
+            Err(crate::storage::FillReserveError::Bootstrapping) => return None,
+            Err(refusal) => panic!("a FILL reserves at Live: {refusal:?}"),
+        };
         *filling = Some((fill, 0));
     }
     let (fill, taken) = filling.as_mut()?;
@@ -320,7 +327,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
                 match duties.open {
                     Open::Confirming if inline.held() == 1 && closed.is_none() => {
                         assert!(!log_open(storage));
-                        closed = fill_step(owner, storage, &mut filling, 9);
+                        let held = reserve_at(storage, &object_key(9), CacheVersion(0), 4, 40);
+                        closed = Some(held.map(drop).err());
                     }
                     Open::Opened if opened.get().is_none() => {
                         assert!(log_open(storage));
@@ -351,8 +359,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         );
         assert_eq!(
             closed,
-            Some(Err(FillPublishError::History)),
-            "a fill before the log opens"
+            Some(Some(crate::storage::FillReserveError::Bootstrapping)),
+            "a fill before the log opens is refused its reservation"
         );
         assert_eq!(opened.get(), Some(Ok(())), "a fill after the log opens");
         assert_eq!(
@@ -993,7 +1001,7 @@ fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_an
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert_eq!(opens.len(), 2, "{opens:?}");
-        assert!(opens[1].0 >= opens[0].0 + VIEW_US, "{opens:?}");
+        assert_eq!(opens[1].0, opens[0].0 + 2 * ROUND_US, "{opens:?}");
         assert_eq!(
             (opens[0].1, opens[1].1),
             (1, 1),

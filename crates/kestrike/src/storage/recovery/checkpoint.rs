@@ -76,7 +76,7 @@ use std::sync::Arc;
 
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
-use super::super::device::BlockWrite;
+use super::super::device::{BlockWrite, DeviceStatus, RefusalReason};
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
 use super::super::portable::recovery::absent;
@@ -86,7 +86,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
-use super::capture::{CaptureEntry, CutHand, SideList};
+use super::capture::CaptureEntry;
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
@@ -268,7 +268,7 @@ pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
 pub(crate) const MARKED_VERSION: u32 = KEYED_VERSION + 1;
 
 /// Captures write `WRITTEN_VERSION` as their checkpoint family version.
-pub(crate) const WRITTEN_VERSION: u32 = KEYED_VERSION;
+pub(crate) const WRITTEN_VERSION: u32 = MARKED_VERSION;
 
 pub(crate) const KEPT_VERSION: u32 = KEYED_VERSION;
 
@@ -474,8 +474,7 @@ impl Member<'_> {
     }
 }
 
-/// The eviction hand as unit 0 states it: the slot of the member the list's selection starts at, and the writer
-/// session whose selection set the hand.
+/// A capture writes the eviction hand's slot and writer session as zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Hand {
     slot: u32,
@@ -502,6 +501,37 @@ fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
     ]
 }
 
+impl Member<'_> {
+    /// `entry` reconstructs a [`CaptureEntry`] from the packed fields and extents.
+    fn entry(&self) -> CaptureEntry {
+        let [
+            k0,
+            k1,
+            k2,
+            k3,
+            allocation,
+            session,
+            version,
+            deadline_ns,
+            expiry,
+        ] = *self.fields;
+        let mut key = [0; 32];
+        for (bytes, word) in key.as_chunks_mut::<8>().0.iter_mut().zip([k0, k1, k2, k3]) {
+            *bytes = word.to_le_bytes();
+        }
+        CaptureEntry {
+            key,
+            allocation,
+            session,
+            version,
+            deadline_ns,
+            lifetime_ms: expiry as u32,
+            tail: (expiry >> 32) as u16,
+            extents: self.extents.to_vec(),
+        }
+    }
+}
+
 /// An entry set the encode reads in capture order.
 pub(crate) trait Members {
     /// Calls `each` with every member in capture order, until one call fails.
@@ -518,9 +548,8 @@ pub(crate) trait Members {
         None
     }
 
-    /// `hand()` supplies unit 0's eviction hand.
-    fn hand(&self) -> Option<CutHand> {
-        None
+    fn states_marks(&self) -> bool {
+        false
     }
 }
 
@@ -549,28 +578,178 @@ const CUT_MARK: u64 = 1 << 63;
 /// 410 slots. A member larger than a chunk gets a chunk of its own size.
 const CHUNK: usize = 8192;
 
+/// The words a member of one extent packs into.
+const MEMBER: usize = HEAD + 1;
+
+/// `pack` appends `entry`'s fields, extent count, and extents to `words`. The count carries `CUT_MARK` when `visited`
+/// is true.
+#[inline]
+fn pack(words: &mut Vec<u64>, entry: &CaptureEntry, visited: bool) {
+    let extents = &entry.extents[..];
+    let [f0, f1, f2, f3, f4, f5, f6, f7, f8] = fields(entry);
+    let mark = if visited { CUT_MARK } else { 0 };
+    // The single-extent branch appends the entire member in one fixed-size copy.
+    match extents {
+        [extent] => {
+            words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, 1 | mark, *extent]);
+        }
+        _ => {
+            let count = extents.len() as u64 | mark;
+            words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, count]);
+            words.extend_from_slice(extents);
+        }
+    }
+}
+
+/// `unpack` calls `each` with every member `words` packs, in order, until one call fails.
+fn unpack(
+    words: &[u64],
+    each: &mut impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
+) -> Result<(), EncodeRefusal> {
+    let mut rest = words;
+    while let Some((head, after)) = rest.split_first_chunk::<HEAD>() {
+        let [fields @ .., count] = head;
+        let (extents, after) = after.split_at((*count & !CUT_MARK) as usize);
+        each(Member {
+            fields,
+            extents,
+            visited: *count & CUT_MARK != 0,
+        })?;
+        rest = after;
+    }
+    Ok(())
+}
+
+/// `touch` brings forward any first-write page faults in `words`' spare capacity before a pass writes there.
+fn touch(words: &mut Vec<u64>) {
+    let spare = words.spare_capacity_mut();
+    for word in spare.iter_mut().step_by(4096 / size_of::<u64>()) {
+        word.write(0);
+    }
+    if let Some(last) = spare.last_mut() {
+        last.write(0);
+    }
+}
+
+/// `SideList` preserves insertion order and maintains a running row count.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SideList {
+    words: Vec<u64>,
+    counted: Counted,
+}
+
+impl SideList {
+    /// `reserve` requests space for `members` additional single-extent members.
+    ///
+    /// # Errors
+    ///
+    /// `reserve` returns [`EncodeRefusal::Memory`] if `members * MEMBER` overflows or the word reservation fails.
+    pub(super) fn reserve(&mut self, members: usize) -> Result<(), EncodeRefusal> {
+        (members.checked_mul(MEMBER))
+            .and_then(|words| self.words.try_reserve_exact(words).ok())
+            .ok_or(EncodeRefusal::Memory)
+    }
+
+    /// # Errors
+    ///
+    /// `push` returns [`EncodeRefusal::Memory`] if the word reservation fails, and leaves the list unchanged.
+    pub(super) fn push(&mut self, entry: &CaptureEntry) -> Result<(), EncodeRefusal> {
+        (self.words.try_reserve(HEAD + entry.extents.len())).map_err(|_| EncodeRefusal::Memory)?;
+        pack(&mut self.words, entry, false);
+        self.counted.add(entry.allocation, entry.extents.len());
+        Ok(())
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.words.clear();
+        self.counted = Counted::default();
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.words.capacity()
+    }
+
+    pub(super) fn rows(&self) -> usize {
+        usize::try_from(self.counted.rows).unwrap_or(usize::MAX)
+    }
+
+    pub fn len(&self) -> usize {
+        (self.words.len() - self.rows()) / HEAD
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+}
+
+impl IntoIterator for SideList {
+    type Item = CaptureEntry;
+    type IntoIter = std::vec::IntoIter<CaptureEntry>;
+    fn into_iter(self) -> Self::IntoIter {
+        let mut entries = Vec::with_capacity(self.len());
+        let read = unpack(&self.words, &mut |member| {
+            entries.push(member.entry());
+            Ok(())
+        });
+        read.expect("the closure refuses no member");
+        entries.into_iter()
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<CaptureEntry>> for SideList {
+    fn from(entries: Vec<CaptureEntry>) -> Self {
+        let mut list = Self::default();
+        for entry in &entries {
+            list.push(entry).expect("the allocator serves the case");
+        }
+        list
+    }
+}
+
 /// A capture's cut as its walk copies it: each walked member's fields and extent words packed into word chunks of a
 /// fixed size, and the side list the walk took at its end. A push writes into the chunk in use or the next one, so
 /// it moves no member copied before it, and the copy's work a turn is bounded by that turn's members.
-/// [`recycle`](Self::recycle) empties the cut and keeps its chunks, so the next walk writes into memory the tenure
-/// already holds.
 #[derive(Debug, Default)]
 pub struct Cut {
     chunks: Vec<Vec<u64>>,
     /// The chunks that hold members, the first `used`; the last of them takes the next push.
     used: usize,
-    saved: Vec<CaptureEntry>,
+    saved: SideList,
     members: usize,
     counted: Counted,
     /// The bytes the chunks reserved, those kept empty included.
     chunked: usize,
     pair: Option<KeyPair>,
-    hand: Option<CutHand>,
+    marks: bool,
 }
 
 impl Cut {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn provided(members: usize, budget: &EngineBudget) -> Self {
+        let mut cut = Self::new();
+        let chunk = CHUNK * size_of::<u64>() + size_of::<Vec<u64>>();
+        let held = budget.limit().saturating_sub(budget.used()) / chunk;
+        let wanted = members.div_ceil(CHUNK / MEMBER).min(held);
+        if cut.chunks.try_reserve_exact(wanted).is_ok() {
+            while cut.chunks.len() < wanted
+                && let Ok(mut chunk) = cut.reserved(CHUNK, budget)
+            {
+                touch(&mut chunk);
+                cut.chunks.push(chunk);
+            }
+        }
+        if cut.saved.reserve(members).is_ok() {
+            touch(&mut cut.saved.words);
+        }
+        cut
+    }
+
+    pub(crate) fn side_list(&mut self) -> &mut SideList {
+        &mut self.saved
     }
 
     /// Copies `entry` behind the members pushed before it. A member that needs one more chunk takes the next kept
@@ -601,39 +780,15 @@ impl Cut {
         visited: bool,
         budget: &EngineBudget,
     ) -> Result<(), EncodeRefusal> {
-        let extents = &entry.extents[..];
-        let words = HEAD + extents.len();
+        let words = HEAD + entry.extents.len();
         let room =
             (self.chunks[..self.used].last()).map_or(0, |chunk| chunk.capacity() - chunk.len());
         if room < words {
             self.advance(words, budget)?;
         }
-        let chunk = &mut self.chunks[self.used - 1];
-        let [f0, f1, f2, f3, f4, f5, f6, f7, f8] = fields(entry);
-        let mark = if visited { CUT_MARK } else { 0 };
-        // A member of one extent, the common shape, is one copy of a length the compiler knows.
-        match extents {
-            [extent] => {
-                chunk.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, 1 | mark, *extent]);
-            }
-            _ => {
-                chunk.extend_from_slice(&[
-                    f0,
-                    f1,
-                    f2,
-                    f3,
-                    f4,
-                    f5,
-                    f6,
-                    f7,
-                    f8,
-                    extents.len() as u64 | mark,
-                ]);
-                chunk.extend_from_slice(extents);
-            }
-        }
+        pack(&mut self.chunks[self.used - 1], entry, visited);
         self.members += 1;
-        self.counted.add(entry.allocation, extents.len());
+        self.counted.add(entry.allocation, entry.extents.len());
         Ok(())
     }
 
@@ -644,14 +799,14 @@ impl Cut {
     #[inline(never)]
     fn advance(&mut self, words: usize, budget: &EngineBudget) -> Result<(), EncodeRefusal> {
         if (self.chunks.get(self.used)).is_none_or(|kept| kept.capacity() < words) {
-            self.grow(words.max(CHUNK), budget)?;
+            let chunk = self.reserved(words.max(CHUNK), budget)?;
+            self.chunks.insert(self.used, chunk);
         }
         self.used += 1;
         Ok(())
     }
 
-    /// Reserves a chunk of `words` words behind the chunks in use when `budget` holds the cut with it.
-    fn grow(&mut self, words: usize, budget: &EngineBudget) -> Result<(), EncodeRefusal> {
+    fn reserved(&mut self, words: usize, budget: &EngineBudget) -> Result<Vec<u64>, EncodeRefusal> {
         self.chunks
             .try_reserve(1)
             .map_err(|_| EncodeRefusal::Memory)?;
@@ -665,43 +820,34 @@ impl Cut {
             .try_reserve_exact(words)
             .map_err(|_| EncodeRefusal::Memory)?;
         self.chunked += chunk.capacity() * size_of::<u64>();
-        self.chunks.insert(self.used, chunk);
-        Ok(())
+        Ok(chunk)
     }
 
     /// Moves the side list `saved` behind the walked members; its entries stay under the charge that held them.
     pub fn save(&mut self, saved: SideList) {
-        let (saved, counted) = saved.into_counted();
+        let counted = saved.counted;
         self.counted.rows += counted.rows;
         self.counted.invalid = self.counted.invalid.or(counted.invalid);
         self.members += saved.len();
         self.saved = saved;
     }
 
-    /// Empties the cut for the next walk, which writes into the chunks this one reserved, and returns the side
-    /// list for the caller to free where it chooses.
-    pub fn recycle(&mut self) -> Vec<CaptureEntry> {
+    /// Empties the cut for the next pass, which writes into the chunks and the side list this one held.
+    pub fn recycle(&mut self) {
         for chunk in &mut self.chunks[..self.used] {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
-        (self.pair, self.hand) = (None, None);
-        std::mem::take(&mut self.saved)
+        (self.pair, self.marks) = (None, false);
+        self.saved.clear();
     }
 
     pub(crate) fn key(&mut self, pair: KeyPair) {
         self.pair = Some(pair);
     }
 
-    pub(crate) fn hand_at(&mut self, hand: CutHand) {
-        self.hand = Some(hand);
-    }
-
-    /// Frees the chunks behind those in use, so a cut recycled after a whole walk keeps what that walk filled.
-    pub fn trim(&mut self) {
-        for chunk in self.chunks.drain(self.used..) {
-            self.chunked -= chunk.capacity() * size_of::<u64>();
-        }
+    pub(crate) fn state_marks(&mut self) {
+        self.marks = true;
     }
 
     /// The most bytes one walk turn reserves when each member it copies takes fewer words than a chunk and the turn's
@@ -744,27 +890,17 @@ impl Members for Cut {
         mut each: impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
     ) -> Result<(), EncodeRefusal> {
         for chunk in &self.chunks[..self.used] {
-            let mut rest = &chunk[..];
-            while let Some((head, after)) = rest.split_first_chunk::<HEAD>() {
-                let [fields @ .., count] = head;
-                let (extents, after) = after.split_at((*count & !CUT_MARK) as usize);
-                each(Member {
-                    fields,
-                    extents,
-                    visited: *count & CUT_MARK != 0,
-                })?;
-                rest = after;
-            }
+            unpack(chunk, &mut each)?;
         }
-        self.saved.members(each)
+        unpack(&self.saved.words, &mut each)
     }
 
     fn pair(&self) -> Option<KeyPair> {
         self.pair
     }
 
-    fn hand(&self) -> Option<CutHand> {
-        self.hand
+    fn states_marks(&self) -> bool {
+        self.marks
     }
 }
 
@@ -826,7 +962,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     next_unit(&mut out, &mut used)?;
     let (mut rows, mut entries) = (0u64, 0u64);
     let mut filled = ROWS;
-    let (pair, hand) = (members.pair(), members.hand());
+    let (pair, marks) = (members.pair(), members.states_marks());
     members.members(|member| {
         let extents = member.extents.len() as u64;
         if extents > room - rows {
@@ -847,7 +983,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
             }
             let unit = &mut out[used - 1];
             let at = start + ROWS_AT + filled * stride;
-            let marked = member.visited && hand.is_some() && index == 0;
+            let marked = member.visited && marks && index == 0;
             if write == BlockWrite::Atomic {
                 put_row(
                     &mut unit[at..at + ROW_LEN],
@@ -873,8 +1009,8 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
     first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
     let mut written = FORM_AT;
-    if pair.is_some() || hand.is_some() {
-        let stated = pair.map_or(0, |_| STATES_PAIR) | hand.map_or(0, |_| STATES_HAND);
+    if pair.is_some() || marks {
+        let stated = pair.map_or(0, |_| STATES_PAIR) | if marks { STATES_HAND } else { 0 };
         let [k0, k1] = pair.map_or([0, 0], KeyPair::words);
         first[start + FORM_AT..start + KEYED_AT].fill(0);
         first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&stated.to_le_bytes());
@@ -882,11 +1018,8 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
         first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
         written = PAIR_END;
     }
-    if let Some(hand) = hand {
-        let at = start + HAND_AT;
-        let session = if hand.swept { checkpoint.session } else { 0 };
-        first[at..at + 8].copy_from_slice(&u64::from(hand.slot).to_le_bytes());
-        first[at + 8..start + HAND_END].copy_from_slice(&session.to_le_bytes());
+    if marks {
+        first[start + HAND_AT..start + HAND_END].fill(0);
         written = HAND_END;
     }
     seal(0, &mut out[0], written);
@@ -1423,6 +1556,46 @@ impl Chunk {
     }
 }
 
+/// What left a slot unit or a suffix block unread: how a read ended without its bytes, or for a slot unit that the
+/// reader reads alone, why the reader takes no bytes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadEnd {
+    /// The device failed the read: the status as the driver returned it.
+    Status(DeviceStatus),
+    /// The read moved `transferred` bytes, fewer than it asked for.
+    Short { transferred: u32 },
+    /// A proven stop ended the read ahead of its completion, the volume cancelled it, or its submission met a
+    /// command table that reads closed or stopped.
+    Stopped,
+    /// The read's submission was refused for good, so the read reached no device: by the driver for its reason,
+    /// or with `None` by the command table's own check of the request.
+    Refused(Option<RefusalReason>),
+    /// The deadline of a load's reads of one unit alone passed ahead of the end of the unit's read alone, and no
+    /// earlier read of it alone had failed.
+    Late,
+    /// The unit's one whole read alone failed its check, and the load, which held already, issued no second read of
+    /// it.
+    Unconfirmed,
+}
+
+impl std::fmt::Display for ReadEnd {
+    /// `Status` prints its status in the `Debug` form, the spelling of a failed device step in an open reason's
+    /// code, `Short` prints `Short(transferred)`, `Refused` prints `Refused(reason)` with the driver's reason by its
+    /// name, or `Refused(Table)` for the command table's own refusal, and each other end prints its name. Each end is
+    /// one word of its line.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status(status) => write!(f, "{status:?}"),
+            Self::Short { transferred } => write!(f, "Short({transferred})"),
+            Self::Stopped => f.write_str("Stopped"),
+            Self::Refused(Some(reason)) => write!(f, "Refused({reason:?})"),
+            Self::Refused(None) => f.write_str("Refused(Table)"),
+            Self::Late => f.write_str("Late"),
+            Self::Unconfirmed => f.write_str("Unconfirmed"),
+        }
+    }
+}
+
 /// One bit per entry of a chunk, in its entries' order; a missing word holds no bit.
 type Mask = Vec<u64>;
 
@@ -1456,10 +1629,14 @@ pub struct SlotLoad {
     pub slot_found: u64,
     pub disputed_units: u32,
     pub(crate) pair: Option<KeyPair>,
-    /// Unit 0 supplies the hand slot when the hand's session matches the checkpoint's session.
-    pub(crate) hand: Option<u32>,
     /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
     pub second_reads: u32,
+    /// What left [`first_unread_unit`](Self::first_unread_unit) unread, the end of the unit's own read where one
+    /// failed, and how the read that left the suffix's `first_missed` LSN unread ended. Each is `None` where the
+    /// place's two completed reads returned other bytes, where nothing is unread, and in a load that no reader
+    /// finished.
+    pub first_unit_read: Option<ReadEnd>,
+    pub first_lsn_read: Option<ReadEnd>,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
@@ -1482,10 +1659,17 @@ impl SlotLoad {
             slot_found: 0,
             disputed_units: 0,
             pair: None,
-            hand: None,
             second_reads: 0,
+            first_unit_read: None,
+            first_lsn_read: None,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
         }
+    }
+
+    /// The lowest unit of a damaged slot that the load left unread, a lost one among them.
+    pub fn first_unread_unit(&self) -> Option<u32> {
+        let damage = self.damage.as_ref()?;
+        damage.unread.iter().chain(&self.lost).copied().min()
     }
 
     /// Unread units and blocks may yield entries on a later read, so a caller rereads the slot before it installs a
@@ -2639,7 +2823,6 @@ pub struct SlotDecode {
     helper_failed: bool,
     settled: bool,
     pair: Option<KeyPair>,
-    hand: Option<Hand>,
     routing: bool,
     waiting: Vec<Waiting>,
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
@@ -2767,7 +2950,6 @@ impl SlotDecode {
             helper_failed: false,
             settled: false,
             pair: None,
-            hand: None,
             routing: false,
             waiting: Vec::new(),
             spares: Vec::new(),
@@ -2973,13 +3155,13 @@ impl SlotDecode {
     /// `stated` is `None` for a unit 0 that failed its checks or went unread; its slot's rows may carry read marks.
     fn settle(&mut self, stated: Option<Stated>) {
         let marks = stated.is_none_or(|(_, hand)| hand.is_some());
-        let (pair, hand) = stated.unwrap_or_default();
+        let (pair, _) = stated.unwrap_or_default();
         #[cfg(test)]
         let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
         let stated = pair.map(KeyHasher::keyed);
         let _ = self.context.routing.set(stated);
         let _ = self.context.marks.set(marks);
-        (self.settled, self.pair, self.hand) = (true, pair, hand);
+        (self.settled, self.pair) = (true, pair);
     }
 
     pub(in crate::storage) fn window_of(
@@ -3010,6 +3192,8 @@ impl SlotDecode {
             return None;
         }
         let second = self.take_issued(Reread::Units { first, count });
+        #[cfg(test)]
+        let second = second || super::super::checkpoint::unconfirmed();
         let undecoded: Vec<u32> = lost.iter().chain(&unread).copied().collect();
         if !self.settled && first == 0 {
             let unit = (bytes.get(..UNIT_LEN)).filter(|_| !undecoded.contains(&0));
@@ -3173,6 +3357,10 @@ impl SlotDecode {
                 let repeat =
                     first_read && (waits_for_second_read || self.landed.contains_key(&out.first));
                 self.helper_failed |= out.refused && !repeat;
+                #[cfg(test)]
+                if super::super::checkpoint::unconfirmed() {
+                    out.damage.clear();
+                }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
                 let defers = first_read && failed && !repeat;
                 let alone = self.alone.iter_mut().find(|window| window.0 == out.first);
@@ -3772,10 +3960,9 @@ impl SlotDecode {
             slot_found: found,
             disputed_units: self.disputed,
             pair: self.pair,
-            hand: (self.hand)
-                .filter(|hand| hand.session == self.context.checkpoint.session)
-                .map(|hand| hand.slot),
             second_reads: self.reissued,
+            first_unit_read: None,
+            first_lsn_read: None,
             patch,
         })
     }

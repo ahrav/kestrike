@@ -65,6 +65,7 @@ thread_local! {
     static UNBOUNDED: Cell<bool> = const { Cell::new(false) };
     static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
+    static REFUSED_ALONE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -117,6 +118,13 @@ pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
 
+pub(super) fn refused_alone(counts: [u64; 3]) -> [u64; 3] {
+    match REFUSED_ALONE.with(Cell::get) {
+        true => [counts[0], 0, 0],
+        false => counts,
+    }
+}
+
 pub(super) fn unbound() -> bool {
     UNBOUND.with(Cell::get)
 }
@@ -162,6 +170,7 @@ pub(crate) fn armed() -> bool {
         &UNBOUNDED,
         &UNMARKED,
         &FIRST_KEYS,
+        &REFUSED_ALONE,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -192,6 +201,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unbounded" => &UNBOUNDED,
         "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
+        "refused-alone" => &REFUSED_ALONE,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -401,6 +411,14 @@ pub(super) fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
 }
 
 pub(super) fn at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
+    let mut out = asking_at(agent, now, probes);
+    out.probes.retain(|(_, bytes)| bytes[2] != ASK);
+    out
+}
+
+pub(super) const ASK: u8 = 3;
+
+pub(super) fn asking_at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
     agent.turn(
         now,
         Inputs {
@@ -2721,7 +2739,7 @@ fn probing() -> (Agent, Outputs) {
 
 pub(super) fn sent_request(out: &Outputs, to: u64) -> ProbeRequest {
     let (_, bytes) = (out.probes.iter())
-        .find(|(prober, _)| *prober == host(to))
+        .find(|(prober, bytes)| *prober == host(to) && bytes[2] != ASK)
         .unwrap_or_else(|| panic!("no request to {to}"));
     match probe::decode(bytes, host(to), |h| Some(probe_key(h))).unwrap() {
         (from, boot, Message::Request(request)) if (from, boot) == (host(OWN), BOOT) => request,
@@ -4420,7 +4438,8 @@ fn standby_over(
 }
 
 fn asked_by(out: &Outputs) -> Vec<u64> {
-    let mut to: Vec<u64> = out.probes.iter().map(|(prober, _)| prober.get()).collect();
+    let requests = out.probes.iter().filter(|(_, bytes)| bytes[2] != ASK);
+    let mut to: Vec<u64> = requests.map(|(prober, _)| prober.get()).collect();
     to.sort_unstable();
     to
 }
@@ -7587,6 +7606,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -7624,7 +7644,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         let report = Reader::default()
             .accept(out.report.as_ref().expect(name), reader_key)
             .unwrap();
-        assert_eq!(report.schema, 12, "{name}");
+        assert_eq!(report.schema, 13, "{name}");
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{name}");
         let sealed = VolumeEntry {
@@ -7633,6 +7653,39 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
             ..entry
         };
         assert_eq!(report.entries[1], sealed, "{name}");
+    }
+}
+
+#[test]
+fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_count() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let plain = reporting_status(2).entry.unwrap();
+    for count in [0, 7] {
+        let later = Status {
+            entry: Some(VolumeEntry {
+                holds_refused: Some(count),
+                ..plain
+            }),
+            ..reporting_status(2)
+        };
+        let mut agent = synced(&records, &[reporting_status(1), later]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        assert_eq!(
+            (out.seal_refused, out.entries_refused),
+            (None, 0),
+            "{count}"
+        );
+        let sealed = out.report.as_ref().expect("a report");
+        let report = Reader::default().accept(sealed, reader_key).unwrap();
+        assert_eq!(report.schema, 13);
+        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(shards, [1, 2], "{count}");
+        let carried = VolumeEntry {
+            phase: Some(later.phase),
+            holds_refused: Some(count),
+            ..plain
+        };
+        assert_eq!(report.entries[1], carried, "{count}");
     }
 }
 
@@ -9432,6 +9485,7 @@ fn a_sealed_account_keeps_its_counts_and_grades_its_omitted_entry_as_load_damage
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -9483,6 +9537,7 @@ fn a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown() {
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: None,
         slot_superseded: 0,
         slot_withheld: 0,
     };
@@ -9608,7 +9663,7 @@ fn an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role
         other => panic!("{other:?}"),
     };
     let own = taken(&bytes);
-    bytes[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+    bytes[..2].copy_from_slice(&(crate::host::link::READS.1 + 1).to_be_bytes());
     let later = taken(&bytes);
     assert_eq!((own.as_slice(), later.len()), ([serving].as_slice(), 0));
     let now = RESTART_GRACE_US + REPORT_US;

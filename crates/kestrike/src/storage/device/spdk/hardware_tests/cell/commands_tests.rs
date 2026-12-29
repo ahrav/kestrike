@@ -8366,10 +8366,21 @@ fn a_node_read_that_returns_at_or_past_the_limit_is_dropped() {
 
 const UNVERSIONED: &str = "the mappings file: Version";
 
+fn unversioned_record(dir: &std::path::Path) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut record = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join("mappings"))
+        .unwrap();
+    record.write_all(b"{").unwrap();
+}
+
 #[test]
 fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
-    let place = |dir: &std::path::Path| std::fs::write(dir.join("mappings"), b"{").unwrap();
-    let (step, exit, out) = stopped_behind(place, "ok");
+    let (step, exit, out) = stopped_behind(unversioned_record, "ok");
     let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
     assert_eq!(step, unversioned, "the mappings read's own refusal");
     assert_eq!(exit, Ok(1));
@@ -8395,7 +8406,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
         line.as_bytes(),
     )
     .unwrap();
-    std::fs::write(scratch.anchored().join("mappings"), b"{").unwrap();
+    unversioned_record(&scratch.anchored());
     let mut units = Fake {
         live: vec!["made-run-1-4-1".to_owned()],
         stopped: Vec::new(),
@@ -22803,6 +22814,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "first_publish": {"cause": cause, "turn_us": 7},
         "seed": cell.exercise.seed,
         "keys": cell.exercise.keys,
+        "queue": null,
     })
 }
 
@@ -22990,9 +23002,27 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         "first_publish",
         "seed",
         "keys",
+        "queue",
     ];
     let ceiling = |turn_us: Value| serde_json::json!({"cause": "time-ceiling", "turn_us": turn_us});
-    let changed: [(&str, Value); 26] = [
+    let grant =
+        serde_json::json!({"pairs_requested": 2, "pairs": 1, "entries": 128, "commands": 96});
+    let granted = |member: &str, value: Option<Value>| {
+        let mut queue = grant.clone();
+        let stated = queue.as_object_mut().unwrap();
+        match value {
+            Some(value) => drop(stated.insert(member.to_owned(), value)),
+            None => drop(stated.remove(member)),
+        }
+        queue
+    };
+    let changed: [(&str, Value); 32] = [
+        ("queue", 2.into()),
+        ("queue", serde_json::json!([2, 1, 128, 96])),
+        ("queue", serde_json::json!({})),
+        ("queue", granted("commands", None)),
+        ("queue", granted("pairs", Some("1".into()))),
+        ("queue", granted("depth", Some(96.into()))),
         ("form", 2.into()),
         ("run", "made-run-2".into()),
         ("cycle", 5.into()),
@@ -23109,6 +23139,11 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
             Opened::Refused => "check:open",
         };
         assert_eq!(code, expected, "{open:?}");
+        let mut short = whole.clone();
+        short["queue"] = grant.clone();
+        noted(line(&short).as_bytes());
+        let code = judged(&cell, &mut mem, &row("one pair granted of two"));
+        assert_eq!(code, expected, "{open:?}: a stated grant");
     }
 }
 

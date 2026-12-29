@@ -1,17 +1,17 @@
 diff --git a/crates/kestrike/src/storage/volume/warm.rs b/crates/kestrike/src/storage/volume/warm.rs
-index af150d0710..eb44a0970a 100644
+index 9674bcf472..021d9622a4 100644
 --- a/crates/kestrike/src/storage/volume/warm.rs
 +++ b/crates/kestrike/src/storage/volume/warm.rs
-@@ -142,7 +142,7 @@ use super::super::recovery::delta_replay::{SuffixReport, lsns, replayed};
+@@ -143,7 +143,7 @@ use super::super::recovery::delta_replay::{SuffixReport, lsns};
  use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
  use super::super::reserve::{RestoreRefusal, Restored};
- use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
+ use super::super::tables::{Folded, Lane, Ordered, PoolAccess, Walk, lane_len, release_extent};
 -use super::super::{CacheVersion, MetadataOutcome};
 +use super::super::MetadataOutcome;
  use super::attach::Volume;
  use super::helpers::{Charge, Job, Output, Panicked};
  use super::loaded_ends::LoadedEnds;
-@@ -551,14 +551,6 @@ pub(super) fn convert(job: Convert) -> Converted {
+@@ -665,15 +665,6 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                  true => Ok(u32::MAX - 1),
                  false => deadline,
              };
@@ -21,8 +21,9 @@ index af150d0710..eb44a0970a 100644
 -                .excludes(&named.key, CacheVersion(named.version))
 -            {
 -                out.omitted += 1;
+-                out.left.extend_from_slice(extents);
 -                continue;
 -            }
              if deadline == Err(Withheld::Expired) {
                  out.expired += 1;
-                 continue;
+                 out.left.extend_from_slice(extents);

@@ -78,7 +78,7 @@ fn a_get_of_an_object_that_expired_inside_the_rest_is_refused_without_a_maintena
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("a release board");
-    let (client_end, owner_end, net) = network(64, 8384, 30, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 30, [Faults::default(); 2]);
     set_clock(&storage, &[Some(NANOS)]);
     let mut device = Device::new(&storage, &buffers);
     publish_until(&storage, &mut device, &key(1), 0, &object, deadline);
@@ -163,5 +163,48 @@ fn a_get_of_an_object_that_expired_inside_the_rest_is_refused_without_a_maintena
         looked_up,
         Err(LookupError::Expired),
         "the object is still held and refused as Expired"
+    );
+}
+
+/// A rest that waits for a watermark reads the storage's watermarks once two microseconds of turn time have
+/// passed since the last read, and in the fifth turn at the latest where the turn time stands. A started
+/// owner's storage is due from its first turn, so the first read ends the rest and the stage calls: the calls
+/// count the reads.
+#[test]
+fn a_rest_for_a_watermark_reads_the_watermarks_two_microseconds_behind_the_last_read_or_in_the_fifth_turn()
+ {
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8400, 30, [Faults::default(); 2]);
+    set_clock(&storage, &[Some(NANOS)]);
+    let device = Device::new(&storage, &buffers);
+    let (mut owner, _control) = started(&storage, &receive, device, owner_end);
+    assert_eq!(owner.report().maintained, 0, "premise: no turn ran");
+    owner.rest_for_a_watermark(100);
+    let mut calls = Vec::new();
+    for now in [100, 101, 102] {
+        owner.poll(now);
+        calls.push(owner.report().maintained);
+    }
+    assert_eq!(
+        calls,
+        [0, 0, 1],
+        "turns one microsecond apart: the turns at 0 and 1 microseconds behind the rest's start pass the \
+         read, the turn at 2 reads, finds the storage due and calls; the wrong form reads in every turn \
+         and calls in the first"
+    );
+    let before = owner.report().maintained;
+    owner.rest_for_a_watermark(200);
+    let mut calls = Vec::new();
+    for _ in 0..5 {
+        owner.poll(200);
+        calls.push(owner.report().maintained - before);
+    }
+    assert_eq!(
+        calls,
+        [0, 0, 0, 0, 1],
+        "turns at one standing time: four turns pass the read and the fifth reads and calls; the wrong \
+         form waits for the time to move"
     );
 }

@@ -8,9 +8,8 @@ use super::fixture::{BUNDLED, Fixture, made, refusal_codes, replaced, success};
 use super::*;
 use crate::chaos_receipt_replay::defaulted;
 use crate::guest_binder::LATER_CASE;
-use crate::pre_push_checks::push::{Run, signal};
+use crate::pre_push_checks::push::{Run, signal, which};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::led_by;
 
 const MEASUREMENT: &str = "verification/qemu/measurement.json";
 const TCG_MEASUREMENT: &str = concat!(
@@ -180,6 +179,10 @@ fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Env {
     if case == Case::Absent {
         std::fs::remove_file(&path).unwrap();
     }
+    let cpio = fx.lane.bin().join("cpio");
+    if !cpio.exists() {
+        std::os::unix::fs::symlink(which("cpio"), cpio).expect("the link to cpio is made");
+    }
     let state = fx.lane.path("fake-state");
     made(&state);
     let mode = match case {
@@ -190,7 +193,7 @@ fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Env {
     };
     let mut search = fx.lane.dir().as_os_str().to_owned();
     search.push(":");
-    search.push(led_by(&fx.lane.bin()));
+    search.push(fx.lane.led_by(&fx.lane.bin()));
     vec![
         ("PATH", search),
         ("KESTRIKE_GUEST_INPUTS", path.into()),

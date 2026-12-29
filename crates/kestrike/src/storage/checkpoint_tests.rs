@@ -6,7 +6,7 @@ use crate::failover::retire::Target;
 use crate::index::{KeyHasher, ValidatedIndex};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::LoadedEnds;
-use crate::storage::device::BlockWrite;
+use crate::storage::device::{BlockWrite, DeviceStatus};
 use crate::storage::extent::ExtentLocator;
 use crate::storage::recovery::capture_tests::{drain, limits, observed_completed};
 use crate::storage::recovery::checkpoint::{Checkpoint, encode, rows, units};
@@ -25,6 +25,18 @@ use crate::storage::store_tests::{OWNER, client, record, shard, stored};
 
 /// The tenure session `g·2^32 + 2E` of the seeded record, `g = 3` and `E = 1`.
 pub(crate) const SESSION: u64 = (3 << 32) | 2;
+/// The end of a read the device failed with the kernel result -5.
+pub(crate) const FAILED_READ: ReadEnd = ReadEnd::Status(DeviceStatus::Kernel(-5));
+/// The end of a read in the NVMe status Unrecovered Read Error: status code type 2, status code 0x81.
+pub(crate) const UNRECOVERED_READ: ReadEnd =
+    ReadEnd::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
+/// The end that a case gives a failed read of one unit alone: [`UNRECOVERED_READ`] with the do-not-retry bit, and in
+/// the retry delay, bits 13:12, the number of that unit's failed reads alone ahead of it, at most 3.
+const fn unrecovered_alone(ahead: u16) -> ReadEnd {
+    ReadEnd::Status(DeviceStatus::Nvme(
+        (1 << 15) | (ahead << 12) | (2 << 9) | (0x81 << 1),
+    ))
+}
 
 pub(crate) fn tenure_of(possible: &PossiblyNamed) -> (Shard, u64) {
     possible.tenure
@@ -203,8 +215,13 @@ fn lost_tries_add_each_kind_to_its_own_and_saturate() {
 /// A reader whose decode jobs run inline as each read completes.
 pub(crate) trait Inline {
     fn complete(&mut self, range: DeviceRange, bytes: &[u8]);
-    fn fail_read(&mut self, range: DeviceRange);
-    fn unread(&mut self, range: DeviceRange);
+    fn end_read(&mut self, range: DeviceRange, end: ReadEnd);
+    fn fail_read(&mut self, range: DeviceRange) {
+        self.end_read(range, FAILED_READ);
+    }
+    fn unread(&mut self, range: DeviceRange) {
+        self.end_read(range, UNRECOVERED_READ);
+    }
     fn load(self) -> SlotLoad;
 }
 
@@ -217,16 +234,12 @@ impl Inline for SlotReader {
         }
     }
 
-    fn fail_read(&mut self, range: DeviceRange) {
-        let job = self.failed(range).job();
-        settle(self.decode(), job);
-        while let Some(job) = self.resume() {
-            settle(self.decode(), Some(job));
-        }
-    }
-
-    fn unread(&mut self, range: DeviceRange) {
-        let job = self.unreadable(range).job();
+    fn end_read(&mut self, range: DeviceRange, end: ReadEnd) {
+        let taken = match end {
+            ReadEnd::Status(status) if status.unrecovered_read() => self.unreadable(range, end),
+            _ => self.failed(range, end),
+        };
+        let job = taken.job();
         settle(self.decode(), job);
         while let Some(job) = self.resume() {
             settle(self.decode(), Some(job));
@@ -3185,6 +3198,38 @@ fn a_stage_that_ends_with_a_unit_write_out_leaves_each_slot_one_stage_and_one_th
 }
 
 #[test]
+fn a_checkpoint_slot_gets_no_second_use_behind_one_bad_end_though_each_write_of_it_returned() {
+    let mut possible = set(None).drained(true);
+    let slot = possible.free_slot().expect("a fresh set has a free slot");
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 1,
+    };
+    let units = vec![Box::new([0; UNIT_LEN])];
+    let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+    stage.wrote(0);
+    stage.returned();
+    stage.abandon(&mut possible);
+    assert_eq!(
+        (possible.quarantined(), possible.free_slot()),
+        (&[slot][..], Some(slot)),
+        "premise: the slot's one write returned, and the set takes the slot again"
+    );
+    possible.stray();
+    assert!(!possible.reuses());
+    let left = possible.free_slot();
+    assert!(
+        left.is_some() && left != Some(slot),
+        "behind the stray the set takes a slot it never wrote and leaves the written one: {left:?}"
+    );
+    assert_eq!(
+        possible.unresolved(),
+        (1, u64::from(possible.layout().slots))
+    );
+}
+
+#[test]
 fn a_step_behind_a_stage_that_ended_with_a_unit_write_out_ends_the_log_s_ring_at_its_first_region()
 {
     use crate::storage::LSN_LIMIT;
@@ -3238,6 +3283,52 @@ fn a_step_behind_a_stage_that_ended_with_a_unit_write_out_ends_the_log_s_ring_at
             Ok(left),
             "{out}: a write left out ends the ring at the start's 40 and the region's 16"
         );
+    }
+}
+
+#[test]
+fn a_checkpoint_slot_in_its_second_use_is_not_published_behind_a_bad_end() {
+    for bad in [false, true] {
+        let layout = layout(4);
+        let store = seeded();
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None).drained(true);
+        let mut bytes = vec![0; layout.units as usize * IO_UNIT];
+        let slot = possible.free_slot().expect("a fresh set has a free slot");
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture: 1,
+        };
+        let units = vec![Box::new([0; UNIT_LEN])];
+        let mut first = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+        first.wrote(0);
+        first.returned();
+        first.abandon(&mut possible);
+        let (mut second, _) = landed(&mut possible, &layout, &mut bytes, 2);
+        assert_eq!(
+            second.slot(),
+            slot,
+            "premise: {bad}: the set takes the written slot again"
+        );
+        if bad {
+            possible.stray();
+        }
+        let current = read(&mut host);
+        let published = publish(
+            &mut host,
+            &mut possible,
+            &current,
+            (own(), None),
+            (&cut(second.named().capture), CaptureEpoch::default()),
+            &mut second,
+        )
+        .map(|_| ());
+        let expected = match bad {
+            true => Err(WriteRefused::Superseded),
+            false => Ok(()),
+        };
+        assert_eq!(published, expected, "{bad}");
     }
 }
 
@@ -4202,6 +4293,7 @@ fn open_bounds() -> SuffixBounds {
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,
+            rest_ns: 50_000_000,
         },
         step: 4,
         margin: 1,
@@ -6066,7 +6158,7 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool, lagging: Lagging) -
     let mut end = |reader: &mut SlotReader| match window.take() {
         Some(window) => reader.decode().landed(run(window)),
         None => assert!(
-            matches!(reader.unreadable(lagging), Taken::Split),
+            matches!(reader.unreadable(lagging, UNRECOVERED_READ), Taken::Split),
             "the reads of the window's units alone are due"
         ),
     };
@@ -6161,7 +6253,7 @@ fn unit_reads_that_fail(reader: &mut SlotReader) -> usize {
     while let Some(range) = reader.next_read() {
         assert_eq!(range.byte_len() as usize, IO_UNIT, "a read of one unit");
         reads += 1;
-        let job = reader.unreadable(range).job();
+        let job = reader.unreadable(range, UNRECOVERED_READ).job();
         settle(reader.decode(), job);
     }
     reads
@@ -6177,7 +6269,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     let mut unread = reader();
     let (first, second) = (unread.next_read().unwrap(), unread.next_read().unwrap());
     unread.fail_read(first);
-    let job = unread.unreadable(second).job();
+    let job = unread.unreadable(second, UNRECOVERED_READ).job();
     assert!(
         job.is_some(),
         "behind an unread unit a slot read that ends in an unrecovered read error is not split"
@@ -6186,12 +6278,17 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     assert_eq!(unit_reads_that_fail(&mut unread), 0);
     let slot = unread.load();
     assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(
+        slot.first_unit_read,
+        Some(FAILED_READ),
+        "the load names the end of the read that spans unit 0, and not of the later read of the other window"
+    );
     assert_eq!(slot.damage.expect("the unread units").unread, all);
 
     let mut counts = reader();
     let (first, second) = (counts.next_read().unwrap(), counts.next_read().unwrap());
     assert!(
-        matches!(counts.unreadable(first), Taken::Split),
+        matches!(counts.unreadable(first, UNRECOVERED_READ), Taken::Split),
         "the first window splits"
     );
     assert_eq!(
@@ -6199,7 +6296,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
         1 + retries as usize,
         "unit 0 takes its budget of reads, and no other unit of the window is read behind its loss"
     );
-    let job = counts.unreadable(second).job();
+    let job = counts.unreadable(second, UNRECOVERED_READ).job();
     assert!(
         job.is_some(),
         "behind the loss of unit 0 a slot read that ends in an unrecovered read error is not split"
@@ -6212,7 +6309,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     let mut other = reader();
     let (first, second) = (other.next_read().unwrap(), other.next_read().unwrap());
     assert!(
-        matches!(other.unreadable(second), Taken::Split),
+        matches!(other.unreadable(second, UNRECOVERED_READ), Taken::Split),
         "the second window splits"
     );
     let unit = other.next_read().expect("a unit of the split window");
@@ -6223,7 +6320,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
         0,
         "behind a unit read that ended another way neither that unit nor a later one is read alone"
     );
-    let job = other.unreadable(first).job();
+    let job = other.unreadable(first, UNRECOVERED_READ).job();
     assert!(
         job.is_some(),
         "behind a unit read that ended another way a slot read that ends in an unrecovered read error is not split"
@@ -6258,6 +6355,7 @@ fn a_confirming_read_of_several_units_that_fails_is_followed_by_no_read_and_hold
     assert!(reader.done() && reader.read_alone().is_empty());
     let slot = reader.load();
     assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(slot.first_unit_read, Some(UNRECOVERED_READ));
     let decoded = first.byte_len() / IO_UNIT as u32;
     assert_eq!(
         slot.damage.expect("the unread units").unread,
@@ -6362,6 +6460,11 @@ fn an_earlier_checkpoint_s_unit_read_alone_fails_its_identity_and_none_of_its_ro
     }
 }
 
+/// `second_window_load` reads the first window in full and returns the slot load, the second window's reads as their
+/// first unit and count, and that window's first unit in the slot. The units of `fails` and `misread` count from it.
+/// A read that covers unit `fails.0` fails where `fails.1` holds of the number of earlier reads that covered it: in
+/// [`unrecovered_alone`] where it reads that unit alone, and in [`UNRECOVERED_READ`] otherwise. Each of the first
+/// `misread.1` reads that return unit `misread.0` fails that unit's check.
 fn second_window_load(
     retries: u32,
     fails: (u32, fn(usize) -> bool),
@@ -6385,14 +6488,17 @@ fn second_window_load(
         let at = first.start() + u64::from(base + unit) * IO_UNIT as u64;
         (range.start()..range.end()).contains(&at)
     };
-    let (mut reads, mut covered, mut returned) = (Vec::new(), 0, 0);
+    let (mut reads, mut covered, mut returned, mut alone) = (Vec::new(), 0, 0, 0);
     let mut next = Some(second);
     while let Some(range) = next {
         let place = (range.start() - second.start()) / IO_UNIT as u64;
         reads.push((place as u32, range.byte_len() / IO_UNIT as u32));
         let ends = covers(range, fails.0) && (fails.1)(covered);
         covered += usize::from(covers(range, fails.0));
-        if ends {
+        if ends && range.byte_len() as usize == IO_UNIT {
+            reader.end_read(range, unrecovered_alone(alone));
+            alone += 1;
+        } else if ends {
             reader.unread(range);
         } else {
             let misreads = covers(range, misread.0) && returned < misread.1;
@@ -6401,7 +6507,12 @@ fn second_window_load(
             let at = range.start() as usize;
             reader.complete(range, &image[at..at + range.byte_len() as usize]);
         }
-        next = reader.next_read();
+        next = reader.next_read().or_else(|| {
+            while let Some(job) = reader.resume() {
+                settle(reader.decode(), Some(job));
+            }
+            reader.next_read()
+        });
     }
     (reader.load(), reads, base)
 }
@@ -6656,20 +6767,44 @@ fn past_their_deadline_no_unit_is_read_alone_and_a_read_under_way_leaves_its_uni
         let first = reader.next_read().expect("the first window");
         first.byte_len() as usize / IO_UNIT
     };
+    // Each row's end is what the load names for its lowest unread unit, and the second read to end is unit 0's alone.
+    let late = Some(ReadEnd::Late);
     let rows = [
-        ("ahead of the failed command's end", 0, &bytes, false),
-        ("with every read alone due", 1, &bytes, false),
-        ("with the last read alone under way", window, &bytes, false),
-        ("behind the last read alone", window + 1, &bytes, true),
+        (
+            "ahead of the failed command's end",
+            (0, 1),
+            &bytes,
+            Some(UNRECOVERED_READ),
+        ),
+        ("with every read alone due", (1, 1), &bytes, late),
+        (
+            "with unit 0 read alone again behind its failed read",
+            (2, 2),
+            &bytes,
+            Some(unrecovered_alone(0)),
+        ),
+        (
+            "with the last read alone under way",
+            (window, 1),
+            &bytes,
+            late,
+        ),
+        ("behind the last read alone", (window + 1, 1), &bytes, None),
         (
             "with the confirming command under way",
-            window + 1,
+            (window + 1, 1),
             &damaged,
-            false,
+            late,
         ),
-        ("behind the confirming command", window + 2, &damaged, true),
+        (
+            "behind the confirming command",
+            (window + 2, 1),
+            &damaged,
+            None,
+        ),
     ];
-    for (row, behind, image, opens) in rows {
+    for (row, (behind, failed), image, end) in rows {
+        let opens = end.is_none();
         let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(4, UNTIL);
         let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
         let at = second.start() as usize;
@@ -6680,9 +6815,10 @@ fn past_their_deadline_no_unit_is_read_alone_and_a_read_under_way_leaves_its_uni
             reader.expire(UNTIL + u64::from(late));
             let range = under_way.remove(0);
             let at = range.start() as usize;
-            match range == first {
-                true => reader.unread(range),
-                false => reader.complete(range, &image[at..at + range.byte_len() as usize]),
+            match ended {
+                0 => reader.unread(range),
+                _ if ended < failed => reader.end_read(range, unrecovered_alone(0)),
+                _ => reader.complete(range, &image[at..at + range.byte_len() as usize]),
             }
             ended += 1;
             let issued = under_way.len();
@@ -6693,7 +6829,134 @@ fn past_their_deadline_no_unit_is_read_alone_and_a_read_under_way_leaves_its_uni
         assert_eq!(load.installable(), opens, "{row}");
         let unread = (load.damage.as_ref()).map_or(0, |damage| damage.unread.len());
         assert_eq!(unread == 0, opens, "{row}: {unread} of {every}");
+        assert_eq!(load.first_unit_read, end, "{row}");
     }
+}
+
+/// The load names what left its lowest unread unit unread, and nothing for a unit whose two completed reads differ.
+/// Each row names the wrong form it rejects.
+#[test]
+fn a_load_names_the_end_of_the_read_that_left_its_lowest_unread_unit_and_none_where_two_reads_differ()
+ {
+    type Row = (
+        &'static str,
+        (u32, (u32, fn(usize) -> bool), (u32, usize)),
+        (u32, u32, &'static [u32], Option<ReadEnd>),
+    );
+    let rows: [Row; 7] = [
+        (
+            "the failed command of the window, for a unit whose two reads alone differ, another unit lost",
+            (2, (4, |_| true), (2, 1)),
+            (2, 1, &[4], None),
+        ),
+        (
+            "the failed command of the window, for a unit whose two reads alone differ, no unit lost",
+            (2, (4, |read| read == 0), (2, 1)),
+            (2, 1, &[], None),
+        ),
+        (
+            "no end for a unit of a window whose confirming command failed",
+            (2, (4, |read| read == 1), (2, 1)),
+            (0, 0, &[], Some(UNRECOVERED_READ)),
+        ),
+        (
+            "the failed command of the window, for a unit that its own reads lost",
+            (2, (2, |_| true), (4, 1)),
+            (2, 1, &[2], Some(unrecovered_alone(2))),
+        ),
+        (
+            "no end for a unit whose read alone failed once and then returned",
+            (2, (2, |read| read < 2), (4, 1)),
+            (2, 0, &[], Some(unrecovered_alone(0))),
+        ),
+        (
+            "the first failed read of a unit alone, where the second spends the budget",
+            (1, (2, |_| true), (4, 1)),
+            (2, 1, &[2], Some(unrecovered_alone(1))),
+        ),
+        (
+            "the word of two reads that differ, for a unit that failed its check and is read no second time",
+            (2, (4, |read| read < 2), (2, 1)),
+            (2, 0, &[], Some(ReadEnd::Unconfirmed)),
+        ),
+    ];
+    let mut taken = Vec::new();
+    for (rejects, (retries, fails, misread), (first, disputed, gone, end)) in rows {
+        let (load, _, base) = second_window_load(retries, fails, misread);
+        let lost: Vec<u32> = load.lost.iter().map(|unit| unit - base).collect();
+        assert_eq!(
+            (load.first_unread_unit(), load.disputed_units, &lost[..]),
+            (Some(base + first), disputed, gone),
+            "premise of the row that rejects: {rejects}"
+        );
+        if load.first_unit_read != end {
+            taken.push((rejects, load.first_unit_read));
+        }
+    }
+    assert_eq!(taken, [], "the wrong forms that the load takes");
+}
+
+/// A reader each of whose reads fails, under a budget of its own estimate, holds the same bytes for either count of
+/// retries and stays within the estimate, so no record of the failed reads grows with their number.
+#[test]
+fn a_reader_whose_every_read_fails_holds_the_same_bytes_for_either_count_of_retries() {
+    let count = 41 * 4 * 6;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 2 * count + 1200;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let fresh = (1000..1400).map(|serial| suffix_entry(serial, count, 5, 0, &limits));
+    let levels = vec![fresh.map(Record::Insert).collect::<Vec<_>>()];
+    let (layout, ck, ancestry, _) = suffix_image_at(&entries, &levels, (&[], false), (0, false));
+    let shape = (4 * IO_UNIT as u64, 2);
+    let estimate = SlotReader::estimate(&layout, (ck, 0, &ancestry), (&limits, 4), shape).unwrap();
+    let failing = |retries: u32| {
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let mut reader = SlotReader::with_read_len(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            &layout,
+            shard(),
+            (ck, 0, &ancestry),
+            SUFFIX_READER,
+            (limits, &EngineBudget::new(estimate)),
+            routing(4),
+            shape,
+        )
+        .expect("the budget holds the estimate")
+        .reading_units(retries, u64::MAX);
+        let mut reads = 0;
+        while !reader.done() {
+            if let Some(range) = reader.next_read() {
+                reads += 1;
+                let job = reader.unreadable(range, UNRECOVERED_READ).job();
+                settle(reader.decode(), job);
+            } else {
+                let job = reader.resume().or_else(|| reader.decode().work());
+                settle(reader.decode(), Some(job.expect("a read or a job is due")));
+            }
+        }
+        let held = crate::instrument::live_bytes().wrapping_sub(live);
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        let load = reader.finish().expect("no helper failed");
+        let named = (load.first_unread_unit(), load.suffix.first_missed);
+        assert_eq!(named, (Some(0), Some(0)), "each unit and block is unread");
+        let ended = Some(UNRECOVERED_READ);
+        assert_eq!((load.first_unit_read, load.first_lsn_read), (ended, ended));
+        (reads, held, peak)
+    };
+    let (few, many) = (failing(1), failing(200));
+    assert_eq!(
+        many.0 - few.0,
+        199,
+        "premise: unit 0 takes each further retry"
+    );
+    assert_eq!(
+        (many.1, many.2),
+        (few.1, few.2),
+        "the bytes held and their peak"
+    );
+    assert!(many.2 <= estimate, "peak {} within {estimate}", many.2);
 }
 
 struct Windowed {
@@ -9261,5 +9524,33 @@ fn an_opening_on_a_cold_attach_s_ends_is_refused_over_inherited_history_and_one_
                 assert!(is_open, "{row}");
             }
         }
+    }
+}
+
+#[test]
+fn the_certain_end_is_the_larger_of_the_cut_and_the_own_first_suffix_s_certified_end() {
+    let other = SESSION + 2;
+    let rows: [(&[crate::failover::records::Suffix], u64, u64); 5] = [
+        (&[], 9, 9),
+        (&[suffix(SESSION, 4, 7, 20)], 9, 9),
+        (&[suffix(SESSION, 4, 12, 20)], 9, 12),
+        (&[suffix(other, 0, 30, 40)], 9, 9),
+        (
+            &[suffix(other, 0, 30, 40), suffix(SESSION, 40, 44, 60)],
+            41,
+            44,
+        ),
+    ];
+    for (chain, cut, end) in rows {
+        let stored = ShardRecord {
+            cut,
+            ancestry: Ancestry::new(chain).unwrap(),
+            ..record()
+        };
+        assert_eq!(
+            crate::storage::checkpoint::certain_end(&stored, SESSION),
+            end,
+            "{chain:?} at the cut {cut}"
+        );
     }
 }

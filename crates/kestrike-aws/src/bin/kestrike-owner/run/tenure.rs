@@ -99,9 +99,10 @@ use kestrike::failover::record::LocalRecord;
 use kestrike::failover::records::{EXECUTION, Execution, Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
+use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::{STATUS_US, StrayedRoll};
+use kestrike::host::duties::{STATUS_US, StoppedFills, StrayedRoll};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
@@ -184,8 +185,11 @@ pub(crate) enum Outcome {
         left: Option<Exit>,
         /// What the run holds of its store cycle.
         cycle: Cycle,
-        /// The refusal of the connect's install, of either kind, which the fencer does not keep.
+        /// The refusal of the connect's install, of either kind. The fencer keeps an install's attach error for
+        /// the open's cause and nothing of a readiness sample that failed.
         install: Option<String>,
+        /// The cause of a refused open whose fencer timed a command out at its step's deadline, as it prints.
+        late: Option<String>,
     },
 }
 
@@ -413,11 +417,13 @@ where
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
     let role = Cell::new(None::<Role>);
-    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
-        role.set(Some(named));
-        plan.vet(volume, shard)
-    };
+    let vet =
+        |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
+            role.set(Some(named));
+            kestrike::host::ranges::vet(plan, client, named, volume, shard)
+        };
     let install = Cell::new(None::<String>);
+    let late = Cell::new(None::<String>);
     let connect = || {
         let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
         // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
@@ -445,7 +451,8 @@ where
             None => pending.install_fresh(metadata, registration),
             Some(record) => pending.install_restart(registration, record),
         };
-        // The fencer keeps neither refusal of an install: the run's last line names it.
+        // The run's last line names either refusal of an install. The fencer keeps an install's attach error
+        // for the open's cause, and nothing of a readiness sample that failed.
         match &connected {
             Err(ConnectError::Unready(_, unready)) => install.set(Some(format!("{unready:?}"))),
             Err(ConnectError::Controller(_)) => {
@@ -484,6 +491,13 @@ where
             format_args!("the reader of the configuration did not start: {error}"),
         );
     }
+    said(
+        err,
+        format_args!(
+            "the owner lends an upload's fragments to its fill: {}",
+            plan.lends()
+        ),
+    );
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -521,6 +535,7 @@ where
             keys,
             transport: dataplane.transport,
             receive: dataplane.view,
+            body_check_cpus: plan.body_check_cpus().to_vec(),
         },
         budget: dataplane.budget,
         serving: Serving {
@@ -549,6 +564,7 @@ where
     let mut checked = 0_u64;
     let mut held = None::<(&'static str, Option<String>)>;
     let mut rolling = None::<StrayedRoll>;
+    let mut stopped = None::<StoppedFills>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -587,8 +603,13 @@ where
             };
             lane_behind(&cycle, client, start)
         };
-        // The library writes the open's line; the binary reports nothing of an open itself.
-        let opened = |_: &Opening| {};
+        // The library writes the open's line. The binary keeps the cause of a refused open whose command
+        // passed its deadline for the run's last line.
+        let opened = |opening: &Opening| {
+            if let Opening::Refused(cause @ Cause::Late(_)) = opening {
+                late.set(Some(cause.to_string()));
+            }
+        };
         incarnate(
             (gate, standby),
             composition,
@@ -604,6 +625,13 @@ where
                     rolling = strayed;
                     if let Some(roll) = strayed {
                         said(err, format_args!("{roll}"));
+                    }
+                }
+                let fills = duties.stopped_fills(owner);
+                if fills != stopped {
+                    stopped = fills;
+                    if let Some(fills) = fills {
+                        said(err, format_args!("{fills}"));
                     }
                 }
                 if duties.start_changed(&mut held)
@@ -649,7 +677,7 @@ where
             |bound_us: u64| park(&parking, stop, &parked, bound_us, std::thread::sleep),
         )
     });
-    let install = install.take();
+    let (install, late) = (install.take(), late.take());
     // The relay has returned: each status the cell still holds and, behind them, the final status the
     // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
     let last_frames = |unpublished: Option<&Status>| {
@@ -690,6 +718,7 @@ where
             exit,
             left,
             install,
+            late,
         },
     };
     let returned = match (returned, stopped_port.take()) {

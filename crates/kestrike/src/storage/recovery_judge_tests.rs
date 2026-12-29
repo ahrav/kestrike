@@ -34,7 +34,6 @@ const HEADER_EPOCH: usize = 56;
 /// Bit 0 at `ROW_MARK` stores the read mark of the atomic slot's second entry.
 const ROW_MARK: usize = ROW_KEY + 74;
 
-/// The loader exposes the recorded hand only when the hand's session matches `checkpoint.session`.
 #[test]
 fn an_atomic_slot_that_records_a_hand_under_each_session_and_a_read_mark_is_accepted_and_agrees() {
     let stored = &GENERATIONS[0];
@@ -55,8 +54,6 @@ fn an_atomic_slot_that_records_a_hand_under_each_session_and_a_read_mark_is_acce
             .filter(|&entry| marks(&load)[entry])
             .collect();
         assert_eq!(marked, [1], "{at}");
-        let hand = (session == checkpoint.session).then_some(9);
-        assert_eq!(load.hand, hand, "{at}");
         assert_eq!(stored.judged(&image), Ok(true), "{at}");
     }
 }
@@ -500,4 +497,24 @@ fn control_an_encoder_that_leaves_its_buffer_s_bytes_in_a_unit_does_not_encode_a
     let written = "an accepted slot of the written form encoded again differs from its bytes";
     let compact = "an accepted slot of the compact form loads other entries than its encoding";
     assert_eq!(judged, [Err(written), Err(written), Err(compact)]);
+}
+
+#[test]
+fn a_pad_s_empty_part_list_packs_to_its_mark_and_seals_again_to_the_pad_s_bytes() {
+    use super::super::recovery::delta_tests::{SESSION, block, pad_unit};
+    let crc = Crc32c::detect();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let block = block(7);
+        let pad = pad_unit(write, block, 3, |_| {});
+        let mut opened = *pad;
+        let parts = delta::open(crc, write, block, SESSION, &mut opened, vec![]);
+        let parts = parts.expect("the reader accepts a pad");
+        assert!(parts.is_empty(), "{write:?}");
+        let mut payload = packed(&parts);
+        assert_eq!(payload, b"IMGCKPAD\0\0", "{write:?}");
+        delta::restate(&mut payload, 3);
+        let mut again = [!0; UNIT_LEN];
+        delta::seal_under(crc, write, block, &payload, &mut again);
+        assert!(again == *pad, "{write:?}");
+    }
 }

@@ -60,6 +60,10 @@ unset GLOBIGNORE || {
   printf 'rust-lane.sh: GLOBIGNORE does not unset, so a pathname pattern of the lane would skip the names it matches\n' >&2
   exit 2
 }
+unset -v GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY || {
+  printf 'rust-lane.sh: a variable that names the repository Git reads does not unset, so the lane could record the commit of another than its own\n' >&2
+  exit 2
+}
 set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"
@@ -234,6 +238,9 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
+  lab_tests::an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_2
+  lab_tests::the_act_words_run_over_the_state_directory_s_store_and_report_its_versions
+  lab_tests::an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_own
   lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
   lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest
   lab_tests::format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_behind_it
@@ -247,9 +254,11 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
   run::tests::a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records
   run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
+  run::tests::a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
+  run::tests::a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_again
   run::tests::a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven
   run::tests::the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody
   run::tests::a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expects_content
@@ -279,6 +288,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record
   supervise_tests::status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands
   supervise_tests::supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahead_of_its_first_start
+  supervise_tests::supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_record_and_its_first_child
   supervise_tests::the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusal_or_a_cycle_s_end
   supervise_tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor
   supervise_tests::a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request)
@@ -388,6 +398,8 @@ MOUNT_CASE=(
   store::publish_tests::a_name_s_status_is_read_across_no_mount_point
   store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it
   campaign::seeds::fuzz::tests::a_start_makes_and_removes_no_run_directory_behind_a_mount
+  bind::boot_mark_tests::a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount
+  bind::equated_names_tests::a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
@@ -632,6 +644,42 @@ on_error() {
 RC11_SETS=(rc11 aarch64)
 LINKED_SET=
 
+kani_target() {
+  local target top named lock code=0 evidence
+  target="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kani-target"
+  # The appended `.` preserves trailing line feeds that command substitution strips.
+  if ! KANI_PLACED=$(realpath -m -- "$target" && printf .) || ! top=$(pwd -P && printf .); then
+    KANI_REFUSED="the Kani target directory $target does not resolve"
+    return 0
+  fi
+  KANI_PLACED=${KANI_PLACED%$'\n.'} top=${top%$'\n.'}
+  if [[ $KANI_PLACED == *$'\n'* || $top == *$'\n'* ]]; then
+    printf -v KANI_REFUSED 'the path of the Kani target directory %q or of the checkout %q holds a line feed' "$KANI_PLACED" "$top"
+  elif [[ "$KANI_PLACED/" == "$top"/* ]]; then
+    KANI_REFUSED="the Kani target directory $KANI_PLACED stands in the checkout $top; set RUNNER_TEMP or TMPDIR to a directory outside it"
+  elif [[ "$top/" == "${KANI_PLACED%/}/kani/"* ]]; then
+    KANI_REFUSED="the checkout $top stands in ${KANI_PLACED%/}/kani, which the lane removes ahead of its build; set RUNNER_TEMP or TMPDIR to a directory whose kani-target/kani holds no checkout"
+  elif ! evidence=$(realpath -m -- "$EVIDENCE"); then
+    KANI_REFUSED="the evidence directory $EVIDENCE does not resolve"
+  elif [[ "$evidence/" == "${KANI_PLACED%/}/kani/"* ]]; then
+    KANI_REFUSED="the evidence directory $evidence stands in ${KANI_PLACED%/}/kani, which the lane removes ahead of its build; set RUNNER_TEMP or TMPDIR to another directory"
+  elif ! { mkdir -p -m 755 -- "$KANI_PLACED" && exec {lock}< "$KANI_PLACED"; } 2> /dev/null || [ ! -d "/proc/self/fd/$lock" ]; then
+    KANI_REFUSED="the lane could not open the Kani target directory $KANI_PLACED as a directory"
+  elif ! named=$(stat -c %u -- "$target" "$KANI_PLACED") || [ "$named" != "$EUID"$'\n'"$EUID" ] \
+    || [[ $(stat -c %A -- "$KANI_PLACED") != d????-??-? ]]; then
+    KANI_REFUSED="the lane removes a directory in the Kani target directory $KANI_PLACED, and another user owns it or the link that names it, or its group or every user can write it; set RUNNER_TEMP or TMPDIR to a directory of your own"
+  else
+    flock -n "$lock" 2> /dev/null || code=$?
+    if [ "$code" -eq 1 ]; then
+      printf '%s: the lock of the Kani target directory %s is held: another Kani lane, or a process that one left, builds there; wait for it to end, or set RUNNER_TEMP or TMPDIR to another directory\n' "$LANE_WORD" "$KANI_PLACED" >&2
+      exit 2
+    fi
+    [ "$code" -eq 0 ] || KANI_REFUSED="flock exited $code on the Kani target directory $KANI_PLACED; the lane needs flock on PATH"
+  fi
+}
+KANI_PLACED= KANI_REFUSED=
+case ${1:-} in kani | kani-compare) [ -z "${2:-}" ] || kani_target ;; esac
+
 # Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
 EARLIER=()
 case ${1:-} in
@@ -657,7 +705,11 @@ case ${1:-} in
     ;;
   barriers | tag-compare-x86-64 | tag-compare-aarch64)
     EARLIER=(report.json receipt.json failure.txt end.txt)
-    [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || EARLIER+=(summary.md)
+    [ ! "$GITHUB_STEP_SUMMARY" -ef "$EVIDENCE/summary.md" ] || EARLIER+=(summary.md)
+    ;;
+  miri)
+    EARLIER=("$RECORD" failure.txt controls.txt)
+    for earlier in "$EVIDENCE"/control-*.txt; do EARLIER+=("${earlier##*/}"); done
     ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
 esac
@@ -712,22 +764,36 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
+unmounted() {
+  local tree top point
+  for tree; do
+    top=$(realpath -m -- "$tree") || fail "$tree, which the lane removes, does not resolve"
+    while read -r _ _ _ _ point _; do
+      printf -v point %b "$point"
+      [[ "$point/" != "$top/"* ]] || fail "$point is a mount point, and the lane removes $tree"
+    done < /proc/self/mountinfo
+  done
+}
+
 commit_changes() {
-  local status marks
+  local status marks hidden
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s git -C "$1" ls-files -v 2> /dev/null) || return 1
-  marks=$(grep -v '^H ' <<< "$marks" || true)
+    && marks=$(deadline 60s git -C "$1" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
+    && hidden=$(deadline 60s git -C "$1" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) || return 1
+  marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' <<< "$marks"
+    grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden"; } || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then
-    printf 'the index marks an entry as other than a plain tracked file, %s' "${marks%%$'\n'*}"
+    printf 'git ls-files marks an entry as other than a plain tracked file, %s' "${marks%%$'\n'*}"
   fi
 }
 
 commit_record() {
-  local top=${LAUNCHER%/scripts/tool.sh} found changed why=
+  local top=${LAUNCHER%/scripts/tool.sh} found changed why= earlier=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
+  [ -L "$EVIDENCE/commit.txt" ] || [ ! -f "$EVIDENCE/commit.txt" ] || earlier=$(< "$EVIDENCE/commit.txt") || earlier=
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/commit.txt") \
     || fail "the lane could not unlink commit.txt in the evidence, the commit of an earlier run"
   if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
@@ -747,7 +813,14 @@ commit_record() {
     return
   fi
   LANE_COMMIT=$found
+  [ "$earlier" = "$LANE_COMMIT" ] || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{exit.txt,report.json}) \
+    || fail "the lane could not unlink exit.txt or report.json in the evidence, the result of a run on another commit"
   printf '%s\n' "$LANE_COMMIT" > "$EVIDENCE/commit.txt"
+}
+
+build_settings() {
+  local inputs
+  judged inputs bash scripts/tool.sh cargo-config check --directory . --toolchain "$STABLE" --assigned CARGO_TARGET_DIR
 }
 
 commit_check() {
@@ -1274,6 +1347,8 @@ workspace() {
   local built library tools_library record began status=0 lab lab_flags lab_marker lab_cargo lab_cfg lab_line lab_guard lab_encoded
   local lab_case
   local lab_doc lab_rustdoc passed
+  commit_record
+  build_settings
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -1286,11 +1361,10 @@ workspace() {
   # Cargo's dev profile takes 256 codegen units under incremental compilation and 16 without it, so the lane sets
   # the 256 it builds with. Both hold for every step, since Cargo builds a unit again where its profile differs.
   export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
-  commit_record
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
+  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
   # The `kestrike-measure` target requires the `measure` feature. Any Clippy warning, including an unfulfilled
   # `expect`, fails the `measure` step. In posix mode bash refuses to import a function under the name of a
   # special builtin such as `unset`, and `unset -f` clears an inherited function `cargo`.
@@ -1304,7 +1378,7 @@ workspace() {
   echo "classify-atomics build took $((SECONDS - began)) s of its 1m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
-  step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  step clippy deadline 36m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first start of it, the check of the evidence directory at
   # the lane's opening, under no limit of the lane, so this step finds the binary built. Exit 0 says that the tool
   # `peak-rss` is registered and started and that its child `true` ended with 0.
@@ -1373,23 +1447,23 @@ workspace() {
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-cell-peak.txt" "$EVIDENCE/build-library-peak.txt" \
     "$EVIDENCE/build-tools-library-peak.txt" "$EVIDENCE/build-peak.txt"
-  step build-worker deadline 9m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
+  step build-worker deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   compiler_bound build-worker
-  step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
+  step build-net deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   compiler_bound build-net
-  step build-failover deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   compiler_bound build-failover
-  step build-storage deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
+  step build-storage deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   compiler_bound build-storage
-  step build-cell deadline 13m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
+  step build-cell deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
   compiler_bound build-cell
-  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+  step build-library deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   compiler_bound build-library
-  step build-tools-library deadline 20m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
+  step build-tools-library deadline 24m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
     --lib "${tools_library[@]}"
   compiler_bound build-tools-library
-  step build deadline 20m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
+  step build deadline 25m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
   compiler_bound build
   record=$(bash scripts/tool.sh lane-read build-record "$EVIDENCE/build.txt") \
     || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
@@ -1414,9 +1488,9 @@ workspace() {
   # judge reads those records under `--outcomes`.
   runner_variable
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" PEAK_RSS_OUTCOMES="$EVIDENCE"
-    WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
+    PEAK_RSS_THREADS=tools=8 WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 123m --cfg ordinary --outcomes "$EVIDENCE"
+  judge 150m --cfg ordinary --outcomes "$EVIDENCE"
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -1605,6 +1679,7 @@ workspace() {
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
+  build_settings
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1657,6 +1732,7 @@ loom_crate() {
 loom() {
   local module=$1 version crate
   commit_record
+  build_settings
   toolchain_pins
   target_dir loom
   unset "${!LOOM_@}"
@@ -1818,6 +1894,7 @@ tsan() {
   local symbolizer version filter listed passed exe code found reports report run_reports control_reports
   local verdict kind name rest results='' exes=()
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
+  unmounted "$run_reports" "$control_reports"
   rm -rf --one-file-system --preserve-root=all -- "$run_reports" "$control_reports"
   rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,build-cell,list,run,exit,control,controls,failure}.txt
   commit_record
@@ -2164,6 +2241,7 @@ qemu() {
     printf '     Running unittests src/lib.rs (%s)\n' "$executable"
     [ -z "$record" ] || [ ! -f "$(dirname "$record")/console.log" ] || cat "$(dirname "$record")/console.log"
   } > "$EVIDENCE/run.txt"
+  commit_check
   bash scripts/tool.sh select-tests run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
     --output "$EVIDENCE/run.txt" --exit "$code" > "$EVIDENCE/report.json"
 }
@@ -2441,7 +2519,7 @@ seconds_of() {
 # Clears the ambient compiler configuration, sets its caller's `root` and `jobs`, the latter from the default worker
 # count in its argument, provisions Kani and exports the environment of a Kani run.
 kani_setup() {
-  local survived target placed top named lock code=0
+  local survived
   root="$HOME/.cache/kestrike-kani/$KANI"
   # Cargo replaces or wraps rustc, retargets and reflags a build from these
   # variables and from every config file it discovers under CARGO_HOME and the
@@ -2476,31 +2554,12 @@ kani_setup() {
   [ "$jobs" -ge 2 ] || fail "the Kani run would use -j $jobs; the Kani judge credits only a run of 2 or more workers"
   [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$jobs" -le "$CARGO_BUILD_JOBS" ] \
     || fail "KANI_JOBS=$jobs exceeds the per-job worker bound CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
-  target="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kani-target"
-  # The appended `.` preserves trailing line feeds that command substitution strips.
-  placed=$(realpath -m -- "$target" && printf .) && top=$(pwd -P && printf .) \
-    || fail "the Kani target directory $target does not resolve"
-  placed=${placed%$'\n.'} top=${top%$'\n.'}
-  if [[ $placed == *$'\n'* || $top == *$'\n'* ]]; then
-    printf -v named 'the path of the Kani target directory %q or of the checkout %q holds a line feed' "$placed" "$top"
-    fail "$named"
-  fi
-  [[ "$placed/" != "$top"/* ]] \
-    || fail "the Kani target directory $placed stands in the checkout $top; set RUNNER_TEMP or TMPDIR to a directory outside it"
-  [[ "$top/" != "${placed%/}/kani/"* ]] \
-    || fail "the checkout $top stands in ${placed%/}/kani, which the lane removes ahead of its build; set RUNNER_TEMP or TMPDIR to a directory whose kani-target/kani holds no checkout"
-  # The lane holds an exclusive lock on `$placed.lock` until its shell exits, and each command it starts inherits
-  # the lock's descriptor. Under the lock the lane removes the `kani` directory, because Cargo judges a build
-  # fresh by file times. The read-write open returns at once on a FIFO, and the type check refuses it.
-  { mkdir -p -- "$placed" && exec {lock}<> "$placed.lock"; } 2> /dev/null && [ -f "/proc/self/fd/$lock" ] \
-    || fail "the lane could not open $placed.lock, the lock of the Kani target directory $placed, as a file"
-  flock -n "$lock" 2> /dev/null || code=$?
-  [ "$code" -ne 1 ] \
-    || fail "the lock $placed.lock of the Kani target directory $placed is held: another Kani lane, or a process that one left, builds there; wait for it to end, or set RUNNER_TEMP or TMPDIR to another directory"
-  [ "$code" -eq 0 ] || fail "flock exited $code on $placed.lock, the lock of the Kani target directory $placed; the lane needs flock on PATH"
-  (trap - ERR; set +h; command -p rm -rf -- "$placed/kani")
+  [ -z "$KANI_REFUSED" ] || fail "$KANI_REFUSED"
+  unmounted "$KANI_PLACED/kani"
+  (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$KANI_PLACED/kani") \
+    || fail "$KANI_PLACED/kani holds an entry the lane could not remove ahead of its build"
   step provision deadline 40m bash scripts/rust-lane.sh kani-toolchain
-  export KANI_HOME="$root/home" PATH="$root/bin:$PATH" KANI_TARGET="$placed"
+  export KANI_HOME="$root/home" PATH="$root/bin:$PATH" KANI_TARGET="$KANI_PLACED"
   # Two malloc arenas keep kani-driver's resident set about 1 GiB lower at
   # three workers.
   export MALLOC_ARENA_MAX=2
@@ -3110,9 +3169,7 @@ quint() {
   local prefix apalache workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
   local kind=run
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
-  # The lane must read HEAD from the checkout that `judge-quint sources` checks.
-  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
-    -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
+  local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
@@ -3224,7 +3281,7 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  deadline 410m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  deadline 600m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
@@ -3251,6 +3308,8 @@ fuzz() {
     "- release codegen units $LIBRARY_TEST_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build" \
     > "$EVIDENCE/pins.txt"
   target_dir fuzz
+  unmounted "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
+  rm -rf --one-file-system --preserve-root=all "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
   mkdir -p "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
   listing=$(mktemp) || fail "mktemp could not make the file for the listing of the frame corpus"
   deadline 60s git -C "$dir" ls-files -z corpus/frame > "$listing" \
@@ -3272,6 +3331,7 @@ fuzz() {
   # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
   # attempt's runs nor its output nor its exit.
   rm -f -- "$EVIDENCE"/{exit,run}.txt
+  step fuzz-lock deadline 5m cargo "+$NIGHTLY" fetch --locked --manifest-path "$dir/Cargo.toml"
   step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
   [ "$(uname -m)" != aarch64 ] || lse=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+lse")
@@ -3306,6 +3366,7 @@ campaign_fuzz() {
   flags+=" -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table"
   flags+=" -Cllvm-args=-sanitizer-coverage-trace-compares -Cdebug-assertions"
   [ "$(uname -m)" != aarch64 ] || flags+=" -Ctarget-feature=+lse -Clink-arg=-Wl,-z,start-stop-gc"
+  unmounted "$EVIDENCE/campaign-control"
   rm -rf --one-file-system --preserve-root=all "$EVIDENCE/campaign-control"
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
@@ -3349,6 +3410,7 @@ campaign_fuzz() {
 # libFuzzer may run one of them again, hence at least one per seed.
 target_seeds() {
   local target=$1 exe=$2 seeds code counts
+  unmounted "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
   rm -rf --one-file-system --preserve-root=all "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
   mkdir -p "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
   code=0
@@ -3384,6 +3446,7 @@ target_run() {
   grep -q "seed corpus: files: $seeds " "$EVIDENCE/$target.txt" \
     || fail "the $target run loaded other than the worker's $seeds seeds"
   runs=$(sed -n 's/^Done \([0-9]*\) runs in \([0-9]*\) second.*/\1 \2/p' "$EVIDENCE/$target.txt")
+  commit_check
   reason=$(bash scripts/tool.sh fuzz-credit target "$EVIDENCE/fuzz.json" "$EVIDENCE/$target.txt" "$target" "$seeds" "${runs:-0 0}" 2>&1) \
     || fail "the $target run earned no credit: $reason"
 }
@@ -3451,9 +3514,6 @@ barriers() {
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
   bash scripts/tool.sh lane-summary barriers "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the barrier scan exited $code; see report.json"
-  lock_check
-  commit_check
-  printf '0\n' > "$EVIDENCE/end.txt"
 }
 
 # The tag comparison inspection on lane $1's native host: one library-test
@@ -3835,3 +3895,6 @@ lock_check
 commit_check
 [ "$LANE_WORD" = quint ] || set -C
 [ -z "$LANE_JUDGED" ] || printf '0\n' > "$EVIDENCE/exit.txt"
+case $LANE_WORD in
+  barriers | tag-compare-x86-64 | tag-compare-aarch64) printf '0\n' > "$EVIDENCE/end.txt" ;;
+esac

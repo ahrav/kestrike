@@ -332,7 +332,7 @@ pub(crate) struct Tight<'a, const POLLS: usize> {
     pub(crate) seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
-    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, one per buffer-sized chunk of the delta region.
+    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, two per buffer-sized chunk of the delta region.
     survey: usize,
     warmed: bool,
     fallback: bool,
@@ -354,7 +354,7 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
             fail_at: None,
             seen: Default::default(),
             ahead: None,
-            survey: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
+            survey: 2 * region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
             warmed: false,
             fallback: false,
         }
@@ -1730,6 +1730,108 @@ fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in
     stop(&mut rig, tenure).unwrap();
 }
 
+/// Twelve one-command fills start over a write room of at most ten, and the device holds each write it took.
+/// Each later turn stages the fills that hold a command and the oldest fill that waits for one: the room and
+/// one. The wrong form stages all twelve in each turn.
+#[test]
+fn a_turn_stages_the_fills_that_hold_a_command_and_the_oldest_fill_that_waits_for_one() {
+    use crate::storage::device::sim::Stage;
+    let (fills, turns) = (12, 3);
+    let wide = Shape {
+        concurrency: fills as u32,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = u64::from(idle_room(tenure.volume(), wide.values()));
+    assert!(
+        room + 1 < fills,
+        "a write room of {room} under {fills} fills"
+    );
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    for id in 0..fills {
+        assert_eq!(ops.start(id, request(Op::Fill, 2 * id)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len() as u64, ended.len()), (room, 0), "{ended:?}");
+    for &write in &writes {
+        control.hold(write);
+    }
+    for turn in 0..turns {
+        let before = super::ops::STAGINGS.get();
+        ops.step(&mut ended);
+        let staged = super::ops::STAGINGS.get() - before;
+        assert_eq!((staged, ended.len()), (room + 1, 0), "turn {turn}");
+    }
+    for &write in &writes {
+        control.release(write);
+    }
+    let acked: Vec<(u64, Outcome)> = (0..fills).map(|id| (id, Outcome::Acked)).collect();
+    assert_eq!(drained(&mut ops, || {}), acked);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// Twelve one-command fills start over a write room of at most ten, the device holds each write it took, and the
+/// device is lost. The fills that wait for a command end `Error` in one turn, all of them. The wrong form
+/// stages one waiting fill a turn, also behind one that ended, so they end a turn apart.
+#[test]
+fn a_lost_volume_ends_every_fill_that_waits_for_a_command_in_one_turn() {
+    use crate::storage::device::sim::Stage;
+    let fills = 12;
+    let wide = Shape {
+        concurrency: fills as u32,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let room = u64::from(idle_room(tenure.volume(), wide.values()));
+    assert!(
+        room + 1 < fills,
+        "a write room of {room} under {fills} fills"
+    );
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    for id in 0..fills {
+        assert_eq!(ops.start(id, request(Op::Fill, 2 * id)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len() as u64, ended.len()), (room, 0), "{ended:?}");
+    for &write in &writes {
+        control.hold(write);
+    }
+    control.set_gone();
+    let mut waited = Vec::new();
+    for _ in 0..64 {
+        ops.step(&mut ended);
+        let turn: Vec<(u64, Outcome)> = ended.drain(..).filter(|&(id, _)| id >= room).collect();
+        if !turn.is_empty() {
+            waited.push(turn);
+        }
+        if ops.in_flight() == 0 {
+            break;
+        }
+    }
+    let lost: Vec<(u64, Outcome)> = (room..fills).map(|id| (id, Outcome::Error)).collect();
+    assert_eq!(waited, [lost], "the turns in which a waiting fill ended");
+    drop(ops);
+    assert!(tenure.volume().is_lost());
+    let _ = stop(&mut rig, tenure);
+}
+
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Mismatched`.
 #[test]
 fn a_prepared_fill_writes_the_pattern_of_the_request_that_starts() {
@@ -2479,7 +2581,7 @@ fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
     assert!(state::read(dir, state::OWNER).unwrap().is_some());
 }
 
-/// A fallback cold open, `zero`, `clean_stop` after read-only warm access, and a warm `Fill` each unlink the owner file once. At each unlink, the medium still matches its starting bytes; each operation changes the medium afterward. Warm `Get` requests leave the owner file in place.
+/// A fallback cold open, `zero`, `clean_stop` after read-only warm access, and a warm `Fill` each unlink the owner file once. At each unlink, the medium still matches its starting bytes. Each operation but the fill changes the medium afterward: a warm tenure refuses its fill ahead of the payload write until its log opens. Warm `Get` requests leave the owner file in place.
 #[test]
 fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     let scratch = Scratch::new();
@@ -2516,7 +2618,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     let (refused, views, changed) =
         unlink_views(&media, || drive(&mut rig, dir, &mut tenure, &fill));
     assert_eq!(refused, [Outcome::Refused]);
-    assert_eq!((views, changed), (vec![true, true], true));
+    assert_eq!((views, changed), (vec![true, true], false));
     stop(&mut rig, tenure).unwrap();
 
     let (zeroed, views, changed) = unlink_views(&media, || zero(&mut rig, dir, &shape()));
@@ -2524,7 +2626,7 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     assert_eq!((views, changed), (vec![true], true));
 }
 
-const COLD_STEPS: usize = 17;
+const COLD_STEPS: usize = 26;
 const COLD_STEPS_START: usize = 6;
 
 /// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
@@ -2542,7 +2644,11 @@ fn cold_open_read<const EXACT: usize, const SHORT: usize>() {
     let mut rig = Tight::<{ 1 << 20 }>::over(Sim::new(&arena, shape().bytes));
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || Ok(()));
-    assert_eq!((record.open, rig.steps), (Opened::Cold, EXACT));
+    assert_eq!(
+        (record.open, rig.steps),
+        (Opened::Cold, EXACT),
+        "a cold open takes one poll for each of its commands, the reads of its delta region twice among them"
+    );
     stop(&mut rig, tenure.unwrap()).unwrap();
 
     let exact = Scratch::new();
@@ -4466,7 +4572,7 @@ fn standing_warm<'s, 'a>(
     tenure
 }
 
-/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads and a warm tenure's first fill increase the accepted-write count only after that sync. If the sync fails, the open and the zeroing acquire no driver, and the clean stop and the fill preserve the count. The zeroing returns the driver while the soak store exists, before the store's record steps.
+/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads increases the accepted-write count only after that sync, and a warm tenure's first fill, refused ahead of its payload write until the log opens, leaves the count as it was. If the sync fails, the open and the zeroing acquire no driver, and the clean stop preserves the count. The zeroing returns the driver while the soak store exists, before the store's record steps.
 #[test]
 fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
     let scratch = Scratch::new();
@@ -4542,8 +4648,7 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
             Outcome::Refused
         };
         assert_eq!(ended, [ended_as]);
-        assert_eq!(accepted(&rig) > before, !failing);
-        assert_eq!(accepted(&rig) == before, failing);
+        assert_eq!(accepted(&rig), before);
         stop(&mut rig, tenure).unwrap();
     }
 
@@ -6653,6 +6758,7 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
         queue_blocks: 8,
         oldest_ns: 2,
         uncertified: 1 << 20,
+        rest_ns: 50_000_000,
     };
     let suffix = crate::failover::records::Suffix {
         session,
@@ -8866,7 +8972,7 @@ fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries(
     stop(&mut rig, tenure).unwrap();
 }
 
-/// With one read operation and `read_ahead = 0`, `settle` reports `Error` in the corrupt get's `Done` turn, which frees the read record. The next get submits its first command during `start` and hits.
+/// The next get submits its first command during `start` and hits.
 #[test]
 fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -8901,6 +9007,8 @@ fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
         }
         ops.step(&mut ended);
     }
+    assert_eq!((ended.len(), ops.in_flight()), (0, 1));
+    read_twice(&mut ops, &control, 0, &mut ended);
     assert_eq!(control.pending(), 0, "no command is held");
     assert_eq!(
         (ended.as_slice(), ops.in_flight()),
@@ -9026,7 +9134,19 @@ fn mismatches<'a>(ops: &Local<'_, '_, 'a, Sim<'a>>) -> u64 {
     report.header_mismatch + report.chunk_mismatch
 }
 
-/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release. With `read_ahead = 0`, `settle` reports `Error` in the `Done` turn.
+fn read_twice<'a>(
+    ops: &mut Local<'_, '_, 'a, Sim<'a>>,
+    control: &crate::storage::device::sim::SimControl,
+    held: usize,
+    ended: &mut Vec<(u64, Outcome)>,
+) {
+    let out = "the failed command is out once more";
+    assert_eq!(control.pending(), held + 1, "{out}");
+    ops.step(ended);
+    assert_eq!(control.pending(), held, "the second command ended");
+}
+
+/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release.
 #[test]
 fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -9064,12 +9184,14 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             decided + 1,
             "the read's `Done` is decided"
         );
+        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
+        assert_eq!((ended.len(), ops.in_flight()), (0, 1), "at {ahead}");
+        read_twice(&mut ops, &control, usize::from(ahead), &mut ended);
         for turn in 0..64 * usize::from(ahead) {
             let read = (ended.len(), ops.in_flight(), control.pending());
             assert_eq!(read, (0, 1, 1), "held at turn {turn}");
             ops.step(&mut ended);
         }
-        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
         if let Some(&held) = commands.get(1) {
             assert_eq!(
                 (ended.len(), ops.in_flight()),
@@ -9083,10 +9205,7 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             (ended.as_slice(), ops.in_flight()),
             (&[(0, Outcome::Error)][..], 0)
         );
-        let read = Drained {
-            hit: 0,
-            other: u64::from(ahead),
-        };
+        let read = Drained { hit: 0, other: 1 };
         assert_eq!(ops.drained(), read, "at {ahead}");
         drop(ops);
         stop(&mut rig, tenure).unwrap();
@@ -9318,6 +9437,7 @@ fn two_gets_that_end_in_error_are_each_reported_in_the_turn_their_own_read_drain
             decided + 1,
             "the read's `Done` is decided"
         );
+        read_twice(&mut ops, &control, held.len(), &mut ended);
     }
     for turn in 0..64 {
         let read = (ended.len(), ops.in_flight(), control.pending());
@@ -9437,6 +9557,7 @@ fn a_get_through_a_new_local_reads_refused_while_a_dropped_locals_read_drains() 
         decided + 1,
         "the read's `Done` is decided"
     );
+    read_twice(&mut ops, &control, 1, &mut ended);
     let read = (ended.len(), ops.in_flight(), control.pending());
     assert_eq!(read, (0, 1, 1), "the get drains");
     drop(ops);
@@ -9699,12 +9820,48 @@ pub(crate) const TWO_COMMANDS: Class = Class {
     body: 20_000,
 };
 
-/// `Relabeled` keeps the info of the first chunk it sees. With `relabels`, it lays that info on each chunk of a later read behind the read's first.
+const RESPLIT: Class = Class {
+    metadata: 128,
+    body: 19_936,
+};
+
+/// `Relabel` selects how [`Relabeled`] modifies outgoing read events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Relabel {
+    /// `first` replaces `info` on a read's first chunk.
+    first: Option<VerifiedReadInfo>,
+    /// `later` replaces `info` on each chunk behind a read's first chunk.
+    later: Option<VerifiedReadInfo>,
+    /// `done` replaces `info` on `ReadEvent::Done`, and `Some(None)` removes it.
+    done: Option<Option<VerifiedReadInfo>>,
+    /// `status` replaces `status` on `ReadEvent::Done`.
+    status: Option<ReadStatus>,
+    /// `first_range` adds 1 to both ends of the range of a read's first chunk.
+    first_range: bool,
+    /// `later_range` adds 1 to both ends of the range of each chunk behind a read's first chunk.
+    later_range: bool,
+    /// `unread` removes each `ReadEvent::Chunk`.
+    unread: bool,
+}
+
+const PLAIN: Relabel = Relabel {
+    first: None,
+    later: None,
+    done: None,
+    status: None,
+    first_range: false,
+    later_range: false,
+    unread: false,
+};
+
+/// `first` holds the `info` that the newest read's first chunk carried. `own` holds each replaced `info`, and `moved` counts the changed ranges.
 struct Relabeled<'r, 'a> {
     sim: &'r mut Sim<'a>,
-    relabels: bool,
-    kept: Option<(ReadOp, VerifiedReadInfo)>,
+    relabel: Relabel,
     last: Option<ReadOp>,
+    first: Option<VerifiedReadInfo>,
+    own: Vec<VerifiedReadInfo>,
+    moved: usize,
 }
 
 impl<'a> Rig<'a> for Relabeled<'_, 'a> {
@@ -9723,15 +9880,42 @@ impl<'a> Rig<'a> for Relabeled<'_, 'a> {
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         let from = out.len();
         self.sim.step(volume, out);
+        let relabel = self.relabel;
         for event in &mut out[from..] {
-            let ReadEvent::Chunk { op, info, .. } = event else {
-                continue;
-            };
-            let (lender, lent) = *self.kept.get_or_insert((*op, *info));
-            let behind = self.last.replace(*op) == Some(*op);
-            if self.relabels && behind && *op != lender {
-                *info = lent;
+            match event {
+                ReadEvent::Chunk {
+                    op, info, range, ..
+                } => {
+                    let behind = self.last.replace(*op) == Some(*op);
+                    if !behind {
+                        self.first = Some(*info);
+                    }
+                    let (lent, moves) = match behind {
+                        false => (relabel.first, relabel.first_range),
+                        true => (relabel.later, relabel.later_range),
+                    };
+                    if let Some(lent) = lent {
+                        self.own.push(std::mem::replace(info, lent));
+                    }
+                    if moves {
+                        *range = range.start + 1..range.end + 1;
+                        self.moved += 1;
+                    }
+                }
+                ReadEvent::Done { info, status, .. } => {
+                    if let Some(lent) = relabel.done {
+                        self.own.extend(std::mem::replace(info, lent));
+                    }
+                    if let Some(failed) = relabel.status {
+                        *status = failed;
+                    }
+                }
             }
+        }
+        if relabel.unread {
+            let chunk = |event: &ReadEvent<'a>| matches!(event, ReadEvent::Chunk { .. });
+            let kept: Vec<_> = out.drain(from..).filter(|event| !chunk(event)).collect();
+            out.extend(kept);
         }
     }
 
@@ -9746,47 +9930,291 @@ impl<'a> Rig<'a> for Relabeled<'_, 'a> {
 
 #[test]
 fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched() {
-    for (relabels, outcome) in [(false, Outcome::Hit), (true, Outcome::Mismatched)] {
-        let mut tuned = Shape {
-            concurrency: 2,
-            ..wide(1)
-        };
-        tuned.classes.push(TWO_COMMANDS);
-        let of = |op, key, version| Request {
-            op,
-            key,
-            version,
-            class: 2,
-        };
-        let scratch = Scratch::new();
-        let arena = tuned.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::shaped(&arena, &tuned);
-        let storages = Storages::default();
-        let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
-        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-        let fills = [of(Op::Fill, 2, 1), of(Op::Fill, 3, 2)];
-        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fills));
-        assert_eq!(acked, [Outcome::Acked; 2]);
-        let mut relabeled = Relabeled {
-            sim: &mut rig,
-            relabels,
-            kept: None,
-            last: None,
-        };
-        let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
-        for (id, key, version, outcome) in [(0, 3, 2, Outcome::Hit), (1, 2, 1, outcome)] {
-            assert_eq!(ops.start(id, of(Op::Get, key, version)), None);
-            let mut ended = Vec::new();
-            for _ in 0..65536 {
-                if !ended.is_empty() {
-                    break;
-                }
-                ops.step(&mut ended);
+    let lender = Read {
+        version: 2,
+        ..OBJECT
+    };
+    lent_to_later_chunks(lender, &["version"]);
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_key_at_one_version_makes_its_get_mismatched() {
+    lent_to_later_chunks(Read { key: 3, ..OBJECT }, &["key"]);
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_allocation_makes_its_get_mismatched() {
+    lent_to_later_chunks(Read { ahead: 1, ..OBJECT }, &["allocation"]);
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_split_makes_its_get_mismatched() {
+    assert_eq!(RESPLIT.staged(), TWO_COMMANDS.staged());
+    let lender = Read { class: 3, ..OBJECT };
+    lent_to_later_chunks(lender, &["metadata_len", "body_len"]);
+}
+
+#[test]
+fn a_done_under_another_allocation_than_its_chunks_makes_its_get_mismatched() {
+    let own = relabeled(PLAIN, OBJECT).first;
+    let lent = relabeled(PLAIN, Read { ahead: 1, ..OBJECT }).first;
+    assert_eq!(differing(&lent, &own), ["allocation"]);
+    let relabel = Relabel {
+        done: Some(Some(lent)),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own]);
+    assert_eq!(judged.outcome, Outcome::Mismatched);
+}
+
+#[test]
+fn a_complete_done_with_no_info_behind_a_right_chunk_makes_its_get_mismatched() {
+    uninformed(None);
+}
+
+#[test]
+fn a_failed_done_with_no_info_behind_a_right_chunk_makes_its_get_mismatched() {
+    uninformed(Some(ReadStatus::DeviceError));
+}
+
+fn uninformed(status: Option<ReadStatus>) {
+    let own = relabeled(PLAIN, OBJECT).first;
+    let relabel = Relabel {
+        done: Some(None),
+        status,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own], "{status:?}");
+    assert_eq!(judged.outcome, Outcome::Mismatched, "{status:?}");
+}
+
+#[test]
+fn a_failed_done_with_no_info_and_no_chunk_reads_error() {
+    let small = Read { class: 0, ..OBJECT };
+    let plain = relabeled(PLAIN, small);
+    assert_eq!(plain.outcome, Outcome::Hit);
+    let relabel = Relabel {
+        unread: true,
+        done: Some(None),
+        status: Some(ReadStatus::DeviceError),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, small);
+    assert_eq!(judged.own, [plain.first]);
+    assert_eq!(judged.outcome, Outcome::Error);
+}
+
+#[test]
+fn a_failed_read_whose_chunk_passes_the_payload_its_info_states_is_mismatched() {
+    let failed = Relabel {
+        status: Some(ReadStatus::DeviceError),
+        ..PLAIN
+    };
+    assert_eq!(relabeled(failed, OBJECT).outcome, Outcome::Error);
+    let own = relabeled(PLAIN, OBJECT).first;
+    let short = relabeled(PLAIN, Read { class: 0, ..OBJECT }).first;
+    assert_eq!(differing(&short, &own), ["body_len"]);
+    assert!(short.payload_len() < own.payload_len());
+    let relabel = Relabel {
+        first: Some(short),
+        later: Some(short),
+        done: Some(Some(short)),
+        ..failed
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [own; 3]);
+    assert_eq!(judged.outcome, Outcome::Mismatched);
+}
+
+#[test]
+fn under_keep_hits_a_get_whose_chunk_states_another_range_leaves_no_verified_bytes() {
+    let keeps = Read {
+        keep: true,
+        ..OBJECT
+    };
+    let plain = relabeled(PLAIN, keeps);
+    let whole = Some(TWO_COMMANDS.staged());
+    assert_eq!((plain.outcome, plain.kept), (Outcome::Hit, whole));
+    let relabel = Relabel {
+        later_range: true,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, keeps);
+    assert_eq!(judged.moved, 1);
+    assert_eq!((judged.outcome, judged.kept), (Outcome::Mismatched, None));
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched() {
+    moved_range(false, OBJECT);
+}
+
+#[test]
+fn under_the_pool_a_later_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched()
+{
+    let pooled = Read {
+        pooled: true,
+        ..OBJECT
+    };
+    moved_range(false, pooled);
+}
+
+#[test]
+fn a_first_chunk_of_right_bytes_that_states_another_range_makes_its_get_mismatched() {
+    moved_range(true, OBJECT);
+}
+
+fn moved_range(first: bool, read: Read) {
+    assert_eq!(relabeled(PLAIN, read).outcome, Outcome::Hit, "{read:?}");
+    let relabel = Relabel {
+        first_range: first,
+        later_range: !first,
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, read);
+    assert_eq!(judged.moved, 1, "first {first}, {read:?}");
+    assert_eq!(
+        judged.outcome,
+        Outcome::Mismatched,
+        "first {first}, {read:?}"
+    );
+}
+
+/// `lent_to_later_chunks` requires `Mismatched` for the get of [`OBJECT`] whose later chunks carry the first-chunk `info` of `lender`'s get. The two infos must differ in exactly `members`.
+fn lent_to_later_chunks(lender: Read, members: &[&str]) {
+    let plain = relabeled(PLAIN, OBJECT);
+    assert_eq!(plain.outcome, Outcome::Hit, "{members:?}");
+    let lent = relabeled(PLAIN, lender).first;
+    assert_eq!(differing(&lent, &plain.first), members);
+    let relabel = Relabel {
+        later: Some(lent),
+        ..PLAIN
+    };
+    let judged = relabeled(relabel, OBJECT);
+    assert_eq!(judged.own, [plain.first], "{members:?}");
+    assert_eq!(judged.outcome, Outcome::Mismatched, "{members:?}");
+}
+
+fn differing(one: &VerifiedReadInfo, other: &VerifiedReadInfo) -> Vec<&'static str> {
+    let (left, right) = (one.identity(), other.identity());
+    [
+        ("key", left.key != right.key),
+        ("allocation", left.allocation != right.allocation),
+        ("session", left.session != right.session),
+        ("version", left.version != right.version),
+        ("metadata_len", one.metadata_len() != other.metadata_len()),
+        ("body_len", one.body_len() != other.body_len()),
+    ]
+    .into_iter()
+    .filter_map(|(member, differs)| differs.then_some(member))
+    .collect()
+}
+
+/// `ahead` counts the fills of other keys that precede the object's fill on a fresh rig.
+#[derive(Debug, Clone, Copy)]
+struct Read {
+    ahead: u64,
+    key: u64,
+    version: u64,
+    class: usize,
+    pooled: bool,
+    keep: bool,
+}
+
+const OBJECT: Read = Read {
+    ahead: 0,
+    key: 2,
+    version: 1,
+    class: 2,
+    pooled: false,
+    keep: false,
+};
+
+struct Judged {
+    outcome: Outcome,
+    first: VerifiedReadInfo,
+    own: Vec<VerifiedReadInfo>,
+    moved: usize,
+    kept: Option<usize>,
+}
+
+fn relabeled(relabel: Relabel, read: Read) -> Judged {
+    // With three slots, `window_of` returns `None` because `WINDOW` is four.
+    let mut tuned = Shape { keys: 2, ..wide(1) };
+    assert!(tuned.keys + 1 < crate::storage::free::WINDOW as u64);
+    tuned.classes.extend([TWO_COMMANDS, RESPLIT]);
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let pool = Pool::drawn(SEED, TWO_COMMANDS.staged(), super::ops::BLOCKS * 1024).unwrap();
+    let edges = (0..).find(|id| !pool.whole(*id)).unwrap();
+    let mut relabeled = Relabeled {
+        sim: &mut rig,
+        relabel,
+        last: None,
+        first: None,
+        own: Vec::new(),
+        moved: 0,
+    };
+    let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
+    let Read {
+        ahead,
+        key,
+        version,
+        class,
+        pooled,
+        keep,
+    } = read;
+    ops.pool = pooled.then_some(&pool);
+    ops.keep_hits = keep;
+    let fills = (0..ahead).map(|other| Request {
+        op: Op::Fill,
+        key: 100 + other,
+        version: 1,
+        class: 0,
+    });
+    let own = [Op::Fill, Op::Get].map(|op| Request {
+        op,
+        key,
+        version,
+        class,
+    });
+    let mut outcome = Outcome::Error;
+    for request in fills.chain(own) {
+        assert_eq!(ops.start(edges, request), None, "{request:?}");
+        let mut ended = Vec::new();
+        for _ in 0..65536 {
+            if !ended.is_empty() {
+                break;
             }
-            assert_eq!(ended, [(id, outcome)], "relabels {relabels}");
+            ops.step(&mut ended);
         }
-        drop(ops);
-        let _ = stop(&mut rig, tenure);
+        let [(_, ended)] = ended[..] else {
+            panic!("{request:?}: {ended:?}");
+        };
+        assert!(
+            request.op == Op::Get || ended == Outcome::Acked,
+            "{request:?}: {ended:?}"
+        );
+        outcome = ended;
+    }
+    let kept = ops.verified.take().map(|verified| verified.bytes.len());
+    drop(ops);
+    let Relabeled {
+        first, own, moved, ..
+    } = relabeled;
+    let _ = stop(&mut rig, tenure);
+    Judged {
+        outcome,
+        first: first.expect("the get's first chunk"),
+        own,
+        moved,
+        kept,
     }
 }
 
@@ -11137,17 +11565,8 @@ fn a_clean_stop_refused_at_the_authorization_s_staging_name_names_the_device_dir
     assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
 }
 
-#[test]
-fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_nothing() {
+fn submitted(rig: &Sim<'_>) -> Vec<(Operation, u64, u32)> {
     use crate::storage::device::sim::Captured as Seen;
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    stopped_clean_in(&mut rig, dir);
-    let storages = Storages::default();
-    let (record, tenure) = opened(&mut rig, dir, &storages);
-    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
     let capture = rig.control().unwrap().capture();
     assert!(!capture.overflow);
     let submitted = |event: &Seen| match event {
@@ -11157,6 +11576,22 @@ fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_no
         Seen::Delivered { .. } => None,
     };
     let commands: Vec<_> = capture.events.iter().filter_map(submitted).collect();
+    let whole = "the capture holds every command the attached device accepted";
+    assert_eq!(capture.accepted, commands.len() as u64, "{whole}");
+    commands
+}
+
+#[test]
+fn a_warm_restart_reads_the_two_root_slots_and_its_checkpoint_slot_and_writes_nothing() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    stopped_clean_in(&mut rig, dir);
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let commands = submitted(&rig);
     let read = |start, len| (Operation::Read, start, len);
     let restart = [read(0, 4096), read(4096, 4096), read(36864, 8192)];
     assert_eq!(commands, restart);
@@ -11932,11 +12367,7 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
         let ahead = |mark: &Mark| matches!(mark, Mark::Step(_, seen) if *seen == Some(before));
         assert!(marks[..end].iter().all(ahead), "{marks:?}");
         assert_eq!(unlinks(&marks), 2, "{marks:?}");
-        assert_eq!(
-            accepted(&rig) > before,
-            mutation.op == Op::Fill,
-            "{mutation:?}"
-        );
+        assert_eq!(accepted(&rig), before, "{mutation:?} reaches no write");
         assert_eq!(state::read(&device, &name).unwrap(), None);
         stop(&mut rig, tenure).unwrap();
     }

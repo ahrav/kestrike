@@ -129,6 +129,14 @@ impl Doubled {
             at_connect: None,
         }
     }
+
+    /// A double whose drivers state `limits`.
+    pub(super) fn limited(limits: ReservationLimits) -> Self {
+        Self {
+            limits,
+            ..Self::new()
+        }
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
@@ -227,6 +235,7 @@ pub(super) fn widened(shape: &Shape) -> Wide<'_> {
     Wide {
         shape,
         width: shape.concurrency,
+        cut: None,
     }
 }
 
@@ -473,6 +482,7 @@ where
     let wide = Wide {
         width: run.width.unwrap_or(shape.concurrency),
         shape: &shape,
+        cut: None,
     };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
@@ -860,7 +870,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
-        "seed": SEED, "keys": KEYS,
+        "seed": SEED, "keys": KEYS, "queue": null,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();
@@ -1543,7 +1553,10 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let connect = body(owner, opens, "\n    };\n");
     let handed = "_=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
                   started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
-                  Ok((capped,attacher))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((capped,attacher))=>{\
+                  let(stated,_)=queued(json!({}),granted(capped.attach_facts()));\
+                  *scope.queue.lock().unwrap_or_else(PoisonError::into_inner)=stated[\"\"].clone();\
+                  letcapped=inside.borrow_mut().wrap(capped,pair);\
                   Ok((Relayed::tapped(capped,tap),pair,attacher))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
@@ -1613,21 +1626,21 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (5, 3),
-        "the fresh start: the trait's, the device adapter's, and the three adapters that hand on their inner \
+        (6, 4),
+        "the fresh start: the trait's, the device adapter's, and the four adapters that hand on their inner \
          adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (5, 3),
-        "the restart's start: the trait's, the device adapter's, and the three adapters that hand on their \
+        (6, 4),
+        "the restart's start: the trait's, the device adapter's, and the four adapters that hand on their \
          inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (5, 3),
-        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
-         adapters', which hand on their inner adapter's"
+        (6, 4),
+        "the trait's method, the device adapter's, and the recording, the reading, the returned owner's and \
+         the held history's adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -1643,6 +1656,9 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
                      letmapped=mappings.nvme.filter(alone);\
                      Ok(mapped.map(|mapped|admitting(mapped,local,rig.depth)))";
     assert_eq!(direct.matches(admission).count(), 1, "{direct}");
+    let entry = "letpairs=AttachShape::queue_pairs(held.2.kind);\
+                 let(limits,config)=(self.limits,asked_of(rig.depth,Some(pairs)));";
+    assert_eq!(direct.matches(entry).count(), 1, "{direct}");
     let fresh = "letstarted=connected(rig,FRESH_REFUSED,|host,lock,registration|{\
                  connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)});\
                  shaped(rig,started?,storage)";
@@ -1654,6 +1670,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
     let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
     assert_eq!(admitting.matches(admit).count(), 1, "{admitting}");
+    let kind = "letconfig=asked_of(depth,Some(AttachShape::queue_pairs(mapped.kind)));";
+    assert_eq!(admitting.matches(kind).count(), 1, "{admitting}");
     let connected = body(owner, "\nfn connected<'a, 'l>(\n", "\n}\n");
     let steps = [
         "letregistered=ArenaRegistration::register(rig.env,rig.arena,policy);",
@@ -1884,6 +1902,7 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         let wide = Wide {
             shape: &shape,
             width,
+            cut: None,
         };
         sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
     };

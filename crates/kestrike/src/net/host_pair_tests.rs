@@ -1839,7 +1839,7 @@ fn the_record_fill_submits_a_write_refused_at_its_last_byte() {
     let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
     let buffers = arena_on(TestPlatform::heap(4096), 16, BUFFERS);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     assert_eq!(
         owner.volume_write_room() as u64,
@@ -1888,7 +1888,7 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
         .enumerate()
         .map(|(n, bytes)| (key(n as u8 + 1), RECORDS[n].1, bytes.as_slice()))
         .collect();
-    let (client_end, owner_end, net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
     let corpus = Corpus::written(fills_written(&owner, &control));
     let mut pump = Simulated {
@@ -1970,8 +1970,8 @@ fn put_scenario_over_the_simulated_owner(
         Releases::new(4, &mut budget).unwrap(),
     ];
     let faults = [Faults::default(); 2];
-    let (reader_end, reader_owner, reader_net) = network(64, 8384, SESSION, faults);
-    let (writer_end, writer_owner, writer_net) = network(64, 8384, SESSION + 1, faults);
+    let (reader_end, reader_owner, reader_net) = network(64, 8400, SESSION, faults);
+    let (writer_end, writer_owner, writer_net) = network(64, 8400, SESSION + 1, faults);
     // The second link's peer holds PUT permission.
     let (mut owner, control) = start(
         &storage,

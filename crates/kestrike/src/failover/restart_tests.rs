@@ -1505,6 +1505,8 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Bump(StoreError::Unavailable),
         Check::Bump(StoreError::Unknown),
         Check::Bump(StoreError::Refused(Refusal::Condition)),
+        Check::Confirm(StoreError::Unknown),
+        Check::Confirm(StoreError::Refused(Refusal::Condition)),
         Check::Bump(StoreError::Log),
         Check::Bump(StoreError::Regression(Regression::Value(Key::Shard(
             shard(),
@@ -1569,7 +1571,8 @@ fn a_restart_flips_only_on_observed_evidence() {
             | Check::FirstReport(_)
             | Check::Bump(_)
             | Check::Preempt(_)
-            | Check::SecondReport(_) => Class::Hold,
+            | Check::SecondReport(_)
+            | Check::Confirm(_) => Class::Hold,
             Check::Records(_)
             | Check::Deposed
             | Check::Fresh
@@ -1695,8 +1698,8 @@ fn crash_at_each_step() {
         let commits = store.0.borrow().commit_count(&Key::Shard(shard()));
         assert_eq!(
             commits as u32,
-            1 + final_attempts - n,
-            "{crash:?}: every commit after the creation raised E by one"
+            1 + final_attempts - n + activated.len() as u32,
+            "{crash:?}: every commit after the creation raised E by one or closed a start that took its tenure"
         );
     }
 }
@@ -2693,10 +2696,8 @@ fn preempts_the_standby_through_the_arm(volume: VolumeRecord) {
     assert_eq!(card.log, ARM);
     assert_eq!(card.preempted, [standby_pair().key]);
     let (version, record) = crate::storage::store_tests::stored(&store);
-    assert_eq!(
-        (version, record),
-        (before.0.next().unwrap(), shard_record(5))
-    );
+    let closed = before.0.next().and_then(|bumped| bumped.next());
+    assert_eq!((Some(version), record), (closed, shard_record(5)));
 }
 
 /// The lineage arm requires the volume record to list the pair holding the reservation at Report #1: an unrecorded
@@ -4837,6 +4838,34 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
         "{:?}",
         reached.result
     );
+}
+
+#[test]
+fn a_restart_of_a_record_with_no_checkpoint_takes_its_tenure_from_a_second_write_of_its_own() {
+    let named = crate::failover::records::NamedCheckpoint {
+        slot: 1,
+        session: crate::net::ownership::session_of(shard_of().generation.get() as u32, 4),
+        capture: 3,
+        units: 2,
+    };
+    for (checkpoint, writes) in [(None, 2), (Some(named), 1)] {
+        let record = ShardRecord {
+            checkpoint,
+            ..shard_record(4)
+        };
+        let store = store(record, volume_record());
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let seeded = commits();
+        let restarted = (restart().run(&mut client(&store), &sample(), &mut Card::new())).unwrap();
+        assert_eq!(commits() - seeded, writes, "{checkpoint:?}");
+        let stored = client(&store).read(Key::Shard(shard())).unwrap();
+        let bumped = ShardRecord {
+            attempts: 5,
+            ..record
+        };
+        assert_eq!(stored.value(), &bumped, "{checkpoint:?}");
+        assert_eq!(restarted.read(), &stored, "{checkpoint:?}");
+    }
 }
 
 /// `Plant::StartBeforeRecords` adds one start and takes none away. On passing records the unarmed restart starts its

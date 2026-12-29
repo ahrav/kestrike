@@ -69,12 +69,16 @@ fn stated(word: &str, place: &str) -> String {
 /// directory, `invariant`, and `step`, which is `--step recipe` for a case with a recipe and empty for any
 /// other.
 fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
+    verify_in("startingCase", case, invariant, step)
+}
+
+pub(super) fn verify_in(main: &str, case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
     let config = format!("{{dir}}/out/{case}/tlc.json");
     let words = [
         "verify",
         "case.qnt",
         "--main",
-        "startingCase",
+        main,
         "--server-endpoint",
         "127.0.0.1:{port}",
         "--backend",
@@ -357,7 +361,11 @@ pub(super) fn declared(case: &Object) -> String {
         other => panic!("{key} is a text: {other:?}"),
     };
     if word("command") == "tlc" {
-        format!("{} {}", word("expected"), word("invariant"))
+        let property = match member(case, "invariant") {
+            Value::Null => "temporal",
+            _ => "invariant",
+        };
+        format!("{} {}", word("expected"), word(property))
     } else {
         word("expected")
     }
