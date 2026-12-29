@@ -353,13 +353,13 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(keys:
         "each fill is published, none is refused and no roll starts: {left:?}"
     );
     // The client sends an `INVALIDATE` 63 ms after fill publication. The owner acknowledges the `INVALIDATE` after
-    // the page store completes. The page store takes one or two calls. The 83 ms bound includes the 63 ms before
-    // `INVALIDATE` and up to two 10 ms store calls, so changes for fills in the final 83 ms can remain
-    // unacknowledged at the stop.
-    let unanswered = (CACHED_ROUNDS + 2 * stepping.store_us / ROUND_US) / PACE;
+    // the page store completes. The page store takes one or two calls.
+    let unanswered = (CACHED_ROUNDS + 3 * stepping.store_us / ROUND_US) / PACE;
     assert!(
         left.acknowledged + unanswered >= fills,
-        "each change is acknowledged but the last {unanswered}: {left:?}"
+        "each change is acknowledged but the last {unanswered}: the changes of the fills of the last 93 ms, the 63 \
+         ms ahead of a change, the page store's two calls of 10 ms, and one call more where a step for a \
+         certified end stands ahead of the pages in the store lane: {left:?}"
     );
     let record = &left.record;
     assert_eq!(
