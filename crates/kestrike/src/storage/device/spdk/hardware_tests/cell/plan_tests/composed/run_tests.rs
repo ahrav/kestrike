@@ -259,7 +259,7 @@ super::cell::binding::head_form! {
 
     /// Rejects a composed run that leaves its journal closed, one whose passes free no block of a device that one host alone reaches, a restart that opens no journal behind the clean stop, and one that opens cold because the load left out the keys which the coverage pages exclude.
     #[test]
-    fn a_full_volume_under_the_plan_s_journal_turns_its_ring_on_nvme_and_ends_at_the_region_on_ebs() {
+    fn a_full_volume_under_the_plan_s_journal_turns_its_ring_on_nvme_and_on_ebs() {
         let nvme = |capacity: u64| {
             let mut facts = facts_for(capacity, 131_072);
             (facts.kind, _) = crate::host::plan::planned_shape("nvme");
@@ -303,8 +303,8 @@ super::cell::binding::head_form! {
 
         let ebs = |capacity: u64| Some(facts_for(capacity, 131_072));
         let (_, ran) = full_journaled("ebs", ebs);
-        let cut = ran.cell.cut.expect("the ebs journal ends");
-        assert_eq!(cut.what, "journal-full: region");
+        let cut = ran.cell.cut.map(|cut| cut.what);
+        assert_eq!(cut, None, "the ebs journal turns");
     }
 }
 

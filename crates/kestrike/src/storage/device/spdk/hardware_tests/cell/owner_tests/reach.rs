@@ -1660,9 +1660,9 @@ fn replaced_in_one_tenure(
     (acked, ended, counts)
 }
 
-/// Rejects a journal whose set takes no second use of a slot on a device that one host reaches: that tenure publishes into its four slots and ends as `journal-full`, as the tenure on a shared device does here.
+/// The tenure reuses its four journal slots to sustain more than four publications and acknowledge all `FILLS`.
 #[test]
-fn a_tenure_on_a_device_of_single_reach_turns_its_slots_and_its_region_and_one_of_shared_reach_ends() {
+fn a_tenure_turns_its_slots_and_its_region_on_a_device_of_single_reach_and_on_one_of_shared_reach() {
     const FILLS: u64 = 200_000;
     let (acked, ended, counts) = replaced_in_one_tenure(FILLS, true);
     assert_eq!((acked, ended.as_deref()), (FILLS, None), "{counts:?}");
@@ -1670,8 +1670,7 @@ fn a_tenure_on_a_device_of_single_reach_turns_its_slots_and_its_region_and_one_o
     assert_eq!((counts.quarantined, counts.refusals.full), (0, 0), "{counts:?}");
 
     let (acked, ended, counts) = replaced_in_one_tenure(FILLS, false);
-    let full = ended.as_deref().is_some_and(|ended| ended.starts_with("journal-full: "));
-    assert!(full && acked < FILLS, "{acked} fills, ended {ended:?}");
-    assert!(counts.publications <= 4, "{counts:?}");
+    assert_eq!((acked, ended.as_deref()), (FILLS, None), "{counts:?}");
+    assert!(counts.publications > 4, "{counts:?}");
 }
 }

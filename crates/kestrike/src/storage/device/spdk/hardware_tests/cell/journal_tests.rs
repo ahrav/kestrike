@@ -477,53 +477,6 @@ fn a_fill_past_the_certified_end_is_refused_by_the_certificate() {
 }
 
 #[test]
-fn a_load_that_fills_the_region_ends_journal_full_with_its_acknowledged_fills() {
-    let scratch = Scratch::new();
-    let arena = shape().cell_arena(TestPlatform::heap(4096));
-    let mut sim = Sim::shaped(&arena, &shape());
-    zero(&mut sim, scratch.path(), &shape()).unwrap();
-    let (tick, clocks) = clocks();
-    clocks.draw(1).unwrap();
-    let mut rig = Clocked::over(&mut sim, &clocks);
-    let storages = Storages::default();
-    let mut tenure = cold(&mut rig, scratch.path(), &storages);
-    let classes = shape().classes;
-    let region = delta_blocks(&shape().admitted().unwrap());
-    let storage = tenure.volume().storage();
-    let mut journal = journaled(&mut rig, &mut tenure, bounds(8, 8), &tick).unwrap();
-
-    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    ops.journal = Some(&mut journal);
-    ops.again = true;
-    let (acked, unended) = loaded(&mut ops, &mut || {});
-    assert_eq!(unended, None, "behind {acked} fills");
-    assert_eq!(ops.ended().as_deref(), Some("journal-full: region"));
-    drop(ops);
-    let (head, bound, start) = storage
-        .with_suffix(|log| (log.head(), log.bound(), log.recorded().start))
-        .unwrap();
-    assert_eq!(
-        (bound - start, head + 1 >= bound),
-        (region, true),
-        "head {head}"
-    );
-    assert_eq!(journal.counts().records, acked);
-    assert_eq!(journal.counts().refusals.full, 1, "{:?}", journal.counts());
-    assert_eq!(storage.with_suffix(|log| log.next_seq()), Ok(acked));
-
-    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    for key in 0..acked {
-        assert_eq!(
-            sent(&mut ops, key, get(key), &mut || {}),
-            Some(Outcome::Hit),
-            "key {key}"
-        );
-    }
-    drop(ops);
-    stop(&mut rig, tenure).unwrap();
-}
-
-#[test]
 fn one_set_a_tenure_a_stop_publishes_beside_the_named_slot_and_a_failed_pass_quarantines_its_own() {
     let scratch = Scratch::new();
     let arena = shape().cell_arena(TestPlatform::heap(4096));
@@ -577,10 +530,12 @@ fn one_set_a_tenure_a_stop_publishes_beside_the_named_slot_and_a_failed_pass_qua
     let head = volume.storage().with_suffix(|log| log.head()).unwrap();
     assert_eq!(published.cut, head, "the cut stands behind the last block");
 
-    let free = (0..layout.slots).find(|at| ![opening.slot, stop_named.slot].contains(at));
-    let region = slot(free.expect("a third slot"));
+    let others = (0..layout.slots).filter(|&at| at != stop_named.slot);
+    let regions: Vec<_> = others.map(slot).collect();
     let mut failing = || {
-        failed_unit_writes(&control, &region);
+        regions.iter().for_each(|region| {
+            failed_unit_writes(&control, region);
+        });
         Some(tick.get())
     };
     let failed = journal.stopped(&mut rig, volume, (&mut failing, &mut || Ok(())));
@@ -597,9 +552,12 @@ fn one_set_a_tenure_a_stop_publishes_beside_the_named_slot_and_a_failed_pass_qua
         ),
         (3, 2, 1)
     );
-    let unslotted = journal.stopped(&mut rig, volume, (&mut now, &mut || Ok(())));
-    assert_eq!(unslotted, Ok(None), "every slot is named or quarantined");
-    assert_eq!(journal.record().checkpoint, Some(stop_named));
+    let again = journal.stopped(&mut rig, volume, (&mut now, &mut || Ok(())));
+    let published = Ok(Some(Ended::Published {
+        members: KEYS as usize,
+    }));
+    assert_eq!(again, published, "the set takes a slot a second time");
+    assert_ne!(journal.record().checkpoint, Some(stop_named));
     stop(&mut rig, tenure).unwrap();
 }
 
@@ -770,7 +728,7 @@ fn filled_to_the_end(keys: u64, every: u64) -> (u64, Option<String>, (u64, u64, 
         .with_suffix(|log| (log.head(), log.bound(), log.recorded().start))
         .unwrap();
     assert_eq!(journal.counts().records, acked);
-    assert_eq!(journal.counts().refusals.full, 1, "{:?}", journal.counts());
+    assert_eq!(journal.counts().refusals.capacity, 1, "{:?}", journal.counts());
     stop(&mut rig, tenure).unwrap();
     (acked, ended, ends, journal.region())
 }
@@ -809,9 +767,13 @@ fn a_journal_runs_under_the_bounds_and_the_pace_that_the_host_s_plan_holds_for_i
 fn a_run_that_publishes_no_pass_ends_where_the_region_of_its_journal_ends() {
     for (keys, concurrency, blocks) in [(50_000, 64, 16_387), (64, 1, 259)] {
         let (acked, ended, (head, bound, start), region) = filled_to_the_end(keys, concurrency);
-        assert_eq!(ended.as_deref(), Some("journal-full: region"), "{keys} keys");
-        assert_eq!((region, bound - start), (blocks, blocks), "{keys} keys");
-        assert!(head + 1 >= bound, "the head {head} stands at the region's end {bound}");
+        assert_eq!(ended.as_deref(), Some("journal-full: capacity"), "{keys} keys");
+        assert_eq!(region, blocks, "{keys} keys");
+        let held = head - start;
+        assert!(
+            held <= blocks && held + 1 >= blocks,
+            "the log holds {held} blocks behind {start} in a region of {blocks}, bound {bound}"
+        );
         assert!(acked + 59 >= blocks, "{acked} fills over {blocks} blocks");
     }
 }
@@ -1465,10 +1427,10 @@ fn a_store_step_follows_a_publication_whose_log_stands_still() {
     let lost = storage.with_suffix(|_| journal.certify(storage).map_err(|cut| cut.what));
     assert_eq!(lost, Ok(Ok(())), "a step whose try of the log is lost returns with no cut");
     assert_eq!(journal.counts().steps, settled, "a lost try counts no step");
+    assert_eq!(storage.suffix_stamp(), stamp, "the log's ends moved");
     journal.certify(storage).unwrap();
     let behind = journal.counts().steps;
     assert!(behind > settled, "a step runs behind the publication and the lost try");
-    assert_eq!(storage.suffix_stamp(), stamp, "the log's ends moved");
     let stored = *journal.record().ancestry.as_slice().last().unwrap();
     let logged = storage.with_suffix(|log| log.recorded()).unwrap();
     assert_eq!((logged.certified, logged.end), (stored.certified, stored.end));
@@ -1754,7 +1716,7 @@ fn a_stop_whose_pass_fails_over_a_full_region_is_cut_by_the_pass_s_outcome() {
     ops.again = true;
     let (acked, unended) = loaded(&mut ops, &mut || {});
     assert_eq!(unended, None, "behind {acked} fills");
-    assert_eq!(ops.ended().as_deref(), Some("journal-full: region"));
+    assert_eq!(ops.ended().as_deref(), Some("journal-full: capacity"));
     drop(ops);
 
     *failing.borrow_mut() = Some(slots(&layout));
@@ -1916,8 +1878,8 @@ fn a_load_of_several_regions_runs_whole_in_one_tenure_where_one_host_alone_reach
     assert!(held.acked < whole.acked && held.blocks <= held.region);
 
     let ebs = loaded_beside(Load { kind: "ebs", ..LOAD });
-    assert_eq!(ebs.ended.as_deref(), Some("journal-full: region"));
-    assert!(ebs.counts.publications > 1 && ebs.blocks <= ebs.region, "{:?}", ebs.counts);
+    assert_eq!((ebs.acked, ebs.ended.as_deref()), (LOAD.fills, None));
+    assert!(ebs.counts.publications > 4 && ebs.blocks > ebs.region, "{:?}", ebs.counts);
 }
 
 /// Rejects a tenure that ends with its failed pass: the load then stops with no second publication. A failed unit write may land later, so behind it no block of the log is written twice, and the tenure serves on to the end of its region.

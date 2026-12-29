@@ -447,17 +447,17 @@ fn under_an_offer_in_every_turn_the_planned_stage_runs_at_the_fifth_turn_or_15_u
     assert_eq!(reached(5, 8), [1_015, 1_030], "15 us");
     assert_eq!(reached(3, 12), [1_015, 1_030], "15 us at the fifth turn");
     assert_eq!(reached(20, 3), [1_020, 1_040, 1_060], "each turn");
-    assert_eq!(calls_from(2_100, 1, 3, None), [2_101], "2,102 passes");
+    assert_eq!(calls_from(2_100, 1, 8, None), [2_105], "the fifth turn");
 }
 
 #[test]
 fn a_fill_that_waits_for_a_run_or_a_record_and_a_domain_short_of_a_mark_bring_the_planned_stage_in_their_turn()
  {
-    assert_eq!(calls_from(2_100, 1, 3, None), [2_101], "control");
+    assert_eq!(calls_from(2_100, 1, 3, None), [0u64; 0], "control");
     let kept = calls_from(2_100, 1, 3, Some((2, Play::Kept)));
-    assert_eq!(kept, [2_101, 2_102]);
+    assert_eq!(kept, [2_102]);
     let recordless = calls_from(2_100, 1, 3, Some((2, Play::Recordless)));
-    assert_eq!(recordless, [2_101, 2_102]);
+    assert_eq!(recordless, [2_102]);
 
     let storage = idle(Some(&TURN));
     let domain = storage.domain_report().expect("a domain");
