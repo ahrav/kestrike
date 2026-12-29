@@ -2,11 +2,15 @@
 //!
 //! REPORT-BOUNDED: the report stores counts, byte totals, tick times and typed states in fixed-size fields in the volume.
 
+use std::fmt;
+
+use super::super::checkpoint::SPLIT_WINDOWS;
 use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
 use super::super::recovery::LoadCause;
+use super::super::recovery::checkpoint::UnitDamage;
 use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
 
@@ -85,8 +89,8 @@ pub struct WarmReport {
     /// Slot units the device could not read.
     /// `unread_units` also counts a slot unit whose second read differs from its first (`Window::held`).
     pub unread_units: u32,
-    /// The first damage of the slot, which outranks the rest.
-    pub first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
+    pub failed_reads: FailedReads,
+    pub first_damage: Option<UnitDamage>,
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
@@ -126,6 +130,37 @@ pub struct WarmReport {
     pub reason: Option<ClockReason>,
     /// `cold_root` records the cold attach decision and can be `false` even when the warm root gate passes.
     pub cold_root: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FailedReads {
+    pub any: bool,
+    /// `first_units` names each distinct failed range by its first unit.
+    pub first_units: [Option<u32>; SPLIT_WINDOWS],
+}
+
+impl FailedReads {
+    pub fn count(&self) -> u32 {
+        self.first_units.iter().flatten().count() as u32
+    }
+
+    pub(super) fn named(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.count() {
+            0 => Ok(()),
+            count => write!(f, " failed_reads={count} failed_read_units={self}"),
+        }
+    }
+}
+
+impl fmt::Display for FailedReads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut named = self.first_units.iter().flatten();
+        match named.next() {
+            Some(first) => write!(f, "{first}")?,
+            None => return f.write_str("-"),
+        }
+        named.try_for_each(|unit| write!(f, ",{unit}"))
+    }
 }
 
 impl RecoveryReport {
@@ -193,7 +228,8 @@ struct Record {
 struct WarmRecord {
     failed_units: u32,
     unread_units: u32,
-    first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
+    failed_reads: FailedReads,
+    first_damage: Option<UnitDamage>,
     suffix_damage: u32,
     suffix_tails: u32,
     suffix_closed: u32,
@@ -278,7 +314,9 @@ impl Recorder {
             let unread = || damage.unread.iter().chain(&load.lost).copied();
             warm.unread_units = unread().count() as u32;
             warm.first_unread_unit = unread().min();
-            warm.first_damage = Some(damage.first);
+            let lost = load.lost.iter().min();
+            warm.first_damage =
+                Some(lost.map_or(damage.first, |&unit| UnitDamage::Unread { unit }));
         }
         warm.suffix_damage = load.suffix.damage.len() as u32;
         let tails = load.suffix.tails.iter();
@@ -299,6 +337,14 @@ impl Recorder {
         self.report.suffix_overlong = load.suffix.overlong;
     }
 
+    pub(super) fn warm_failed_reads(&mut self, failed: bool, alone: &[u32]) {
+        let failed_reads = &mut self.report.warm.failed_reads;
+        failed_reads.any |= failed;
+        for (name, unit) in failed_reads.first_units.iter_mut().zip(alone) {
+            *name = Some(*unit);
+        }
+    }
+
     pub(super) fn warm_rooted(&mut self, cold: bool) {
         self.report.cold_root = cold;
     }
@@ -306,7 +352,9 @@ impl Recorder {
     pub(super) fn warm_droppable(&self) -> bool {
         let report = &self.report;
         let caused = report.cause.is_some_and(LoadCause::droppable);
-        caused && report.warm.unread_units == 0 && report.suffix_missed == 0
+        let warm = &report.warm;
+        let read = warm.unread_units == 0 && !warm.failed_reads.any;
+        caused && read && report.suffix_missed == 0
     }
 
     pub(super) fn warm_converted(&mut self, omitted: u64, expired: u64) {
@@ -365,6 +413,7 @@ impl Recorder {
             warm: WarmReport {
                 failed_units: warm.failed_units,
                 unread_units: warm.unread_units,
+                failed_reads: warm.failed_reads,
                 first_damage: warm.first_damage,
                 suffix_damage: warm.suffix_damage,
                 suffix_tails: warm.suffix_tails,
@@ -489,7 +538,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let unread = super::open::Unread::of(&report);
                 super::OpenReason::refused(refusal, report.cause, report.reason, unread)
             }
-            outcome => super::OpenReason::Metadata(outcome),
+            outcome => {
+                let failed_reads = self.recovery.report().warm.failed_reads;
+                match outcome == super::super::MetadataOutcome::Bootstrapping
+                    && failed_reads.count() > 0
+                {
+                    true => super::OpenReason::Stopped(outcome, failed_reads),
+                    false => super::OpenReason::Metadata(outcome),
+                }
+            }
         }
     }
 

@@ -22,7 +22,7 @@ use super::held::Held;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
-use super::recovery::suffix::SuffixRefusal;
+use super::recovery::suffix::{SuffixRefusal, SuffixShort};
 use super::recovery::{
     Attachment, Capture, CaptureEntry, CaptureError, SideList, SideMark, Unvisited,
 };
@@ -473,6 +473,20 @@ fn history(verdict: Result<(), SuffixRefusal>) -> Result<(), FillReserveError> {
             Err(FillReserveError::HistoryFull)
         }
         Ok(()) | Err(SuffixRefusal::Body | SuffixRefusal::Queue | SuffixRefusal::Stalled) => Ok(()),
+    }
+}
+
+/// The journal's room for the records of `puts` PUTs as `log` stands
+/// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)): short as `Unopened` under a
+/// required log that never opened, which holds no layout, and as `Room` otherwise.
+/// [`Storage::suffix_admits`] and [`Storage::admits_prepare`] give this one answer.
+fn room(log: &mut super::recovery::suffix::SuffixLog, puts: u32) -> Result<(), SuffixShort> {
+    if log.admits_puts(u64::from(puts)) {
+        Ok(())
+    } else if log.required() && log.layout().is_none() {
+        Err(SuffixShort::Unopened)
+    } else {
+        Err(SuffixShort::Room)
     }
 }
 
@@ -983,16 +997,20 @@ impl<P: Platform> Storage<P> {
     /// or whose readiness refuses fills, is not asked for it, as there. The other verdicts refuse nothing here: a
     /// required log that never opened passes with its open, and the capacity the log holds and a reserved or
     /// certified end below it pass with a store step, so the room read next waits for each of them. Then the room
-    /// for the records of `puts` PUTs
-    /// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)), which is the value returned
-    /// and reads `false` under a required log that is not open.
+    /// for the records of `puts` PUTs, as [`suffix_admits`](Self::suffix_admits) reads it, which is the value
+    /// returned: short as [`SuffixShort::Unopened`] under a required log that never opened and as
+    /// [`SuffixShort::Room`] otherwise.
     /// A try that finds the mutex held or poisoned, and a storage in finalization, read no log: they refuse
-    /// nothing and return `true`. The answer reserves nothing, so the publication's append stays the guard.
+    /// nothing and return `Ok(Ok(()))`. The answer reserves nothing, so the publication's append stays the guard.
     ///
     /// # Errors
     ///
     /// `HistoryFull` where the widest record for `extents` extents would end at or past the tenure's bound.
-    pub(crate) fn admits_prepare(&self, extents: u32, puts: u32) -> Result<bool, FillReserveError> {
+    pub(crate) fn admits_prepare(
+        &self,
+        extents: u32,
+        puts: u32,
+    ) -> Result<Result<(), SuffixShort>, FillReserveError> {
         let asked = !self.is_closed() && self.readiness.fill_refusal().is_none();
         let read = self.with_suffix_counted(|log| {
             if asked {
@@ -1006,9 +1024,9 @@ impl<P: Platform> Storage<P> {
                     verdict => history(verdict)?,
                 }
             }
-            Ok(log.admits_puts(u64::from(puts)))
+            Ok(room(log, puts))
         });
-        read.unwrap_or(Ok(true))
+        read.unwrap_or(Ok(Ok(())))
     }
 
     /// `with_suffix_attached` holds the `capture` mutex while it reads the storage's attachment and runs `f` over
@@ -1072,9 +1090,8 @@ impl<P: Platform> Storage<P> {
     /// the capture mutex; `None` where the try finds the mutex held or poisoned and during finalization, when the
     /// room is unknown. A later change of the log can take the room behind this read, so a caller that admits by it
     /// still takes the log's own refusal at its record.
-    pub(crate) fn suffix_admits(&self, puts: u32) -> Option<bool> {
-        self.with_suffix_counted(|log| log.admits_puts(u64::from(puts)))
-            .ok()
+    pub(crate) fn suffix_admits(&self, puts: u32) -> Option<Result<(), SuffixShort>> {
+        self.with_suffix_counted(|log| room(log, puts)).ok()
     }
 
     pub(crate) fn members(&self) -> usize {

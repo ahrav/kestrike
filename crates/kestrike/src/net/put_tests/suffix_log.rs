@@ -41,7 +41,7 @@ use crate::storage::owner_fixture::{
 };
 use crate::storage::record::Crc32c;
 use crate::storage::volume_fixture::prefix_layout;
-use crate::storage::{CacheVersion, FillReserveError, Readiness, WorkBudget};
+use crate::storage::{CacheVersion, FillReserveError, Readiness, SuffixShort, WorkBudget};
 
 /// The delta blocks of the scenes' layout: the tenure's bound lies this many blocks past the log's start, as no
 /// scene's log turns but the one that ends its ring.
@@ -490,7 +490,7 @@ fn a_put_at_the_tenure_s_bound_ends_object_pressure_at_its_prepare() {
         assert_eq!(spend(&mut scene, REGION - 2), REGION - 1);
         assert_eq!(
             scene.storage.admits_prepare(1, 1),
-            Ok(false),
+            Ok(Err(SuffixShort::Room)),
             "the block below the bound is refused for no cause of the log, and the journal is short of room"
         );
         assert_eq!(spend(&mut scene, 1), REGION);
@@ -528,7 +528,10 @@ fn a_put_at_the_log_s_capacity_waits_for_its_room_and_publishes_once_a_sample_ra
                 scene.storage.admits_fill_record(1),
                 scene.storage.admits_prepare(1, 1)
             ),
-            (Err(FillReserveError::HistoryFull), Ok(false)),
+            (
+                Err(FillReserveError::HistoryFull),
+                Ok(Err(SuffixShort::Room))
+            ),
             "premise: the record would end at the capacity, which the PREPARE's read refuses for no cause of the \
              log and reads as a journal short of room"
         );
@@ -625,7 +628,7 @@ fn a_put_of_several_extents_short_of_the_journal_s_room_ends_object_pressure_at_
                 scene.storage.admits_fill_record(3),
                 scene.storage.suffix_admits(1)
             ),
-            (Ok(()), Some(false)),
+            (Ok(()), Some(Err(SuffixShort::Room))),
             "premise: the log takes the PUT's own record and holds no room for a widest one"
         );
         let before = scene.owner.put_report();
@@ -706,7 +709,7 @@ fn end_ring_at_its_bound(scene: &mut Scene<'_, '_>) {
     );
     assert_eq!(
         scene.storage.suffix_admits(1),
-        Some(true),
+        Some(Ok(())),
         "premise: the journal's room alone admits the PUT"
     );
 }
@@ -885,8 +888,8 @@ fn a_reservation_that_loses_its_try_of_the_capture_mutex_leaves_the_put_to_the_p
 /// published uploads of the largest charge leave less than a third's charge claimable, so the claim keeps a third
 /// PREPARE of the largest body waiting, and the end of its wait refuses it with `StoragePressure`. Under a required
 /// and unopened log the same PREPARE waits for the open and makes no claim: the end of its wait refuses it with
-/// `ObjectPressure`, counted for want of the journal's room and under no cause of the claim. Either refusal leaves
-/// the pool's ledger and its escrow as they stood.
+/// `Contended`, the status of a wait under a required log that never opened, counted for want of the journal's
+/// room and under no cause of the claim. Either refusal leaves the pool's ledger and its escrow as they stood.
 #[test]
 fn a_prepare_the_claim_would_refuse_ends_under_the_journal_s_cause_at_a_required_and_unopened_log()
 {
@@ -954,7 +957,7 @@ fn a_prepare_the_claim_would_refuse_ends_under_the_journal_s_cause_at_a_required
         (scene.storage.with_suffix(|log| log.hold(true))).expect("premise: a free capture mutex");
         assert_eq!(
             prepared(&mut scene, 4, 11),
-            Some(Status::ObjectPressure),
+            Some(Status::Contended),
             "the PREPARE waits for the open, and the end of its wait is the journal's"
         );
         let report = scene.owner.put_report();
