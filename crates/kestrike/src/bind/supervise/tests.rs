@@ -1236,6 +1236,31 @@ fn a_signal_s_label_stands_in_the_words_and_the_core_reads_no_label() {
     );
 }
 
+#[test]
+fn a_served_child_that_ends_unplanned_shows_its_successor_fault_and_one_that_ends_as_planned_rerun()
+{
+    exact_child::run(
+        "bind::supervise::tests::a_served_child_that_ends_unplanned_shows_its_successor_fault_and_one_that_ends_as_planned_rerun",
+        CHILD_DEADLINE,
+        || {
+            let shown = |acts: &[&'static str]| -> Vec<Option<Ended>> {
+                let asked = asked_over("supervise-unplanned", acts, acts.len(), &exited);
+                asked.into_iter().map(|(ended, _)| ended).collect()
+            };
+            let (rerun, fault) = (Some(Ended::Rerun), Some(Ended::Fault));
+            assert_eq!(shown(&["f=serving,x=3", "serve"]), [None, fault]);
+            assert_eq!(shown(&["f=serving,x=11", "serve"]), [None, rerun]);
+            assert_eq!(
+                shown(&["exit-3", "serve"]),
+                [None, rerun],
+                "no tenure served"
+            );
+            let kept = ["f=serving,x=3", "exit-1", "f=serving,x=11", "serve"];
+            assert_eq!(shown(&kept), [None, fault, fault, rerun]);
+        },
+    );
+}
+
 /// A `/proc` that cannot pass the descriptor module's checks makes no child (DESCRIPTOR-OR-NO-CHILD). With
 /// `openat2` answered `EACCES` on the case's thread, as a host's system call policy can answer it, the
 /// checks' first lookup beneath `/proc` is refused, and the launch answers as one that made no child: the
@@ -2261,7 +2286,7 @@ fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one
             assert_eq!(said, lines.concat());
             assert_eq!(cell.take_other_version(), 3);
             assert_eq!(cell.take_other_version(), 0);
-            let serving = status(run_of(&starts[1]), Phase::Serving, Some(Ended::Rerun));
+            let serving = status(run_of(&starts[1]), Phase::Serving, Some(Ended::Fault));
             assert_eq!(cell.take(), Some(serving));
             let told = [
                 "start 1",
