@@ -333,7 +333,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
 
 /// Two nodes of eight processors, two a core: `n` and `n + 8` share a core, and node 1 holds the odd numbers.
 #[test]
-fn seats_keep_the_owner_s_core_and_the_peer_s_core_to_themselves_on_the_owner_s_node() {
+fn seats_keep_the_owner_s_core_and_each_peer_s_core_to_themselves_on_the_owner_s_node() {
     let node = |cpu: u32| Some(cpu % 2);
     let core = |cpu: usize| Ok(vec![cpu % 8, cpu % 8 + 8]);
     let rest: Vec<usize> = (0..16).filter(|cpu| *cpu != 2).collect();
@@ -516,6 +516,7 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
     let cell = source.join("storage/device/spdk/hardware_tests/cell");
     let read = |path: std::path::PathBuf| std::fs::read_to_string(path).expect("a source");
     let files = [
+        "ahead.rs",
         "counted.rs",
         "loads.rs",
         "loads_tape.rs",

@@ -31,6 +31,34 @@ pub(crate) struct Wire {
     pub(crate) config: OwnerConfig,
 }
 
+impl Wire {
+    /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
+    pub(super) fn bounds(&self) -> (u32, [u32; 3]) {
+        let slots = self.config.caps.slots.min(self.config.peer_requests).max(1);
+        let puts = &self.config.put;
+        let bounds = [
+            slots.saturating_sub(self.config.peer_put_reserve),
+            puts.peer_puts.saturating_sub(puts.peer_small_puts),
+            puts.peer_small_puts,
+        ];
+        (slots, bounds)
+    }
+
+    /// The share that `planned` takes a place of.
+    pub(super) fn kind(&self, classes: &[Class], planned: &Planned) -> Result<usize, String> {
+        let class = (classes.get(usize::from(planned.class)))
+            .filter(|class| class.staged() == planned.body.1 as usize)
+            .ok_or_else(|| format!("a send's class {} does not split its bytes", planned.class))?;
+        let small =
+            FragmentGeometry::fragments(class.staged() as u64) <= u64::from(SMALL_FRAGMENTS);
+        Ok(match planned.op {
+            Op::Fill if small && self.config.put.peer_small_puts > 0 => SMALL,
+            Op::Fill => LARGE,
+            Op::Get | Op::Invalidate => GETS,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Event {
     kind: u8,
@@ -189,12 +217,15 @@ pub(crate) struct Setup<'e> {
     pub(crate) classes: &'e [Class],
     /// One processor carries both sessions on one thread; two carry one session each.
     pub(crate) cpus: Vec<usize>,
+    /// Whether the sessions lay each body ahead of its fill (`ahead`) or run the product's client.
+    pub(crate) ahead: bool,
 }
 
 const OPENING: u8 = 1;
-const READY: u8 = 2;
+pub(super) const READY: u8 = 2;
 
 const LEAD_NS: u64 = 2_000_000;
+const NEAR_NS: u64 = 2_000;
 const WAIT_US: u64 = 10_000_000;
 const INVALIDATE_WAIT_US: u64 = 1_000_000;
 const TTL_MS: u32 = 3_600_000;
@@ -212,7 +243,7 @@ struct Mail {
 }
 
 #[derive(Default)]
-struct Shared {
+pub(super) struct Shared {
     go: AtomicBool,
     stop: AtomicBool,
     state: AtomicU8,
@@ -223,6 +254,51 @@ struct Shared {
 impl Shared {
     fn mail(&self) -> std::sync::MutexGuard<'_, Mail> {
         self.mail.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    /// Whether the sessions were asked for and are not all active yet.
+    pub(super) fn opening(&self) -> bool {
+        self.state.load(Ordering::Relaxed) != READY && self.go.load(Ordering::Acquire)
+    }
+
+    pub(super) fn reach(&self, state: u8) {
+        self.state.store(state, Ordering::Release);
+    }
+
+    pub(super) fn offered(&self) -> Option<Phase> {
+        let phase = self.mail().offer.take()?;
+        for most in &self.most {
+            most.store(0, Ordering::Relaxed);
+        }
+        Some(phase)
+    }
+
+    pub(super) fn held(&self, kind: usize, count: u32) {
+        self.most[kind].fetch_max(count, Ordering::Relaxed);
+    }
+
+    /// Answers what is left of `phase`, or of an offer that no thread took, as unanswered and refuses further offers.
+    pub(super) fn leave(&self, phase: Option<Phase>) {
+        let mut mail = self.mail();
+        mail.gone = true;
+        let Some(phase) = phase.or_else(|| mail.offer.take()) else {
+            return;
+        };
+        let unsent = Answer {
+            sent: 0,
+            first_data: 0,
+            end: 0,
+            own: 0,
+            copied: false,
+            end_kind: End::Unanswered,
+        };
+        let rest = phase.answers.into_iter().skip(phase.published);
+        mail.answers
+            .extend(rest.map(|answer| answer.unwrap_or(unsent)));
     }
 }
 
@@ -240,6 +316,7 @@ impl<'s> Peer<'s> {
             bodies,
             classes,
             cpus,
+            ahead,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
@@ -257,6 +334,7 @@ impl<'s> Peer<'s> {
             let thread = std::thread::Builder::new()
                 .name("cell-peer".to_owned())
                 .spawn_scoped(scope, move || {
+                    let run = if ahead { super::ahead::run } else { run };
                     if let Err(failed) = run(theirs, &wire, (bodies, classes), cpu, &state) {
                         state.mail().failed.get_or_insert(failed);
                     }
@@ -318,27 +396,115 @@ struct Flight {
 }
 
 /// One thread's sends of a phase: every `stride`-th of `sends` from `first` on.
-struct Phase {
+pub(super) struct Phase {
     begin: u64,
     sends: Arc<[Planned]>,
     first: usize,
     stride: usize,
-    next: usize,
+    pub(super) next: usize,
     answers: Vec<Option<Answer>>,
     published: usize,
-    closed: bool,
+    pub(super) closed: bool,
     waiting: [VecDeque<usize>; 3],
 }
 
 impl Phase {
-    fn send(&self, at: usize) -> Planned {
+    pub(super) fn send(&self, at: usize) -> Planned {
         self.sends[self.first + at * self.stride]
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.answers.len()
+    }
+
+    /// The planned instant of the next send, `u64::MAX` behind the last.
+    pub(super) fn next_due(&self) -> u64 {
+        match self.next < self.len() {
+            true => self.begin.saturating_add(self.send(self.next).at),
+            false => u64::MAX,
+        }
+    }
+
+    /// Waits for the next planned instant where it lies less than `NEAR_NS` behind `now`, and returns the clock's last reading.
+    pub(super) fn near(&self, mut now: u64) -> Result<u64, String> {
+        let due = self.next_due();
+        while now < due && due - now < NEAR_NS {
+            std::hint::spin_loop();
+            now = loads::clock().ok_or("the load's clock gave no reading")?;
+        }
+        Ok(now)
+    }
+
+    /// Starts each send that is due at `now` and finds a place. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
+    pub(super) fn admit(
+        &mut self,
+        now: u64,
+        kind_of: impl Fn(&Planned) -> Result<usize, String>,
+        mut start: impl FnMut(usize, Planned, usize) -> bool,
+    ) -> Result<bool, String> {
+        let mut admitted = false;
+        while self.next_due() <= now {
+            let (at, planned) = (self.next, self.send(self.next));
+            let kind = kind_of(&planned)?;
+            if !self.closed {
+                self.waiting[kind].push_back(at);
+            } else if start(at, planned, kind) {
+                admitted = true;
+            } else {
+                break;
+            }
+            self.next += 1;
+        }
+        for kind in [GETS, LARGE, SMALL] {
+            while let Some(&at) = self.waiting[kind].front() {
+                if !start(at, self.send(at), kind) {
+                    break;
+                }
+                self.waiting[kind].pop_front();
+                admitted = true;
+            }
+        }
+        Ok(admitted)
+    }
+
+    pub(super) fn answer(&mut self, send: usize, answer: Answer) {
+        self.answers[send] = Some(answer);
+    }
+
+    /// Hands on the answers that stand in the sends' order, and returns whether every send has one.
+    pub(super) fn publish(&mut self, shared: &Shared) -> bool {
+        let from = self.published;
+        while self
+            .answers
+            .get(self.published)
+            .is_some_and(Option::is_some)
+        {
+            self.published += 1;
+        }
+        if self.published != from {
+            let ready = self.answers[from..self.published].iter().flatten();
+            shared.mail().answers.extend(ready);
+        }
+        self.published == self.len()
     }
 }
 
-const GETS: usize = 0;
-const LARGE: usize = 1;
-const SMALL: usize = 2;
+pub(super) fn seat(cpu: Option<usize>) -> Result<(), String> {
+    let Some(cpu) = cpu else {
+        return Ok(());
+    };
+    let refused = CpuSet::from_cpus(&[cpu])
+        .ok_or_else(|| format!("the peer's processor {cpu} is outside a seat's range"))?
+        .seat_current()
+        .map_err(|error| format!("the peer's seat on processor {cpu}: {error}"))?;
+    refused.map_or(Ok(()), |error| {
+        Err(format!("the peer's memory policy: {error}"))
+    })
+}
+
+pub(super) const GETS: usize = 0;
+pub(super) const LARGE: usize = 1;
+pub(super) const SMALL: usize = 2;
 
 fn wire_status(status: crate::net::Status) -> End {
     match status {
@@ -361,16 +527,8 @@ fn run(
     cpu: Option<usize>,
     shared: &Shared,
 ) -> Result<(), String> {
-    if let Some(cpu) = cpu {
-        let refused = CpuSet::from_cpus(&[cpu])
-            .ok_or_else(|| format!("the peer's processor {cpu} is outside a seat's range"))?
-            .seat_current()
-            .map_err(|error| format!("the peer's seat on processor {cpu}: {error}"))?;
-        if let Some(error) = refused {
-            return Err(format!("the peer's memory policy: {error}"));
-        }
-    }
-    let slots = wire.config.caps.slots.min(wire.config.peer_requests).max(1);
+    seat(cpu)?;
+    let (slots, bounds) = wire.bounds();
     let window = wire.config.caps.window.max(1);
     let boxes = slots.saturating_mul(window).min(BOXES);
     let reserve = 2 * BATCH;
@@ -478,14 +636,9 @@ fn run(
             held: [0; 3],
         });
     }
-    let puts = &wire.config.put;
-    let bounds = [
-        slots.saturating_sub(wire.config.peer_put_reserve),
-        puts.peer_puts.saturating_sub(puts.peer_small_puts),
-        puts.peer_small_puts,
-    ];
     let mut turn = Turn {
         sessions,
+        wire,
         slots,
         bounds,
         bodies,
@@ -512,6 +665,7 @@ fn run(
 
 struct Turn<'m, 'e> {
     sessions: Vec<Session<'m>>,
+    wire: &'e Wire,
     slots: u32,
     bounds: [u32; 3],
     bodies: &'e [u8],
@@ -540,38 +694,36 @@ impl Turn<'_, '_> {
         self.retiring
             .retain(|(session, id)| !sessions[*session].client.retire(*id));
         if self.phase.is_none()
-            && let Some(phase) = shared.mail().offer.take()
+            && let Some(phase) = shared.offered()
         {
-            for most in &shared.most {
-                most.store(0, Ordering::Relaxed);
-            }
             self.phase = Some(phase);
         }
         let Some(mut phase) = self.phase.take() else {
             return Ok(());
         };
-        let admitted = self.admit(&mut phase, now, now_us)?;
-        for (kind, most) in shared.most.iter().enumerate() {
-            let held = self.sessions.iter().map(|session| session.held[kind]).sum();
-            most.fetch_max(held, Ordering::Relaxed);
+        let now = loads::clock().ok_or("the load's clock gave no reading")?;
+        let now = phase.near(now)?;
+        let now_us = now / 1_000;
+        let (wire, classes, begin) = (self.wire, self.classes, phase.begin);
+        let admitted = phase.admit(
+            now,
+            |planned| wire.kind(classes, planned),
+            |send, planned, kind| self.start((send, begin), planned, kind, now_us),
+        )?;
+        if admitted {
+            for session in &mut self.sessions {
+                Client::poll(&mut session.client, now_us);
+            }
+            self.note();
+        }
+        for kind in [GETS, LARGE, SMALL] {
+            let held = self.sessions.iter().map(|session| session.held[kind]);
+            shared.held(kind, held.sum());
         }
         if stirred || admitted {
             self.progress(&mut phase, now_us)?;
         }
-        let from = phase.published;
-        while phase
-            .answers
-            .get(phase.published)
-            .is_some_and(Option::is_some)
-        {
-            phase.published += 1;
-        }
-        if phase.published != from {
-            let mut mail = shared.mail();
-            mail.answers
-                .extend(phase.answers[from..phase.published].iter().flatten());
-        }
-        if phase.published != phase.answers.len() {
+        if !phase.publish(shared) {
             self.phase = Some(phase);
         }
         Ok(())
@@ -649,67 +801,16 @@ impl Turn<'_, '_> {
         }
     }
 
-    fn class(&self, planned: &Planned) -> Result<Class, String> {
-        let class = self.classes.get(usize::from(planned.class)).copied();
-        class
-            .filter(|class| class.staged() == planned.body.1 as usize)
-            .filter(|class| {
-                u32::try_from(class.metadata).is_ok() && u32::try_from(class.body).is_ok()
-            })
-            .ok_or_else(|| format!("a send's class {} does not split its bytes", planned.class))
-    }
-
-    fn admit(&mut self, phase: &mut Phase, now: u64, now_us: u64) -> Result<bool, String> {
-        let mut admitted = false;
-        while phase.next < phase.answers.len() {
-            let planned = phase.send(phase.next);
-            if phase.begin.saturating_add(planned.at) > now {
-                break;
-            }
-            let kind = self.kind(&planned)?;
-            if phase.closed {
-                if !self.start(phase, phase.next, kind, now_us)? {
-                    break;
-                }
-                admitted = true;
-            } else {
-                phase.waiting[kind].push_back(phase.next);
-            }
-            phase.next += 1;
-        }
-        for kind in [GETS, LARGE, SMALL] {
-            while let Some(&send) = phase.waiting[kind].front() {
-                if !self.start(phase, send, kind, now_us)? {
-                    break;
-                }
-                phase.waiting[kind].pop_front();
-                admitted = true;
-            }
-        }
-        Ok(admitted)
-    }
-
-    fn kind(&self, planned: &Planned) -> Result<usize, String> {
-        let staged = self.class(planned)?.staged() as u64;
-        let small = FragmentGeometry::fragments(staged) <= u64::from(SMALL_FRAGMENTS);
-        Ok(match planned.op {
-            Op::Fill if small && self.bounds[SMALL] > 0 => SMALL,
-            Op::Fill => LARGE,
-            Op::Get | Op::Invalidate => GETS,
-        })
-    }
-
     fn start(
         &mut self,
-        phase: &Phase,
-        send: usize,
+        (send, begin): (usize, u64),
+        planned: Planned,
         kind: usize,
         now_us: u64,
-    ) -> Result<bool, String> {
-        let planned = phase.send(send);
-        let class = self.class(&planned)?;
+    ) -> bool {
+        let class = self.classes[usize::from(planned.class)];
         let (metadata, body) = (class.metadata as u32, class.body as u32);
-        let due_us = (phase.begin.saturating_add(planned.at) / 1_000).min(now_us);
+        let due_us = (begin.saturating_add(planned.at) / 1_000).min(now_us);
         for turn in 0..self.sessions.len() {
             let at = (send + turn) % self.sessions.len();
             let session = &mut self.sessions[at];
@@ -760,9 +861,9 @@ impl Turn<'_, '_> {
             });
             self.flights[slot] = Some(flight);
             self.keys.entry(planned.key).or_default().push(slot);
-            return Ok(true);
+            return true;
         }
-        Ok(false)
+        false
     }
 
     fn closed(&self) -> bool {
@@ -777,23 +878,7 @@ impl Turn<'_, '_> {
             }
             phase
         });
-        let mut mail = shared.mail();
-        mail.gone = true;
-        let (answered, published) = match phase.or_else(|| mail.offer.take()) {
-            Some(phase) => (phase.answers, phase.published),
-            None => (Vec::new(), 0),
-        };
-        let unsent = Answer {
-            sent: 0,
-            first_data: 0,
-            end: 0,
-            own: 0,
-            copied: false,
-            end_kind: End::Unanswered,
-        };
-        let rest = answered.into_iter().skip(published);
-        mail.answers
-            .extend(rest.map(|answer| answer.unwrap_or(unsent)));
+        shared.leave(phase);
     }
 
     fn progress(&mut self, phase: &mut Phase, now_us: u64) -> Result<(), String> {

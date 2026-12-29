@@ -5,6 +5,14 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the command that runs the shipped owner in the cell alone starts the peer"
+    )
+)]
+pub(super) mod ahead;
 pub(super) mod arrival;
 #[cfg(test)]
 mod arrival_tests;

@@ -86,17 +86,27 @@ fn send(op: Op, key: u8, class: u8) -> Planned {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Asked {
     rings: (u32, u32),
     fenced: bool,
     stranger: bool,
+    ahead: bool,
 }
 
 const PLAIN: Asked = Asked {
     rings: (16, 64),
     fenced: true,
     stranger: false,
+    ahead: false,
 };
+
+/// Runs `body` under the product's client, then under the sessions that lay bodies ahead.
+fn each(asked: Asked, body: impl Fn(Scene<'_, '_, '_, '_>)) {
+    for ahead in [false, true] {
+        scene(Asked { ahead, ..asked }, &body);
+    }
+}
 
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     let bodies = bodies();
@@ -151,6 +161,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             bodies: &bodies,
             classes: &CLASSES,
             cpus: Vec::new(),
+            ahead: asked.ahead,
         };
         body(Scene {
             owner,
@@ -168,7 +179,7 @@ fn ready(scene: &mut Scene<'_, '_, '_, '_>) {
 
 #[test]
 fn a_fill_a_hit_and_an_invalidate_cross_the_rings() {
-    scene(PLAIN, |mut scene| {
+    each(PLAIN, |mut scene| {
         ready(&mut scene);
         let fill = scene.answered(&[send(Op::Fill, 1, 0)])[0];
         assert_eq!(fill.end_kind, End::Stored);
@@ -194,7 +205,7 @@ fn an_invalidate_the_owner_drops_is_unanswered_at_its_bound() {
         fenced: false,
         ..PLAIN
     };
-    scene(asked, |mut scene| {
+    each(asked, |mut scene| {
         ready(&mut scene);
         let answer = scene.answered(&[send(Op::Invalidate, 1, 0)])[0];
         assert_eq!((answer.end_kind, answer.end), (End::Unanswered, 0));
@@ -209,7 +220,7 @@ fn rings_of_one_buffer_and_one_datagram_hold_both_sides_back_and_lose_nothing() 
         rings: (2, 1),
         ..PLAIN
     };
-    scene(asked, |mut scene| {
+    each(asked, |mut scene| {
         ready(&mut scene);
         for op in [Op::Fill, Op::Get] {
             let sends: Vec<_> = (1..=6).map(|key| send(op, key, key % 2)).collect();
@@ -230,7 +241,7 @@ fn frames_under_another_key_are_refused_as_unauthenticated_and_open_no_session()
         stranger: true,
         ..PLAIN
     };
-    scene(asked, |mut scene| {
+    each(asked, |mut scene| {
         let refused = DropReason::Unauthenticated as usize;
         scene.turn_until(|scene| {
             assert_eq!(scene.peer.ready(), Ok(false));
@@ -243,7 +254,7 @@ fn frames_under_another_key_are_refused_as_unauthenticated_and_open_no_session()
 
 #[test]
 fn an_owner_stopped_under_way_gets_its_buffers_back_and_each_send_an_answer() {
-    scene(PLAIN, |mut scene| {
+    each(PLAIN, |mut scene| {
         ready(&mut scene);
         let sends: Vec<_> = (1..=40).map(|key| send(Op::Fill, key, key % 2)).collect();
         scene.peer.offer(&sends).expect("the peer takes the phase");

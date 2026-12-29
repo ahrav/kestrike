@@ -48,6 +48,8 @@ pub(crate) struct Turned {
     answers: Option<PathBuf>,
     said: Said,
     plays: Option<Plays>,
+    /// Whether the peers lay each body ahead of its fill or run the product's client.
+    ahead: bool,
 }
 
 const YOUNG: &str = "YOUNG_KEYS";
@@ -58,6 +60,7 @@ const ANSWERS: &str = "ANSWERS";
 const TRIMMED: &str = "SINCE_TRIM_BYTES";
 const BESIDE: &str = "BESIDE_RELEASE";
 const PLAYS: &str = "PLAYS";
+const PEER: &str = "PEER";
 
 fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     let word =
@@ -98,6 +101,11 @@ fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         plays: (word(PLAYS))
             .map(|said| Plays::worded(&said).ok_or_else(|| refused(PLAYS, Plays::RULE)))
             .transpose()?,
+        ahead: match word(PEER).as_deref() {
+            None | Some("ahead") => true,
+            Some("client") => false,
+            Some(_) => return Err(refused(PEER, "ahead or client")),
+        },
     }))
 }
 
@@ -117,6 +125,7 @@ struct Dialed<'s, 'e> {
     bodies: &'e [u8],
     classes: &'e [Class],
     cpus: Vec<usize>,
+    ahead: bool,
     peer: Option<Peer<'s>>,
 }
 
@@ -151,6 +160,7 @@ impl loads::Peer for Dialed<'_, '_> {
                 bodies: self.bodies,
                 classes: self.classes,
                 cpus: std::mem::take(&mut self.cpus),
+                ahead: self.ahead,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
@@ -199,7 +209,7 @@ pub(super) fn played<R: Send>(
         true => Err("the owner's life ended ahead of the load's stop".to_owned()),
         false => Ok(()),
     };
-    let (cpus, aside) = (seats.peers.clone(), seats.recovery);
+    let (cpus, ahead, aside) = (seats.peers.clone(), seats.ahead, seats.recovery);
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
@@ -216,6 +226,7 @@ pub(super) fn played<R: Send>(
                     bodies,
                     classes,
                     cpus,
+                    ahead,
                     peer: None,
                 };
                 let mut peer = Played::over(&marked, peer, keep);
@@ -332,6 +343,7 @@ pub(super) fn seated(
         recovery: CpuSet::from_cpus(&free).ok_or("seats: a processor is beyond the mask")?,
         node,
         peers,
+        ahead: true,
     })
 }
 
@@ -377,7 +389,10 @@ fn turn(
         }
     };
     let node = |cpu| super::binding::node_of(cpu);
-    let seats = seated(cpus.owner(), cpus.recovery(), &node, &core)?;
+    let seats = Seats {
+        ahead: turned.ahead,
+        ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
+    };
     let largest = phases.shape.classes.iter().map(|class| class.body).max();
     let sizes = Sizes {
         volume_bytes: bytes,

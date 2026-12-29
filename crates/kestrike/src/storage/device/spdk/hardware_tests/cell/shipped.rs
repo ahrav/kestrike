@@ -183,6 +183,7 @@ pub(super) struct Seats {
     pub recovery: CpuSet,
     pub node: Option<u32>,
     pub peers: Vec<usize>,
+    pub ahead: bool,
 }
 
 impl Seats {
@@ -192,6 +193,7 @@ impl Seats {
             recovery: CpuSet::empty(),
             node: None,
             peers: Vec::new(),
+            ahead: true,
         }
     }
 }
@@ -1106,6 +1108,10 @@ where
             "checks": product.body_check_cpus(),
             "lane_and_recovery": seats.recovery.cpus().collect::<Vec<_>>(),
             "peers": seats.peers,
+            "peers_run": match seats.ahead {
+                true => "frames laid ahead",
+                false => "the product's client",
+            },
             "node": seats.node,
         }),
         work,

@@ -588,8 +588,6 @@ pub use fetch::{
     FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
     OutcomeCounts, Releases, Terminal, Wanted,
 };
-#[cfg(any(test, feature = "measure"))]
-pub(crate) use frame::KEY_AT;
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError,
     HEADER_TAG_INPUT_LEN, HEADER_TAG_LABEL, Header, HeaderTagInput, Kind, MAGIC, MAX_SLOT_CAP,
@@ -597,6 +595,8 @@ pub use frame::{
     parse, seal,
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use frame::{KEY_AT, encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
 pub use geometry::{
@@ -634,6 +634,8 @@ pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
     RequestTable,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use serve::header as frame_header;
 pub use serve::{
     Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,
     Serve, ServeConfig, ServeCore, ServeReport,

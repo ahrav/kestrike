@@ -473,6 +473,12 @@ impl Inside<'_> {
         &self.port.rings.lanes[self.port.lane]
     }
 
+    /// The posted buffers that `acquire` can still return.
+    pub(crate) fn posted(&self) -> usize {
+        let posted = self.lane().posted.0.load(Ordering::Acquire);
+        usize::try_from(posted - self.port.taken).unwrap_or(usize::MAX)
+    }
+
     pub(crate) fn acquire(&mut self) -> Option<Posted> {
         let lane = self.lane();
         if self.port.taken == lane.posted.0.load(Ordering::Acquire) {
