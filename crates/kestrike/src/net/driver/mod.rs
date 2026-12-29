@@ -60,7 +60,7 @@ pub(in crate::net) mod hub;
 mod invalidates;
 mod occupied;
 #[cfg(test)]
-mod occupied_tests;
+test_module! { mod occupied_tests; }
 mod operation;
 mod policy;
 mod router;

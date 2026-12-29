@@ -7662,3 +7662,40 @@ fn a_paired_path_attribute_out_of_the_checkout_ends_the_check_with_exit_2() {
     );
     assert_eq!(*member(&report, "excluded"), names(&[STEPS, planted_file]));
 }
+
+/// A sibling that the crate's `mod.rs` brings in ahead of `storage` under `#[macro_use]` defines the wrapping
+/// macro with other tokens. The model of a Loom test stands in `storage` beside valid calls, by a plain
+/// declaration and in a file that is present: the catalog's lookup gives no source for it there, as the
+/// classification of the same check takes no call, and gives it where the sibling defines another macro.
+#[test]
+fn the_catalog_s_lookups_take_a_wrap_by_the_verdict_of_the_classification() {
+    const ROOT: &str = "crates/kestrike/src/mod.rs";
+    const LEAF: &str = "crates/kestrike/src/replay_trace.rs";
+    let test = "storage::fill_model::two_owners_on_one_key_and_a_servicer";
+    let (ahead, brought) = (
+        "\nmod replay_trace;\n",
+        "\n#[macro_use]\nmod replay_trace;\n",
+    );
+    let root = committed(ROOT);
+    assert!(root.find(ahead) < root.find("\npub mod storage;\n"));
+    let shadow = |name: &str| {
+        let shadowed = format!("{}macro_rules! {name} {{ () => {{}}; }}\n", committed(LEAF));
+        checked(vec![
+            (ROOT, text(root.replace(ahead, brought))),
+            (LEAF, text(shadowed)),
+        ])
+    };
+    let (report, code) = shadow("test_module");
+    let line = committed(LEAF).matches('\n').count() + 1;
+    let place = format!("{LEAF}:{line}: the name `test_module` elsewhere");
+    assert_eq!(under_the_stop(&report, &place), Vec::<String>::new());
+    let missing = format!("no model source of {test} can be read");
+    assert!(
+        messages_of(&report, "reference")
+            .iter()
+            .any(|message| message.ends_with(&missing)),
+        "{report:?}"
+    );
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(shadow("other_module"), checked(vec![]));
+}
