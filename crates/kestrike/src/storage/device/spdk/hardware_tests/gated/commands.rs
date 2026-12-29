@@ -643,12 +643,6 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-/// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both and
-/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills that
-/// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
-/// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
-/// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
-/// that the tenure's own check would refuse behind its bind.
 /// What [`shaped`] reads for a command: the workload's admitted bytes, the pattern's acts, the tenure's shape and
 /// what the directory's cut record states of PUTs and fills.
 struct Shaped {
@@ -689,6 +683,13 @@ fn shaped(
     })
 }
 
+/// `carried` returns the tenure's pattern and its PUT width once the sizing and the storage carry both and the
+/// tenure's arena holds the storage's fills. The pattern is the workload's acts and, beside `streaming`, the
+/// stream's refills that `crash` counts. The width is the count of PUTs that the directory's cut record states
+/// where one stands, and otherwise the concurrency that the workload's admitted bytes state. The exercise's shape
+/// keeps its own concurrency, and the sizing reads the width beside it. The tenure places the arena of that
+/// shape's pool plan ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on
+/// the plan, a width that the tenure's own check would refuse behind its bind.
 pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
