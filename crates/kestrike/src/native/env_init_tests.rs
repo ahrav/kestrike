@@ -413,7 +413,7 @@ fn options(allowed: &[PciAddress]) -> Options {
         shm_id: -1,
         single_segments: false,
         hugedir: POOL.into(),
-        env_context: "--log-level=pmd.net.ena.driver:info".into(),
+        env_context: "--log-level=pmd.net.ena.driver:info --log-level=bus.pci:info".into(),
         no_pci: allowed.is_empty(),
         allowed: allowed
             .iter()

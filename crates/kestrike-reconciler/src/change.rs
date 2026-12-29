@@ -1,11 +1,13 @@
 //! This module formats initial directory listings and changes between checked directories.
 
+use std::fmt;
+
 use kestrike::failover::records::{Host, Layout};
 use kestrike::failover::zone_loop::directory::{
     Directory, DirectoryState, DiskEntry, HostEntry, MAX_HOSTS, ReconcilerProjection,
 };
 
-use crate::directory::Keys;
+use crate::directory::{Keys, Rows};
 
 /// A directory with the keys of the file it was read from.
 pub type Keyed = (Directory<ReconcilerProjection>, Keys);
@@ -223,6 +225,84 @@ pub fn lost(entry: &HostEntry) -> String {
         "host {number} is retired with no drain under `--lost {number}`, the word for a host whose instance \
          {instance} reads terminated; this command reads no instance"
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unkept {
+    /// Only the repaired file lists the host.
+    Left(Host),
+    /// Only the candidate lists the host.
+    Added(Host),
+    /// `Changed` lists field differences from the repaired row with the fewest differences for the host, plus
+    /// any report or request key mismatches.
+    Changed(Host, Vec<&'static str>),
+}
+
+impl fmt::Display for Unkept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Left(host) => write!(f, "it leaves out host {}", host.get()),
+            Self::Added(host) => write!(f, "it adds host {}", host.get()),
+            Self::Changed(host, fields) => {
+                let fields = fields.join(", ");
+                write!(f, "it changes the {fields} of host {}", host.get())
+            }
+        }
+    }
+}
+
+fn differing(next: &HostEntry, held: &HostEntry) -> Vec<&'static str> {
+    let (to, from) = (next.placement, held.placement);
+    let fields = [
+        ("instance", next.instance != held.instance),
+        ("zone", to.zone != from.zone),
+        ("partition", to.partition != from.partition),
+        ("color", to.color != from.color),
+        ("state", next.state != held.state),
+    ];
+    let differs = fields.iter().filter(|(_, differs)| *differs);
+    differs.map(|(name, _)| *name).collect()
+}
+
+/// `unkept` reports differences between `next` and `rows`. A host of `rows` that `next` omits is `Left`, and a
+/// host of `next` outside `rows` other than `named` is `Added`. A host other than `named` is `Changed` when its
+/// row in `next` differs from every `rows` entry for that host, or `rows` holds report or request digests for
+/// the host and the candidate fails to match any digest of the corresponding kind.
+pub(crate) fn unkept(next: &Keyed, rows: &Rows, named: Option<Host>) -> Vec<Unkept> {
+    let (next, keys) = next;
+    let mut listed: Vec<Host> = rows.hosts.iter().map(|entry| entry.host).collect();
+    listed.sort_unstable();
+    listed.dedup();
+    let mut out: Vec<Unkept> = (listed.iter())
+        .filter(|host| next.host(**host).is_none())
+        .map(|host| Unkept::Left(*host))
+        .collect();
+    for host in listed.iter().filter(|host| Some(**host) != named) {
+        let Some(entry) = next.host(*host) else {
+            continue;
+        };
+        let held = rows.hosts.iter().filter(|held| held.host == *host);
+        let mut fields = (held.map(|held| differing(entry, held)))
+            .min_by_key(Vec::len)
+            .unwrap_or_default();
+        let (reports, requests) = rows.key_digests(*host);
+        let kept = |held: &[String], key: Option<String>| {
+            held.is_empty() || key.is_some_and(|key| held.contains(&key))
+        };
+        if !kept(&reports, keys.report_digest(*host)) {
+            fields.push("report key");
+        }
+        if !kept(&requests, keys.request_digest(*host)) {
+            fields.push("request key");
+        }
+        if !fields.is_empty() {
+            out.push(Unkept::Changed(*host, fields));
+        }
+    }
+    let added = next.hosts().iter().map(|entry| entry.host);
+    let added = added.filter(|host| Some(*host) != named && listed.binary_search(host).is_err());
+    out.extend(added.map(Unkept::Added));
+    out
 }
 
 /// `check` accepts cross-zone additions and activations; these lines are advisory.
