@@ -1277,6 +1277,7 @@ type Seen = (
 struct Waits {
     asks: bool,
     quits: Option<usize>,
+    carried: std::sync::Mutex<Vec<(usize, Option<usize>)>>,
     began: [AtomicU64; 2],
     seen: std::sync::Mutex<Vec<Seen>>,
 }
@@ -1307,6 +1308,8 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
                 .map(|lent| lent.volume),
         );
         self.seen.lock().unwrap().push(seen);
+        let carried = (frame.owner, crate::host::panic_note::owner());
+        self.carried.lock().unwrap().push(carried);
         self.began[frame.owner].fetch_add(1, Ordering::AcqRel);
         let asks = self.asks && frame.owner == 1 && self.began[1].load(Ordering::Acquire) == 1;
         let began = self.began[frame.owner].load(Ordering::Acquire);
@@ -1353,6 +1356,7 @@ struct Served {
     calls: Vec<(usize, bool)>,
     asked: u32,
     under: bool,
+    carried: Vec<(usize, Option<usize>)>,
 }
 
 fn served(case: &str, ground: Ground<'_>) -> Served {
@@ -1495,6 +1499,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
         calls: ports.calls.lock().unwrap().clone(),
         asked: frames.asked.requests(),
         under: under.get(),
+        carried: serves.carried.lock().unwrap().clone(),
     }
 }
 
@@ -1522,8 +1527,15 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         entries,
         up,
         stopped,
+        mut carried,
         ..
     } = served("several-ranged", ground);
+    carried.sort();
+    assert_eq!(
+        carried,
+        [(0, Some(0)), (1, Some(1))],
+        "each incarnation's thread carries its owner for the panic counts"
+    );
     assert_eq!(
         (ran.over, &ran.held[..]),
         (crate::host::owners::Over::Requested, &[][..]),
