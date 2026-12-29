@@ -20,9 +20,9 @@
 //! after the open, a refusal included. Each sentence names the file as `<what> <path>`, with the path
 //! written in the [`Form`] the caller names.
 //!
-//! A [`Watch`] records the reads reported to [`noted`] for paths below its directory: the path
+//! A [`Watch`] records the reads reported to [`noted`] for places below its directory: the path
 //! below the directory with Git's blob ID of the returned bytes, or with no ID for a read that
-//! found no file.
+//! found no file. [`placed`] gives a read's place while the reader holds the file open.
 
 use std::collections::{BTreeMap, TryReserveError};
 use std::ffi::OsString;
@@ -31,7 +31,7 @@ use std::io::{self, Read};
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sha1::Sha1;
@@ -319,7 +319,8 @@ fn no_length(size: i64) -> io::Error {
 }
 
 /// `read_open_with` reports a close failure even when `read_sized` also fails, and passes the
-/// bytes it returns to [`noted`].
+/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close. Bytes
+/// whose place did not resolve are a fault, `<what> <path> cannot be placed: <reason>`.
 fn read_open_with(
     file: File,
     path: &Path,
@@ -330,10 +331,13 @@ fn read_open_with(
 ) -> Result<Vec<u8>, Refusal> {
     let name = || named(path, form, what);
     let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
+    let place = placed(&spelled(path, form));
     (steps.close)(file)
         .map_err(|error| Refusal::fault(text!(name(), " cannot be closed: ", strerror(&error))))?;
     let data = outcome?;
-    noted(&spelled(path, form), Some(&data));
+    let place = place
+        .map_err(|error| Refusal::fault(text!(name(), " cannot be placed: ", strerror(&error))))?;
+    noted(place.as_deref(), Some(&data));
     Ok(data)
 }
 
@@ -380,31 +384,43 @@ impl Drop for Watch {
     }
 }
 
-/// For each watched directory that `path` is below, `noted` records the path below that
-/// directory with Git's blob ID of `data`, the bytes a read of `path` returned, or with `None`
-/// for a read that found no file at `path`.
+/// `placed` returns the place of a read of `path` while a [`Watch`] lives, and `None` while none
+/// does. The place is `path` made absolute with [`std::path::absolute`], with the directory of its
+/// last name resolved by [`fs::canonicalize`] and the last name as `path` spells it: a file read
+/// through a link to its directory stands under the directory's own name, and a link that is the
+/// last name stands under the link's name. A path with no last name, as one that ends in `..`,
+/// stands in its absolute form. A reader that returns bytes asks while it holds the file open.
 ///
-/// `noted` makes `path` absolute with [`std::path::absolute`]. It resolves the path with
-/// [`fs::canonicalize`] when the path contains `..` or lies below no watched directory, and
-/// keeps the unresolved path when that call fails. It computes the ID once, with the record
-/// unlocked.
-pub(crate) fn noted(path: &Path, data: Option<&[u8]>) {
+/// # Errors
+///
+/// The error of [`std::path::absolute`], or of [`fs::canonicalize`] for the directory.
+pub(crate) fn placed(path: &Path) -> io::Result<Option<PathBuf>> {
     if watched().is_empty() {
-        return;
+        return Ok(None);
     }
-    let Ok(mut place) = std::path::absolute(path) else {
+    let place = std::path::absolute(path)?;
+    let (Some(directory), Some(name)) = (place.parent(), place.file_name()) else {
+        return Ok(Some(place));
+    };
+    Ok(Some(fs::canonicalize(directory)?.join(name)))
+}
+
+/// `absent` records a read that found no file at `path`, under the place [`placed`] gives or,
+/// where the path's directory does not resolve, under the path's absolute form.
+pub(crate) fn absent(path: &Path) {
+    let place = placed(path).unwrap_or_else(|_| std::path::absolute(path).ok());
+    noted(place.as_deref(), None);
+}
+
+/// For each watched directory that `place` is below, `noted` records the path below that
+/// directory with Git's blob ID of `data`, the bytes a read returned, or with `None` for a read
+/// that found no file. `place` is an answer of [`placed`], and `None` records nothing. `noted`
+/// computes the ID once, with the record unlocked.
+pub(crate) fn noted(place: Option<&Path>, data: Option<&[u8]>) {
+    let below = |place: &Path| watched().values().any(|(top, _)| place.starts_with(top));
+    let Some(place) = place.filter(|place| below(place)) else {
         return;
     };
-    let below = |place: &Path| watched().values().any(|(top, _)| place.starts_with(top));
-    let stepped = place.components().any(|part| part == Component::ParentDir);
-    if stepped || !below(&place) {
-        if let Ok(resolved) = fs::canonicalize(&place) {
-            place = resolved;
-        }
-        if !below(&place) {
-            return;
-        }
-    }
     let blob = data.map(blob_id::<Sha1>);
     for (top, reads) in watched().values_mut() {
         if let Ok(name) = place.strip_prefix(&*top) {
