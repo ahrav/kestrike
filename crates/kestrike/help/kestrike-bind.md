@@ -171,7 +171,18 @@ mappings file also fails the bind or release before any driver write.
 For each such directory the kernel must report a local file system type,
 as for the state directory: the tool reads the type on the directory it
 opened, ahead of the mappings file, and another type or a failed read of
-the type also fails the bind or release before any driver write. A
+the type also fails the bind or release before any driver write. The
+tool then judges the directory it opened and, behind it, the mappings
+file it opens there, since another owner on the host can run as another
+user than this tool: the directory's owner is that owner's user, and the
+tool reads no record in a directory that its group or other users can
+write or whose owner reads as the overflow user ID, and takes a mappings
+file there only where root or the directory's owner owns it and neither
+its group nor other users can write it. A release, and a bind with
+`--earlier-boot`, take the mappings file of their own state directory
+under the same rule, with root and the state directory's owner: the tool
+writes that file with mode 0600, and a file that another user owns or
+can write could hold another user's lines. A
 release whose own state directory holds no mappings file ends ahead of
 every read of an `--other-state-dir`: with no `--volume` it prints
 `nothing to release` and exits 0.
@@ -1154,7 +1165,13 @@ could not examine, whose error the cause repeats, whose path does not
 resolve, or that is no directory; a release whose state directory does
 not stand and a bind whose state directory has no directory above it; an
 `--other-state-dir` that stands on a file system type outside the tool's
-list or whose file system type could not be read; a
+list or whose file system type could not be read, that its group or other
+users can write, or whose owner reads as the overflow user ID; a mappings
+record, the tool's own at a release and at a bind with `--earlier-boot`
+or that of an `--other-state-dir`, that another user than root and its
+state directory's owner owns or that its group or other users can write
+(`Mappings(Io(..))` whose error holds `Unruled` with the record's path,
+its owner and its mode); a
 manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, a FIFO, a socket or a device, below an entry that is no
@@ -1241,8 +1258,9 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation. An `--other-state-dir` on a file system type outside the
-  tool's list prints the line with that directory as `<path>`, behind
-  the state directory's own check and its locks.
+  tool's list, one that its group or other users can write and one whose
+  owner reads as the overflow user ID print the line with that directory
+  as `<path>`, behind the state directory's own check and its locks.
 - `the state directory "<directory>" does not stand, and a release makes none`:
   a release reads the state directory it is given and creates neither it
   nor a directory above it. The line prints the directory's bytes with
