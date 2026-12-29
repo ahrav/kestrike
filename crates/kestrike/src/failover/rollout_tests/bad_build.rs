@@ -1,0 +1,222 @@
+use super::gate::admitted_pairs;
+use super::rules::handoff;
+use super::*;
+use crate::failover::report::Ended;
+
+const S: u64 = 1_000_000;
+const TICK: u64 = 10 * S;
+const DARK: u64 = 5 * S;
+const NAMED: u64 = 63 * S;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Build {
+    Good,
+    Rolls { every_us: u64 },
+    Ends { after_us: u64 },
+    NeverServes,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Owner {
+    Down { until_us: u64, ended: Ended },
+    Up { opened_us: u64, named: bool },
+}
+
+struct Zone {
+    world: World,
+    gate: Gate,
+    owners: BTreeMap<Shard, (Owner, Build)>,
+    build: Build,
+    first: usize,
+    restarts: usize,
+    waiting: Vec<Action>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Told {
+    halt: Option<Reason>,
+    reached: usize,
+    done: usize,
+}
+
+impl Zone {
+    fn new(build: Build, first: usize) -> Self {
+        let mut world = World::new();
+        for number in 6..=24 {
+            let owner = u64::from((number - 1) % 4 + 1);
+            let standby = (owner + 1) % 4 + 1;
+            world.put(shard_record(number, owner, Some(standby)));
+        }
+        let up = |record: &ShardRecord| {
+            let (opened_us, named) = (0, true);
+            (record.shard, (Owner::Up { opened_us, named }, Build::Good))
+        };
+        let owners = world.records.values().map(up).collect();
+        let bounds = Bounds::new(1, 1, TICK, 900 * S, 300 * S, 30 * S, 0, u64::MAX);
+        let mut gate = Gate::new(bounds.unwrap());
+        gate.rebuild([], [], None, 0).unwrap();
+        Self {
+            world,
+            gate,
+            owners,
+            build,
+            first,
+            restarts: 0,
+            waiting: Vec::new(),
+        }
+    }
+
+    fn turn(&mut self, at: Shard) -> bool {
+        let now_us = self.world.now_us;
+        let (owner, build) = self.owners[&at];
+        let record = self.world.records.get_mut(&at).unwrap();
+        let next = match owner {
+            Owner::Down { until_us, ended } if until_us <= now_us => {
+                record.attempts += 1;
+                if build == Build::NeverServes {
+                    let until_us = until_us + DARK;
+                    self.owners
+                        .insert(at, (Owner::Down { until_us, ended }, build));
+                    return true;
+                }
+                let entry = VolumeEntry {
+                    ended: Some(ended),
+                    ..serving_entry(record)
+                };
+                self.world.entries.insert(at, entry);
+                self.world.unreported.retain(|shard| *shard != at);
+                Owner::Up {
+                    opened_us: until_us,
+                    named: false,
+                }
+            }
+            Owner::Down { .. } => return false,
+            Owner::Up { opened_us, named } => {
+                let (end_us, ended) = match build {
+                    Build::Ends { after_us } => (opened_us + after_us, Ended::Fault),
+                    Build::Rolls { every_us } => (opened_us + every_us, Ended::Rerun),
+                    Build::Good | Build::NeverServes => (u64::MAX, Ended::Rerun),
+                };
+                let named_us = if named { u64::MAX } else { opened_us + NAMED };
+                if named_us.min(end_us) > now_us {
+                    return false;
+                }
+                if named_us < end_us {
+                    let generation = record.generation.get() as u32;
+                    record.checkpoint = Some(NamedCheckpoint {
+                        session: session_of(generation, record.attempts * 2),
+                        ..NamedCheckpoint::default()
+                    });
+                    Owner::Up {
+                        opened_us,
+                        named: true,
+                    }
+                } else {
+                    self.world.unreported.push(at);
+                    let until_us = end_us + DARK;
+                    Owner::Down { until_us, ended }
+                }
+            }
+        };
+        self.owners.insert(at, (next, build));
+        true
+    }
+
+    fn deliver(&mut self) {
+        let view = self.world.observation();
+        let waiting = std::mem::take(&mut self.waiting);
+        let (now, later): (Vec<Action>, Vec<Action>) = (waiting.into_iter())
+            .partition(|action| self.gate.deliverable(action.id, &view).is_ok());
+        self.waiting = later;
+        for action in now {
+            self.gate.sent(action.id);
+            let at = action.shard.0;
+            let stands = self.world.records[&at].attempts == action.shard.2;
+            if !stands || !matches!(self.owners[&at].0, Owner::Up { .. }) {
+                continue;
+            }
+            self.restarts += 1;
+            let build = match self.restarts >= self.first {
+                true => self.build,
+                false => Build::Good,
+            };
+            let until_us = self.world.now_us + DARK;
+            let ended = Ended::Rerun;
+            self.owners
+                .insert(at, (Owner::Down { until_us, ended }, build));
+            self.world.unreported.push(at);
+            self.world.hosts.get_mut(&action.host).unwrap().digest = Some(NEW);
+        }
+    }
+
+    fn tick(&mut self, commands: Vec<Command>) -> TickOutcome {
+        self.world.later(TICK);
+        let shards: Vec<Shard> = self.owners.keys().copied().collect();
+        for at in shards {
+            while self.turn(at) {}
+        }
+        let outcome = self.gate.tick(&self.world.observation(), commands);
+        self.deliver();
+        self.waiting.extend(&outcome.admitted);
+        outcome
+    }
+
+    fn wave(&mut self, ticks: usize) -> Told {
+        let mut commands = vec![lasting(A)];
+        let mut done = 0;
+        for _ in 0..ticks {
+            let read = self.tick(std::mem::take(&mut commands));
+            if read.state == State::Halted {
+                break;
+            }
+            if read.state == State::Done && done < 2 {
+                done += 1;
+                commands.extend((done == 1).then(|| lasting(B)));
+            }
+        }
+        let reached = (self.owners.values()).filter(|(_, build)| *build != Build::Good);
+        Told {
+            halt: self.gate.halt(),
+            reached: reached.count(),
+            done,
+        }
+    }
+}
+
+fn lasting(color: Color) -> Command {
+    let mut command = start(color, release(1, NEW));
+    if let Command::Start { authorization, .. } = &mut command {
+        authorization.until_us = u64::MAX;
+    }
+    command
+}
+
+#[test]
+fn a_build_whose_owners_end_halts_the_wave_and_one_whose_owners_roll_does_not() {
+    let told = |halt, reached, done| Told {
+        halt,
+        reached,
+        done,
+    };
+    let ended = Some(Reason::OwnerEnded);
+    let after = |seconds: u64| Build::Ends {
+        after_us: seconds * S,
+    };
+    for (build, first, wanted) in [
+        (Build::Good, 1, told(None, 0, 2)),
+        (Build::Rolls { every_us: 70 * S }, 1, told(None, 24, 2)),
+        (Build::Rolls { every_us: 10 * S }, 1, told(None, 1, 0)),
+        (after(100), 1, told(ended, 7, 0)),
+        (after(30), 1, told(ended, 1, 0)),
+        (after(30), 2, told(ended, 3, 0)),
+        (after(12), 2, told(ended, 2, 0)),
+        (
+            Build::NeverServes,
+            2,
+            told(Some(Reason::ProgressUnverified), 1, 0),
+        ),
+    ] {
+        let mut zone = Zone::new(build, first);
+        assert_eq!(zone.wave(400), wanted, "{build:?} from restart {first}");
+    }
+}
