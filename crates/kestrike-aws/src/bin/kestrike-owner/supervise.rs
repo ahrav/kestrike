@@ -37,6 +37,21 @@
 //!     digest: a line of a build before the field, and one whose supervisor could not read the image;
 //!   - `would-start`: the file at this executable's path, which a supervisor of this program would start
 //!     as its next child, read anew from the file system, with that path behind `path=` to the line's end.
+//!     The entry at the path is pinned with no open for data, and only where the pin shows a regular file
+//!     is that same file opened and read (`file_sha256` of the supervisor's module): a device, a FIFO, a
+//!     directory or a link at the path reads `unread` and is opened for no data.
+//!
+//!   Each of the three is one line, whatever bytes the path and a cause hold. The path is printed in the
+//!   spelling of `escape_ascii`, the one the binder's lines name a state directory by
+//!   (`kestrike::bind::escaped_path`): a byte of printable ASCII stands as itself, but for the backslash,
+//!   the single and the double quote, which stand behind a backslash; a tab, a carriage return and a line
+//!   feed read `\t`, `\r` and `\n`; and every other byte reads `\x` and its two lowercase hexadecimal
+//!   digits. A reader takes the text behind the line's first ` path=` to the line's end and turns each
+//!   such escape back into its byte, so two different paths never print alike. A cause is the word's own
+//!   text, with an error's text behind it where it names one; each line feed and carriage return of it is
+//!   printed as a space. The one cause that stands ahead of a path is the word's own text and holds no
+//!   ` path=`; a third line whose cause opens with `this executable's path:` holds that cause to its end
+//!   and no path, since the lookup gave none.
 //!
 //!   The word reads and nothing else: it takes no lock, makes no entry and no record, opens no device and
 //!   constructs no gate, so it answers beside a running supervisor. It reads no process but itself. The
@@ -105,8 +120,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use kestrike::bind::supervise::{Failed, POLICY, Program, Stopped, Supervision, newest, supervise};
-use kestrike::bind::{Host, Mappings, mappings_path};
+use kestrike::bind::supervise::{
+    Failed, POLICY, Program, Stopped, Supervision, file_sha256, newest, supervise,
+};
+use kestrike::bind::{Host, Mappings, escaped_path, mappings_path};
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::BuildIdentity;
 use kestrike::host::config::Config;
@@ -355,14 +372,19 @@ pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
 }
 
 /// The digest's field of a line of `launch`: the 64 lowercase hexadecimal digits of a digest that was read,
-/// or `unread` with the cause that kept it from being read.
+/// or `unread` with the cause that kept it from being read. A cause holds one line: each line feed and
+/// carriage return of its text, as an error's text can hold one, is written as a space, as the supervisor's
+/// record writes those of its fields.
 fn stated(digest: &Result<[u8; 32], String>) -> String {
     match digest {
         Ok(digest) => {
             let digits: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
             format!("executable-sha256={digits}")
         }
-        Err(cause) => format!("executable-sha256=unread cause={cause}"),
+        Err(cause) => {
+            let cause = cause.replace(['\n', '\r'], " ");
+            format!("executable-sha256=unread cause={cause}")
+        }
     }
 }
 
@@ -415,11 +437,11 @@ pub(crate) fn launch(
             String::new(),
         ),
         Ok(path) => {
-            let next = match BuildIdentity::of(&path).digest {
+            let next = match file_sha256(&path) {
                 Some(digest) => Ok(digest),
                 None => unread("no regular file there could be read"),
             };
-            (next, format!(" path={}", path.display()))
+            (next, format!(" path={}", escaped_path(&path)))
         }
     };
     let lines = format!(

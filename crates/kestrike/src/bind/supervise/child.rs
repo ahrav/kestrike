@@ -33,6 +33,7 @@
 //!   the child and every process it gave the end to have ended.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, PipeReader, Read};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
@@ -40,9 +41,13 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use sha2::{Digest, Sha256};
+
+use super::super::held_directory::HeldDirectory;
+use super::super::host::Host;
 use super::super::tool::nonblocking;
 use super::frames::{self, Next};
-use crate::failover::report::{BuildIdentity, Ended, Phase, Withdrawal};
+use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::{Incarnation, LinkError, Status};
 use crate::host::supervise::{SPACED_NAME, SPACED_WORDS};
 
@@ -232,18 +237,34 @@ fn orphan_ends(starter: u32, term: &libc::sigset_t, asks: bool) -> io::Result<()
     Ok(())
 }
 
-/// The SHA-256 of the file at `path`, and `None` where no regular file stands there or a read of it fails.
+/// The SHA-256 of the bytes that `file` holds from its offset to its end, read in one pass: the digest of a
+/// file's bytes, with no era of a build beside it. `None` where a read fails.
+fn sha256(file: File) -> Option<[u8; 32]> {
+    let mut hash = Sha256::new();
+    Host::drain(file, |chunk| hash.update(chunk))?;
+    Some(hash.finalize().into())
+}
+
+/// The SHA-256 of the regular file at `path`, for a reader that names an executable by its path, as the lab
+/// word `launch` names the file a supervisor would start. The entry is pinned with no open for data and
+/// with no final link followed, the file's type is read on the pin, and only that same regular file is
+/// opened for the one pass, as the record's reader opens the record (`HeldDirectory::regular_at`): a
+/// device, a FIFO, a socket, a directory or a link at the path is opened for no data, so no driver's open
+/// runs for it. `None` where no entry stands at the path, where the entry is no regular file, where the
+/// caller may not read it, and where a read of it fails.
 pub fn file_sha256(path: &Path) -> Option<[u8; 32]> {
-    BuildIdentity::of(path).digest
+    HeldDirectory::regular_at(path, false).ok().and_then(sha256)
 }
 
 /// The SHA-256 of the image the process `pid` runs when this call opens it: the kernel's link of the
-/// process, `/proc/<pid>/exe`, opened once and read in one pass ([`file_sha256`]). The link names the file
+/// process, `/proc/<pid>/exe`, opened once and read in one pass. The link names the file
 /// the process executes at that open, an interpreter for a script, whatever the path of a program names by
 /// then. For a child whose spawn has returned that is the file the kernel executed for the spawn only
 /// where the started program has not replaced itself by a further exec ahead of the open: the digest is of
 /// the image the child ran when it was read, and no witness of the spawn's own exec. An exec or an end of
-/// the process behind the open changes nothing of the pass, which reads the file that open reached.
+/// the process behind the open changes nothing of the pass, which reads the file that open reached. The
+/// kernel executes regular files alone, so the open of the link for data reaches no device, and the file's
+/// type is read through the descriptor all the same (`Host::regular`).
 /// `None` where the link does not open as a regular file or a read of it fails: for a process that has
 /// ended, and for an executable the caller's user may not read.
 ///
@@ -259,7 +280,8 @@ pub(super) fn image(pid: u32) -> Option<[u8; 32]> {
             let _ = held.read(&mut [0]);
         }
     }
-    file_sha256(Path::new(&format!("/proc/{pid}/exe")))
+    let link = format!("/proc/{pid}/exe");
+    Host::regular(Path::new(&link)).ok().and_then(sha256)
 }
 
 impl Child {
