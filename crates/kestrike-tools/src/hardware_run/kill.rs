@@ -1,5 +1,8 @@
 //! [`Lane::kill`] sends SIGKILL to a case's group at the role's declared point, behind the host's
-//! kill marker `killed-<episode>.json`, and waits the case's grace for the group to end.
+//! kill marker `killed-<episode>.json`, and waits the case's grace for the group to end. The watch
+//! hands it a case only where the case's output held no custody notice at that point
+//! ([`Ended::Kill`](super::supervise::Ended::Kill)): a case whose output holds one gets no SIGKILL
+//! at the kill point and takes [`Lane::close`].
 
 use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure};
