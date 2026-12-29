@@ -1326,8 +1326,7 @@ impl Admitted {
         let first = (generation, attempts.saturating_add(1));
         let before = self.tenure_read.unwrap_or(at).max(first);
         self.tenure_read = Some(before.max(at));
-        let faulted = build == target && entry.ended == Some(Ended::Fault);
-        faulted && at.0 == before.0 && at > before
+        build == target && unplanned(entry) && at.0 == before.0 && at > before
     }
 
     fn overdue(&self, now_us: u64, bounds: &Bounds) -> bool {
@@ -1465,7 +1464,14 @@ struct Started {
     /// Each member with the host of the wave's color that owes its restart: the owner the install read, then the
     /// owner of each later tick that lists the member under a host of that color ([`Gate::follow`]).
     members: BTreeMap<Shard, Host>,
-    ends: usize,
+    ends: Ends,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Ends {
+    own: usize,
+    beside: BTreeSet<Host>,
+    read: BTreeMap<Shard, (ShardGeneration, u32)>,
 }
 
 fn owner_of(observation: &Observation<'_>, shard: Shard, color: Color) -> Option<Host> {
@@ -3351,6 +3357,7 @@ impl Gate {
             return;
         };
         let (release, target) = (started.release.id, started.release.target);
+        let restarted = restarted_hosts(&self.actions, release);
         let mut ended = BTreeSet::new();
         for row in self.actions.iter_mut().filter(|row| row.of(release)) {
             let counted = match row.progress {
@@ -3362,7 +3369,25 @@ impl Gate {
                 ended.insert(row.action.shard.0);
             }
         }
-        started.ends += ended.len();
+        started.ends.own += ended.len();
+        let ours: BTreeSet<Shard> = (self.actions.iter().filter(|row| row.of(release)))
+            .map(|row| row.action.shard.0)
+            .collect();
+        let beside =
+            |record: &&ShardRecord| paired(record, &restarted) && !ours.contains(&record.shard);
+        for record in observation.records().filter(beside) {
+            let report = observation.report(record.owner);
+            let Some(entry) = report.and_then(|report| owner_entry(report, record)) else {
+                continue;
+            };
+            let at = (record.generation, record.attempts);
+            let before = started.ends.read.entry(record.shard).or_insert(at);
+            let later = at.0 == before.0 && at > *before;
+            *before = at.max(*before);
+            if later && unplanned(entry) {
+                started.ends.beside.insert(record.owner);
+            }
+        }
     }
 
     fn end_outrun(&mut self, observation: &Observation<'_>) {
@@ -3385,8 +3410,8 @@ impl Gate {
     }
 
     fn ends_halt(&self) -> Option<Reason> {
-        let read = self.wave.as_ref().map_or(0, |started| started.ends);
-        (read >= ENDS_MAX).then_some(Reason::OwnerEnded)
+        let ends = &self.wave.as_ref()?.ends;
+        (ends.own.max(ends.beside.len()) >= ENDS_MAX).then_some(Reason::OwnerEnded)
     }
 
     fn displaced(&self) -> Option<Reason> {
@@ -3771,17 +3796,7 @@ impl Gate {
                 return None;
             }
         }
-        let made = |row: &&Admitted| {
-            row.of(started.release.id)
-                && match row.progress {
-                    Progress::Unverified => !row.unsent,
-                    Progress::Verified { .. } => true,
-                    _ => false,
-                }
-        };
-        let restarted: BTreeSet<Host> = (self.actions.iter().filter(made))
-            .map(|row| row.action.host)
-            .collect();
+        let restarted = restarted_hosts(&self.actions, started.release.id);
         if restarted.is_empty() {
             return None;
         }
@@ -3789,11 +3804,9 @@ impl Gate {
             .flat_map(|action| [Some(action.host), target(action)])
             .flatten()
             .collect();
-        let paired = |record: &&ShardRecord| {
-            let stands = |standby: Host| standby != record.owner && restarted.contains(&standby);
-            record.standby.is_some_and(stands) && !flying.contains(&record.owner)
-        };
-        (observation.records().filter(paired))
+        let still =
+            |record: &&ShardRecord| paired(record, &restarted) && !flying.contains(&record.owner);
+        (observation.records().filter(still))
             .find_map(|record| owner_serving(record, observation).err())
     }
 
@@ -3929,7 +3942,8 @@ impl Gate {
                 self.halt = None;
                 self.changed |= self.began.against;
                 if let Some(started) = self.wave.as_mut() {
-                    started.ends = 0;
+                    started.ends.own = 0;
+                    started.ends.beside.clear();
                 }
                 Decision::Accepted
             }
@@ -4399,7 +4413,8 @@ impl Gate {
         let members = self.members_of(release.id, wave.color, observation);
         let ends = (self.wave.as_ref())
             .filter(|_| installed)
-            .map_or(0, |started| started.ends);
+            .map(|started| started.ends.clone())
+            .unwrap_or_default();
         if rollback {
             self.halt = None;
         }
@@ -6173,6 +6188,29 @@ fn spent(action: &Action, observation: &Observation<'_>) -> bool {
         .filter(|exit| matches!(exit.status, ExitStatus::Resumed(_)))
         .map(|exit| exit.operation);
     resumed.any(|operation| operation == action.id || operation == cancel_identity(action.id))
+}
+
+fn restarted_hosts(actions: &[Admitted], release: u64) -> BTreeSet<Host> {
+    let made = |row: &&Admitted| {
+        row.of(release)
+            && match row.progress {
+                Progress::Unverified => !row.unsent,
+                Progress::Verified { .. } => true,
+                _ => false,
+            }
+    };
+    (actions.iter().filter(made))
+        .map(|row| row.action.host)
+        .collect()
+}
+
+fn unplanned(entry: &VolumeEntry) -> bool {
+    entry.ended == Some(Ended::Fault)
+}
+
+fn paired(record: &ShardRecord, restarted: &BTreeSet<Host>) -> bool {
+    let stands = |standby: Host| standby != record.owner && restarted.contains(&standby);
+    record.standby.is_some_and(stands)
 }
 
 fn owned<'a>(
