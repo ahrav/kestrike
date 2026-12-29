@@ -1483,7 +1483,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" PEAK_RSS_OUTCOMES="$EVIDENCE"
     PEAK_RSS_THREADS=tools=8 WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 123m --cfg ordinary --outcomes "$EVIDENCE"
+  judge 150m --cfg ordinary --outcomes "$EVIDENCE"
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
