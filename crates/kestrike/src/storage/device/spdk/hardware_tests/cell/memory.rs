@@ -838,6 +838,39 @@ impl Inside<'_> {
         self.port.timed += 1;
     }
 
+    /// On AArch64 and x86-64, `push_out` cleans and invalidates each cache line overlapping `posted` bytes `at..at + len` and waits for completion. It acts only when the lanes match, `len > 0`, and `at + len` fits within `posted.room()` without overflow.
+    pub(crate) fn push_out(&self, posted: &Posted, at: usize, len: usize) {
+        const LINE: usize = 64;
+        let fits = posted.lane == self.port.lane
+            && (at.checked_add(len)).is_some_and(|end| end <= posted.room());
+        if !fits || len == 0 {
+            return;
+        }
+        let first = posted.at.as_ptr() as usize + at;
+        for line in (first & !(LINE - 1)..first + len).step_by(LINE) {
+            // SAFETY: the line holds a byte of the room the owner posted, which STOP keeps mapped while this `Inside` lives, and the instruction changes no byte.
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                std::arch::asm!("dc civac, {line}", line = in(reg) line, options(nostack, preserves_flags));
+            }
+            // SAFETY: the line holds a byte of the room the owner posted, which STOP keeps mapped while this `Inside` lives, and the instruction changes no byte.
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                std::arch::x86_64::_mm_clflush(line as *const u8);
+            }
+        }
+        // SAFETY: the barrier takes no operand and changes no register or memory.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            std::arch::asm!("dsb ish", options(nostack, preserves_flags));
+        }
+        // SAFETY: the fence takes no operand and changes no register or memory.
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            std::arch::x86_64::_mm_mfence();
+        }
+    }
+
     pub(crate) fn hand(&mut self, posted: Posted, len: usize) {
         debug_assert!(posted.lane == self.port.lane && len <= posted.room());
         if let Some(watched) = &self.port.watched {

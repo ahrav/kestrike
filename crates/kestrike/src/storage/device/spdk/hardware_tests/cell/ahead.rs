@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
-use super::peer::{Form, GETS, LARGE, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
+use super::peer::{Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
 use crate::net::{
     Bootstrap, Caps, Direction, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN, Header,
     KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status, encode,
@@ -183,8 +183,13 @@ struct Flight {
     ready: u64,
     own: u64,
     ended: u64,
+    wrote: u64,
     /// The frames of the send that were written into a posted buffer behind a clock reading ahead of `instant`.
     written_ahead: u16,
+    /// When the latest clock reading is less than `instant`, `ahead` counts fill header writes to posted buffers, ring count increments for fill datagrams, and fill fragment handoffs, in that order.
+    ahead: [u16; 3],
+    /// `changed` records the body-relative offset of the byte changed in the fill's laid buffer.
+    changed: Option<u32>,
 }
 
 pub(super) struct Ahead<'e> {
@@ -208,6 +213,8 @@ pub(super) struct Ahead<'e> {
     spare: Vec<Posted>,
     laid: VecDeque<Laid>,
     laying: usize,
+    lines: LaidLines,
+    changes: bool,
     greeted: u64,
     /// The owner's datagrams counted at the last look, and for each look that found new ones its count and its clock.
     seen: u64,
@@ -235,6 +242,7 @@ impl<'e> Ahead<'e> {
         (lane, port): (usize, Port),
         wire: &'e Wire,
         (bodies, classes): (&'e [u8], &'e [Class]),
+        lines: LaidLines,
     ) -> Result<Self, String> {
         let (principal, key) = &wire.peers[lane];
         let entry = [KeyEntry {
@@ -274,6 +282,8 @@ impl<'e> Ahead<'e> {
             spare: Vec::new(),
             laid: VecDeque::new(),
             laying: 0,
+            lines,
+            changes: false,
             greeted: 0,
             seen: 0,
             stood: VecDeque::new(),
@@ -550,11 +560,17 @@ impl<'e> Ahead<'e> {
                 if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
                     if opened.is_some_and(|opened| opened < flight.instant) {
                         flight.written_ahead = flight.written_ahead.saturating_add(1);
+                        if matches!(flight.work, Work::Put(_)) {
+                            for count in &mut flight.ahead[..2] {
+                                *count = count.saturating_add(1);
+                            }
+                        }
                     }
                     flight.due = false;
                     flight.moved = at.max(instant);
                     if !watched && flight.sent == 0 {
                         flight.sent = at;
+                        flight.wrote = opened.unwrap_or_default();
                     }
                     if let Work::Put(put) = &mut flight.work {
                         put.retry = at.max(instant) + RETRY_NS;
@@ -588,6 +604,7 @@ impl<'e> Ahead<'e> {
         };
         self.generation += 1;
         self.port.unmark(slot);
+        let mut changed = None;
         let work = match planned.op {
             Op::Get => Work::Get(Get {
                 count: 0,
@@ -603,8 +620,15 @@ impl<'e> Ahead<'e> {
             }),
             Op::Fill => {
                 let here = self.laid.iter().position(|laid| laid.send == send);
+                let mut laid = here.and_then(|at| self.laid.remove(at));
                 self.laying = self.laying.max(send + 1);
-                let laid = here.and_then(|at| self.laid.remove(at));
+                if self.changes
+                    && now < instant
+                    && let Some(laid) = &mut laid
+                {
+                    changed = self.change(laid, &planned);
+                    self.changes = changed.is_none();
+                }
                 let cut = self.cuts[usize::from(planned.class)];
                 Work::Put(Put::new((Step::Begin, 0), cut, laid))
             }
@@ -630,9 +654,25 @@ impl<'e> Ahead<'e> {
             own: 0,
             ended: 0,
             written_ahead: 0,
+            ahead: [0; 3],
+            wrote: 0,
+            changed,
         });
         self.owes(slot);
         true
+    }
+
+    /// When `laid.from == 0`, `change` attempts to write the complement of the planned body byte at `part.body / 2` into the first part's posted payload. It returns that body-relative offset on success and `None` otherwise.
+    fn change(&mut self, laid: &mut Laid, planned: &Planned) -> Option<u32> {
+        if laid.from != 0 {
+            return None;
+        }
+        let part = laid.parts.front_mut()?;
+        let at = part.body / 2;
+        let byte = *Self::body(self.bodies, planned).get(at)?;
+        let mut inside = self.port.enter().ok()?;
+        let place = part.len - part.body + at;
+        (inside.write(&mut part.posted, place, &[!byte])).then_some(at as u32)
     }
 
     fn end(&mut self, slot: u16, end_kind: End, end: u64) {
@@ -640,6 +680,8 @@ impl<'e> Ahead<'e> {
             return;
         };
         let mut copied = false;
+        let mut ahead = flight.ahead;
+        let fill = matches!(flight.work, Work::Put(_));
         if let Work::Put(put) = flight.work {
             copied = put.copied;
             let parts = put.laid.into_iter().flat_map(|laid| laid.parts);
@@ -654,10 +696,17 @@ impl<'e> Ahead<'e> {
         };
         let wrote = self.port.wrote(slot);
         let early = flight.watched && wrote != 0 && wrote < flight.instant;
+        if early && fill {
+            // The watcher writes the first frame and raises the ring's count after its reading `wrote`.
+            for count in &mut ahead[..2] {
+                *count = count.saturating_add(1);
+            }
+        }
         self.ended.push((
             flight.send,
             Answer {
                 sent,
+                wrote: if flight.watched { wrote } else { flight.wrote },
                 first_data: flight.first_data,
                 end,
                 own: flight.own,
@@ -665,6 +714,8 @@ impl<'e> Ahead<'e> {
                 copied,
                 again: flight.again,
                 written_ahead: flight.written_ahead.saturating_add(u16::from(early)),
+                ahead,
+                changed: flight.changed,
                 end_kind,
             },
         ));
@@ -911,6 +962,9 @@ impl<'e> Ahead<'e> {
         let at = HEADER_LEN + HEADER_TAG_LEN;
         inside.write(&mut to, at, &ZEROS[..pad]);
         inside.write(&mut to, at + pad, bytes);
+        if self.lines == LaidLines::Memory {
+            inside.push_out(&to, at, pad + bytes.len());
+        }
         drop(inside);
         let endpoint = self.wire.endpoint;
         let digest = (self.ring).data_digest(OWNER, endpoint, nonces, [bytes, &[]])?;
@@ -994,8 +1048,10 @@ impl<'e> Ahead<'e> {
         drop(inside);
         if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
             flight.again += made as u32;
+            let changed_part_anew = flight.changed.is_some() && owed[..made].contains(&0);
             if let Work::Put(put) = &mut flight.work {
                 put.again.drain(..made);
+                put.copied |= changed_part_anew;
             }
         }
         Ok(made > 0)
@@ -1015,9 +1071,11 @@ impl<'e> Ahead<'e> {
         let (cut, first, serial) = (put.cut, put.sent, put.serial);
         let laid = put.laid.take();
         let mut copied = false;
+        let mut unsent = false;
         let mut laid = match laid {
             Some(laid) if laid.cut == cut && laid.from == first => laid,
             other => {
+                unsent = other.as_ref().is_some_and(|laid| laid.from == 0);
                 let parts = other.into_iter().flat_map(|laid| laid.parts);
                 self.spare.extend(parts.map(|part| part.posted));
                 Laid {
@@ -1054,11 +1112,18 @@ impl<'e> Ahead<'e> {
             at += 1;
         }
         self.tag_parts(&mut heads[..made], &places[..made], &mut laid.parts)?;
-        if let Some(flight) = self.flights[usize::from(slot)].as_mut()
-            && let Work::Put(put) = &mut flight.work
-        {
-            put.copied |= copied;
-            put.laid = Some(laid);
+        if let Some(flight) = self.flights[usize::from(slot)].as_mut() {
+            // `moved` is a clock reading taken before `tag_parts` wrote these headers.
+            if flight.moved < flight.instant {
+                flight.ahead[0] = flight.ahead[0].saturating_add(made as u16);
+            }
+            if unsent && flight.changed.take().is_some() {
+                self.changes = true;
+            }
+            if let Work::Put(put) = &mut flight.work {
+                put.copied |= copied;
+                put.laid = Some(laid);
+            }
         }
         Ok(made > 0)
     }
@@ -1190,6 +1255,12 @@ impl<'e> Ahead<'e> {
             laid.from += count as u32;
         }
         drop(inside);
+        // The owner can give a drive command for the fill once it holds one of the fill's fragments.
+        if flight.moved < flight.instant {
+            for ahead in &mut flight.ahead[1..] {
+                *ahead = ahead.saturating_add(count as u16);
+            }
+        }
         let at = loads::clock().ok_or("the load's clock gave no reading")?;
         put.sent += count as u32;
         if count > 0 && flight.first_data == 0 {
@@ -1205,7 +1276,8 @@ impl<'e> Ahead<'e> {
         Ok(count > 0)
     }
 
-    pub(super) fn begin(&mut self) {
+    pub(super) fn begin(&mut self, changes: bool) {
+        self.changes = changes;
         self.laying = 0;
         let parts = self.laid.drain(..).flat_map(|laid| laid.parts);
         self.spare.extend(parts.map(|part| part.posted));
@@ -1303,13 +1375,14 @@ pub(super) fn run(
     lanes: Vec<(usize, Port)>,
     wire: &Wire,
     (bodies, classes): (&[u8], &[Class]),
-    (cpu, form): (Option<usize>, Form),
+    (cpu, form, lines): (Option<usize>, Form, LaidLines),
+    changes: bool,
     shared: &Shared,
 ) -> Result<(), String> {
     seat(cpu)?;
     let clock = || loads::clock().ok_or("the load's clock gave no reading");
     let mut sessions = (lanes.into_iter())
-        .map(|lane| Ahead::new(lane, wire, (bodies, classes)))
+        .map(|lane| Ahead::new(lane, wire, (bodies, classes), lines))
         .collect::<Result<Vec<_>, _>>()?;
     let count = sessions.len();
     let made_ns = (sessions.iter().map(Ahead::near).min()).unwrap_or(NEAR_NS);
@@ -1346,8 +1419,11 @@ pub(super) fn run(
         }
         if phase.is_none() {
             phase = shared.offered();
-            if phase.is_some() {
-                sessions.iter_mut().for_each(Ahead::begin);
+            if let Some(here) = &phase {
+                let changes = changes && !here.closed;
+                for (at, session) in sessions.iter_mut().enumerate() {
+                    session.begin(changes && at == 0);
+                }
                 #[cfg(test)]
                 {
                     sessions[0].early_ns = shared.planted();
