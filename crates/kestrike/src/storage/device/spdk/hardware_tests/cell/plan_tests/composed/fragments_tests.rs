@@ -197,10 +197,19 @@ fn a_run_in_fragments_evicts_in_its_phases_of_fills_refills_and_every_get_that_c
     for phase in PHASES {
         let (line, counted) = (phased(&ran, phase), &fragments[phase]);
         let passed = count(&counted["bodies"]);
+        let held = (line["refused"].get("reserve Bootstrapping")).map_or(0, count);
+        let warm = match phase {
+            "restart" => offers(&line),
+            _ => 0,
+        };
+        assert_eq!(
+            held, warm,
+            "{phase}: the reserve holds each offer of a tenure that opened warm and opens no log"
+        );
         assert_eq!(
             passed,
-            offers(&line),
-            "{phase}: each offer passes its checks once"
+            offers(&line) - held,
+            "{phase}: each offer that begins passes its checks once"
         );
         let odd = (count(&counted["mismatched"]), count(&counted["ahead"]));
         assert_eq!(odd, (0, 0), "{phase}");

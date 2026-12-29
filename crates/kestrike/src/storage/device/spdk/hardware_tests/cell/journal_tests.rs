@@ -2029,7 +2029,7 @@ fn the_steps_that_adopt_an_encode_and_publish_free_less_than_an_eighth_of_the_st
     const FILLS: u64 = 80_000;
     let _ = Journal::step_freed();
     let whole = loaded_beside(Load {
-        kind: "hdd",
+        kind: "ebs",
         keys: 30_000,
         fills: FILLS,
         ..LOAD
