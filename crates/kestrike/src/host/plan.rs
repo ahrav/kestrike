@@ -192,8 +192,8 @@ use crate::native::hosted::{UPLOAD_ATTEMPTS, UPLOAD_RETRY_US};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::ownership::Shard;
 use crate::net::{
-    Caps, EndpointConfig, FRAGMENT_LEN, FollowConfig, OwnerConfig, PutConfig, SMALL_FRAGMENTS,
-    ServeConfig,
+    Caps, EndpointConfig, FRAGMENT_LEN, FollowConfig, GET_WINDOW, OwnerConfig, PutConfig,
+    SMALL_FRAGMENTS, ServeConfig,
 };
 
 use crate::storage::checkpoint::{
@@ -337,7 +337,7 @@ const COMMAND_BYTES: usize = 1 << 20;
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
 const STATED: [&str; 2] = [RATE[0], RATE[1]];
-/// Fragments of a PUT's window, and of a session's.
+/// `WINDOW` sets the PUT window in fragments. The owner advertises [`GET_WINDOW`] as its session window.
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
@@ -841,7 +841,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         endpoint,
         caps: Caps {
             slots: 0,
-            window: WINDOW,
+            window: GET_WINDOW,
         },
         serve: ServeConfig {
             retry_us: 2_000,

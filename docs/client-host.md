@@ -122,25 +122,37 @@ The cells are puts of 4,096 bytes published a second by a planned owner of
 1,024 keys under two clients, over 2 s. They come from the crate's simulated link and
 device in virtual time, one run a cell, and state no host's rate.
 
-The program's window is 16 fragments, for its session and for each get, and
-its gets may hold 16 receive buffers for each of the `--slots` at once: 32
-here, 524,288 bytes of the ten pages. They come from the receive buffers
-that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at
-the most, and a start with more is refused at its driver's stage.
+The program's window is 32 fragments, for its session and for each get: one
+more than the 31 fragments of the largest object, so that an owner sends a
+whole object ahead of the client's first receipt. Its gets may hold 32
+receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes
+of the ten pages. They come from the receive buffers that `--reserve`
+leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a
+start with more is refused at its driver's stage as `Driver(Boxes)`. A build
+ahead of this window took 16 buffers for each slot and 26 slots from the same
+pools: a unit of 14 slots or more needs a larger pool ahead of the new build.
+Beside the 600 of `--reserve` a pool takes 32 buffers more for each slot, up
+to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds
+the port's receive ring and a batch, and the port asks for a ring of the
+largest power of two that is at most half the pool's count: 512 below 2,048
+buffers and 1,024 from there on. A pool of 2,048 buffers or more therefore
+takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is
+refused at the driver's stage as well.
 
 An owner whose configuration states its volume's rates gives a session more
 slots than these pools take
 ([Under a stated rate](sizing.md#under-a-stated-rate)): 80 for an io2 volume
 on a driver that keeps 192 commands, 64 of them a client's gets. A client
-uses what it asks with `--slots`, and each slot it asks takes 16 receive
-buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
-`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and
-not an 81st slot: 30,801,920 bytes of receive buffers where the pools above
-hold 16,777,216. A client that keeps `--slots 2` under such an owner holds
-2 requests in flight, whatever the owner's table. Over a
+uses what it asks with `--slots`, and each slot it asks takes 32 receive
+buffers, whatever the owner offers. So `--slots 80` takes 2,560, which
+`--pool packet-receive:3592x16384` holds beside a `--reserve` of 1032, and
+not an 81st slot: 58,851,328 bytes of receive buffers where the pools above
+hold 16,777,216. Such a start charges more than the `--engine-bytes` of the
+unit holds, and 134217728 holds it. A client that keeps `--slots 2` under
+such an owner holds 2 requests in flight, whatever the owner's table. Over a
 volume of 98,304 slots the session holds 88, 24 of them a client's puts.
 
-Those 80 are the slots of an owner with one client or two. An owner with more
+Those are the slots of an owner with one client or two. An owner with more
 divides its gets and its puts among them: five clients get 31 slots each, 25
 of them for gets ([What a client reaches](sizing.md#what-a-client-reaches)).
 A client that asks more slots than the owner gives holds the owner's count in

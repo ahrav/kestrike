@@ -757,9 +757,11 @@ and keeps its place through the wait. The plan gives each put a waiting
 place, 4 on `ebs` with no stated rate, so no put ends for the count of the
 puts that wait.
 
-A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
-session and for a put, where both ends advertise it: a session takes the
-lesser of its two ends' windows, so a client that advertises 4 keeps 4
+A get's window is 32 fragments of 8,192 bytes, one more than the 31 of the
+largest object, so an owner sends a whole object ahead of the client's first
+receipt. A put's window is 16 fragments, 131,072 bytes. Each holds where both
+ends advertise 32: a session takes the lesser of its two ends' windows, so a
+client that advertises 16 keeps 16
 ([Sizing a get](agents/hosted-client.md#sizing-a-get-the-window-and-the-boxes)).
 The owner takes 16 datagrams in a poll and sends as many.
 
