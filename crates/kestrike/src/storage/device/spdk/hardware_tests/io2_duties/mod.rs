@@ -12,7 +12,7 @@
 //!
 //! `hit` plays the timed span of hits from that watch: the load, the span between two namings of a capture, and the
 //! naming behind its close. `passes` bounds from below the share of a timed span for which a pass of the duties stood in
-//! flight, and `witness` asks the storage for the pass itself, which can keep a row back and can print none. `rows` holds
+//! flight, and `witness` asks the storage for the pass itself, by whose answers a hit span prints its row or none. `rows` holds
 //! the ids of the measure's rows and splits a targets file for the judge, `span` cuts the tape's rows for a span and
 //! holds the rule by which a span prints its row, and `record` states the working values of a run.
 //!
@@ -22,6 +22,8 @@
 //! tree's form, and `host_form.start.rs`, which no `mod` line names, holds the same functions with the same
 //! signatures in the start commit's form. The lay is by hand, beside the one of `io2`'s recipe: it adds this directory
 //! and its `mod` line to the start commit's tree, copies the second form over the first and every other file unchanged.
+//! It also widens the names of one test switch in that tree, `WAIT_RECOVERY`, by three lines under the test
+//! configuration: in `storage/volume/helpers.rs`, `storage/volume/mod.rs` and `storage/mod.rs`.
 //! No `cfg`, feature or environment variable selects a form.
 //!
 //! The cases run over the simulated rig and need no device.

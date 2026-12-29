@@ -2,7 +2,7 @@ use super::cause::Cause;
 use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
-use super::inputs_tests::inputs_of;
+use super::inputs_tests::{inputs_of, inputs_over};
 use super::recover::{
     Reached, Recovery, Role, Sources, Tenure, fresh_exit, fresh_rerun_status, held_status, recover,
     restart_exit, role, uncompletable, uncompletable_status,
@@ -28,7 +28,8 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::execution_bytes;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{
-    b_host, b_pair, c_host, c_pair, holder_of, instance_of, lineage, with_c, with_c_and_b,
+    b_host, b_pair, c_host, c_pair, holder_of, holder_on, instance_of, lineage, with_c,
+    with_c_and_b,
 };
 use crate::net::ownership::session_of;
 use crate::storage::BufferArena;
@@ -344,12 +345,15 @@ where
     L: crate::storage::store::WatermarkLog,
 {
     let log = fresh_tests::Log::default();
-    let mut local = fresh_tests::holding(&log, (identity.local)());
+    let held = (identity.local)();
+    let volume = VolumeId::new(&held.binding().volume).unwrap();
+    let holder = holder_on(volume, identity.host, instance_of(identity.host));
+    let mut local = fresh_tests::holding(&log, held);
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached),
-        (&inputs_of(identity.host), &[]),
+        (&inputs_over(holder), &[]),
         Sources {
             client,
             local: &mut local,
@@ -1175,18 +1179,15 @@ fn the_roles_without_a_sequence_read_nothing_and_never_connect() {
     }
 }
 
-/// RecordsBeforeDevice: the fresh path connects only after its acknowledged bump. A bump whose reply is lost, whether
-/// it committed or not, parks before any connect or device command; an acknowledged bump has committed `E = 1`
-/// before the connect runs.
+/// RecordsBeforeDevice: the fresh path connects only after its acknowledged bump.
 #[test]
 fn the_fresh_path_connects_only_after_its_acknowledged_bump() {
     let arena = arena_with(16, 9);
     let clock = Ticking::default();
     for commit in [false, true] {
         let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
-            store.schedule(arm);
-        }
+        (0..3).for_each(|_| store.schedule(Arm::Pass));
+        fresh_tests::lose_first_bump(&store, Arm::Timeout { commit });
         let log = fresh_tests::Log::default();
         let unused = || -> Connected<Reserving> { panic!("a lost bump reply connected") };
         let fencer = Fencer::new(&HostGate::qualified(), unused, limits(), &arena, &clock);
@@ -2974,7 +2975,7 @@ impl Drop for BitterClock {
 }
 
 /// A serving clock for one run of a case that compares a clock whose drop unwinds with one that drops in quiet.
-fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
+pub(super) fn serving_clock(sours: bool) -> Box<dyn crate::storage::ServingClock> {
     match sours {
         true => Box::new(SourClock),
         false => Box::new(ZeroClock),

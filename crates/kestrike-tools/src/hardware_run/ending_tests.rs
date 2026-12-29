@@ -9,6 +9,7 @@ use std::thread;
 use super::super::case::tests::{Bench, locked, log, opened_twice, profile, run, waits};
 use super::super::kill::tests::{Cue, fifo, until, writer};
 use super::super::lane::tests::BOOT;
+use super::super::supervise::NOTICE_END;
 use crate::json::{Integer, Value};
 use crate::text::Text;
 
@@ -171,6 +172,59 @@ fn unread(bench: &Bench) -> String {
         "a line of the observer log {} is no JSON: expected a value at byte 0",
         log(bench).display()
     )
+}
+
+/// The leader sets SIGTERM ignored, as an owner case does outside its serving loop, and then hands
+/// standard error the readiness line and a custody notice in one write: the stream an owner's
+/// banner and a park's notice both go to. The role's kill point stands at its readiness, the case
+/// declares a close, and the controller acknowledges a containment.
+///
+/// The lane sends no SIGKILL at the kill point: the entry holds no `killed`, the custody directory
+/// holds no kill marker, and the log holds no `killed` event. The case takes the close in its
+/// place: SIGTERM, which the leader outlives through its grace, the stop proof, and the request
+/// the controller acknowledges, behind which alone the group gets its SIGKILL. The role fails with
+/// the withheld kill's sentence, which the entry's `stop` holds.
+///
+/// The case rejects a lane that kills such a case at its kill point: its entry holds `killed`, its
+/// custody directory the kill marker, and its role no failure.
+#[test]
+fn a_kill_withheld_for_a_custody_notice_takes_the_close_and_records_no_kill() {
+    let withheld = "kill withheld: the case's output holds a custody notice";
+    let held = profile(
+        r#"{"ready":"READY","kill":0}"#,
+        r#"{"closes_on_sigterm":true,"grace":0.2}"#,
+    );
+    let mut bench = Bench::new("ending-held", held);
+    bench.args.controller = Some(Text::from("/bin/sh -c 'echo contained the::case'"));
+    let lines = format!(
+        "READY\nkestrike: the case's device may still reach memory; {NOTICE_END}\nkestrike: \
+         SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of \
+         them proves the device contained\n"
+    );
+    bench.set("lines", &lines);
+    bench.set("out", "");
+    let then = format!(
+        "trap '' TERM\n/usr/bin/cat '{}/lines' >&2\n{}",
+        bench.root(),
+        waits(&bench)
+    );
+    bench.set("then", &then);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let ran = run(&mut execution, &bench);
+    assert_eq!(ran.get("killed"), Value::Null, "{:?}", ran.entry);
+    assert!(ran.markers.is_empty(), "{:?}", ran.markers);
+    assert_eq!(ran.kinds, ["start", "ready", "exit"]);
+    ran.failed(&format!("the::case: {withheld}"));
+    assert_eq!(ran.get("stop"), text(withheld));
+    assert_eq!(ran.get("grace"), text("alive after grace"));
+    let Value::Object(containment) = ran.get("containment") else {
+        panic!("the close asks containment: {:?}", ran.entry);
+    };
+    assert_eq!(containment.get("acknowledged"), Some(&Value::Bool(true)));
+    assert_eq!(ran.get("reaped"), negative(libc::SIGKILL));
+    assert_eq!(ran.get("exit"), Value::Null);
+    assert!(ran.held.is_empty(), "{:?}", ran.held);
 }
 
 /// The leader waits to print `READY` until the helper thread has garbled the log after `start`.

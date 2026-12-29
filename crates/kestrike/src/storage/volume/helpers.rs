@@ -104,8 +104,7 @@ pub(super) enum Job {
             super::super::device::BlockWrite,
         ),
     ),
-    /// What a capture pass that ended holds to free: its cut's side list or the unit buffers its tenure kept.
-    Discard(Box<super::checkpoint::Leftovers>),
+    Discard(super::super::recovery::checkpoint::Units),
     /// A job that panics, for the containment tests.
     #[cfg(test)]
     Panic,
@@ -212,9 +211,9 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             }),
             Spent::default(),
         ),
-        Job::Discard(leftovers) => (
+        Job::Discard(units) => (
             contain(|| {
-                drop(leftovers);
+                drop(units);
                 Output::Freed
             }),
             Spent::default(),

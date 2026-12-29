@@ -13,8 +13,9 @@
 //!   helpers' pool, puts back what it read at its return, and refuses the thread where it reads on at one of those three
 //!   places. A pool started under the switch waits at a poll for a running job's end, an encode or the discard of a
 //!   pass's leftovers, for up to 60 seconds, and the owner serves no request, adopts no view and reads no stop meanwhile.
-//!   A shipped build has no such wait. The tenure of any other plan leaves the switch on, so that its turns count alike
-//!   on every host, and no span is timed over it.
+//!   A shipped build has no such wait. The tenure of any other plan leaves the switch as the thread has it. A test build
+//!   starts each thread with it on, by which such a tenure's turns count alike on every host, and no span is timed over
+//!   it.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
 //!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table
@@ -41,6 +42,10 @@
 //!   process can replace the directory, or put a log or a record in it that the open takes for the store's own.
 //! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record, read again there, holds
 //!   the pair that the adapter's driver issues as and the binding of the tenure's records.
+//! - PASSES-ASKED: the duties of a plan that times a span hold no capture policy until the watch asks for the passes
+//!   ([`Turn::passes`]), and take it at the head of the next serving turn, so no pass starts ahead of that. The start commit's storage
+//!   writes a checkpoint slot once in a tenure, and passes under the load of a whole population would spend more slots
+//!   than the volume holds. The duties of any other plan take their policy at the setup.
 //! - PASS-OR-FAULT: a tenure whose duties stand at a bound of the plan's layout, its checkpoint slots spent among them,
 //!   or whose duties' open has stopped, or whose owner has withdrawn, ends as a fault. Without that it would serve on
 //!   with no pass and stop clean. An exit that the owner names in the same turn comes ahead of the fault. A withdrawn
@@ -90,7 +95,7 @@ use crate::host::duties::{Open, Periods, Records};
 use crate::host::fencer::{Fencer, Release};
 use crate::host::link::StatusCell;
 use crate::host::recover::{Reached, Recovery, Role, Sources};
-use crate::host::serve::{Custody, Endpoint, Served, teardown};
+use crate::host::serve::{Custody, Served, teardown};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, MAX_DATAGRAM, PacketPool, owner_tests};
@@ -177,15 +182,29 @@ pub(super) struct Turn<'t, 'l> {
     /// The one client of the owner's endpoint, over its end of the owner's link. It sends and receives nothing but where
     /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
     pub(super) client: &'t RefCell<TapeClient<'l>>,
-    /// The tenure's storage, for what both trees let a borrower read of it. A watch changes nothing of it.
+    /// The tenure's storage, for what both trees let a borrower read of it. A watch changes no membership and no pass of
+    /// it. A question that takes the capture mutex can cost a step of the lane its try.
     pub(super) storage: &'t Storage<TestPlatform>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
+    stray: &'t dyn Fn(),
+    /// The figures of the owner's report that `RECORD` states, one object that the tree's form names
+    /// ([`host_form::reported`]).
+    pub(super) reported: &'t dyn Fn() -> serde_json::Value,
+    /// Set by a watch that asks a tenure of a timed plan for its passes, which can start from the next serving turn on. It
+    /// stays set. A tenure of any other plan runs its passes unasked.
+    pub(super) passes: &'t Cell<bool>,
 }
 
 impl Turn<'_, '_> {
     /// The checkpoint in the owner's report entry, which the last record view read. Each call builds an entry.
     pub(super) fn checkpoint(&self) -> Option<NamedCheckpoint> {
         (self.named)()
+    }
+
+    /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
+    /// that ends otherwise than written does.
+    pub(super) fn stray(&self) {
+        (self.stray)();
     }
 }
 
@@ -279,7 +298,8 @@ pub(super) fn timed(limits: ReservationLimits) -> Result<(Bounds, Periods), Cut>
     Ok((bounds, periods))
 }
 
-/// The duties of a serving tenure of `plan` over `lane`, with the plan's capture policy counted from `now_us`.
+/// The duties of a serving tenure of `plan` over `lane`, with the plan's capture policy counted from `now_us`. The duties
+/// of a plan that times a span hold none yet (PASSES-ASKED).
 ///
 /// # Errors
 ///
@@ -290,14 +310,24 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
     (holder, periods): (Holder, Periods),
     (plan, now_us): (&Plan, u64),
 ) -> Result<Duties<'l, S, L, TestPlatform>, String> {
-    let policy = plan.policy(now_us)?;
     let records = Records {
         holder,
         instance: &|_| None,
     };
     let gates = (gate, StandbyGate::qualified());
-    Duties::new(gates, lane, records, None, BOUNDS, periods)
-        .capturing(policy, EngineBudget::unlimited())
+    let duties = Duties::new(gates, lane, records, None, BOUNDS, periods);
+    match plan.timed {
+        true => Ok(duties),
+        false => policed(duties, (plan, now_us)),
+    }
+}
+
+/// `duties`, which hold no capture policy, under the one of `plan` counted from `now_us`.
+fn policed<'l, S: Store, L: WatermarkLog>(
+    duties: Duties<'l, S, L, TestPlatform>,
+    (plan, now_us): (&Plan, u64),
+) -> Result<Duties<'l, S, L, TestPlatform>, String> {
+    (duties.capturing(plan.policy(now_us)?, EngineBudget::unlimited()))
         .map_err(|refused| format!("capturing: {:?}", refused.cause))
 }
 
@@ -452,7 +482,7 @@ fn seed<S: Store, L: WatermarkLog>(
 }
 
 /// Runs one tenure of `plan` over `rig` until `stop` is set or an exit of its own ends it, and returns the exit
-/// behind the driver's stop. A refused lane or capture policy ends it at its first turn as an [`Exit::Fault`], and a
+/// behind the driver's stop. A refused lane or capture policy ends it at the next turn as an [`Exit::Fault`], and a
 /// bound of the plan's layout that the duties stand at, an open of theirs that stopped, or a withdrawal of the owner
 /// that names no exit ends it as one too, so a tenure that ran its passes to its stop is one that returns
 /// [`Exit::Stopped`]. The store is the soak's file store, which this call makes under the state directory that `local`'s
@@ -466,10 +496,10 @@ fn seed<S: Store, L: WatermarkLog>(
 /// open short on it could leave its volume with the rig.
 ///
 /// `watch` runs twice in each serving turn, on this thread: behind the owner's poll and behind the duties' turn
-/// ([`Turn::behind`]). A tenure whose set-up failed, or whose thread came to run a lane or a helper's job itself, ends
-/// with no further call of it, and where the thread came to that in the first call, ahead of the duties' turn. `watch`
-/// does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its hook: the owner takes no turn and
-/// reads no stop meanwhile.
+/// ([`Turn::behind`]). A tenure whose set-up failed ends with no call of it. The flags of a thread that came to run a lane
+/// or a helper's job itself are read ahead of the first call and ahead of the duties' turn, and the tenure ends at that
+/// reading with no further call. `watch` does bounded work and never waits, as [`serve`](crate::host::serve()) asks of its
+/// hook: the owner takes no turn and reads no stop meanwhile.
 ///
 /// # Errors
 ///
@@ -636,17 +666,19 @@ where
                 planner.table_depth,
                 planner.tick,
             ),
-            Endpoint {
-                config,
-                keys: Keys {
-                    principals,
-                    entries: &entries[..1],
-                    epoch: 1,
-                    put: principals,
-                },
+            host_form::endpoint(
+                (
+                    config,
+                    Keys {
+                        principals,
+                        entries: &entries[..1],
+                        epoch: 1,
+                        put: principals,
+                    },
+                ),
                 transport,
-                receive: &receive,
-            },
+                &receive,
+            ),
             &mut budget,
             None,
             || {
@@ -675,7 +707,10 @@ where
                     let torn = contain(|| teardown(&gate, *owner, || turns.now(), PATIENCE_US));
                     match torn {
                         Ok(Ok(shutdown)) => stopped(shutdown.disk),
-                        Ok(Err(held)) => Err(kept(&rig, held, &what)),
+                        Ok(Err(held)) => {
+                            let what = format!("{what} {:?}", held.1);
+                            Err(kept(&rig, held, &what))
+                        }
                         Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
                     }
                 }
@@ -702,6 +737,7 @@ where
         // Set by the hook of each serving turn and cleared by each reading of the loop's clock, so a reading that finds it
         // clear stands behind the last turn, where nothing takes the client's datagrams out of the link any more.
         let turned = Cell::new(true);
+        let (passes, mut asked) = (Cell::new(false), !plan.timed);
         // The owner's last release runs outside the loop's own unwind boundary, with the driver in its hands.
         let served = contain(|| {
             crate::host::serve(
@@ -718,6 +754,10 @@ where
                 },
                 |owner, now| {
                     turned.set(true);
+                    if passes.get() && !std::mem::replace(&mut asked, true) {
+                        let held = std::mem::replace(&mut duties, Err("no duties".to_owned()));
+                        duties = held.and_then(|duties| policed(duties, (plan, now)));
+                    }
                     let duties = match &mut duties {
                         Ok(duties) => duties,
                         Err(why) => return Some(Exit::Fault(why.clone())),
@@ -740,6 +780,9 @@ where
                             client: &wire,
                             storage: &storage,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
+                            stray: &|| host_form::stray(&storage),
+                            reported: &|| host_form::reported(owner),
+                            passes: &passes,
                         });
                         if behind && owed.get() {
                             host_form::owe(duties);

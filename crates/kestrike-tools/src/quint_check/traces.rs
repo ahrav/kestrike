@@ -273,7 +273,8 @@ pub(super) fn declares_more_than_agreement(case: &Case) -> bool {
 /// each trace's `#meta[key]` object. An empty `directory` lists the current directory. A trace binds when
 /// each declared member other than `model_sha256` equals, by Python's `==`, the recorded member of that
 /// name, an absent recorded member reading as null; when the recorded `model_sha256` equals the SHA-256
-/// of its model's bytes, whatever the declaration holds under that name; and when the length of
+/// of the model byte prefix ending at the exclusive offset returned by `forms::opening_end`; and when the
+/// length of
 /// `states` is the declared steps plus one. `verify_fixtures` accepts additional recorded members.
 ///
 /// # Errors
@@ -315,14 +316,20 @@ pub fn verify_fixtures(
     let mut digests = BTreeMap::new();
     for trace in declared {
         if !digests.contains_key(trace.model.as_str()) {
-            let bytes = read(&super::forms::pure_joined(source, &trace.model))?;
-            digests.insert(trace.model.as_str(), python::hexdigest(&bytes));
+            let module = first_module(source, &trace.model)?;
+            digests.insert(trace.model.as_str(), python::hexdigest(&module));
         }
     }
     for trace in declared {
         check(directory, key, trace, &digests[trace.model.as_str()])?;
     }
     Ok(())
+}
+
+pub(crate) fn first_module(source: &Path, model: &str) -> Result<Vec<u8>, Refusal> {
+    let mut bytes = read(&super::forms::pure_joined(source, model))?;
+    bytes.truncate(super::forms::opening_end(&bytes));
+    Ok(bytes)
 }
 
 fn unique(traces: &[Trace]) -> Result<BTreeSet<&str>, Refusal> {

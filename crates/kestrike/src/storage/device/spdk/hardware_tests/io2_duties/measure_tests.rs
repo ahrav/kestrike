@@ -405,7 +405,7 @@ fn left() -> (Left, Plan) {
         span: spanned(),
         samples,
         used: 5,
-        waits: false,
+        waits: Some(false),
     };
     (left, Plan::new(&shape(), &[24], 24, 8).unwrap())
 }

@@ -69,8 +69,8 @@ use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
 use crate::bind::{
-    DeviceKind, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci, identity_row,
-    is_volume_id,
+    DeviceKind, InstanceMark, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci,
+    identity_row, is_volume_id,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::identity::{MAX_VOLUME_LEN, is_volume};
@@ -494,6 +494,13 @@ const fn below_unit(kind: DeviceKind) -> Option<Mechanism> {
     }
 }
 
+pub(crate) const fn kind_block_write(kind: DeviceKind) -> Option<BlockWrite> {
+    match below_unit(kind) {
+        None => Some(BlockWrite::Atomic),
+        Some(_) => None,
+    }
+}
+
 pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
@@ -526,9 +533,15 @@ const _: () = assert!(
 
 /// `soaks_kind` governs admission of a single-reach pair to bound soak runs.
 pub(crate) fn soaks_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
-    kind == DeviceKind::Nvme
-        && crate::bind::identity_reach(kind, pci) == Reach::Instance
-        && attaches_kind(kind, pci)
+    let reach = crate::bind::identity_reach(kind, pci);
+    let ruled = match kind {
+        DeviceKind::Nvme => reach == Reach::Instance,
+        DeviceKind::Hdd => {
+            pci == crate::bind::ControllerIdentity::EBS.pci && reach == Reach::Attached
+        }
+        DeviceKind::Ebs => false,
+    };
+    ruled && attaches_kind(kind, pci)
 }
 
 /// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
@@ -922,7 +935,7 @@ impl fmt::Display for Word<'_> {
 
 /// A mappings entry whose serial and volume fit a device line.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Named<'r>(&'r NvmeBinding);
+pub(crate) struct Named<'r>(&'r NvmeBinding, Option<InstanceMark>);
 
 impl<'r> Named<'r> {
     /// # Errors
@@ -942,7 +955,15 @@ impl<'r> Named<'r> {
         if !(1..=SERIAL_MAX).contains(&device.serial.len()) {
             return Err(MappingsError::Format("nvme.serial"));
         }
-        Ok(Self(device))
+        Ok(Self(device, None))
+    }
+
+    pub(crate) fn marked(self, mark: Option<InstanceMark>) -> Self {
+        Self(self.0, mark)
+    }
+
+    pub(crate) fn mark(self) -> Option<InstanceMark> {
+        self.1
     }
 
     pub(crate) fn entry(self) -> &'r NvmeBinding {

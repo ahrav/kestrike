@@ -14,9 +14,10 @@ use super::super::cell::owner::{CellRig, Cut, MARKED, Refused, Shape};
 use super::super::cell::shape::Record;
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::{DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
-use super::sizing::{Plan, RECORD};
+use super::sizing::{Plan, RECORD, TIME_CEILING_NS};
 use super::sizing_tests::small;
 use super::tenure::{Adapter, OWN, TICKS, tenure, timed};
+use super::witness::started;
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT};
@@ -265,10 +266,12 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }
 
-/// A layout of `slots` checkpoint slots takes as many passes, since each pass writes a slot of its own and none is
-/// freed. The start behind them finds no slot and is the tenure's one refused start. The tenure ends there as a fault,
-/// behind its driver's stop, where nobody asked it to stop. The store then names the last pass's checkpoint: the
-/// captures count from one, and none was abandoned. Three slots are the least that a layout holds, and four are not.
+/// A write of the metadata area that ends otherwise than written ends a tenure's second use of its slots, and the case
+/// plants that end at the first turn. A layout of `slots` checkpoint slots then takes as many passes, since each pass
+/// writes a slot of its own and none is freed. The start behind them finds no slot and is the tenure's one refused
+/// start. The tenure ends there as a fault, behind its driver's stop, where nobody asked it to stop. The store then
+/// names the last pass's checkpoint: the captures count from one, and none was abandoned. Three slots are the least
+/// that a layout holds, and four are not.
 /// The pool stays empty, so the passes behind the first come due by the time ceiling in the start commit's tree and by an
 /// owed publication in this one, where the duties start a pass at the ceiling only over a change.
 #[test]
@@ -289,6 +292,7 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
             &stop,
             &mut |turn| {
                 captures = Some((turn.captures.refused, turn.captures.abandoned));
+                turn.stray();
                 turn.owed.set(true);
                 if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
                     stop.store(true, Ordering::Release);
@@ -927,11 +931,16 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     rig.watch = Some(Box::new(move |control| started.set(control.cloned())));
     let released = doubled();
     let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
-    let ended = tenure(&mut rig, &released, (&plan, records), &stop, &mut |_| {
-        let control = device.take().expect("the started driver's control");
-        control.unwind_next(Some(Unwind::Pick));
-        released.control.borrow_mut().gone_at_pick = Some((control, true));
+    let mut watched = 0;
+    let ended = tenure(&mut rig, &released, (&plan, records), &stop, &mut |turn| {
+        if turn.behind {
+            let control = device.take().expect("the started driver's control");
+            control.unwind_next(Some(Unwind::Pick));
+            released.control.borrow_mut().gone_at_pick = Some((control, true));
+        }
+        watched += 1;
     });
+    assert_eq!(watched, 2, "a call of the watch unwound");
     assert_eq!(ended, Err(Cut::unproven("the owner's release unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
 
@@ -940,29 +949,79 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     INTERPOSE_AFTER_ISSUE.set(Some(|_| panic!("a planted issue of the facade")));
     let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
-    assert!(INTERPOSE_AFTER_ISSUE.get().is_none(), "no facade issued");
+    assert!(INTERPOSE_AFTER_ISSUE.take().is_none(), "no facade issued");
     assert_eq!(ended, Err(Cut::unproven("the bring-up unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
+}
+
+/// A tenure of a timed plan runs no pass ahead of its watch's word: three ceilings long its duties hold no policy, and the
+/// storage started no capture. Behind the word the duties take the policy, and the first checkpoint that the report names
+/// is of capture one. A tenure of any other plan holds its policy from the first turn on and names a checkpoint unasked.
+#[test]
+fn the_duties_of_a_timed_plan_run_no_pass_until_the_watch_asks_for_them() {
+    let shape = shape();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let unasked = Duration::from_nanos(3 * TIME_CEILING_NS);
+    for timed in [true, false] {
+        let setup = owner_setup();
+        let mut plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+        plan.timed = timed;
+        let mut rig = Sim::shaped(&arena, &shape);
+        let stop = AtomicBool::new(false);
+        let (mut since, mut held, mut ahead, mut named) = (None, None, None, None);
+        let records = owner_records(&setup);
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+            let since: &mut Instant = since.get_or_insert_with(Instant::now);
+            held.get_or_insert(turn.captures.refused.is_some());
+            named = turn.checkpoint().map(|named| named.capture);
+            if timed && ahead.is_none() && since.elapsed() > unasked {
+                ahead = Some((turn.captures.refused, started(turn.storage), named));
+                turn.passes.set(true);
+            }
+            stop.store(named.is_some() || since.elapsed() > WAIT, Ordering::Release);
+        });
+        assert_eq!(ended, Ok(Exit::Stopped));
+        assert_eq!((held, named), (Some(!timed), Some(1)));
+        assert_eq!(ahead, timed.then_some((None, Some(0), None)));
+        assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+    }
 }
 
 /// A bring-up that passes the open's bound behind the attach leaves the owner in the tenure's hands. The tenure tears that
 /// owner down and stops its driver: one stop, nothing kept with the rig, and a cut that names the bound and reads proven,
 /// so its caller can hand the volume back. The turn clock reads eleven seconds later from the bring-up's issue of the
-/// storage's facade on, which comes behind the attach.
+/// storage's facade on, which comes behind the attach. A stop that is refused leaves the driver with the rig, and a clock
+/// that never reads again leaves the owner there, with no stop and with its blockers named: both cuts read unproven.
 #[test]
 fn a_bring_up_past_the_open_s_bound_gives_its_driver_back() {
-    let setup = owner_setup();
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, &shape);
-    let _clocked = Clocked::by(None);
-    INTERPOSE_AFTER_ISSUE.set(Some(|_| PLANT.set(Some((0, Plant::Later(PAST))))));
-    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
-    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
-    assert!(INTERPOSE_AFTER_ISSUE.get().is_none(), "no facade issued");
-    let cut = ended.expect_err("a bring-up past the bound");
-    let named = cut.what.starts_with("bring-up: ") && cut.what.ends_with(", past the open's bound");
-    assert_eq!((named, cut.unproven), (true, false), "{cut:?}");
-    assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+    let late: fn(&AtomicBool) = |_| PLANT.set(Some((0, Plant::Later(PAST))));
+    let fails: fn(&AtomicBool) = |_| PLANT.set(Some((0, Plant::StaysFailed)));
+    for (issued, stop_refuses, ends, left) in [
+        (late, false, ", past the open's bound", (false, 1, 0)),
+        (
+            late,
+            true,
+            ", past the open's bound; stop stop-driver",
+            (true, 1, 1),
+        ),
+        (fails, false, "quiesce: None }", (true, 0, 1)),
+    ] {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(&arena, &shape);
+        rig.stop_refuses = stop_refuses;
+        let _clocked = Clocked::by(None);
+        INTERPOSE_AFTER_ISSUE.set(Some(issued));
+        let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+        assert!(INTERPOSE_AFTER_ISSUE.take().is_none(), "no facade issued");
+        let cut = ended.expect_err("a bring-up that ended short of live");
+        assert!(
+            cut.what.starts_with("bring-up: ") && cut.what.ends_with(ends),
+            "{cut:?}"
+        );
+        assert_eq!((cut.unproven, rig.stops, rig.contained), left, "{cut:?}");
+    }
 }

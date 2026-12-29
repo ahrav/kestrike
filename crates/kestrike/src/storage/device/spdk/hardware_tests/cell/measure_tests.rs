@@ -19,8 +19,8 @@ use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{
-    Attached, Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, ended_on, identity,
-    membered,
+    Attached, Provenance, Released, Unjudged, busy_relayed, cell_ended, composed_busy_relayed,
+    ended, ended_on, identity, membered,
 };
 use super::samples::{FILE_LIMIT, Samples};
 use super::shape::{Arena, TABLE_DEPTH};
@@ -67,7 +67,8 @@ const PATCH_SET: &str = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
 pub(crate) fn cell_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Arena::Cell, (Some(PATCH_SET), PATCH_SET))
+    let granted = super::binding::granted;
+    checked_over(var, Arena::Cell, (Some(PATCH_SET), PATCH_SET), granted)
 }
 
 /// `low_cpus` returns up to three of `set`'s lowest CPU IDs below `bound`, in ascending order.
@@ -137,7 +138,9 @@ fn the_cases_that_expect_a_variable_s_refusal_run_the_input_check_on_the_low_cpu
 pub(crate) fn of_this_thread(pair: &super::owner::Cpus) -> bool {
     let mask = CpuSet::current().unwrap();
     let owner = pair.owner();
-    mask.contains(owner as usize) && cpus_of(Ok(mask), Ok(owner)).as_ref() == Ok(pair)
+    let node = super::binding::node_of(owner);
+    let read = cpus_of(Ok(mask), Ok(owner)).map(|read| read.on(node));
+    mask.contains(owner as usize) && read.as_ref() == Ok(pair)
 }
 
 #[test]
@@ -980,7 +983,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
     assert_eq!(
         record["cpus"],
-        serde_json::json!({"owner": 5, "recovery": 3})
+        serde_json::json!({"owner": 5, "recovery": 3, "node": null, "arena_node": 0, "storage_node": 0})
     );
     assert_eq!(record["warm"], serde_json::json!({"install_run": 1 << 20}));
     let source = include_str!("measure.rs");
@@ -1215,7 +1218,7 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         "The command runs the judge without its flag --gets. In that run a tools build that meets the condition under KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file with a phase left open or absent, for one in which a get ended mismatched and for one in which one measure counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its phase, and its counts are held to no limit of rows.",
         "a build with both `measure-tape tape` and `measure-judge samples`,",
         "whose judge prints GETS lines only under its flag --gets; the judge first",
-        "A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's, or more bytes than its class holds, whether the read then completed or failed; its read completed under another key than the one asked; it completed under another version than its first chunk's; it completed with another split of metadata and body than its class's; it completed with another count of bytes than its class's. A read that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends error.",
+        "A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's, a chunk of another key than the one asked, a chunk of another version, allocation, session or split than its first chunk's, a chunk whose range does not start at the count of bytes handed off before it and end the chunk's length further on, a chunk whose range ends past the metadata and body lengths that the chunk states, or more bytes than its class holds, whether the read then completed or failed; its read handed off a chunk and ended under another key, version, allocation, session or split than its first chunk's, or under none; its read completed under another key than the one asked; it completed under another version than its get's; it completed with another split of metadata and body than its class's; it completed with another count of bytes than its class's. A read that did not complete, that handed off the pattern's bytes alone, each chunk under the asked key, under its first chunk's version, allocation, session and split and at the range that follows the bytes before it, no more than its class holds, or none, and that ended under its first chunk's key, version, allocation, session and split where it handed off a chunk, ends error.",
         "A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends with exit 1 and no MEASURE line.",
         "the command's clock read at or past the limit, or its reading failed,",
         "at the reading behind the samples file's publication step, which each run that reaches its record takes,",
@@ -2279,7 +2282,9 @@ fn the_input_check_reads_the_affinity_ahead_of_its_first_variable_and_plans_on_t
         let owner = read.cpus.owner();
         let held = usize::try_from(owner).unwrap();
         assert!(mask.contains(held), "{owner} {mask:?}");
-        assert_eq!(cpus_of(Ok(mask), Ok(owner)), Ok(read.cpus));
+        let placed = super::binding::node_of(owner);
+        let pair = cpus_of(Ok(mask), Ok(owner)).map(|pair| pair.on(placed));
+        assert_eq!(pair, Ok(read.cpus));
         assert_eq!(read.plan.shape.cpus, Some(read.cpus));
         for warm in [false, true] {
             let (_, config, _) = read.plan.shape.plan(warm).unwrap();
@@ -2459,7 +2464,8 @@ fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_re
         "    let set = CpuSet::current();",
         "    let cpu = unsafe { libc::sched_getcpu() };",
         "    let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());",
-        "    cpus_of(set, cpu)",
+        "    let pair = cpus_of(set, cpu)?;",
+        "    Ok(pair.on(super::binding::node_of(pair.owner)))",
     ];
     assert_eq!(code.collect::<Vec<_>>(), read);
 }
@@ -2477,7 +2483,7 @@ fn the_usage_text_states_the_cpu_policy_with_the_refusal_s_word_and_the_record_s
         ..provenance()
     };
     let end = ended((&inputs, "made"), unbound, released(), judge, own);
-    let pair = serde_json::json!({"owner": 9, "recovery": 1});
+    let pair = serde_json::json!({"owner": 9, "recovery": 1, "node": null, "arena_node": 0, "storage_node": 0});
     let record = end.record.as_object().unwrap();
     let keys: Vec<&String> = (record.iter())
         .filter(|(_, value)| **value == pair)
@@ -4014,7 +4020,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"arena_node":0,"node":null,"owner":5,"recovery":3,"storage_node":0}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"fills_in_flight":2,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
@@ -4023,6 +4029,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     assert_eq!(
         end.record.to_string(),
         format!("{ahead}{NONE_DRAINED}{behind}")
+    );
+    let escaped = end.record.to_string().contains('\\');
+    assert!(
+        !escaped,
+        "the performance contracts' reader takes no escape"
     );
 
     let unbound = Err("bind: Posture".to_owned());
@@ -4089,7 +4100,9 @@ fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the
         for class in super::inputs::CLASSES {
             let given = classed(class);
             let var = |name: &str| given.get(name).cloned().map(Into::into);
-            let read = on_low_cpus(|| checked_over(&var, Arena::Cell, sets)).map(drop);
+            let read =
+                on_low_cpus(|| checked_over(&var, Arena::Cell, sets, super::binding::granted))
+                    .map(drop);
             let expected = match class {
                 "candidate" => admitted.clone(),
                 _ => Ok(()),
@@ -4113,8 +4126,8 @@ fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the
     assert_eq!(
         handed(include_str!("measure.rs")),
         [
-            "checked_over(var, Arena::Cell, binding::patch_sets())",
-            "checked_over(var, Arena::Stand, binding::patch_sets())",
+            "checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)",
+            "checked_over(var, Arena::Stand, binding::patch_sets(), binding::granted)",
         ]
     );
     let read = "let sets = super::binding::patch_sets();";
@@ -4283,11 +4296,14 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_6560_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
+    let inputs = Inputs {
+        volume_rates: Some((u64::MAX, u64::MAX)),
+        ..inputs(scratch.path())
+    };
     let mut ran = whole(&scratch);
     let most = super::ops::Drained {
         hit: u64::MAX,
@@ -4295,6 +4311,7 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
     };
     ran.drained = super::phases::PHASES.map(|phase| (phase, most)).to_vec();
     ran.concurrency = u32::MAX;
+    ran.fills = u32::MAX;
     let long = "\u{e9}".repeat(40_000);
     ran.cut = Some(Cut::new(long.clone()));
     let shape = serde_json::json!({
@@ -4328,6 +4345,14 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         wait_us: Some(u64::MAX),
         label: Some("committed"),
     };
+    let serving = serde_json::json!({
+        "clock": "boottime",
+        "period_us": u64::MAX,
+        "deadline_us": u64::MAX,
+        "reports": {"sent": u64::MAX, "ended": u64::MAX, "given_up": u64::MAX},
+        "answer_us": {"p99": u64::MAX, "max": u64::MAX},
+        "start_gap_us_max": u64::MAX,
+    });
     let attached = Attached {
         clock: "segment-untrusted",
         clock_cause: Some(long.clone()),
@@ -4335,6 +4360,7 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         compared: Some((bounds(), bounds())),
         notes: vec![note; 3],
         pool_bytes: Some(u64::MAX),
+        serving: Some(serving),
         ..Attached::scripted()
     };
     let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
@@ -4367,6 +4393,10 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
     let members = [
         (r#""clock":"segment-untrusted""#, 1),
         (r#""shape_selected":false"#, 1),
+        (
+            r#""shape_scope":"the attach alone: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes; the requests and the fills in flight, the index, the storage's marks and the end of a fill refused for want of a run are the cell's own""#,
+            1,
+        ),
         (r#""compare":"whole""#, 1),
         (r#""journal":"closed""#, 1),
         (
@@ -4376,7 +4406,19 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         (r#""clock_wait_us":18446744073709551615"#, 3),
         (r#""pool_bytes":18446744073709551615"#, 1),
         (r#""concurrency":4294967295"#, 1),
+        (r#""fills_in_flight":4294967295"#, 1),
         (r#""label":"committed""#, 3),
+        (
+            r#""serving":{"answer_us":{"max":18446744073709551615,"p99":18446744073709551615},"clock":"boottime","deadline_us":18446744073709551615,"period_us":18446744073709551615,"reports":{"ended":18446744073709551615,"given_up":18446744073709551615,"sent":18446744073709551615},"start_gap_us_max":18446744073709551615}"#,
+            1,
+        ),
+        (
+            r#""volume_rates":{"bytes_per_s":18446744073709551615,"operations":18446744073709551615}"#,
+            1,
+        ),
+        (r#""arena_node":0"#, 1),
+        (r#""node":null"#, 1),
+        (r#""storage_node":0"#, 1),
     ];
     let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
     assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
@@ -4388,13 +4430,46 @@ fn the_record_line_stays_within_5822_bytes_with_every_count_and_both_patch_sets_
         + caused.len()
         + objects.len()
         + 2;
-    assert!((1596..=1598).contains(&added), "{added}");
+    assert!((2334..=2336).contains(&added), "{added}");
     assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }
     let bound = 4096 + 2 * PATCH_SET.len() + added;
     assert!(line.len() <= bound, "{}", line.len());
+}
+
+/// A record states the two rates of its run's inputs under `volume_rates`, as `operations` and `bytes_per_s`, beside `shape_scope`, and a run that states none writes neither member. A writer that assumed a rate would state one for the second record, and one that wrote a null there would change the bytes of every record of a run at no rate.
+#[test]
+fn a_record_states_its_run_s_two_rates_under_volume_rates_beside_shape_scope_and_neither_where_the_run_states_none()
+ {
+    let scratch = Scratch::new();
+    let ran = whole(&scratch);
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let rated = Inputs {
+        volume_rates: Some((256_000, 4_194_304_000)),
+        ..inputs(scratch.path())
+    };
+    let end = ended((&rated, "made"), Ok(&ran), released(), judge, provenance());
+    let stated = serde_json::json!({"operations": 256_000, "bytes_per_s": 4_194_304_000_u64});
+    assert_eq!(end.record["volume_rates"], stated);
+    assert!(
+        end.record["shape_scope"]
+            .as_str()
+            .is_some_and(|scope| scope.starts_with("the attach alone"))
+    );
+    let unrated = inputs(scratch.path());
+    let end = ended(
+        (&unrated, "made"),
+        Ok(&ran),
+        released(),
+        judge,
+        provenance(),
+    );
+    let members = end.record.as_object().unwrap();
+    let written = ["volume_rates", "shape_scope"].map(|member| members.contains_key(member));
+    assert_eq!(written, [false, false]);
+    assert!(members.contains_key("shape_selected"));
 }
 
 #[test]
@@ -4522,19 +4597,20 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         end,
         "a run that left no count"
     );
+    let composed = composed_busy_relayed(end.clone(), Some(&ran)).measures;
     let end = busy_relayed(end, Some(&ran));
-    let [_, relayed] = end.measures.as_slice() else {
+    let [_, relayed, filled] = end.measures.as_slice() else {
         panic!("{:?}", end.measures);
     };
     let line = relayed
         .strip_prefix("BUSY ")
         .expect("the saturation's busy line");
     let busy: serde_json::Value = serde_json::from_str(line).unwrap();
-    let count = |name: &str| {
-        busy[name]
-            .as_u64()
-            .unwrap_or_else(|| panic!("{name}: {busy}"))
+    let counted = |line: &serde_json::Value, name: &str| {
+        let count = line[name].as_u64();
+        count.unwrap_or_else(|| panic!("{name}: {line}"))
     };
+    let count = |name: &str| counted(&busy, name);
     assert_eq!((end.exit, &busy["phase"]), (0, &"saturation".into()));
     assert_eq!((count("hits"), count("span_us")), (hits, end_us - begin_us));
     let busy_ns = count("busy_ns");
@@ -4546,6 +4622,42 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         assert!(USAGE.contains(name.as_str()), "the usage names {name}");
     }
     let _ = count("idle_turns");
+    let filled = filled
+        .strip_prefix("FILL-BUSY ")
+        .expect("the load's busy line");
+    let load = lines.iter().take_while(|line| line["phase"] != "steady");
+    let edge = |name: &str| load.clone().find_map(|line| line[name].as_u64()).unwrap();
+    let span_us = edge("end_us") - edge("begin_us");
+    let acked = |row: &&serde_json::Value| row[3] == "fill" && row[6] == "acked";
+    let fills = load.clone().filter(acked).count() as u64;
+    let stated: serde_json::Value = serde_json::from_str(filled).unwrap();
+    let count = |name: &str| counted(&stated, name);
+    assert_eq!(stated["phase"], "load");
+    assert!(fills > 0);
+    assert_eq!((count("fills"), count("span_us")), (fills, span_us));
+    let (busy_ns, made_ns) = (count("busy_ns"), count("made_ns"));
+    assert!(made_ns > 0 && made_ns < busy_ns, "{stated}");
+    let mut unmade = stated.clone();
+    unmade["made_ns"] = serde_json::Value::Null;
+    assert_eq!(
+        composed[1..],
+        [relayed.clone(), format!("FILL-BUSY {unmade}")]
+    );
+    assert!(made_ns.is_multiple_of(1_000) && busy_ns.is_multiple_of(1_000));
+    assert!(busy_ns <= span_us * 1_000, "{stated}");
+    assert!(count("busy_turns") >= 1 && count("cpu_ns") > 0 && count("owner_cpu_ns") > 0);
+    let mut members: Vec<&String> = busy.as_object().unwrap().keys().collect();
+    members.retain(|name| *name != "hits");
+    let (fills, made) = ("fills".to_owned(), "made_ns".to_owned());
+    members.extend([&fills, &made]);
+    members.sort();
+    assert_eq!(
+        stated.as_object().unwrap().keys().collect::<Vec<_>>(),
+        members
+    );
+    for name in members {
+        assert!(USAGE.contains(name.as_str()), "the usage names {name}");
+    }
     assert_eq!(
         end.record["measures"], 1,
         "the record counts the MEASURE lines"
@@ -4553,8 +4665,14 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     let mut printed = Vec::new();
     let exit = finished(&inputs, end.clone(), true, &mut printed);
     let printed = String::from_utf8(printed).unwrap();
-    let lead = format!("\n{measure}\n\nBUSY {line}\n\nRECORD ");
+    let lead = format!("\n{measure}\n\nBUSY {line}\n\nFILL-BUSY {filled}\n\nRECORD ");
     assert!(exit == 0 && printed.starts_with(&lead), "{exit}: {printed}");
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let relays = "\n    let ended = busy_relayed(ended, ran.as_ref().ok());\n";
+    assert_eq!(command.matches(relays).count(), 1, "the command relays");
+    assert_eq!(command.matches("busy_relayed(").count(), 1);
     state::remove(scratch.path(), "cell-record").unwrap();
     std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
     let mut printed = Vec::new();
@@ -4584,6 +4702,7 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         busy: 2,
         idle: 3,
         hits: 4,
+        ..Turns::default()
     };
     let busy = Busy {
         turns,
@@ -4612,6 +4731,52 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         ..busy
     });
     assert!(text.contains("\"busy_ns\":18446744073709551000,"), "{text}");
+}
+
+#[test]
+fn the_load_s_line_states_its_fills_and_their_making_each_null_where_its_nanoseconds_overflow() {
+    use super::phases::Busy;
+    use super::timed::Turns;
+    let busy = |busy_us: u64, made_us: u64| Busy {
+        turns: Turns {
+            busy_us,
+            busy: 2,
+            idle: 3,
+            hits: 4,
+            fills: 5,
+            made_us,
+        },
+        span_us: 6,
+        cpu_ns: Some(7),
+        owner_cpu_ns: None,
+    };
+    let past = u64::MAX / 1_000 + 1;
+    for (busy_us, made_us, busy_ns, made_ns) in [
+        (900, 80, Some(900_000), Some(80_000)),
+        (past, 80, None, Some(80_000)),
+        (past, past, None, None),
+    ] {
+        let ran = busy(busy_us, made_us);
+        let text = super::record::fill_busy_text(&ran, Some(made_us));
+        let text: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let stated = serde_json::json!({
+            "phase": "load",
+            "busy_ns": busy_ns,
+            "busy_turns": 2,
+            "idle_turns": 3,
+            "fills": 5,
+            "made_ns": made_ns,
+            "span_us": 6,
+            "cpu_ns": 7,
+            "owner_cpu_ns": null,
+        });
+        assert_eq!(text, stated);
+        let composed = super::record::fill_busy_text(&ran, None);
+        let composed: serde_json::Value = serde_json::from_str(&composed).unwrap();
+        let mut unmade = stated;
+        unmade["made_ns"] = serde_json::Value::Null;
+        assert_eq!(composed, unmade, "the composed measure's line");
+    }
 }
 
 #[test]
@@ -4816,6 +4981,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         notes: Vec::new(),
         pool_bytes: Some(1 << 31),
         concurrency: None,
+        fills_in_flight: None,
         compare: "edges",
         end: super::phases::End::Saturation,
         serving: None,
@@ -4916,4 +5082,48 @@ fn the_edges_compare_refuses_a_workload_with_a_record_below_two_blocks() {
     let refused = pooled(Compare::Edges, seed, &plan, run).err();
     assert_eq!(refused.as_deref(), Some(POOL_SHORT));
     assert!(pooled(Compare::Whole, seed, &plan, run).unwrap().is_none());
+}
+
+#[test]
+fn the_edges_pool_is_drawn_where_memavailable_reads_its_bytes_or_more() {
+    use super::measure::{POOL_UNREAD, available_in, mem_available, pooled_within};
+    use super::ops::{Compare, Pool};
+    let plan = plan();
+    let seed = Tape::parse(TAPE).unwrap().header().seed;
+    let run = super::ops::BLOCKS * 1024;
+    let bytes = Pool::bytes(plan.shape.largest().unwrap(), run).unwrap() as u64;
+    let within = |compare, free: Option<u64>| pooled_within(compare, seed, &plan, run, &|| free);
+    assert!(within(Compare::Edges, Some(bytes)).unwrap().is_some());
+    let short = within(Compare::Edges, Some(bytes - 1)).err().unwrap();
+    let stated = format!(
+        "pool: the bodies of the edges compare take {bytes} bytes of memory and MemAvailable reads {}",
+        bytes - 1
+    );
+    assert_eq!(short, stated);
+    let unread = within(Compare::Edges, None).err();
+    assert_eq!(unread.as_deref(), Some(POOL_UNREAD));
+    assert!(
+        within(Compare::Whole, None).unwrap().is_none(),
+        "the whole compare draws no pool"
+    );
+
+    let meminfo = "MemTotal:       259000000 kB\nMemFree:        1 kB\nMemAvailable:   2097152 kB\nBuffers: 0 kB\n";
+    assert_eq!(available_in(meminfo), Some(1 << 31));
+    let unread = [
+        "MemTotal: 5 kB\n",
+        "MemAvailable: 5\n",
+        "MemAvailable: -5 kB\n",
+        "MemAvailable: 5 MB\n",
+        "MemAvailable:  kB\n",
+        "MemAvailable: 18014398509481984 kB\n",
+        "MemAvailable: 5 kB\nMemAvailable: 6 kB\n",
+        " MemAvailable: 5 kB\n",
+    ];
+    for text in unread {
+        assert_eq!(available_in(text), None, "{text:?}");
+    }
+    assert!(
+        mem_available().is_some_and(|free| free > 0),
+        "this host's reading"
+    );
 }

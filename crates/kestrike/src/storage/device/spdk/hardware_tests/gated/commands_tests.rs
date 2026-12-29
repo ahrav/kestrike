@@ -11,7 +11,7 @@ use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::{Scene, fill, judged_under};
 use super::super::cell::ledger::{Book, Header, Ledger};
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Op, Request};
+use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
 use super::super::cell::rules::{
@@ -21,7 +21,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
+use super::owner_tests::{
+    Doubled, Paced, PacedTicks, Run, SEED, WATCHDOG, rig, shape, shard_record, tenured_by, widened,
+};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -207,15 +209,20 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     let (removing, second) = (asked(&acts, invalidated[first]), asked(&acts, *next));
     let last = asked(&acts, acts.steps().last().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
-    let (raised, removals, killing) = (
+    let acked = Rc::new(Cell::new(false));
+    let (raised, removals, killing, filling) = (
         Arc::clone(&stop),
         Rc::clone(&held.removals),
         Rc::clone(&held.killed),
+        Rc::clone(&acked),
     );
     let link: Link = Box::new(move |(request, ended), _| {
         let Some(request) = request else {
             return;
         };
+        if request.op == Op::Fill && ended == Some(Outcome::Acked) {
+            filling.set(true);
+        }
         if request == removing {
             removals.set(true);
         }
@@ -237,6 +244,17 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
     let dir = setup.state.clone();
     let ended = AtomicBool::new(false);
+    let (turns, named) = (PacedTicks::default(), Cell::new(false));
+    let intake = || {
+        if acked.get() && !named.get() {
+            let checkpoint = shard_record(setup).checkpoint;
+            named.set(checkpoint.is_some_and(|checkpoint| checkpoint.units > 1));
+            if !named.get() && turns.spent() >= SPAN {
+                stop.store(true, Ordering::Release);
+            }
+        }
+        named.get() || !acked.get()
+    };
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _stop = Raised(&stop);
@@ -250,6 +268,8 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             stops_at_open: false,
             patience_us: 200_000,
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
+            intake: &intake,
             ..Run::of(1)
         };
         let tenured = {
@@ -261,11 +281,16 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     unhooked();
     crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(false));
     assert!(
+        named.get() || !acked.get(),
+        "behind an acknowledged fill the shard record named no checkpoint of two units within {SPAN:?} of the \
+         tenure's turns: {tenured:?}"
+    );
+    assert!(
         held.killed.get(),
         "the kill's request did not reach the owner in flight: the tenure ended {tenured:?} and the client's \
          fill {filled:?}"
     );
-    let shard = super::owner_tests::shard_record(setup);
+    let shard = shard_record(setup);
     let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let key = crate::storage::store::Key::Page(shard.shard, 0);
     let page = client
@@ -3569,8 +3594,18 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
 
 struct Shown(Result<Vec<super::super::cell::units::Live>, String>);
 
+thread_local! {
+    /// [`Shown::active`] runs this on its calling thread. A wipe reads its units under its lifecycle hold and its
+    /// owner lock, so the call stands inside both.
+    static UNDER_THE_HOLDS: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+}
+
 impl super::super::cell::units::Units for Shown {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::cell::units::Live>, String> {
+        if let Some(mut under) = UNDER_THE_HOLDS.take() {
+            under();
+            UNDER_THE_HOLDS.set(Some(under));
+        }
         self.0.clone()
     }
 
@@ -3591,7 +3626,9 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     use super::super::cell::exercise::OWNER_LOCK;
     use super::super::cell::measure::UNSTOPPED;
     use super::super::cell::units::{Live, unit_name};
+    use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
     use super::commands::{unused, wiped};
+    let _live = crate::bind::fixture::Live::enter();
     let cycle = custody::Cycle::new();
     let (base, dir) = (cycle.base(), cycle.state.as_path());
     let mappings = std::fs::read(dir.join("mappings")).unwrap();
@@ -3629,7 +3666,7 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
         why.expect("a reason")
     };
 
-    let owner = OwnerLock::acquire(dir).unwrap();
+    let owner = acquired_once_free(dir).unwrap();
     let why = refused(&mut idle(), boot);
     assert!(why.starts_with("the owner lock: WouldBlock: "), "{why}");
     drop(owner);
@@ -3652,7 +3689,7 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     );
     assert_eq!(why, unread);
 
-    let start = lifecycle(dir).unwrap();
+    let start = lifecycle_once_free(dir).unwrap();
     let why = refused(&mut idle(), boot);
     assert_eq!(why, format!("the lifecycle lock is held: {BUSY}"));
     drop(start);
@@ -3680,8 +3717,143 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     );
     assert_eq!(String::from_utf8(out).unwrap(), line);
     assert!(outside.is_file(), "a link's target stays");
-    drop(lifecycle(dir).unwrap());
-    drop(OwnerLock::acquire(dir).unwrap());
+    drop(lifecycle_once_free(dir).unwrap());
+    drop(acquired_once_free(dir).unwrap());
+}
+
+#[test]
+fn a_released_lifecycle_lock_that_a_copy_of_its_descriptor_keeps_for_300_ms_reads_held_once_and_free_asked_again()
+ {
+    use super::super::cell::commands::lifecycle;
+    use super::super::io2::tenure_tests::lifecycle_once_free;
+    let cycle = custody::Cycle::new();
+    let dir = cycle.state.as_path();
+    let held = lifecycle(dir).unwrap();
+    let copy = held.try_clone().unwrap();
+    drop(held);
+    let plain = lifecycle(dir).map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        plain,
+        Err(std::io::ErrorKind::WouldBlock),
+        "the copy of the released lock's descriptor keeps the lock"
+    );
+    let keeper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(copy);
+    });
+    let asked = lifecycle_once_free(dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    keeper.join().unwrap();
+    assert_eq!(asked, Ok(()), "asked again until the copy is closed");
+}
+
+/// For pipe input, `noted` returns `Err(UnexpectedEof)` when the pipe is empty and all writers have closed.
+fn noted(notes: &mut impl std::io::Read) -> Result<char, std::io::ErrorKind> {
+    let mut note = [0];
+    notes.read_exact(&mut note).map_err(|error| error.kind())?;
+    Ok(char::from(note[0]))
+}
+
+/// The wipe case runs with a hook under the holds of its last wipe, the last of the `READS` reads of its units.
+/// The hook starts a thread that waits for the quiet guard and then spawns a child, which stops at a `pre_exec`
+/// hook, after its fork and before its `execve`. The pipe carries `w` each time the thread's wait finds a
+/// membership live and `c` from the child at its hook, and the hook returns with the first of the two. A child
+/// cloned under the wipe's holds keeps the state directory's locked description until it executes, so the wipe
+/// case's next take of the lifecycle lock reads `WouldBlock` and the case fails at that take. A spawn that waits
+/// for the wipe case's membership clones its child behind the case's last hold, and the case passes.
+#[test]
+fn a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case() {
+    const READS: usize = 11;
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let (notes, note) = std::io::pipe().unwrap();
+        let (gate, mut go) = std::io::pipe().unwrap();
+        let (note_fd, gate_fd, go_fd) = (note.as_raw_fd(), gate.as_raw_fd(), go.as_raw_fd());
+        let mut command = std::process::Command::new("true");
+        // SAFETY: the hook runs in the forked child ahead of its `execve`. `close`, `write` and `read` are
+        // async-signal-safe. The hook writes from the static byte string `b"c"` and reads into a stack buffer,
+        // on descriptors the child inherited; its error carries a raw number and allocates nothing. The
+        // spawning thread holds `note` and `gate` open until `Command::spawn` returns, and this case keeps `go`
+        // open until it has read the child's `c` note or unwinds, so each number names an open pipe end at the
+        // fork. The hook closes its copy of the gate's write end first, so its read ends when this case drops
+        // `go` with the gate unwritten.
+        unsafe {
+            command.pre_exec(move || {
+                let mut byte = [0_u8];
+                let let_go = libc::close(go_fd) == 0
+                    && libc::write(note_fd, b"c".as_ptr().cast(), 1) == 1
+                    && libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) == 1;
+                if let_go {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(libc::ECANCELED))
+                }
+            });
+        }
+        let (reads, seen) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+        let (read, told) = (Rc::clone(&reads), Rc::clone(&seen));
+        let mut start = Some((notes, note, gate, command));
+        UNDER_THE_HOLDS.set(Some(Box::new(move || {
+            read.set(read.get() + 1);
+            let Some((mut notes, note, gate, mut command)) = start.take_if(|_| read.get() == READS)
+            else {
+                return;
+            };
+            let spawner = std::thread::spawn(move || {
+                let expired = AtomicBool::new(false);
+                let wait = Duration::from_secs(60);
+                let quiet = crate::bind::fixture::quiet_noting(wait, &expired, || {
+                    (&note).write_all(b"w").unwrap();
+                });
+                let child = command.spawn();
+                drop((quiet, note, gate));
+                child
+            });
+            told.set(Some((noted(&mut notes), notes, spawner)));
+        })));
+        a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_mark_of_this_boot();
+        drop(UNDER_THE_HOLDS.take());
+        let Some((under_the_holds, mut notes, spawner)) = seen.take() else {
+            panic!(
+                "premise: the wipe case reads its units {READS} times, the last under its wipe: {} reads",
+                reads.get()
+            );
+        };
+        let mut last = under_the_holds;
+        while last == Ok('w') {
+            last = noted(&mut notes);
+        }
+        let let_go = go.write_all(b"g").map_err(|error| error.kind());
+        drop(go);
+        let exited = match spawner.join() {
+            Ok(spawned) => spawned
+                .and_then(|mut child| child.wait())
+                .map_err(|error| error.to_string()),
+            Err(_) => Err("the spawning thread panicked".to_owned()),
+        };
+        assert_eq!(
+            reads.get(),
+            READS,
+            "premise: the hook ran under the wipe case's last read of its units"
+        );
+        assert!(
+            exited.as_ref().is_ok_and(|status| status.success()),
+            "the spawn's child runs `true` once let go: {exited:?}, behind notes that end in {last:?} and a gate \
+             write of {let_go:?}"
+        );
+        assert_eq!(
+            under_the_holds,
+            Ok('w'),
+            "the spawn waits for the wipe case to end, where `c` is a child cloned under the holds of its wipe"
+        );
+    });
 }
 
 pub(super) struct Lingering {
@@ -4249,6 +4421,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
             let wide = sizing::Wide {
                 shape: &shape,
                 width,
+                cut: None,
             };
             let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
             let built = sizing::storage(&wide, pattern, &layout);
@@ -4402,6 +4575,7 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     let handed = sizing::Wide {
         shape: &shape,
         width,
+        cut: None,
     };
     let config = super::owner::endpoint(&handed, &roomy);
     assert_eq!(
@@ -4615,7 +4789,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         line(serde_json::json!({
             "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
-            "seed": SEED, "keys": KEYS,
+            "seed": SEED, "keys": KEYS, "queue": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };

@@ -14,7 +14,7 @@ use super::client_tests::{SEED, frames, mixed, now_us, request, watched};
 use super::front::{Front, answered};
 use super::host_form;
 use crate::net::link::Net;
-use crate::net::{Kind, Status};
+use crate::net::{Header, Kind, Status};
 
 const FLIGHTS: usize = 8;
 /// The class beside those of `mixed`, and its index.
@@ -58,8 +58,13 @@ impl Ticking {
     }
 }
 
-/// The kinds of the frames that end a request.
-const ENDS: [Kind; 4] = [Kind::Complete, Kind::Error, Kind::PutResult, Kind::PutError];
+/// Whether `frame` ends its request. A get that hits ends on the last of its frames of the kind that the form names.
+fn ends(frame: &Header) -> bool {
+    match frame.kind {
+        Kind::Error | Kind::PutResult | Kind::PutError => true,
+        kind => kind == host_form::hit_end() && frame.index + 1 >= frame.count,
+    }
+}
 
 /// What the frames in the link show of a client's requests, by their wire IDs: those that it asked and those whose end
 /// the owner sent.
@@ -67,7 +72,8 @@ const ENDS: [Kind; 4] = [Kind::Complete, Kind::Error, Kind::PutResult, Kind::Put
 struct Wired {
     /// Each asked request's operation and key.
     asked: BTreeMap<u64, (Op, [u8; 32])>,
-    /// The requests that the owner has taken up: a fill by its authority, a get by its start.
+    /// The requests that the owner has taken up: a fill by its authority, and a get once its frame stands in the link no
+    /// more. An owner that has no room for a get answers it with an error frame, which fails the case.
     taken: BTreeSet<u64>,
     /// The kind of the frame that ended each answered request.
     answered: BTreeMap<u64, Kind>,
@@ -81,22 +87,32 @@ struct Wired {
 
 impl Wired {
     /// Reads the frames that stand toward the client, ahead of the turn that can take them. The owner can send the end of
-    /// an earlier request again, of a load's among them, so a frame counts for a request that was seen asked alone. The
-    /// owner refuses a fill of these cases for the one cause that they bear, a log that is not open, and its status for
-    /// that is `ObjectPressure`, among others of its causes.
+    /// an earlier request again, of a load's among them, so a frame counts for a request that was seen asked alone. A get
+    /// of these cases that ends on an error frame missed. The owner can refuse a fill where its publication cannot record
+    /// it, as while the log is not open, with `ObjectPressure`, and where the publication meets a hold of another thread,
+    /// with `Contended`. Each status has other causes too. A refusal of any other status fails the case.
     fn ahead(&mut self, net: &RefCell<Net<'_>>) {
+        let unread = frames(net, 1);
+        let read = |id: &u64| unread.iter().all(|frame| frame.request != *id);
+        let gets = self.asked.iter().filter(|(_, (op, _))| *op == Op::Get);
+        self.taken
+            .extend(gets.map(|(id, _)| *id).filter(|id| read(id)));
         for frame in frames(net, 0) {
             let id = frame.request;
             if !self.asked.contains_key(&id) {
                 continue;
             }
-            if [Kind::PutAuthority, Kind::Start].contains(&frame.kind) {
+            if frame.kind == Kind::PutAuthority {
                 self.taken.insert(id);
             }
-            if frame.kind == Kind::PutError {
-                assert_eq!(frame.status, Status::ObjectPressure as u16, "a refusal");
-            }
-            if ENDS.contains(&frame.kind) {
+            let known: &[Status] = match frame.kind {
+                Kind::Error => &[Status::Missing],
+                Kind::PutError => &[Status::ObjectPressure, Status::Contended],
+                _ => &[],
+            };
+            let known = known.is_empty() || known.iter().any(|&known| known as u16 == frame.status);
+            assert!(known, "{:?} of status {}", frame.kind, frame.status);
+            if ends(&frame) {
                 if self.answered.is_empty() {
                     self.together = self.taken.len();
                 }
@@ -126,7 +142,7 @@ impl Wired {
             Outcome::Miss => Kind::Error,
             Outcome::Acked => Kind::PutResult,
             Outcome::Refused => Kind::PutError,
-            _ => Kind::Complete,
+            _ => host_form::hit_end(),
         };
         let stands = frames(net, 0);
         let read = |id: &u64| {
@@ -323,7 +339,7 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
     let left = played(FLIGHTS, (10 + 400, 10), &tape);
     let (stretches, checkpoints) = (&left.stretches, left.checkpoints);
     let mut resident: BTreeSet<u64> = (0..10).collect();
-    let (mut acked, mut refused, mut filled) = (0, 0, 0);
+    let (mut acked, mut refused, mut read_back) = (0, 0, 0);
     for (rows, played) in tape.iter().zip(stretches) {
         let mut samples = played.samples.iter();
         let mut next = || samples.next().expect("a sample for each request");
@@ -340,7 +356,7 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
             );
             assert_eq!(asked.intended_us, due_us);
             if outcome == Outcome::Hit {
-                filled += u64::from(key >= 10);
+                read_back += u64::from(key >= 10);
                 continue;
             }
             let filled = next();
@@ -363,7 +379,7 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
     let sampled = stretches.iter().map(|played| played.samples.len() as u64);
     println!("{acked} fills acknowledged, {refused} refused, {checkpoints} new checkpoints");
     assert_eq!(counted, (refused, sampled.sum()));
-    assert!(filled > 0, "no get of a key that the tape filled");
+    assert!(read_back > 0, "no get of a key that the tape filled");
     assert!(checkpoints >= 2, "the tenure's new checkpoints");
 }
 
@@ -381,7 +397,9 @@ fn a_fill_that_a_miss_asks_for_starts_ahead_of_a_row_that_is_due() {
 
 /// Two gets that miss are due at once, and the front is stepped again once the frames that end both stand in the link. One
 /// poll reads both, so both samples end at the one reading behind it, whatever the first of them costs the front's caller.
-/// Both start at the reading of the turn that sent them.
+/// That reading is the step's second, behind the one that opens the turn, so no start of the step stands ahead of it. The
+/// fills that the two misses ask for start behind it and leave in the same step. Both gets start at the reading of the
+/// turn that sent them. The caller's own cut at the end of a fill then ends the front, and it answers that cut again.
 #[test]
 fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
     let sized = mixed(4);
@@ -396,17 +414,39 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
         let mut client = turn.client.borrow_mut();
         let ends = frames(&client.net, 0).into_iter();
         let ends = ends.filter(|frame| frame.kind == Kind::Error).count();
-        if client.in_flight() == 2 && ends < 2 {
+        if client.in_flight() == 2 && ends < 2 && read.is_empty() {
             return false;
         }
+        if read.len() == 2 {
+            let sunk = Err(Cut::new("the caller's own"));
+            let mut step = |take: &mut dyn FnMut(Sample) -> Result<(), Cut>| {
+                front.step(&mut client, &mut || clock.read(0), take)
+            };
+            let ended = step(&mut |_| Err(Cut::new("the caller's own")));
+            if ended == Ok(false) {
+                return false;
+            }
+            assert_eq!(ended, sunk);
+            assert_eq!(step(&mut |sample| panic!("{sample:?}")), sunk);
+            return true;
+        }
+        let readings = Cell::new(0);
         let take = &mut |sample: Sample| {
+            assert_eq!(readings.get(), 2, "a start ahead of the read of {sample:?}");
             read.push((sample.start_us, sample.end_us));
             clock.last_us.set(clock.last_us.get() + 1_000);
             Ok(())
         };
-        let step = front.step(&mut client, &mut || clock.read(0), take);
+        let clock = &mut || {
+            readings.set(readings.get() + 1);
+            clock.read(0)
+        };
+        let step = front.step(&mut client, clock, take);
         assert_eq!(step, Ok(false));
-        read.len() == 2
+        let sent = frames(&client.net, 1).into_iter();
+        let fills = sent.filter(|frame| frame.kind == Kind::PutBegin).count();
+        assert_eq!(fills, read.len(), "the fills that left");
+        false
     });
     assert_eq!(read[0], read[1]);
 }
@@ -414,7 +454,9 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
 /// The front under a clock that the case sets, over a client whose session stands and that the owner answers nothing
 /// meanwhile. A row starts at the first step that reads its intended time and not a microsecond ahead of it. A front of no
 /// flight or of nine, a front over another one's flights, a clock that goes back and a load's fill that failed are each a
-/// cut. A front that was cut answers its cut from then on, also where no flight of its own is left.
+/// cut. A front that was cut answers its cut from then on, also where no flight of its own is left. A caller that turns
+/// the client until it holds no flight goes on with another front. The last start whose deadline the clock can read is
+/// taken, and one a microsecond later is a cut that starts nothing.
 #[test]
 fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
     fn step(front: &mut Front<'_>, client: &mut TapeClient<'_>, at: u64) -> Result<bool, Cut> {
@@ -453,11 +495,21 @@ fn a_row_starts_at_the_first_step_of_its_time_and_the_first_cut_ends_a_front() {
         assert_eq!(client.in_flight(), 0, "a row ahead of its time");
         assert_eq!(step(&mut tape, client, at + 10), Ok(false));
         assert_eq!(client.in_flight(), 1, "a row at its time");
-        let why = Cut::new("front: the client holds another front's flights");
+        let why = Cut::new("front: the client's count of flights is 1 and the front's 0");
         assert_eq!(step(&mut idle, client, at + 10), Err(why));
         for at in [at + 9, at + 10] {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
         }
+
+        let at = u64::MAX - WAIT_US - 10;
+        let drop = &mut |_, _, _| Ok(());
+        client.turn(&mut || Some(at), drop).unwrap();
+        let rows = [get(10, 0), get(11, 1)];
+        let mut tape = Front::tape((&rows, at), objects, FLIGHTS);
+        assert_eq!(step(&mut tape, client, at + 10), Ok(false));
+        let why = Cut::new("client: a deadline past the clock");
+        assert_eq!(step(&mut tape, client, at + 11), Err(why));
+        assert_eq!(client.in_flight(), 1, "the last row that has a deadline");
         true
     });
 }
@@ -491,9 +543,9 @@ fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sa
     }
 }
 
-/// What a front sends behind each end of a request. A load sends a fill that the owner refused again, so a refused fill
-/// leaves no key of the population out, and ends at one that failed. A tape sends a fill for a get that missed and
-/// nothing for any other end, so a refused or failed request of a tape stays the one that its count shows.
+/// What a front sends behind each end of a request. A load sends a fill that the owner refused again, so each of its rows
+/// is acknowledged once in the end, and ends at one that failed. A tape sends a fill for a get that missed and nothing for
+/// any other end, so a refused or failed request of a tape stays the one that its count shows.
 #[test]
 fn a_load_sends_a_refused_fill_again_and_a_tape_answers_a_miss_alone() {
     let [get, fill] = [Op::Get, Op::Fill].map(|op| request(op, 6));

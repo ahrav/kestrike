@@ -990,6 +990,7 @@ impl Fleet<'_> {
         let whole = flight.whole();
         flight.get.dropped(&mut self.cells[flight.at].world.events);
         match flight.purpose {
+            _ if flight.excused => self.log.left_out.taken += 1,
             Purpose::Background => self.cycles.work.interrupted += 1,
             purpose => {
                 let got = Got {

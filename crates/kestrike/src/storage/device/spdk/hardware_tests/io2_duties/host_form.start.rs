@@ -1,9 +1,11 @@
-//! The nine calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The fourteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
 use std::path::Path;
 use std::thread::Scope;
+
+use serde_json::Value;
 
 use super::super::cell::binding::Recorded;
 use super::super::cell::measure::{Steps, Tenures};
@@ -12,14 +14,16 @@ use super::super::cell::owner::Shape;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::link::{Run, StatusCell};
-use crate::host::serve::{Attachment, Handover};
+use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
 use crate::net::ownership::Shard;
+use crate::net::{Datagrams, Keys, Kind, Owner, OwnerConfig, PacketPool, PutConfig};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CpuSet, HostShare, IO_UNIT, NodeMask, PhysicalClock, RecordConfig, RecoveryLimits, Storage,
-    TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig, VolumeWatermarks, work_bound,
+    CpuSet, Disk, HostShare, IO_UNIT, NodeMask, PhysicalClock, Platform, RecordConfig,
+    RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig, VolumeWatermarks,
+    work_bound,
 };
 
 /// Starts the store lane in `scope` over `client`, which [`Lane::start`] takes by value here. A failed start drops
@@ -153,8 +157,63 @@ pub(super) fn tenures<'t>(
     }
 }
 
+/// The network side of the owner. This [`Endpoint`] names no CPU for the checks of a body: the owner makes them on its own
+/// thread.
+pub(super) fn endpoint<'k, 'm, 'a, T>(
+    (config, keys): (OwnerConfig, Keys<'k>),
+    transport: T,
+    receive: &'m PacketPool<'a>,
+) -> Endpoint<'k, 'm, 'a, T> {
+    Endpoint {
+        config,
+        keys,
+        transport,
+        receive,
+    }
+}
+
+/// The kind of the frame that ends a get which hits: this owner sends it behind the object's last DATA frame.
+pub(super) fn hit_end() -> Kind {
+    Kind::Complete
+}
+
 /// The cell's outcome of a get that ended complete with other bytes than the named object's, or incomplete behind such a
 /// byte: an error, since this cell has no outcome of its own for it.
 pub(super) fn mismatched() -> Outcome {
     Outcome::Error
+}
+
+/// Does nothing: a tenure of this storage uses each journal block and each checkpoint slot once, so it has no second use
+/// to end.
+pub(super) fn stray(storage: &Storage<TestPlatform>) {
+    let _ = storage;
+}
+
+/// Changes nothing and names no limit: this owner's put configuration holds no small puts, and its log no cap on the
+/// pacing deadline that a caller sets.
+pub(super) fn classes(put: &mut PutConfig, small: u32) -> [Option<u64>; 3] {
+    let _ = (put, small);
+    [None; 3]
+}
+
+/// The figures of the owner's report that `RECORD` states, by name, as the other form names them.
+pub(super) const REPORTED: &[&str] = &[
+    "failed_publish",
+    "failed_receive",
+    "lends",
+    "record_waiters",
+    "record_waits",
+    "refused_class",
+    "reserve_refused_bootstrapping",
+    "room_waiters",
+    "room_waits",
+];
+
+/// The figures of [`REPORTED`], each null: this tree is the baseline's, whose record states none of them, also the three
+/// that this owner's report holds.
+pub(super) fn reported<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Value {
+    let _ = owner;
+    REPORTED.iter().map(|&name| (name, Value::Null)).collect()
 }

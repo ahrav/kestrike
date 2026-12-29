@@ -3,10 +3,13 @@
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect clock-writer --pid <n> [--segment <path>]
+//! kestrike-inspect formats listed <file>
+//! kestrike-inspect formats compare <listed file> <printed file>
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
+//! kestrike-inspect owners [--locks <dir>]
 //! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
 //! kestrike-inspect --version
 //! ```
@@ -16,6 +19,9 @@
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
+//! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor,
+//! and each ended owner whose start's files stand.
+//! `formats` reads files of the sets `format-set` prints, as the `formats` module states its two words.
 //! The image scan is the default after the version check and first-argument command dispatch.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
@@ -756,6 +762,218 @@ mod clock_writer {
     }
 }
 
+mod formats {
+    //! `kestrike-inspect formats`: two words over files of declared format sets, the text a program's word
+    //! `format-set` writes.
+    //!
+    //! ```text
+    //! kestrike-inspect formats listed <file>
+    //! kestrike-inspect formats compare <listed file> <printed file>
+    //! ```
+    //!
+    //! A file of sets holds sets, none, one or several, each a form line, a digest line and the family rows
+    //! under them, as `kestrike::failover::rollout::print` states the lines. Both words read a file through
+    //! that module's `entries`, which refuses three lines alone: one that is no line of an entry in its place,
+    //! a row with a range that runs high to low, and a row that names a family a second time in its entry. So
+    //! an entry that lacks a family of the set, or names one beyond it, is read and compared.
+    //!
+    //! - `listed` prints each entry of the file as a set, in the file's order.
+    //! - `compare` takes each entry of the printed file in turn and prints one verdict behind its digest line:
+    //!   `absent` where the listed file holds no entry of that digest; `equal` where every listed entry of that
+    //!   digest holds the entry's rows; and otherwise `differs` with the first family in which the entry
+    //!   differs from the first listed entry of that digest, in the file's order, that holds other rows, and
+    //!   with the side that holds it, `listed`, `printed`, `both` or `neither`. Two entries hold equal rows
+    //!   only family by family, in the read range and in the write range, over each family of the set in the
+    //!   set's order and then each further family either entry names; a family that one side alone holds is a
+    //!   difference, and so is a family of the set that neither holds, so two entries are equal only where each
+    //!   holds every family of the set. Under a `differs` line stands the row each side holds of that family,
+    //!   behind the side's name. A printed file that holds no entry gets the one line
+    //!   `absent: the printed file states no build`.
+    //!
+    //! `equal` holds the rows of two entries of one digest to each other and says nothing more: it shows
+    //! neither that the listed file is a release's whole list nor where either file came from. Whether two
+    //! builds' sets are compatible is the word `format-compare` of this program, over two files of one set
+    //! each; these two words say nothing of it.
+    //!
+    //! Exit status: 0 where `listed` printed its file and where `compare` printed `equal` for each entry of a
+    //! printed file that holds one or more; 1 for another verdict; 2 for a refused command line, a file that is
+    //! no regular file, a file that cannot be read as text of at most [`LIMIT`] bytes, a file its reader
+    //! refuses and a report that cannot be written, at the process's file size limit too, where no signal ends
+    //! the run. Each word opens the files it is given for reading and writes to its two standard streams
+    //! alone. A word reads its files whole and refuses them ahead of its first write, and then writes each
+    //! entry or verdict as it decides it, so it holds no report: a report that cannot be written can end 2
+    //! behind the lines that were.
+
+    use std::ffi::{OsStr, OsString};
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, BufWriter, Read, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Path;
+    use std::process::ExitCode;
+
+    use kestrike::failover::rollout::Family;
+    use kestrike::failover::rollout::print::{self, Entry};
+    use kestrike::failover::zone_loop::directory::MAX_HOSTS;
+    use kestrike::version;
+
+    const USAGE: &str =
+        "give formats listed <file> or formats compare <listed file> <printed file>";
+
+    /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
+    /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
+    /// and a set of the families holds under 2 KiB, so a file of a release's whole list stands within the
+    /// bound: 8,390,656 bytes.
+    const LIMIT: u64 = (MAX_HOSTS as u64 + 1) * 2048;
+
+    /// What a word writes behind its files, which it has read and has not refused: it writes its report to the
+    /// writer it is given, each entry or verdict as it decides it, and returns its exit status.
+    type Report = Box<dyn FnOnce(&mut dyn Write) -> io::Result<u8>>;
+
+    /// A word's report, or the sentence that refuses the run with status 2.
+    type Verdict = Result<Report, String>;
+
+    /// The text of the file at `path`, a regular file. The open waits for no other process (`O_NONBLOCK`), so
+    /// the open of a pipe with no writer returns at once, and a file that is no regular file is refused by
+    /// the kind of the opened descriptor, ahead of the read: a read of a pipe would wait for a writer. The
+    /// flag stays set, since a read of a regular file waits for no process with it or without it. `Debug`
+    /// escapes the bytes a path holds that are not UTF-8, so a refusal names the path exactly.
+    fn file(path: &Path) -> Result<String, String> {
+        let mut text = String::new();
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        let read = opened.and_then(|file| {
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("not a regular file"));
+            }
+            file.take(LIMIT + 1).read_to_string(&mut text)
+        });
+        match read {
+            Ok(_) if text.len() as u64 > LIMIT => Err(format!(
+                "reading {path:?}: the file holds more than {LIMIT} bytes"
+            )),
+            Ok(_) => Ok(text),
+            Err(error) => Err(format!("reading {path:?}: {error}")),
+        }
+    }
+
+    /// The entries of the file of sets at `path`.
+    fn entries(path: &Path) -> Result<Vec<Entry>, String> {
+        print::entries(&file(path)?).map_err(|refusal| format!("{path:?}: {refusal:?}"))
+    }
+
+    fn listed(path: &Path) -> Verdict {
+        let entries = entries(path)?;
+        Ok(Box::new(move |out| {
+            for entry in &entries {
+                write!(out, "{entry}")?;
+            }
+            Ok(0)
+        }))
+    }
+
+    /// The `differs` verdict on the first family in which `listed` and `printed` differ, with the row each
+    /// holds of it on a line of its own; none where the two hold equal rows. A family of the set that neither
+    /// holds is a difference with no row under it.
+    fn difference(listed: &Entry, printed: &Entry) -> Option<String> {
+        let held = |entry: &Entry, family: &str| {
+            let row = entry.rows.iter().find(|(name, _)| name == family);
+            row.map(|(_, versions)| *versions)
+        };
+        let known = Family::ALL.map(|family| format!("{family:?}"));
+        let further = listed.rows.iter().chain(&printed.rows);
+        let differs = |family: &&String| held(listed, family) != held(printed, family);
+        let family = (known.iter())
+            .find(|family| differs(family) || held(listed, family).is_none())
+            .or_else(|| further.map(|(name, _)| name).find(differs))?;
+        let row = |side: &str, entry: &Entry| {
+            let versions = held(entry, family)?;
+            Some(format!(
+                "\n{side} {}",
+                version::family_row(family, versions)
+            ))
+        };
+        let (listed, printed) = (row("listed", listed), row("printed", printed));
+        let holder = match (&listed, &printed) {
+            (Some(_), None) => "listed",
+            (None, Some(_)) => "printed",
+            (Some(_), Some(_)) => "both",
+            (None, None) => "neither",
+        };
+        Some(format!(
+            "differs family={family} held={holder}{}{}",
+            listed.unwrap_or_default(),
+            printed.unwrap_or_default()
+        ))
+    }
+
+    fn compare(listed: &Path, printed: &Path) -> Verdict {
+        let (listed, printed) = (entries(listed)?, entries(printed)?);
+        Ok(Box::new(move |out| {
+            if printed.is_empty() {
+                out.write_all(b"absent: the printed file states no build\n")?;
+                return Ok(1);
+            }
+            let mut status = 0;
+            for build in &printed {
+                let named = |entry: &&Entry| entry.digest == build.digest;
+                let same: Vec<&Entry> = listed.iter().filter(named).collect();
+                // The verdict other than `equal`, where the build has one.
+                let other = if same.is_empty() {
+                    Some("absent".to_owned())
+                } else {
+                    same.iter().find_map(|entry| difference(entry, build))
+                };
+                status |= u8::from(other.is_some());
+                let line = build.digest_line();
+                writeln!(out, "{line} {}", other.as_deref().unwrap_or("equal"))?;
+            }
+            Ok(status)
+        }))
+    }
+
+    /// Runs the word `args` name, the command line behind `formats`, and returns its exit status.
+    pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+        // A write at the process's file size limit comes back as that write's error, so a report that cannot be
+        // written there ends 2 and not by the limit's signal. Set ahead of every write.
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let word = args.next();
+        let paths: Vec<OsString> = args.collect();
+        let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+        let verdict = match (word.as_deref().and_then(OsStr::to_str), paths.as_slice()) {
+            (Some("listed"), [file]) => listed(file),
+            (Some("compare"), [listed, printed]) => compare(listed, printed),
+            _ => Err(USAGE.to_owned()),
+        };
+        // The report goes out through a buffered writer over a duplicate of standard output, whose write returns
+        // the error the process's own handle hides for a descriptor open for reading alone. The duplicate is
+        // taken behind the read of every file, so a refused file is reported ahead of a stream that takes no
+        // byte.
+        let written = verdict.and_then(|report| {
+            let reported = || {
+                let out = io::stdout().as_fd().try_clone_to_owned()?;
+                let mut out = BufWriter::new(File::from(out));
+                let status = report(&mut out)?;
+                out.flush()?;
+                Ok(status)
+            };
+            reported().map_err(|error: io::Error| format!("writing the report: {error}"))
+        });
+        match written {
+            Ok(status) => ExitCode::from(status),
+            Err(sentence) => {
+                // A diagnostic that cannot be written changes no exit status.
+                let _ = writeln!(io::stderr(), "kestrike-inspect: formats: {sentence}");
+                ExitCode::from(2)
+            }
+        }
+    }
+}
+
 mod bind_words {
     use std::ffi::OsString;
     use std::io::{self, Write};
@@ -940,14 +1158,14 @@ mod format_words {
     use super::bind_words::{options, refused};
 
     const SET: &str = "give format-set
-  prints format-set=<form>, then executable-sha256= with the SHA-256 of the file this process runs from, the kestrike-inspect executable, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
-  the digest is of the kestrike-inspect file alone: a release lists a set under the digest of the executable that seals a host's report
+  prints format-set=<form>, then executable-sha256= with the SHA-256 of the regular file at /proc/self/exe, which on the kernel's own /proc is the file the kernel started, the kestrike-inspect executable where the program is started by its path, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
+  the digest is of that file alone: a release lists a set under the digest of the executable that seals a host's report
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
 
     const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
-  --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
+  --command names the direction the answer is for, start where it is not given, and for a command that names a gate's installed release it is the word of the command that installed that release: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
@@ -1127,8 +1345,69 @@ mod plan_word {
     }
 }
 
+mod owners_word {
+    use std::ffi::OsString;
+    use std::io::{self, Write};
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+
+    use kestrike::bind::{Counted, DEVICE_LOCKS, OwnerBudgets};
+
+    use super::bind_words::{options, refused};
+    use super::format_words::put;
+
+    const OWNERS: &str = "give owners [--locks <dir>]
+  reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
+  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners and ended and ended_bytes of the ended ones, whose bytes a start counts for the node of their processor
+  an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
+  exit 0: the lines are printed
+  exit 1: the table does not read
+  exit 2: an argument, or an answer that cannot be written";
+
+    fn listed(counted: &[Counted]) -> String {
+        let mut text = String::new();
+        let (mut running, mut ended) = ((0_usize, 0_u128), (0_usize, 0_u128));
+        for owner in counted {
+            let processor = owner.processor.map(|processor| processor.to_string());
+            let processor = processor.unwrap_or_else(|| "unknown".to_owned());
+            let (bytes, name) = (owner.bytes, &owner.name);
+            let (word, tally) = match owner.ended {
+                true => ("ended", &mut ended),
+                false => ("owner", &mut running),
+            };
+            text.push_str(&format!(
+                "{word} bytes={bytes} processor={processor} name={name}\n"
+            ));
+            *tally = (tally.0 + 1, tally.1 + u128::from(bytes));
+        }
+        let ((count, sum), (gone, held)) = (running, ended);
+        text.push_str(&format!(
+            "owners count={count} sum_bytes={sum} ended={gone} ended_bytes={held}\n"
+        ));
+        text
+    }
+
+    pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let [locks] = match options(["--locks"], args) {
+            Ok(values) => values,
+            Err(message) => return refused("owners", &format!("{message}; {OWNERS}")),
+        };
+        let locks = locks.map_or_else(|| PathBuf::from(DEVICE_LOCKS), PathBuf::from);
+        match OwnerBudgets::counted(&locks) {
+            Ok(counted) => put("owners", &listed(&counted), 0),
+            Err(unread) => {
+                let _ = writeln!(io::stderr(), "kestrike-inspect: owners: {unread}");
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare or plan runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -1162,6 +1441,8 @@ fn main() -> ExitCode {
                 | "clock-writer"
                 | "format-compare"
                 | "format-set"
+                | "formats"
+                | "owners"
                 | "plan"
         )
     );
@@ -1199,9 +1480,17 @@ fn main() -> ExitCode {
             args.next();
             clock_writer::run(args)
         }
+        Some("owners") => {
+            args.next();
+            owners_word::run(args)
+        }
         Some("plan") => {
             args.next();
             plan_word::run(args)
+        }
+        Some("formats") => {
+            args.next();
+            formats::run(args)
         }
         _ => scan(args, image),
     }

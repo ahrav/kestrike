@@ -4,9 +4,9 @@
 //!
 //! - HITS-ALONE: the hit span plays the steady rows of the tape that name a loaded key, each at its own intended time, so
 //!   it asks for no key that the load did not fill.
-//! - SHOWN-OR-NO-LINE: a span prints its row only where it ran to its end, each request that it counts succeeded, and its
-//!   reads bound the passes' time in flight at the share or more. Under any other end it prints no line, and `RECORD`
-//!   states the word of why with the span's counts.
+//! - SHOWN-OR-NO-LINE: a span prints its row only where it ran to its end, each request that it counts succeeded, its reads
+//!   hold one line of named passes, and the storage showed a pass in flight for the share of it or more. Under any other
+//!   end it prints no line, and `RECORD` states the word of why with the span's counts.
 //! - OWN-PATH: each of a span's times holds the owner's datagram path both ways. So its row is judged against its own
 //!   baseline and ceiling, and no line sets it beside a row of a direct call into the storage.
 
@@ -44,6 +44,18 @@ pub(super) fn hits(steady: &[Row], population: u64) -> Result<Vec<Row>, Cut> {
     Ok(rows)
 }
 
+/// What the load ahead of a tenure's spans left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Load {
+    /// The serving turn that first read the duties' capture policy, counted from the watch's first, and none where no turn
+    /// read one.
+    pub(super) policy_turn: Option<u64>,
+    /// The passes that started ahead of the load's end. One or more void each span of the tenure.
+    pub(super) passes_ahead: u32,
+    /// The fills of the load that the owner refused, each time that it was sent.
+    pub(super) fills_refused: u64,
+}
+
 /// One span as it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Spanned {
@@ -55,11 +67,19 @@ pub(super) struct Spanned {
     pub(super) counts: Counted,
     /// What ended the span ahead of its last request's end.
     pub(super) cut: Option<Cut>,
+    /// The figures of the owner's report that this tree's form names, ahead of the span's opening and in the call that
+    /// ended the span, each counted from the tenure's start. The first is null where the span ended ahead of its opening,
+    /// and the second where the tenure ended ahead of the span. Both reads stand outside the time of every sample.
+    pub(super) reported: [Value; 2],
+    /// The load ahead of the span, and none where the span ended ahead of the load's end.
+    pub(super) load: Option<Load>,
 }
 
 impl Spanned {
-    /// The word of why the span prints no line whatever the judge says: it was cut, one of its requests was refused or
-    /// failed, its reads bound no share, or the bound or the time that the storage showed in flight falls under the share.
+    /// The word of why the span prints no line whatever the judge says: it was cut, a pass started inside the load ahead of
+    /// it, one of its requests was refused or failed, the owner's report counts a fill refused for its class between the span's ends, its reads bound no share, or
+    /// the time that the storage showed in flight falls under the share. The bound keeps no line of a hit span back. A span
+    /// of fills, for which no time is shown and no premise is proven, prints no line.
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let counts = &self.counts;
         let ends = [
@@ -70,11 +90,24 @@ impl Spanned {
         ];
         match &self.flight {
             _ if self.cut.is_some() => Some("cut"),
+            _ if self.load.is_none_or(|load| load.passes_ahead > 0) => Some("load"),
+            _ if self.reported_void() => Some("requests"),
             _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
             Err(_) => Some("passes"),
-            Ok(flight) if !flight.held() => Some("share"),
-            Ok(flight) => (!flight.witnessed()).then_some("witness"),
+            Ok(flight) => match flight.gaps_kept() {
+                None => Some("fills"),
+                Some(false) if flight.shown.is_none() => Some("premise"),
+                Some(_) => (!flight.witnessed()).then_some("witness"),
+            },
         }
+    }
+
+    /// Whether the owner's two reports void the span: one more fill was refused at the span's end than ahead of its opening,
+    /// for its class or since the owner still started. A tree whose report lacks a count voids nothing by it.
+    fn reported_void(&self) -> bool {
+        let [opening, end] = &self.reported;
+        let voids = ["refused_class", "reserve_refused_bootstrapping"];
+        voids.iter().any(|name| opening[name] != end[name])
     }
 
     /// The lines that the span prints of `judged`, the lines of the judge's run over its samples file in a run of `kind`:
@@ -96,8 +129,9 @@ impl Spanned {
         let (bound, seen) = flight.percents();
         let kept = flight.gaps_kept().map(|kept| kept.to_string());
         let beside = format!(
-            "SPAN {{\"target\": \"{}\", \"in_flight_percent\": {bound}, \"seen_percent\": {}, \"gaps_kept\": {}, \"adopted\": {}, \"captures_refused\": {}, \"captures_abandoned\": {}, \"requests_refused\": {}, \"requests_failed\": {}}}",
+            "SPAN {{\"target\": \"{}\", \"in_flight_percent\": {}, \"seen_percent\": {}, \"gaps_kept\": {}, \"adopted\": {}, \"captures_refused\": {}, \"captures_abandoned\": {}, \"requests_refused\": {}, \"requests_failed\": {}}}",
             id(kind, self.row),
+            bound.unwrap_or_else(null),
             seen.unwrap_or_else(null),
             kept.unwrap_or_else(null),
             flight.adopted,
@@ -109,11 +143,15 @@ impl Spanned {
         Ok([line, beside])
     }
 
-    /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, its samples
-    /// file's digest with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
-    /// measure whose line was relayed with that line, its share with what bounds it, and its requests by their ends. It
-    /// holds no line under the judge's own id, which is a sealed row's. `judged` is what the judge's run gave, its lines or
-    /// the text of its refusal, where it ran. The counts stand here whatever kept the row back.
+    /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, the digest of
+    /// its samples file with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
+    /// measure whose line was relayed with that line, its share with what bounds it, its requests by their ends, and the
+    /// owner's report at both of its ends. It holds no line under the judge's own id, which is a sealed row's. `judged` is
+    /// what the judge's run gave, its lines or the text of its refusal, where it ran. The counts stand here whatever kept
+    /// the row back.
+    ///
+    /// `samples_sha256` is stated as the caller hands it. The caller takes it from the copy that the judge read, and nothing
+    /// here compares the two.
     pub(super) fn json(
         &self,
         kind: &str,
@@ -149,10 +187,12 @@ impl Spanned {
             "flight": flight.map(|flight| json!({
                 "length_us": flight.length_us,
                 "in_flight_us": flight.in_flight_us(),
-                "in_flight_percent": number(&flight.percents().0),
+                "in_flight_percent": flight.percents().0.as_deref().and_then(number),
+                "premise": flight.gaps_kept().map(|kept| if kept { "kept" } else { "broke" }),
                 "gaps": flight.gaps(),
                 "gap_us": GAP_US,
                 "late_us": flight.late_us,
+                "longest_turn_us": flight.longest_us,
                 "adopted": flight.adopted,
                 "captures_refused": flight.refused,
                 "captures_abandoned": flight.abandoned,
@@ -168,6 +208,12 @@ impl Spanned {
             "failed": self.counts.failed,
             "fills_refused": self.counts.fills_refused,
             "fills_failed": self.counts.fills_failed,
+            "load": self.load.map(|load| json!({
+                "policy_turn": load.policy_turn,
+                "passes_ahead": load.passes_ahead,
+                "fills_refused": load.fills_refused,
+            })),
+            "reported": {"opening": self.reported[0], "end": self.reported[1]},
         })
     }
 }

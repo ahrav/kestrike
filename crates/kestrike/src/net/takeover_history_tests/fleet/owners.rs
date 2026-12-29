@@ -624,7 +624,8 @@ where
     let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
     let shard = cell.placement.shard;
     let inputs = host::Inputs::new(shard, holder, cell.world.bounds, limits(), 4)
-        .expect("limits that agree with the bounds");
+        .expect("limits that agree with the bounds")
+        .stating(crate::storage::warm_sim::stated(&grounds.storage));
     let now = Rc::new(Slot::new(round * ROUND_US));
     let clock = OwnerClock {
         strategy: cell.world.strategy,
@@ -873,7 +874,7 @@ impl Fleet<'_> {
             "a fleet's owner rises under inline recovery"
         );
         let gate = HostGate::qualified();
-        let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
         let clock = match self.clock_clear == Some(at) && tenure.warm().is_some() {
             true => crate::storage::portable::scripted::ScriptedClock::untrusted(),
             false => {
@@ -902,6 +903,7 @@ impl Fleet<'_> {
             },
             transport: Mux::new(vec![owner_end]),
             receive: &pools.receive,
+            body_check_cpus: Vec::new(),
         };
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
