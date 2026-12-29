@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use super::super::allocation::AllocationId;
 use super::super::device::{AttachShape, CommandToken, DeviceRange, Disk, Rejected, Terminal};
 use super::super::extent::ExtentLocator;
+use super::super::failed_writes::ReadFault;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::os::Platform;
 use super::super::owner::Storage;
@@ -350,7 +351,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let serving = crate::failover::serving::Operation::Read;
         if !self.lost && !self.closed && self.admit_authority(serving, authority).is_ok() {
             let failed = &self.storage.pool().failed_writes;
-            failed.record_read(entry.span, entry.object);
+            failed.record_read(entry.span, entry.object, ReadFault::Check);
         }
         let Some(touches) = self.touches.as_mut() else {
             return;

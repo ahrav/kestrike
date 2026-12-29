@@ -103,6 +103,7 @@ pub struct PoolReport {
     /// its completions and are no part of this count.
     pub capture_lost: usize,
     /// The pool counts refused holds on failed-write extents.
+    /// The pool counts a refused hold on each `keep_unreadable` call whose resulting `unreadable_units` exceeds `hold_unit_limit(payload_units)`, including calls that start above the limit.
     pub holds_refused: u64,
     /// Each refused hold of a failed write's extent adds its units, one at least. A nonzero count stops pool fills.
     pub kept_units: u64,
@@ -172,6 +173,8 @@ pub(super) struct Pool {
     pub(super) holds_refused: AtomicU64,
     /// A nonzero count stops fills in the pool.
     pub(super) kept_units: AtomicU64,
+    /// `keep_unreadable` uses the cumulative `unreadable_units` total to decide when to increment `holds_refused`.
+    pub(super) unreadable_units: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
 
@@ -186,6 +189,17 @@ impl Pool {
     #[inline(always)]
     pub(super) fn fills_stopped(&self) -> bool {
         self.kept_units.load(Ordering::Relaxed) != 0
+    }
+
+    pub(super) fn keep_unreadable(&self, units: u32) {
+        let kept = self.unreadable_units.load(Ordering::Relaxed);
+        let kept = kept.saturating_add(u64::from(units));
+        self.unreadable_units.store(kept, Ordering::Relaxed);
+        let payload_units = self.descriptor().geometry.payload_units();
+        if kept > super::extent::hold_unit_limit(payload_units) {
+            let refused = self.holds_refused.load(Ordering::Relaxed);
+            (self.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+        }
     }
 
     /// Publishes the gate-held deadline bound for the expiry step's check

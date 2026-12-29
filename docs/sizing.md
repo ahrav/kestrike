@@ -233,7 +233,7 @@ nine tenths of its objects.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,661,008 bytes and an engine
-  charge of 196,410,712 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,410,720 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -319,7 +319,7 @@ pass.
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,110,337,880 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+3,110,337,888 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
 allowance is about 8,497 MB, the capture's headroom 3,881,394,861 bytes
 and the sum about 16,673 MB.
 

@@ -12,7 +12,9 @@ use super::publish_tests::{TRIES, budget, key};
 use super::record::HeaderMismatch;
 use super::seeded::SplitMix64;
 use super::test_platform::TestPlatform;
-use super::volume_fixture::{Device, OfKind, arena, device_byte, settle, step};
+use super::volume_fixture::{
+    BUFFER, DEPTH, Device, MEDIA, OfKind, arena, attach_sized, device_byte, settle, step,
+};
 use super::writable_tests::{bytes, try_reserve_at, wide_config, wide_from};
 use super::{ReadEvent, ReadStatus};
 use crate::bind::DeviceKind;
@@ -185,7 +187,8 @@ fn an_object_whose_command_fails_twice_on_a_one_copy_kind_leaves_and_its_units_a
 }
 
 #[test]
-fn a_place_whose_reads_failed_twice_is_free_again_behind_a_full_hold_set_and_stops_no_fill() {
+fn a_place_the_device_named_unreadable_twice_stays_taken_behind_a_full_hold_set_and_stops_no_fill()
+{
     use super::extent::HOLD_LIMIT;
     use super::owner_fixture::fill_holds;
     let storage = storage();
@@ -214,14 +217,101 @@ fn a_place_whose_reads_failed_twice_is_free_again_behind_a_full_hold_set_and_sto
     let report = storage.pool_report().expect("a live storage");
     assert_eq!((report.holds_refused, report.kept_units), (0, 0));
     let read = storage.domain_report().expect("a watched storage");
-    assert_eq!(read.free_units, free, "the place is free again");
-    let next = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
     assert_eq!(
-        held_units(&storage, next.id()),
-        extent,
-        "the next fill takes the place"
+        read.free_units,
+        free - u64::from(extent.1),
+        "the place stays taken"
+    );
+    let next = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+    let (start, len) = held_units(&storage, next.id());
+    assert!(
+        start + u64::from(len) <= extent.0 || extent.0 + u64::from(extent.1) <= start,
+        "the next fill at {start} of {len} units lies apart from the place {extent:?}"
     );
     assert_eq!(dev.read(&next), bytes(PAYLOAD, 2));
+}
+
+/// The NVMe generic statuses Data Transfer Error (0x04) and Namespace Not Ready (0x82).
+const OF_THE_PATH: [DeviceStatus; 2] =
+    [DeviceStatus::Nvme(0x04 << 1), DeviceStatus::Nvme(0x82 << 1)];
+
+#[test]
+fn a_command_that_fails_twice_with_a_status_of_the_path_removes_its_object_and_frees_its_units() {
+    for status in OF_THE_PATH {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        let free = storage
+            .domain_report()
+            .expect("a watched storage")
+            .free_units;
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+        let extent = held_units(&storage, lease.id());
+        let from = reads(&dev.control).len();
+        dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let ends = run(&mut dev, from, |at| {
+            (at < 2).then_some(Fault::Status(status))
+        });
+        assert_eq!(ends, [ReadStatus::DeviceError], "{status:?}");
+        assert_eq!(reads(&dev.control).len() - from, 2, "{status:?}");
+        drop(lease);
+        for _ in 0..8 {
+            maintain(&storage);
+            settle(&mut dev.volume, &dev.control);
+        }
+        assert!(missing(&storage, 1), "{status:?}: the object left");
+        assert_eq!(write_holds(&storage), (Vec::new(), 0), "{status:?}");
+        let read = storage.domain_report().expect("a watched storage");
+        assert_eq!(read.free_units, free, "{status:?}: the place is free again");
+        let next = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+        assert_eq!(held_units(&storage, next.id()), extent, "{status:?}");
+        assert_eq!(dev.read(&next), bytes(PAYLOAD, 2), "{status:?}");
+    }
+}
+
+#[test]
+fn unreadable_places_past_a_sixteenth_of_the_payload_count_as_refused_holds_and_fills_go_on() {
+    use super::extent::HOLD_LIMIT;
+    use super::owner_fixture::fill_holds;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let free = storage
+        .domain_report()
+        .expect("a watched storage")
+        .free_units;
+    assert_eq!(free, 128, "premise: a sixteenth of the payload is 8 units");
+    fill_holds(&storage, HOLD_LIMIT);
+    for n in 1..=10_u8 {
+        let refused = u64::from(n.saturating_sub(8));
+        let lease = published(&storage, &mut dev, &key(n), 0, &bytes(100, u64::from(n)));
+        let units = held_units(&storage, lease.id()).1;
+        assert_eq!(units, 1, "premise: place {n} is one unit");
+        let from = reads(&dev.control).len();
+        dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let ends = run(&mut dev, from, |at| {
+            (at < 2).then_some(Fault::Status(UNRECOVERED))
+        });
+        assert_eq!(ends, [ReadStatus::DeviceError], "premise");
+        drop(lease);
+        for _ in 0..8 {
+            maintain(&storage);
+            settle(&mut dev.volume, &dev.control);
+        }
+        assert!(missing(&storage, n), "premise: object {n} left");
+        let report = storage.pool_report().expect("a live storage");
+        assert_eq!(
+            (report.holds_refused, report.kept_units),
+            (refused, 0),
+            "{n} kept units"
+        );
+        let read = storage.domain_report().expect("a watched storage");
+        assert_eq!(read.free_units, free - u64::from(n), "{n}");
+    }
+    let next = published(&storage, &mut dev, &key(11), 0, &bytes(PAYLOAD, 11));
+    assert_eq!(dev.read(&next), bytes(PAYLOAD, 11), "fills go on");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,23 +505,56 @@ fn afflict(control: &SimControl, sectors: &[u64], struck: &mut Vec<usize>) {
     control.clear_capture();
 }
 
+#[derive(Clone, Copy)]
+struct Shape {
+    payload_units: usize,
+    slots: usize,
+    keys: u64,
+    warming_requests: u64,
+    counted_requests: u64,
+    device_bytes: u64,
+}
+
+const SMALL: Shape = Shape {
+    payload_units: 128,
+    slots: 120,
+    keys: 100,
+    warming_requests: 1000,
+    counted_requests: 6000,
+    device_bytes: MEDIA,
+};
+
+const WIDE: Shape = Shape {
+    payload_units: 2048,
+    slots: 1800,
+    keys: 1500,
+    warming_requests: 15_000,
+    counted_requests: 90_000,
+    device_bytes: 64 << 20,
+};
+
 fn pool(kind: DeviceKind, planted: usize, changed: bool) -> Pool {
-    const KEYS: u64 = 100;
-    const WARM: u64 = 1000;
-    const REQUESTS: u64 = 7000;
-    let storage = storage_arena(128, Some(watermarks(8, 2)), 200, 1, 0, 120);
+    pool_of(SMALL, kind, planted, changed)
+}
+
+fn pool_of(shape: Shape, kind: DeviceKind, planted: usize, changed: bool) -> Pool {
+    let warm = shape.warming_requests;
+    let marks = Some(watermarks(8, 2));
+    let storage = storage_arena(shape.payload_units, marks, 200, 1, 0, shape.slots);
     let buffers = arena();
     let _kind = held(kind);
-    let mut dev = Device::new(&storage, &buffers);
+    let (volume, control) = attach_sized(&storage, &buffers, DEPTH, BUFFER, shape.device_bytes)
+        .expect("the device holds the volume");
+    let mut dev = Device { volume, control };
     let mut reader = storage.register().unwrap();
     let mut draws = SplitMix64::new(7);
     let mut sectors = Vec::new();
     let mut failed = vec![0; planted];
     let (mut gets, mut hits) = (0, 0);
     let mut out = Vec::with_capacity(16);
-    for request in 0..REQUESTS {
-        if request == WARM {
-            for n in 0..KEYS {
+    for request in 0..warm + shape.counted_requests {
+        if request == warm {
+            for n in 0..shape.keys {
                 if sectors.len() == planted {
                     break;
                 }
@@ -445,8 +568,8 @@ fn pool(kind: DeviceKind, planted: usize, changed: bool) -> Pool {
             }
             dev.control.clear_capture();
         }
-        let n = draws.next_u64() % KEYS;
-        let counted = u64::from(request >= WARM);
+        let n = draws.next_u64() % shape.keys;
+        let counted = u64::from(request >= warm);
         gets += counted;
         match lookup(&mut reader, &pool_key(n), 3) {
             Ok(lease) => {
@@ -519,6 +642,18 @@ fn each_planted_sector_fails_one_get_and_the_hit_share_stays_within_four_thousan
         kept.failed,
         kept.hits
     );
+}
+
+#[test]
+fn each_planted_sector_fails_one_get_where_the_hold_set_ends_at_eight_units() {
+    let planted = pool(DeviceKind::Nvme, 9, false);
+    assert_eq!(planted.failed, [1; 9]);
+}
+
+#[test]
+fn each_planted_sector_fails_one_get_where_the_hold_set_ends_at_64_entries() {
+    let planted = pool_of(WIDE, DeviceKind::Nvme, 65, false);
+    assert_eq!(planted.failed, [1; 65]);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

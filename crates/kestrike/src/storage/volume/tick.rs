@@ -28,6 +28,7 @@ use super::super::device::{
     Admission, CommandTable, CommandToken, ControllerEvent, Disk, Failure, IO_UNIT, Operation,
     PoolKind, Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
 };
+use super::super::failed_writes::ReadFault;
 use super::super::geometry::extent_count;
 use super::super::image::PoolDescriptor;
 use super::super::kept::{Kept, kept_len};
@@ -907,19 +908,27 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             let arrived = matches!(terminal, Terminal::Read { .. });
             self.report.reads_done += u64::from(arrived);
             self.report.reads_failed += u64::from(!arrived);
-            let same = match (&terminal, noted.failed.crc) {
-                (Terminal::Read { done, .. }, Some(crc)) => self.crc.checksum(done.bytes()) == crc,
-                (_, None) => own,
-                _ => false,
+            let fault = match (&terminal, noted.failed.crc) {
+                (Terminal::Read { done, .. }, Some(crc)) => {
+                    (self.crc.checksum(done.bytes()) == crc).then_some(ReadFault::Check)
+                }
+                (Terminal::Failed { status, .. }, None) if own => {
+                    Some(match status.unrecovered_read() {
+                        true => ReadFault::Place,
+                        false => ReadFault::Path,
+                    })
+                }
+                _ => None,
             };
             let serving = crate::failover::serving::Operation::Read;
             if let Some((_, object, span)) = noted.reading
-                && same
+                && let Some(fault) = fault
                 && !self.lost
                 && !self.closed
                 && self.admit_authority(serving, authority).is_ok()
             {
-                let recorded = self.storage.pool().failed_writes.record_read(span, object);
+                let pool = self.storage.pool();
+                let recorded = pool.failed_writes.record_read(span, object, fault);
                 self.report.pairs_refused += u64::from(!recorded);
             }
             if ended {

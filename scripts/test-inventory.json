@@ -10427,7 +10427,7 @@
             "storage::write_hold_tests::failures_that_end_together_past_a_full_hold_set_keep_every_extent",
             "storage::write_hold_tests::a_stopped_pool_serves_its_objects_removes_one_and_evicts_none_for_headroom",
             "storage::write_hold_tests::an_error_of_the_hold_set_keeps_the_extent_and_stops_fills",
-            "storage::failed_read_leaves_tests::a_place_whose_reads_failed_twice_is_free_again_behind_a_full_hold_set_and_stops_no_fill",
+            "storage::failed_read_leaves_tests::a_place_the_device_named_unreadable_twice_stays_taken_behind_a_full_hold_set_and_stops_no_fill",
             "storage::write_right_interval_tests::an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight",
             "storage::volume::next_start_tests::a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted",
             "storage::volume::next_start_tests::the_counts_of_an_attach_are_refused_where_one_passes_the_storage_s",
