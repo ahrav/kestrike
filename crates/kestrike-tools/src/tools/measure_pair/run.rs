@@ -89,7 +89,7 @@ pub(super) enum Form {
         caller: Option<String>,
         /// The group of page lines directly ahead of the saturation's opening line and the
         /// one directly behind its closing line, each `None` where the file holds none there.
-        pages: [Option<Group>; 2],
+        pages: Box<[Option<Group>; 2]>,
     },
     /// The file of the open-loop hit gate's client cell, with the request slots its header
     /// states. Such a run opens no phase, and each of its requests is a steady GET.

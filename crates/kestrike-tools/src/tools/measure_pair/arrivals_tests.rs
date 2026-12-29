@@ -65,7 +65,7 @@ fn run(debug_assertions: bool, requests: Vec<Request>) -> Run {
             name: String::new(),
             debug_assertions,
             caller: None,
-            pages: [None, None],
+            pages: Box::new([None, None]),
         },
         seed: 1,
         zero_unix_us: 0,

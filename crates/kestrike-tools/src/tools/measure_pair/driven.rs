@@ -288,7 +288,7 @@ impl Driven {
                 name: self.name,
                 debug_assertions: self.debug_assertions,
                 caller: self.caller,
-                pages: self.pages,
+                pages: Box::new(self.pages),
             },
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
