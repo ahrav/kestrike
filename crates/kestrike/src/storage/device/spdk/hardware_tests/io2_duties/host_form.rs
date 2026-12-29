@@ -117,21 +117,29 @@ mod deployed {
     }
 }
 
-/// The host's side of a plan for `shape`: the attach that this tree's owner of the kind plans at the rates of `asked`, whole
-/// and with its join, and the pools of its arena. It takes the place of a record that `shape` states. The start commit has no owner that starts, so
-/// its form keeps the shape's own record.
+/// The host's side of a plan for `shape`, at the rates of `asked`: what an owner of this tree starts with on a volume of the
+/// kind. The start commit has no owner that starts, so its form keeps the shape's own record and the wire fixture's values.
 ///
-/// The packets of the owner's receive pool are a pool of that arena, which the rig's driver registers and its command
-/// table takes ranges of. So a write can leave from the packets that brought its bytes, as the volume decides by the
-/// record's length: over the kind's join a record of more than half of it leaves from its packets, and a shorter one is
-/// copied and joined with others.
+/// - The attach, whole and with its join, and the storage poll. They take the place of a record that `shape` states.
+/// - The pools of the arena, the packets of the receive pool among them. The rig's driver registers that arena, so a write
+///   can leave from the packets that brought its bytes. The volume decides that by the record's length: one of more than
+///   half the join leaves from its packets, and a shorter one is copied and joined with others.
+/// - The endpoint: the windows, the budgets of a turn, each count of requests and of live PUTs, the client's share of them,
+///   the waits, and the packets kept from data use. `Plan::owner` asks for a storage that the same plan initialized, so the
+///   form makes one for the call and drops it. The batch alone is not the plan's.
 ///
-/// The endpoint is the one that the plan gives its owner: the windows, the budgets of a turn, each count of requests and of
-/// live PUTs, the client's share of them, the waits, and the packets kept from data use. `Plan::owner` asks for a storage
-/// that the same plan initialized, for its watermarks and the least work of its maintenance, so the form makes one for the
-/// call and drops it. The batch alone is not the plan's yet.
+/// The storage of a tenure stays the module's own: its layout holds a checkpoint slot for each pass and a journal block for
+/// each fill, and its watermarks stand at the floor of the owner's places, where the host's stand above it.
+///
+/// # Errors
+///
+/// The plan's refusal of the shape or the rates, in its words, and rates at which the host's owner checks the bodies of
+/// fills on threads of its own, which the tenure's does not start.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let plan = deployed::plan(shape, asked)?;
+    if let Some(checks) = plan.body_check_shortfall() {
+        return Err(checks);
+    }
     let rated = Rated {
         host: plan.grant(),
         limits: asked.limits,
@@ -236,9 +244,9 @@ pub(super) fn owe<S: Store, L: WatermarkLog>(duties: &mut Duties<'_, S, L, TestP
 }
 
 /// The storage side of the attach. The start commit's [`Attachment`] lacks the member `grant`. Here it is
-/// [`HostGrant::UNSTATED`], the grant of a start that states no rate and grants no bytes, since the tenure's plan sizes
-/// its storage and its command table by its shape's own values and by no grant of a host. The tenure's gate is
-/// [`HostGate::qualified`], which reads no grant and holds the attach to no shape.
+/// [`HostGrant::UNSTATED`], the grant of a start that states no rate and grants no bytes. The tenure's gate is
+/// [`HostGate::qualified`], which reads no grant, so the value takes no part in the attach: [`host`] has already taken the
+/// shape from the plan.
 pub(super) fn attachment(
     storage: &Storage<TestPlatform>,
     clock: Box<dyn PhysicalClock>,
@@ -255,7 +263,8 @@ pub(super) fn attachment(
 }
 
 /// The network side of the owner. The start commit's [`Endpoint`] lacks the member `body_check_cpus`. The tenure names no
-/// CPU in it, so the owner checks each body on its own thread, as the start commit's does.
+/// CPU in it, so the owner checks each body on its own thread, as the start commit's does. The host names none either at
+/// the rates that [`host`] takes.
 pub(super) fn endpoint<'k, 'm, 'a, T>(
     (config, keys): (OwnerConfig, Keys<'k>),
     transport: T,
@@ -309,7 +318,7 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 mod deployed_tests {
     use super::super::super::cell::owner::Shape;
     use super::super::client_tests::mixed;
-    use super::super::sizing::{Plan, RECORD};
+    use super::super::sizing::{Asked, Plan, RECORD};
     use super::super::sizing_tests::{asked, small};
     use crate::net::OwnerConfig;
     use crate::storage::owner_fixture::TestPlatform;
@@ -318,6 +327,9 @@ mod deployed_tests {
     /// A plan runs the attach that the host plans at the same rates: the rig's shape and storage poll, the pools of its
     /// arena, and the join of its storage. The case takes each value from the host's own plan and states none, so a form
     /// that keeps the case's record or leaves the join out fails here.
+    ///
+    /// At 100,000 operations and 4,000 MiB a second the host's owner checks bodies on a thread of its own, and the form
+    /// refuses the plan.
     #[test]
     fn a_plan_runs_the_host_s_own_attach_whole_and_with_its_join() {
         let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
@@ -338,6 +350,12 @@ mod deployed_tests {
         assert_eq!(plan.shape().tick(), host.tick());
         assert_eq!(Ok(plan.host.arena), host.dataplane().arena.validate());
         assert_eq!(plan.storage().unwrap().write_join, ran.write_join);
+        let fast = Asked {
+            rates: (100_000, 4_000 << 20),
+            ..asked()
+        };
+        let why = super::host(&shape, &fast).expect_err("an owner with a body checker");
+        assert!(why.starts_with("body checks: "), "{why}");
     }
 
     /// The endpoint that a tenure starts is the host's own, member by member, and so is each value that its plan states,

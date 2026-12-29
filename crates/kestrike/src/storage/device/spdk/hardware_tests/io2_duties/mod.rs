@@ -5,7 +5,8 @@
 //! a pool of at most 4,096 slots. `tenure` builds an owner by hand from the product's parts: the store lane on a
 //! thread of its own, the duties under a capture policy, and the serving loop with the duties' turn in its hook, so
 //! the pass, its encode on the recovery helpers and its Publish on the lane are the duties' own. `sizing` plans that
-//! tenure's layout, storage, policy and endpoint for a workload's population, sizes and concurrency. `client` is the
+//! tenure's layout, storage and policy for a workload's population, sizes and concurrency, over the owner that the module's
+//! tree deploys for the kind at the rates that its caller states: that owner's attach, arena and endpoint. `client` is the
 //! product's wire client over the owner's memory link, with a flight for each of the workload's concurrent requests, and
 //! `front` plays a tape's rows through it at their intended times, or a load's in a closed loop. Both live on the
 //! owner's thread, where the watch steps the front in each of its two calls a serving turn. The module holds no timed span

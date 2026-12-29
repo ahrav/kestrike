@@ -1,4 +1,5 @@
-//! The plan of a duties' tenure: its layout, and the storage, the capture policy and the endpoint over it.
+//! The plan of a duties' tenure: its layout, the storage and the capture policy over it, and the host's side, which is the
+//! attach, the arena and the endpoint of the owner that the module's tree deploys for the kind.
 //!
 //! - ONE-EXTENT: every class of the shape fits one extent's payload, so the storage carries no sequence arena, which
 //!   `Duties::capturing` refuses, and each pool slot takes one checkpoint row.
@@ -35,9 +36,10 @@ use crate::storage::{
 };
 
 /// The shape record of a tenure at a concurrency of 8, in working values, which a plan runs in the start commit's tree. In
-/// this one the attach of the host's plan takes its place ([`host_form::host`]). Its 16 read operations take 20 response
-/// buffers, which back 10 request slots at two buffers a read: 8 PUTs and a reserve of 2 for GETs. The cell's values
-/// for a shape with no record back 6 slots at that concurrency.
+/// this one the attach of the host's plan takes its place ([`host_form::host`]).
+///
+/// Its 16 read operations take 20 response buffers, which back 10 request slots at two buffers a read: 8 PUTs and a reserve
+/// of 2 for GETs. The cell's values for a shape with no record back 6 slots at that concurrency.
 pub(super) const RECORD: &str = r#"{"read_ops":16,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":16,"metadata_commands":1}"#;
 
 /// The time behind one pass's start at which the next one comes due, which in this tree asks a change since the
