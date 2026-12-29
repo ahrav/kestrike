@@ -203,7 +203,12 @@ later record that closed either. With no such record, or where one of the reads 
   that carries the request's entry and its target. A report carries that entry only while the host agent's last
   receipt of the status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under
   the cap of 128 entries, so a report without the entry does not show that the park ended. A fresh acquisition whose
-  `bump` of unknown reply committed parks over a record at `E = 1`. If the park's first role read returns the
+  `bump` got no reply parks on a `bump` refusal of store class `unknown` only where its own settlement of that reply
+  ended at one of the four ends that step 3 of [RB-unknown-write](RB-unknown-write.md) lists: a read found another
+  tenure, a read found records or a listing that a first acquisition refuses, the rounds or the 20 seconds ran out,
+  or the host's store client withdrew. Where a `bump` of that start committed with no reply, its first or one the
+  settlement sent again, the settlement sends no further bump, and the acquisition parks over a record at `E = 1`.
+  If the park's first role read returns the
   restart role, the park ends ahead of its first wait, after one offer of its status, and the entry may reach no
   report. A first read that fails on a usable store client, or that finds another shard's name on the volume,
   keeps the park and its entry. Whether the request is admitted is a separate rule (Target proof). The commit

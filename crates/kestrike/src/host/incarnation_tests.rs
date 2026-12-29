@@ -4967,12 +4967,16 @@ fn counting_intake() -> (Intake, Rc<Cell<u32>>) {
 /// from the turn clock's first reading, which dates the start, to its second, which dates the status. It names
 /// no tenure and no serving state and holds no flip flag, at a record the bump moved to `E = 1` and at one it left
 /// at `E = 0`. Behind a refused connect, whose check carries no store class, `retirement-parked-fresh` fires once
-/// and no other row fires. Behind a bump whose reply is unknown the entry's store class reads `unknown`, and
+/// and no other row fires. A bump whose reply is unknown refuses with the store class `unknown` only where the
+/// acquisition's settlement of that reply ends unknown. In each row of a bump here every read of the settlement
+/// gives no record, so its rounds run out with no second bump sent. Behind such a bump the entry's store class
+/// reads `unknown`, and
 /// `unknown-recovery-write` fires beside it. The request is the park's to publish and no intake's to take: the
 /// caller's intake, which counts its calls and refuses, is never called, and the end holds no unreceived request.
 ///
 /// Behind a bump of unknown reply that committed, the record stands at `E = 1` while the request names the
-/// `(g, owner, E)` the acquisition read at `E = 0`. The park's first role read returns the restart role and ends
+/// `(g, owner, E)` the acquisition read at `E = 0`: the settlement sends no bump over a record at `E = 1`. The
+/// park's first role read returns the restart role and ends
 /// the park ahead of its first period: the park offered its status once, as it began, the agent turned in no
 /// call of `park`, no report sealed the entry and no row fired.
 ///
