@@ -19,11 +19,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use super::super::capture::Pass;
+use super::super::capture::{Pass, Unit};
 use super::super::capture_tests::{GetRun, policy_every};
 use super::super::read_fault_tests::{
     Bad, Mutations, Plan, ReadFault, Rest, Tap, damage, journal_unit, tapped,
 };
+use super::super::roll::Asked;
 use super::super::roll_tests::{deadline, reset, resumed_reason};
 use super::super::step_tests::power_cut_tests::{copied_media, copied_store};
 use super::super::step_tests::{
@@ -35,7 +36,7 @@ use super::{
     warm, with_cell,
 };
 use crate::failover::planned::State;
-use crate::failover::records::{NamedCheckpoint, ShardRecord, Suffix};
+use crate::failover::records::{NamedCheckpoint, Record, ShardRecord, Suffix};
 use crate::host::fencer_tests::shared_table;
 use crate::host::link::Link;
 use crate::host::recover_tests::Identity;
@@ -44,14 +45,17 @@ use crate::host::serve::loop_tests::{TestOwner, settled, staged_over_on, staged_
 use crate::host::serve::tests::inline;
 use crate::host::{Exit, Rerun};
 use crate::net::Outcome;
-use crate::storage::device::Operation;
-use crate::storage::device::sim::{Captured, SimControl};
+use crate::storage::device::sim::{Captured, Fault, SimControl};
+use crate::storage::device::{CommandToken, DeviceStatus, Operation};
 use crate::storage::gate_fixture::Control;
+use crate::storage::store::sim::Shared;
+use crate::storage::store::{Item, Key};
+use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{object_key, storage};
+use crate::storage::warm_sim::{layout, object_key, storage};
 use crate::storage::{
     DELTA_REPLAY_PLANT, DeltaReplayPlant, IO_UNIT, LoadRefusal, MetadataOutcome, Quiesced,
-    RecoveryReport, Storage, WorkBudget,
+    RecoveryReport, Storage, WorkBudget, sealed_cut,
 };
 
 /// A step of the drain at which the history is copied.
@@ -158,13 +162,17 @@ enum Kind {
     UnderWay,
     /// The exit runs no pass and takes the checkpoint that its tenure published before.
     Standing { dropped: bool },
+    /// The exit takes another Publish than that of the pass that ran when fills stopped.
+    Another,
 }
 
 /// The acknowledged state behind one mutation.
 struct Acknowledged {
+    /// The object that the mutation filled or removed.
+    n: u8,
+    filled: bool,
     /// The journal block that holds the last byte of the mutation's record.
     lsn: u64,
-    filled: bool,
     held: Held,
 }
 
@@ -267,6 +275,30 @@ enum Ahead {
     CheckpointAndPass,
 }
 
+/// What befalls the outgoing tenure of a history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    /// It transfers its shard.
+    Transfers,
+    /// The store loses its transfer write, on which it ends at [`Point::K6a`].
+    Loses,
+    /// A defect of the harness: the exit that asked for the pass under way asks for a pass of its own in its place.
+    AsksForAnother,
+    /// Each read-back of the first unit of the pass under way fails, the last behind the stop of fills, so the pass
+    /// ends unpublished ahead of the step `Capture`.
+    FailsThePass,
+}
+
+/// The tenure at its transfer request.
+#[derive(Clone, Copy)]
+struct Asking {
+    checkpoint: Option<NamedCheckpoint>,
+    /// The passes that the tenure abandoned by then.
+    abandoned: u64,
+    /// The versions of the shard record that the store held by then.
+    versions: usize,
+}
+
 /// The outgoing tenure of one history.
 struct Outgoing<'w> {
     duties: TestDuties<'w>,
@@ -282,14 +314,19 @@ struct Outgoing<'w> {
     held: Held,
     mutations: Mutations<'w>,
     ledger: Ledger,
-    /// The checkpoint that the record named at the request, and the passes abandoned by then.
-    asked: Option<(Option<NamedCheckpoint>, u64)>,
+    /// The checkpoint that the record named at the request.
+    asked: Option<Asking>,
+    /// The counter of the last pass that started ahead of the exit, and the cut that it sealed.
+    passed: Option<(u32, u64)>,
     /// The pass that ran on the first turn with fills stopped.
     ran: Option<u32>,
     /// The object that the drain removed.
     removed: Option<u8>,
-    /// Whether the store loses the transfer write, on which the tenure ends at [`Point::K6a`].
-    loses: bool,
+    act: Act,
+    /// What the exit asked its capture for at the step `Capture`, on the turn behind the stop of fills.
+    took: Option<Asked>,
+    /// The read-back of [`Act::FailsThePass`] that the device holds.
+    last_read: Option<CommandToken>,
     crashes: BTreeMap<Point, Crash>,
     turns: u64,
 }
@@ -362,7 +399,7 @@ impl<'w> Outgoing<'w> {
 
     /// Copies the history at each point that holds now for the first time.
     fn copy(&mut self) -> Result<(), String> {
-        let (Some(state), Some((asked, _))) = (self.duties.planned_state(), self.asked) else {
+        let (Some(state), Some(asked)) = (self.duties.planned_state(), self.asked) else {
             return Ok(());
         };
         let log = self.log()?;
@@ -372,13 +409,13 @@ impl<'w> Outgoing<'w> {
         for point in POINTS {
             let holds = match point {
                 Point::K1 => stopped,
-                Point::K2 => stopped && crash.record.checkpoint != asked,
+                Point::K2 => stopped && crash.record.checkpoint != asked.checkpoint,
                 Point::K3 => sealed,
                 Point::K4a => sealed && log.clear && crash.waits == Some(log.head),
                 Point::K4b => sealed && log.idle && !certified,
                 Point::K5 => sealed && log.idle && certified,
-                Point::K6a => state == State::Withdrawn && self.loses,
-                Point::K6b => state == State::Withdrawn && !self.loses,
+                Point::K6a => state == State::Withdrawn && self.act == Act::Loses,
+                Point::K6b => state == State::Withdrawn && self.act != Act::Loses,
             };
             if holds && !self.crashes.contains_key(&point) {
                 self.crashes.insert(point, crash.clone());
@@ -403,6 +440,7 @@ impl<'w> Outgoing<'w> {
         self.copy()?;
         let exit = self.duties.turn(owner, now);
         self.copy()?;
+        self.watch();
         if exit.is_some() {
             return Ok(exit);
         }
@@ -439,14 +477,84 @@ impl<'w> Outgoing<'w> {
             if lsn == u64::MAX {
                 return Err("premise: the log's reading placed no mutation".to_owned());
             }
-            self.record_state(lsn, self.held.contains_key(&n));
+            self.record_state((n, self.held.contains_key(&n)), lsn);
         }
         Ok(())
     }
 
-    fn record_state(&mut self, lsn: u64, filled: bool) {
+    fn record_state(&mut self, (n, filled): (u8, bool), lsn: u64) {
         let held = self.held.clone();
-        self.ledger.0.push(Acknowledged { lsn, filled, held });
+        self.ledger.0.push(Acknowledged {
+            n,
+            filled,
+            lsn,
+            held,
+        });
+    }
+
+    /// Reads the pass that runs ahead of the exit's step `Capture` and what that step asked for, and lets the act of
+    /// this tenure befall it.
+    fn watch(&mut self) {
+        if self.took.is_some() {
+            return;
+        }
+        if let Some(counter) = self.running()
+            && self.passed.is_none_or(|(passed, _)| passed != counter)
+        {
+            self.passed = Some((counter, sealed_cut()));
+        }
+        if self.act == Act::FailsThePass {
+            self.fail_the_read_back();
+        }
+        if let Some(roll) = self.duties.rolling.as_mut() {
+            self.took = roll.capture;
+            if self.act == Act::AsksForAnother && matches!(self.took, Some(Asked::Pass(_))) {
+                roll.capture = Some(Asked::Start);
+            }
+        }
+    }
+
+    /// Fails the read-back of the pass's first unit at the device. The fourth failure ends the pass, so that read is
+    /// held from its submit to the stop of fills and fails on the turn behind it.
+    fn fail_the_read_back(&mut self) {
+        let pass = self.duties.capture.as_ref().map(|capture| &capture.pass);
+        let Some(Pass::Writing {
+            staged,
+            unit: Unit::Reading(0, _),
+            retries,
+            ..
+        }) = pass
+        else {
+            return;
+        };
+        let unit = layout().prefix_unit(staged.slot(), 0);
+        let capture = self.control.capture();
+        let read = capture.events.iter().rev().find_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Read,
+                device,
+                ..
+            } if Some(device.start() / IO_UNIT as u64) == unit => Some(token),
+            _ => None,
+        });
+        let mut held = self.control.held().into_iter();
+        let Some(read) = held.find(|held| Some(held.token) == read && !held.moved) else {
+            return;
+        };
+        let stopped = self.crashes.contains_key(&Point::K1);
+        match (*retries == 3, self.last_read) {
+            (true, Some(token)) if stopped => self.control.release(token),
+            (true, Some(_)) => {}
+            (last, _) => {
+                let failure = Fault::Status(DeviceStatus::Kernel(-5));
+                self.control.fault(read.token, failure);
+                if last {
+                    self.control.hold(read.token);
+                    self.last_read = Some(read.token);
+                }
+            }
+        }
     }
 
     /// Makes the publications due that the seed drew, and delivers the transfer request once they stand and the stop
@@ -461,9 +569,10 @@ impl<'w> Outgoing<'w> {
             own.certified > own.start.max(record.cut) && self.log()?.durable >= own.certified + 2;
         let (cut, runs) = (self.duties.own_cut(owner), self.running().is_some());
         let filled = cut.is_some_and(|cut| self.ledger.filled_from(cut));
+        let runs_on = self.act != Act::FailsThePass || self.last_read.is_some();
         let (stands, publishes) = match self.ahead {
             Ahead::Nothing => (spread, false),
-            Ahead::Pass => (runs, spread),
+            Ahead::Pass => (runs && runs_on, spread),
             Ahead::Checkpoint => (spread && filled && !runs, cut.is_none()),
             Ahead::CheckpointAndPass => (filled && runs, cut.is_none() || spread && filled),
         };
@@ -472,7 +581,11 @@ impl<'w> Outgoing<'w> {
             (capture.publish_due, capture.start_at) = (true, 0);
         }
         if stands {
-            self.asked = Some((record.checkpoint, capture.abandoned));
+            self.asked = Some(Asking {
+                checkpoint: record.checkpoint,
+                abandoned: capture.abandoned,
+                versions: named_checkpoints(&self.volume.0).len(),
+            });
             self.duties.deliver(&transfer_request(&record));
             self.duties.view_at = now;
         }
@@ -490,11 +603,11 @@ impl<'w> Outgoing<'w> {
         let stands = (record.checkpoint).is_some_and(|named| named.session == self.session)
             && self
                 .asked
-                .is_some_and(|(asked, _)| asked == record.checkpoint)
+                .is_some_and(|asked| asked.checkpoint == record.checkpoint)
             && log.head - record.cut <= log.reach;
-        let due = match self.running().or(self.ran) {
+        let due = match self.running() {
             Some(_) => log.clear,
-            None => stands,
+            None => stands && self.ran.is_none(),
         };
         if self.removed.is_some() || !due {
             return Ok(());
@@ -508,7 +621,7 @@ impl<'w> Outgoing<'w> {
             ));
         }
         self.held.remove(&n);
-        self.record_state(self.log()?.last, false);
+        self.record_state((n, false), self.log()?.last);
         self.removed = Some(n);
         Ok(())
     }
@@ -523,16 +636,12 @@ impl<'w> Outgoing<'w> {
             .capture
             .as_ref()
             .map(|capture| capture.abandoned);
-        let dropped = abandoned > self.asked.map(|(_, abandoned)| abandoned);
+        let dropped = abandoned > self.asked.map(|asked| asked.abandoned);
         let kind = match self.ran {
             Some(ran) if handed.is_some_and(|named| named.capture == ran) => Kind::UnderWay,
+            Some(_) => Kind::Another,
             None if handed == first.record.checkpoint => Kind::Standing { dropped },
             None => Kind::Own { dropped },
-            Some(ran) => {
-                return Err(format!(
-                    "the exit handed over {handed:?} where pass {ran} ran when fills stopped"
-                ));
-            }
         };
         let mut left = last.clone();
         left.volume = self.volume.clone();
@@ -544,6 +653,11 @@ impl<'w> Outgoing<'w> {
             crashes: self.crashes,
             ledger: self.ledger,
             kind,
+            asked: self.asked.ok_or("premise: the tenure took no request")?,
+            passed: self
+                .passed
+                .filter(|(counter, _)| self.ran == Some(*counter)),
+            took: self.took,
         })
     }
 }
@@ -556,11 +670,22 @@ struct History {
     ledger: Ledger,
     kind: Kind,
     removed: u8,
+    asked: Asking,
+    /// The counter and the cut of the pass that ran when fills stopped.
+    passed: Option<(u32, u64)>,
+    took: Option<Asked>,
 }
 
-/// Runs the outgoing tenure of `seed` over the warm volume, whose standby holds no registration. The store commits
-/// the transfer write, or loses it with `loses`.
-fn history(seed: u64, loses: bool) -> Result<History, String> {
+/// The checkpoint that each version of the shard record in `store` names, oldest first.
+fn named_checkpoints(store: &Shared) -> Vec<Option<NamedCheckpoint>> {
+    let store = store.0.borrow();
+    let versions = store.versions(&Key::Shard(shard())).iter();
+    let record = |item: &Item| ShardRecord::decode(&item.value).expect("a shard record");
+    versions.map(|item| record(item).checkpoint).collect()
+}
+
+/// Runs the outgoing tenure of `seed` over the warm volume, whose standby holds no registration, under `act`.
+fn history(seed: u64, act: Act) -> Result<History, String> {
     let _reserve = plan_reserve_in_small();
     reset();
     let volume = warm();
@@ -569,9 +694,9 @@ fn history(seed: u64, loses: bool) -> Result<History, String> {
         own_alone(),
         || storage(1),
         |mut stage| {
-            let answer = match loses {
-                true => Answer::Unknown { commit: false },
-                false => Answer::Commit,
+            let answer = match act {
+                Act::Loses => Answer::Unknown { commit: false },
+                _ => Answer::Commit,
             };
             let answering = Answering {
                 inner: stage.store.clone(),
@@ -604,9 +729,12 @@ fn history(seed: u64, loses: bool) -> Result<History, String> {
                 held,
                 ledger: Ledger::default(),
                 asked: None,
+                passed: None,
                 ran: None,
                 removed: None,
-                loses,
+                act,
+                took: None,
+                last_read: None,
                 crashes: BTreeMap::new(),
                 turns: 0,
             };
@@ -625,9 +753,9 @@ fn history(seed: u64, loses: bool) -> Result<History, String> {
                 return Err(failure);
             }
             let proof = served.teardown.as_ref().ok().map(|end| end.proof);
-            let wanted = match loses {
-                true => Exit::Rerun(Rerun::Unwound),
-                false => Exit::Stopped,
+            let wanted = match act {
+                Act::Loses => Exit::Rerun(Rerun::Unwound),
+                _ => Exit::Stopped,
             };
             match served.exit == wanted && proof == Some(Quiesced::AllReturned) {
                 true => tenure.told(),
@@ -883,7 +1011,7 @@ impl History {
 /// The two tenures of `seed`, the one that transfers and the one whose transfer write is lost, which act alike up to
 /// that write.
 fn histories(seed: u64) -> Result<[History; 2], String> {
-    let [handed, lost] = [history(seed, false)?, history(seed, true)?];
+    let [handed, lost] = [history(seed, Act::Transfers)?, history(seed, Act::Loses)?];
     let acts = |history: &History| {
         let blocks: Vec<u64> = history.ledger.0.iter().map(|state| state.lsn).collect();
         (history.kind, blocks, history.ledger.last())
@@ -917,6 +1045,12 @@ fn drain_crashes(seeds: &[u64]) -> Result<Vec<String>, String> {
         let histories = histories(seed).map_err(failed)?;
         let of = |point: Point| &histories[usize::from(point == Point::K6a)];
         let kind = histories[0].kind;
+        if kind == Kind::Another {
+            let passed = histories[0].passed;
+            return Err(failed(format!(
+                "the exit took another Publish than that of pass {passed:?}"
+            )));
+        }
         histories[0]
             .unharmed()
             .map_err(|failure| failed(format!("no crash: {failure}")))?;
@@ -932,7 +1066,7 @@ fn drain_crashes(seeds: &[u64]) -> Result<Vec<String>, String> {
             })?;
             let column = match (ran, kind) {
                 (Some(_), _) => 3,
-                (None, Kind::Own { .. }) => 0,
+                (None, Kind::Own { .. } | Kind::Another) => 0,
                 (None, Kind::UnderWay) => 1,
                 (None, Kind::Standing { .. }) => 2,
             };
@@ -1017,4 +1151,125 @@ fn control_a_refusing_cell_whose_block_stays_whole_fails_by_the_refusal_it_state
             "{point:?}"
         );
     }
+}
+
+impl History {
+    /// The Publishes that the store committed from the transfer request to the stop of mutations.
+    fn publishes(&self) -> Result<usize, String> {
+        let sealed = self
+            .crashes
+            .get(&Point::K3)
+            .ok_or("premise: mutations never stopped")?;
+        let named = named_checkpoints(&sealed.volume.0);
+        let since = &named[self.asked.versions - 1..];
+        Ok(since.windows(2).filter(|pair| pair[0] != pair[1]).count())
+    }
+
+    /// The comparisons that a transfer fails where a pass ran when its exit stopped fills and still ran at the exit's
+    /// step `Capture`: the record it leaves names that pass's checkpoint at that pass's cut, and one Publish committed
+    /// from the request to the stop of mutations. `Err` names a premise that the history missed: the pass, its cut
+    /// below the log's head at the stop, or a FILL between that cut and the stop whose object stands at the
+    /// withdrawal.
+    fn misses_the_pass(&self) -> Result<Vec<String>, String> {
+        let (counter, cut) = self
+            .passed
+            .ok_or("premise: no pass ran when fills stopped")?;
+        if self.took != Some(Asked::Pass(counter)) {
+            return Err(format!(
+                "premise: the step Capture asked for {:?}",
+                self.took
+            ));
+        }
+        let last = self.ledger.last();
+        let stands = |state: &Acknowledged| {
+            state.filled && state.lsn >= cut && last.get(&state.n) == state.held.get(&state.n)
+        };
+        if !self.ledger.0.iter().any(stands) {
+            return Err(format!(
+                "premise: no FILL above the cut {cut} stands at the withdrawal"
+            ));
+        }
+        let head = self.crashes[&Point::K1].head;
+        if cut >= head {
+            return Err(format!(
+                "premise: the cut {cut} lies at or above the head {head} of the stop"
+            ));
+        }
+        let record = &self.left.record;
+        let named = record.checkpoint.map(|named| (named.capture, record.cut));
+        let publishes = self.publishes()?;
+        let comparisons = [
+            (
+                named == Some((counter, cut)),
+                format!(
+                    "the record names pass and cut {named:?} where {:?} ran",
+                    (counter, cut)
+                ),
+            ),
+            (
+                publishes == 1,
+                format!(
+                    "{publishes} Publishes committed from the request to the stop of mutations"
+                ),
+            ),
+        ];
+        let missed = comparisons.into_iter().filter(|(holds, _)| !holds);
+        Ok(missed.map(|(_, text)| text).collect())
+    }
+}
+
+/// The seed whose transfer finds a pass under way with a FILL above the pass's cut that stands at the withdrawal, and
+/// with a block sealed above that cut ahead of the stop of fills.
+const PASSED: u64 = 13;
+
+/// A transfer over a pass under way that the exit does not drop takes that pass's Publish. The pass sealed its cut
+/// ahead of the stop of fills, so a FILL lies above it, and the standby serves the ledger's objects at the withdrawal
+/// by equality, that FILL's among them.
+#[test]
+fn a_transfer_over_a_pass_under_way_hands_over_that_pass_s_checkpoint_and_every_fill_above_its_cut()
+{
+    let handed = history(PASSED, Act::Transfers).unwrap_or_else(|failure| panic!("{failure}"));
+    assert_eq!(handed.misses_the_pass(), Ok(Vec::new()));
+    assert_eq!(inline(|| handed.unharmed()), Ok(()));
+}
+
+/// Control: the exit of the same history asks for a pass of its own in the place of the one under way, whose Publish
+/// commits unasked. The history fails by the pass that the record names and by the count of Publishes, and its
+/// standby serves the ledger's objects still.
+#[test]
+fn control_an_exit_that_asks_for_another_pass_fails_by_its_counter_and_its_count_of_publishes() {
+    let handed = history(PASSED, Act::AsksForAnother).unwrap_or_else(|failure| panic!("{failure}"));
+    assert_eq!(handed.kind, Kind::Another);
+    assert_eq!(inline(|| handed.unharmed()), Ok(()));
+    let missed = [
+        "the record names pass and cut Some((2, 36)) where (1, 34) ran",
+        "2 Publishes committed from the request to the stop of mutations",
+    ];
+    assert_eq!(
+        handed.misses_the_pass(),
+        Ok(missed.map(str::to_owned).to_vec())
+    );
+}
+
+/// A pass that runs when fills stop and ends unpublished on the turn behind, ahead of the exit's step `Capture`,
+/// leaves the exit a pass of its own: one Publish commits, at a cut that no record of a FILL lies above, and the
+/// standby serves the ledger's objects at the withdrawal by equality.
+#[test]
+fn a_transfer_whose_pass_under_way_fails_ahead_of_its_capture_step_publishes_a_pass_of_its_own() {
+    let handed = history(PASSED, Act::FailsThePass).unwrap_or_else(|failure| panic!("{failure}"));
+    let (counter, _) = handed
+        .passed
+        .expect("premise: a pass ran when fills stopped");
+    let record = &handed.left.record;
+    let named = record.checkpoint.expect("a checkpoint");
+    assert_eq!(
+        handed.took,
+        Some(Asked::Start),
+        "the exit asks for a pass of its own"
+    );
+    assert_eq!((handed.kind, named.capture), (Kind::Another, counter + 1));
+    assert!(record.cut >= handed.crashes[&Point::K1].head);
+    assert!(!handed.ledger.filled_from(record.cut));
+    assert_eq!(handed.publishes(), Ok(1));
+    assert_eq!(inline(|| handed.unharmed()), Ok(()));
 }
