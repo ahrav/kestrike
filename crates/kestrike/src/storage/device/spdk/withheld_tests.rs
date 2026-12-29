@@ -400,7 +400,7 @@ fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refu
 #[test]
 fn the_withheld_attach_refuses_a_locked_record_that_states_no_mark_under_a_claim_that_states_one() {
     use crate::storage::IdentityPart;
-    let bdf = "0000:b9:07.0";
+    let bdf = "0000:b9:08.0";
     let rig = unmarked(bdf);
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let mut inventory = rig.setup.lock.mappings().unwrap();
