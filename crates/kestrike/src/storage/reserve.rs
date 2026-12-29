@@ -1046,9 +1046,7 @@ fn give_back(
 }
 
 /// FAILED-PLACE-KEPT: the extent of a failed write stays taken. The hold set records it, or the pool counts its units
-/// and stops fills. The extent of a [`ReadFault::Place`] stays taken too: the hold set records it, or the pool counts
-/// its units and preserves the fill state. If the hold set refuses a [`ReadFault::Check`] extent, `try_hold` returns
-/// `None`.
+/// and stops fills.
 #[inline(always)]
 fn try_hold(
     extents: &mut ExtentAllocator<'_>,
