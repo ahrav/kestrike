@@ -124,7 +124,7 @@ fn judge_named(
         .forged
         .is_some_and(|before| counted_only(before, after, counted));
     if !only {
-        return fail(world, Obligation::Contain, MOVED_MORE);
+        return fail(world, Obligation::Contain, rule!(MOVED_MORE));
     }
     mark(world, witness)
 }

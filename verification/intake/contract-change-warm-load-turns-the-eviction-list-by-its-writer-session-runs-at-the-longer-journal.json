@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-warm-load-turns-the-eviction-list-by-its-writer-session-runs-at-the-longer-journal",
+  "kind": "contract-change",
+  "changed": "The last clause of the invariant of warm-load-turns-the-eviction-list-by-its-writer-session takes sixteen times its counts; the rotation it states is unchanged. The plan lays out four delta blocks a key up to 16,384 where it laid out at most 1,024, so an owner of 4,096 keys ends a tenure at 16,387 blocks, four passes of its cache, where it ended one at 1,027, a quarter of a pass. The clause's owner now holds 65,536 keys and 4,096 popular keys, ends each tenure at its journal's bound of 16,387 blocks, and serves every key of the second set and fewer than 256 keys of the first, so each tenure still ends a quarter of the cache behind its start.",
+  "property_action": {
+    "action": "none",
+    "reason": "No clause is dropped and none is weaker: the clause states the same share of the list a tenure at sixteen times the counts. host::plan::tests::an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys holds it at the new counts, and the cases of storage::tables::lanes::tests hold the rotation as before."
+  }
+}

@@ -33,7 +33,20 @@ mod local_fs;
 )]
 mod version;
 
-use std::cell::RefCell;
+#[path = "../../kestrike/tests/support/format_set_word.rs"]
+#[allow(
+    dead_code,
+    reason = "this crate builds no kestrike-inspect, so the target runs no format-compare"
+)]
+mod format_set_word;
+
+#[path = "../../kestrike/tests/support/format_set_refusal.rs"]
+mod format_set_refusal;
+
+#[path = "../../kestrike/tests/support/file_size_limit.rs"]
+mod file_size_limit;
+
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -115,12 +128,11 @@ fn under_header(version: u16, digest: &str) -> Vec<u8> {
     file
 }
 
-const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
-                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                          store-degraded runbook states, and open the directory again";
+const KEPT_STEP: &str = "with the service stopped, move no kept staging entry and put no file in the place of \
+                         `watermark` or under a staging name; see RB-control-plane step 3";
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                             and run the binary that wrote the `watermark`, which reads it or names its damage; \
-                            move aside by hand only a staging entry that binary keeps as well";
+                            a staging entry that binary keeps as well goes by that binary's own line";
 const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                            and restore nothing: the read of the `watermark` failed and told no format version: \
                            Too many levels of symbolic links (os error 40)";
@@ -164,6 +176,60 @@ fn limit_child(limited: &mut Command) {
     };
 }
 
+/// The child retains the soft and hard `RLIMIT_CORE` values, in bytes, across `exec`.
+fn core_limit_child(limited: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: between `fork` and `exec` the closure calls `setrlimit`, which changes the child's core limit alone.
+    unsafe {
+        limited.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: soft,
+                rlim_max: hard,
+            };
+            match libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+}
+
+fn hard_core_limit() -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit) },
+        0
+    );
+    limit.rlim_max
+}
+
+fn raises_a_zero_core_limit() -> bool {
+    let mut probe = Command::new("/bin/true");
+    core_limit_child(&mut probe, 0, 0);
+    core_limit_child(&mut probe, 1, 1);
+    match probe.status() {
+        Ok(status) => status.success(),
+        Err(refused) => {
+            assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+            false
+        }
+    }
+}
+
+/// Returns the soft and hard core limits from `/proc/<pid>/limits`.
+fn core_limit(pid: u32) -> Option<(String, String)> {
+    let limits = fs::read_to_string(format!("/proc/{pid}/limits")).ok()?;
+    let mut values = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max core file size"))?
+        .split_whitespace();
+    Some((values.next()?.to_owned(), values.next()?.to_owned()))
+}
+
 fn binary(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
         .args(args)
@@ -182,7 +248,22 @@ fn command(name: &str, config: &Path) -> Output {
     binary(&[name.as_ref(), "--config".as_ref(), config.as_os_str()])
 }
 
+/// A `run` writes this line first when its hard core limit stays at zero.
+const CORE_AT_ZERO: &str = "kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may \
+                            not raise it: where the core pattern pipes to a collector, the kernel still hands \
+                            it this process's memory\n";
+
+/// When this process's hard core limit is zero, a child inherits that limit, and the text returned begins
+/// after a leading [`CORE_AT_ZERO`].
 fn stderr(output: &Output) -> String {
+    let text = raw_stderr(output);
+    match text.strip_prefix(CORE_AT_ZERO) {
+        Some(rest) if hard_core_limit() == 0 => rest.to_owned(),
+        _ => text,
+    }
+}
+
+fn raw_stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
@@ -231,6 +312,8 @@ type Log = Rc<RefCell<Vec<String>>>;
 /// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
 /// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
 /// fault. Where `limit` is set, the first answered read sets the process's soft file size limit to [`LIMIT`].
+/// Where `lost` is set, the first failed read of the tick it names stores a lost call in its cell; the table
+/// numbers a tick by the census reads its log holds.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
@@ -238,12 +321,26 @@ struct FakeTable {
     link: Option<(PathBuf, PathBuf)>,
     limit: bool,
     faults: Vec<(&'static str, Fault)>,
+    lost: Option<(usize, Rc<Cell<Option<CallFaults>>>)>,
 }
 
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
         if let Some((_, fault)) = (self.faults.iter()).find(|(prefix, _)| key.starts_with(prefix)) {
+            let census = (self.log.borrow().iter())
+                .filter(|call| *call == "GetItem standbys#1")
+                .count();
+            if let Some((_, lost)) = self.lost.take_if(|(tick, _)| *tick == census) {
+                let first = CallFault {
+                    action: "GetItem",
+                    stage: Stage::Connect,
+                    step: Some(Step::Lookup),
+                    kind: std::io::ErrorKind::TimedOut,
+                    elapsed: Duration::from_secs(1),
+                };
+                lost.set(Some(CallFaults { first }));
+            }
             return Err(fault.clone());
         }
         if let Some((file, name)) = self.link.take() {
@@ -380,7 +477,7 @@ fn shard_record() -> ShardRecord {
 fn configure(scratch: &Scratch) -> PathBuf {
     scratch.config(|config| {
         config["tick_us"] = json!(50_000);
-        config["report_period_us"] = json!(50_000);
+        config["report_period_us"] = json!(3_000_001);
     })
 }
 
@@ -486,6 +583,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "verdicts::child",
         "long_ticks::child",
         "unread_shards::child",
+        "listed_disks::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -712,18 +810,22 @@ mod init {
 
     #[test]
     fn an_init_over_a_kept_staged_watermark_exits_4_naming_it_and_both_files_stay() {
+        use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("init-staged");
         let config = scratch.config(|_| {});
         let first = command("init", &config);
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let state = scratch.path().join("state");
         let recorded = fs::read(state.join("watermark")).unwrap();
-        fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
+        let staged = state.join("watermark.tmp");
+        fs::write(&staged, b"a cut watermark").unwrap();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
         let named = format!(
             "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; with the \
-             service stopped, move each kept staging entry aside by hand",
+             service stopped, move no kept staging entry and put no file in the place of `watermark` or under a \
+             staging name; see RB-control-plane step 3",
             state.display()
         );
         assert!(stderr(&second).contains(&named), "{}", stderr(&second));
@@ -830,7 +932,7 @@ mod init {
             "the file `watermark` states format version 4, this build reads versions 2 and 3; {WRITER_FIRST}"
         );
         let rows = [
-            ("a watermark this build reads", Some(MARKED), MOVE_ASIDE),
+            ("a watermark this build reads", Some(MARKED), KEPT_STEP),
             ("a watermark of version 4", Some(&unread[..]), &writer[..]),
             ("a symbolic link at the watermark's name", None, KEPT_FAILED),
         ];
@@ -1184,9 +1286,11 @@ mod init {
         kestrike-reconciler verdict --config <file>\n       \
         kestrike-reconciler marks <file>\n       \
         kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
-        [--retire <host>]... [--uncompared]\n       \
+        [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
+        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... \
+        [--uncompared]\n       \
+        kestrike-reconciler format-set\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1232,8 +1336,100 @@ mod init {
         }
     }
 
+    /// The full stdout socket blocks the child's `--help` output, keeping the child alive while the test reads
+    /// its limits.
+    #[test]
+    fn the_program_bounds_its_core_at_one_byte_at_its_entry_under_a_soft_limit_of_zero() {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        let hard = hard_core_limit();
+        if hard == 0 {
+            println!(
+                "skipped: the hard core limit of this process is zero, the state of the hard-zero case"
+            );
+            return;
+        }
+        let bound = "1".to_owned();
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        for piece in [&[b'.'; 4096][..], b"."] {
+            while writer.write(piece).is_ok() {}
+        }
+        writer.set_nonblocking(false).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        command
+            .arg("--help")
+            .stdout(Stdio::from(OwnedFd::from(writer)))
+            .stderr(Stdio::piped());
+        core_limit_child(&mut command, 0, hard);
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut read = core_limit(child.id());
+        while read != Some((bound.clone(), bound.clone())) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            read = core_limit(child.id());
+        }
+        let waits = child.try_wait().unwrap().is_none();
+        let mut filler = Vec::new();
+        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
+        let output = child.wait_with_output().unwrap();
+        let printed = drained.join().unwrap().unwrap();
+        assert_eq!(
+            (read, waits, output.status.code()),
+            (Some((bound.clone(), bound)), true, Some(0)),
+            "(the soft and hard core limit of the running program, it waits on its stream, its exit)"
+        );
+        assert!(String::from_utf8_lossy(&printed).ends_with("(in the source repository)\n"));
+    }
+
+    #[test]
+    fn a_run_says_that_a_hard_core_limit_of_zero_stays_and_no_other_command_does() {
+        use std::os::unix::process::ExitStatusExt;
+        if raises_a_zero_core_limit() {
+            println!("skipped: a child of this process may raise a hard core limit of zero");
+            return;
+        }
+        let scratch = Scratch::new("core-zero-limit");
+        let config = scratch.config(|config| config["format"] = json!(1));
+        let at_zero = |name: &str| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            command.args([name.as_ref(), "--config".as_ref(), config.as_os_str()]);
+            core_limit_child(&mut command, 0, 0);
+            command
+        };
+        let control = command("init", &config);
+        let refusal = raw_stderr(&control);
+        assert_eq!(
+            (control.status.code(), refusal.lines().count()),
+            (Some(2), 1)
+        );
+        for name in ["init", "run", "verdict"] {
+            let output = at_zero(name).output().unwrap();
+            let line = if name == "run" { CORE_AT_ZERO } else { "" };
+            assert_eq!(
+                (output.status.code(), raw_stderr(&output)),
+                (Some(2), format!("{line}{refusal}")),
+                "{name}"
+            );
+        }
+        let full = "x".repeat(LIMIT as usize);
+        let log = scratch.write("said", &full);
+        let at_limit = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        let mut limited = at_zero("run");
+        limit_child(&mut limited);
+        let limited = limited.stderr(at_limit).output().unwrap();
+        assert_eq!(
+            (limited.status.signal(), limited.status.code()),
+            (None, Some(2)),
+            "the line's write at the file size limit fails as a write"
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), full);
+    }
+
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each command on a line of its own.
+    /// usage names the seven operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1277,6 +1473,7 @@ mod init {
             &["run", "--config", "--version"],
             &["init", "-V", "--config", "/nonexistent"],
             &["actuate", "--version"],
+            &["format-set", "--version"],
         ] {
             let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
             version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
@@ -1351,7 +1548,7 @@ mod marks {
         let rows: [(&str, &[u8], String); 3] = [
             ("format 2", MARKED, format!("format 2, marks: 4\n{LISTED}")),
             ("format 3", WIDE, format!("format 3, marks: 4\n{LISTED}")),
-            ("no mark", &empty, "format 2, marks: 0\n".to_owned()),
+            ("no mark", &empty, "format 3, marks: 0\n".to_owned()),
         ];
         for (case, bytes, text) in rows {
             assert_eq!(
@@ -1444,6 +1641,63 @@ mod marks {
     }
 }
 
+/// `format-set` through the binary.
+mod format_set {
+    use super::*;
+
+    /// `kestrike-reconciler format-set` prints the set the program's build declares, under the SHA-256 of its
+    /// own file, and exits 0, and the reader of one set, which the inspector's `format-compare` reads its
+    /// files through, takes the text back. It reads no configuration: the run is given none, in an
+    /// environment that names none, and a `format-set` that loaded one would end 2 as `init`, `run`,
+    /// `verdict`, `check` and `install` do with no `--config`; `marks <file>` takes none and ends 0 over a file
+    /// it reads whole. A copy that may not read its own file prints no set and ends 2.
+    #[test]
+    fn format_set_prints_the_reconciler_s_set_and_reads_no_configuration() {
+        let reconciler: &Path = env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref();
+        format_set_word::printed_set(reconciler, "kestrike-reconciler");
+        format_set_word::an_unread_executable_prints_no_set(reconciler, "kestrike-reconciler");
+    }
+
+    /// `format-set` takes no argument: with a configuration named behind it the command line is refused with
+    /// exit 2, the refusal and the usage on standard error and no set, and the named file is not read, so the
+    /// refusal is the same for a file that does not exist. A word behind `format-set` other than `--version`
+    /// and `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on a device
+    /// that takes no byte and at the process's file size limit, where no signal ends the run. The word
+    /// `build` is an unknown command, with exit 2 and no set: a reconciler that answered it with its set
+    /// would print one.
+    #[test]
+    fn format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set() {
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(
+            env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref(),
+        );
+        let output = command("format-set", Path::new("/nonexistent/config.json"));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: `format-set` takes no argument\n\
+             usage: kestrike-reconciler init --config <file>\n       \
+             kestrike-reconciler run --config <file>\n       \
+             kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler marks <file>\n       \
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
+             <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
+             kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
+             --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
+             [--lost <host>]... [--uncompared]\n       \
+             kestrike-reconciler format-set\n"
+        );
+        let unknown = binary(&["build".as_ref()]);
+        assert_eq!(unknown.status.code(), Some(2));
+        assert!(unknown.stdout.is_empty());
+        assert!(
+            stderr(&unknown).starts_with("kestrike-reconciler: unknown command \"build\"\n"),
+            "{}",
+            stderr(&unknown)
+        );
+    }
+}
+
 mod check {
     use super::*;
 
@@ -1490,8 +1744,8 @@ mod check {
         let digest = sha256sum(&next);
         let line = |compared: &Path, phrases: &str| {
             format!(
-                "kestrike-reconciler: candidate {next}: a loop that last admitted directory file {} admits it: \
-                 {phrases}\nkestrike-reconciler: candidate {next}: SHA-256 of its bytes {digest}\n",
+                "kestrike-reconciler: candidate {next}: zone 1; a loop that last admitted directory file {} admits \
+                 it: {phrases}\nkestrike-reconciler: candidate {next}: SHA-256 of its bytes {digest}\n",
                 compared.display(),
                 next = next.display()
             )
@@ -1538,6 +1792,75 @@ mod check {
         assert!(!scratch.path().join("state").exists());
     }
 
+    const EXAMPLE_PATHS: [(&str, &str); 3] = [
+        ("\"/var/lib/kestrike-reconciler\"", "\"@DIR@/state\""),
+        (
+            "\"/etc/kestrike-reconciler/directory/directory.json\"",
+            "\"@DIR@/directory.json\"",
+        ),
+        (
+            "\"/etc/kestrike-reconciler/status.key\"",
+            "\"@DIR@/status.key\"",
+        ),
+    ];
+
+    /// Returns, in the guide's order, the lines between each line `` ```json `` and the next line `` ``` ``, or
+    /// the end of `guide` where no such line follows.
+    fn json_blocks(guide: &str) -> Vec<String> {
+        let mut blocks = Vec::new();
+        let mut lines = guide.lines();
+        while let Some(line) = lines.next() {
+            if line == "```json" {
+                let body: Vec<&str> = lines.by_ref().take_while(|line| *line != "```").collect();
+                blocks.push(body.join("\n"));
+            }
+        }
+        blocks
+    }
+
+    #[test]
+    fn the_guide_s_example_files_pass_check_as_a_first_file_and_init_loads_them() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let guide = fs::read_to_string(root.join("docs/agents/reconciler.md")).unwrap();
+        let blocks = json_blocks(&guide);
+        let [config, directory] = blocks.as_slice() else {
+            panic!(
+                "the guide holds {} `json` blocks, and its examples are two: the configuration file and the \
+                 directory file",
+                blocks.len()
+            );
+        };
+        let mut config = config.clone();
+        for (named, placed) in EXAMPLE_PATHS {
+            assert_eq!(config.matches(named).count(), 1, "{named}");
+            config = config.replace(named, placed);
+        }
+        let scratch = Scratch::new("guide-examples");
+        let config = scratch.write("config.json", &config);
+        let candidate = scratch.write("directory.json.new", directory);
+        let configured = scratch.path().join("directory.json");
+
+        let checked = check(&config, &candidate, None);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
+        let first = format!(
+            "kestrike-reconciler: candidate {}: zone 1; no directory file stands at {}, so the candidate is compared \
+             with no earlier directory and passes the directory file's checks: version 1; zone_hold false; \
+             host_roles_max 10;",
+            candidate.display(),
+            configured.display()
+        );
+        let printed = String::from_utf8_lossy(&checked.stdout).into_owned();
+        assert!(printed.starts_with(&first), "{printed}");
+
+        scratch.write("directory.json", directory);
+        scratch.write("status.key", fixture::STATUS_KEY);
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        assert!(init.stderr.is_empty(), "{}", stderr(&init));
+        assert!(scratch.path().join("state/watermark").is_file());
+    }
+
     #[test]
     fn check_counts_the_disks_of_format_3_and_exits_2_for_a_list_under_format_2() {
         let scratch = Scratch::new("check-disks");
@@ -1558,7 +1881,7 @@ mod check {
         assert_eq!(
             String::from_utf8_lossy(&admitted.stdout),
             format!(
-                "kestrike-reconciler: candidate {}: disks listed: 2; a loop that last admitted directory file {} \
+                "kestrike-reconciler: candidate {}: zone 1; disks listed: 2; a loop that last admitted directory file {} \
                  admits it: version 1 -> 2; disk vol-0a added, host 11, reach instance, units 8; disk vol-0b \
                  added, host 12, reach attached, units 9; 2 of at most 4096 hosts listed\n\
                  kestrike-reconciler: candidate {}: SHA-256 of its bytes {}\n",
@@ -1642,16 +1965,18 @@ mod check {
         let config = scratch.config(|_| {});
         let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
                      `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, and `--uncompared`, which excludes `--prior` after check\n\
+                     retires, `--lost <host>` beside it for each such host that the compared directory does \
+                     not list `draining`, and `--uncompared`, which excludes `--prior` after check\n\
                      usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
                      kestrike-reconciler marks <file>\n       \
                      kestrike-reconciler check --config <file> --candidate <file> [--prior <file> \
-                     --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
+                     --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-                     [--uncompared]\n";
+                     [--lost <host>]... [--uncompared]\n       \
+                     kestrike-reconciler format-set\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -2154,6 +2479,62 @@ mod install {
         );
     }
 
+    const GUIDE_LOCK: &str = "/var/lib/kestrike-directory-lock/kestrike-directory.lock";
+
+    #[test]
+    fn the_guide_s_command_for_the_lock_file_run_again_leaves_a_held_lock_file_in_place() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let guide = fs::read_to_string(root.join("docs/agents/reconciler.md")).unwrap();
+        let makes = |line: &&str| {
+            line.contains(GUIDE_LOCK) && !line.contains("kestrike-reconciler install ")
+        };
+        let lines: Vec<&str> = guide.lines().filter(makes).collect();
+        let [line] = lines.as_slice() else {
+            panic!(
+                "the guide holds {} lines that name {GUIDE_LOCK} outside the usage of `install`, and the \
+                 command that makes the file is one",
+                lines.len()
+            );
+        };
+        let scratch = Scratch::new("guide-lock");
+        let lock = scratch.path().join("kestrike-directory.lock");
+        let made = line.replace(GUIDE_LOCK, "\"$1\"");
+        let run = || {
+            let mut shell = Command::new("bash");
+            shell
+                .env("LC_ALL", "C")
+                .args(["-c", &made, "bash"])
+                .arg(&lock);
+            shell.output().unwrap()
+        };
+
+        let first = run();
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let file = fs::metadata(&lock).unwrap();
+        assert!(file.is_file() && file.len() == 0, "{file:?}");
+        assert_eq!(file.mode() & 0o7777, 0o660);
+
+        let held = fs::OpenOptions::new().append(true).open(&lock).unwrap();
+        held.try_lock().unwrap();
+        let again = run();
+        assert_eq!(again.status.code(), Some(1), "{}", stderr(&again));
+        assert!(
+            stderr(&again).contains("cannot overwrite existing file"),
+            "{}",
+            stderr(&again)
+        );
+        assert_eq!(
+            fs::metadata(&lock).unwrap().ino(),
+            file.ino(),
+            "the second run put another file at the lock's name"
+        );
+        let next = fs::OpenOptions::new().append(true).open(&lock).unwrap();
+        assert!(
+            matches!(next.try_lock(), Err(fs::TryLockError::WouldBlock)),
+            "the next open of the lock's name took the lock beside the one held"
+        );
+    }
+
     #[test]
     fn a_file_size_limit_below_the_former_file_ends_install_at_9_and_by_no_signal() {
         let site = site("install-limit");
@@ -2345,7 +2726,7 @@ mod install {
         let next = site.scratch.write(NEW, &text(&raised));
         let line = |compared: &Path, phrases: &str| {
             format!(
-                "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: version \
+                "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: version \
                  1 -> 2; zone_hold false -> true; {phrases}2 of at most 4096 hosts listed\n",
                 next.display(),
                 compared.display()
@@ -2362,6 +2743,220 @@ mod install {
         let installed = site.install(&next, &sha256sum(&next));
         assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
         assert!(out(&installed).starts_with(&undone), "{installed:?}");
+    }
+
+    /// The compared fixture lists hosts 11 and 12 of zone 1 as `active`.
+    #[test]
+    fn a_retirement_ends_at_2_by_name_for_a_host_never_drained_and_at_0_behind_a_drain_or_under_the_word_lost()
+     {
+        let site = site("retire-rows");
+        let edited = |version: u64, index: usize, state: &str| {
+            let current = fs::read_to_string(&site.configured).unwrap();
+            let mut directory: Value = serde_json::from_str(&current).unwrap();
+            directory["version"] = json!(version);
+            directory["hosts"][index]["state"] = json!(state);
+            site.scratch.write(NEW, &directory.to_string())
+        };
+        let run = |next: &Path, tail: &[&str]| {
+            let checked = site.check(next, tail);
+            let installed = site.command(next, &sha256sum(next)).args(tail).output();
+            (checked, installed.unwrap())
+        };
+        let named = |next: &Path| format!("kestrike-reconciler: candidate {}: ", next.display());
+        let unnamed = |host: u64| {
+            format!("it sets host {host} to `retired` and no `--retire {host}` names that host")
+        };
+        let unretired =
+            |host: u64| format!("`--retire {host}` names a host that it does not set to `retired`");
+        let undrained = |host: u64| {
+            format!(
+                "it sets host {host} to `retired`, which the compared directory does not list `draining`, and no \
+                 `--lost {host}` names that host"
+            )
+        };
+        let refused = |index: usize, tail: &[&str], parts: &[String]| {
+            let former = fs::read(&site.configured).unwrap();
+            let next = edited(2, index, "retired");
+            let (checked, installed) = run(&next, tail);
+            let rule = format!(
+                "{}refused by the retirement rule: {}; every later directory keeps a retired host retired",
+                named(&next),
+                parts.join("; ")
+            );
+            assert_eq!(checked.status.code(), Some(2), "{tail:?}");
+            assert_eq!(stderr(&checked), format!("{rule}\n"), "{tail:?}");
+            assert_eq!(installed.status.code(), Some(2), "{tail:?}");
+            assert_eq!(stderr(&installed), format!("{rule}; {}", site.stood()));
+            assert!(checked.stdout.is_empty() && installed.stdout.is_empty());
+            assert_eq!(fs::read(&site.configured).unwrap(), former, "{tail:?}");
+        };
+        refused(0, &["--retire", "11"], &[undrained(11)]);
+        refused(
+            1,
+            &["--retire", "11"],
+            &[unnamed(12), unretired(11), undrained(12)],
+        );
+        refused(
+            0,
+            &["--retire", "12"],
+            &[unnamed(11), unretired(12), undrained(11)],
+        );
+        refused(1, &["--retire", "12"], &[undrained(12)]);
+        let admitted = |next: &Path, tail: &[&str], phrases: &str| {
+            let (checked, installed) = run(next, tail);
+            let line = format!(
+                "{}zone 1; a loop that last admitted directory file {} admits it: {phrases}; 2 of at most 4096 \
+                 hosts listed\n",
+                named(next),
+                site.configured.display()
+            );
+            assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+            assert!(out(&checked).starts_with(&line), "{}", out(&checked));
+            assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+            assert!(out(&installed).starts_with(&line), "{}", out(&installed));
+        };
+        let drain = edited(2, 0, "draining");
+        admitted(
+            &drain,
+            &[],
+            "version 1 -> 2; host 11 state active -> draining",
+        );
+        let neighbour = edited(3, 1, "retired");
+        let (checked, _) = run(&neighbour, &["--retire", "12"]);
+        assert_eq!(checked.status.code(), Some(2));
+        assert!(
+            stderr(&checked).contains(&undrained(12)),
+            "{}",
+            stderr(&checked)
+        );
+        let retire = edited(3, 0, "retired");
+        let tail = ["--retire", "11"];
+        admitted(
+            &retire,
+            &tail,
+            "version 2 -> 3; host 11 state draining -> retired",
+        );
+        let lost = edited(4, 1, "retired");
+        let tail = ["--retire", "12", "--lost", "12"];
+        let phrases = "version 3 -> 4; host 12 state active -> retired; host 12 is retired with no drain under \
+                       `--lost 12`, the word for a host whose instance i-0000000000000000c reads terminated; this \
+                       command reads no instance";
+        admitted(&lost, &tail, phrases);
+    }
+
+    #[test]
+    fn check_and_install_open_their_first_line_with_the_zone_of_the_directory_they_judge() {
+        let mut site = site("zone-line");
+        site.config = site.scratch.config(|config| config["zone"] = json!(2));
+        let neighbour = |directory: &mut Value| {
+            directory["zone"] = json!(2);
+            for (host, instance, digits) in [
+                (21, "i-0000000000000000d", ["5", "7"]),
+                (22, "i-0000000000000000e", ["6", "8"]),
+            ] {
+                directory["hosts"].as_array_mut().unwrap().push(json!({
+                    "host": host, "instance": instance, "zone": 2, "partition": 1, "color": 0, "state": "active"
+                }));
+                for (list, digit) in ["report_keys", "request_keys"].into_iter().zip(digits) {
+                    let key = json!({ "host": host, "key": digit.repeat(64) });
+                    directory[list].as_array_mut().unwrap().push(key);
+                }
+            }
+        };
+        site.scratch.directory(neighbour);
+        let next = site.scratch.write(
+            NEW,
+            &text(&|directory| {
+                neighbour(directory);
+                directory["version"] = json!(2);
+                directory["hosts"][0]["state"] = json!("draining");
+            }),
+        );
+        let line = format!(
+            "kestrike-reconciler: candidate {}: zone 2; a loop that last admitted directory file {} admits it: \
+             version 1 -> 2; host 11 state active -> draining; 4 of at most 4096 hosts listed\n",
+            next.display(),
+            site.configured.display()
+        );
+        let checked = site.check(&next, &[]);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        assert!(out(&checked).starts_with(&line), "{}", out(&checked));
+        let installed = site.install(&next, &sha256sum(&next));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert!(out(&installed).starts_with(&line), "{}", out(&installed));
+        let again = site.check(&next, &[]);
+        assert!(
+            out(&again).contains(": zone 2; a loop that last admitted directory file "),
+            "{}",
+            out(&again)
+        );
+        fs::remove_file(&site.configured).unwrap();
+        let first = site.check(&next, &[]);
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let opens = format!(
+            "kestrike-reconciler: candidate {}: zone 2; no directory file stands at ",
+            next.display()
+        );
+        assert!(out(&first).starts_with(&opens), "{}", out(&first));
+    }
+
+    #[test]
+    fn check_prints_a_line_of_its_own_for_a_host_of_another_zone_that_an_edit_adds_or_sets_active()
+    {
+        let added = |zone: u64, state: &'static str, version: u64| {
+            text(&move |directory| {
+                directory["version"] = json!(version);
+                directory["hosts"].as_array_mut().unwrap().push(json!({
+                    "host": 13, "instance": "i-0000000000000000d", "zone": zone, "partition": 3, "color": 0,
+                    "state": state
+                }));
+                for (list, digit) in [("report_keys", "3"), ("request_keys", "4")] {
+                    let key = json!({ "host": 13, "key": digit.repeat(64) });
+                    directory[list].as_array_mut().unwrap().push(key);
+                }
+            })
+        };
+        let lines = |site: &Site, next: &Path| {
+            let checked = site.check(next, &[]);
+            assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+            assert!(checked.stderr.is_empty(), "{}", stderr(&checked));
+            let named = format!("kestrike-reconciler: candidate {}: ", next.display());
+            let printed = out(&checked);
+            let lines: Vec<String> = printed
+                .lines()
+                .map(|line| line.strip_prefix(&named).expect(line).to_owned())
+                .collect();
+            assert!(
+                lines[0].starts_with("zone 1; a loop that last admitted "),
+                "{printed}"
+            );
+            let digest = format!("SHA-256 of its bytes {}", sha256sum(next));
+            assert_eq!(lines.last(), Some(&digest), "{printed}");
+            lines[1..lines.len() - 1].to_vec()
+        };
+        let site = site("zone-of-a-host");
+        let other = site.scratch.write(NEW, &added(2, "draining", 2));
+        let listed = "host 13 is added with zone 2, another zone than the directory file's zone 1";
+        assert_eq!(lines(&site, &other), [listed]);
+        let installed = site.install(&other, &sha256sum(&other));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert_eq!(out(&installed).lines().count(), 2, "{}", out(&installed));
+        let active = site.scratch.write(NEW, &added(2, "active", 3));
+        let set =
+            "host 13 is set to `active` with zone 2, another zone than the directory file's zone 1";
+        assert_eq!(lines(&site, &active), [set]);
+        let held = site.scratch.write(
+            NEW,
+            &text(&|directory| {
+                let mut next: Value = serde_json::from_str(&added(2, "draining", 3)).unwrap();
+                next["zone_hold"] = json!(true);
+                *directory = next;
+            }),
+        );
+        assert_eq!(lines(&site, &held), [""; 0]);
+        let inside = self::site("zone-of-its-own-host");
+        let own = inside.scratch.write(NEW, &added(1, "draining", 2));
+        assert_eq!(lines(&inside, &own), [""; 0]);
     }
 
     #[test]
@@ -2386,7 +2981,7 @@ mod install {
                        bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout \
                        changed, units 64 -> 128; 2 of at most 4096 hosts listed";
         let line = format!(
-            "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: {phrases}\n",
+            "kestrike-reconciler: candidate {}: zone 1; a loop that last admitted directory file {} admits it: {phrases}\n",
             next.display(),
             site.configured.display()
         );
@@ -2408,6 +3003,46 @@ mod install {
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(log().matches(": admitted: ").count(), 1, "{}", log());
+    }
+
+    #[test]
+    fn a_shard_added_under_the_default_cap_is_named_with_the_cap_that_stays() {
+        let scratch = Scratch::new("install-cap");
+        let mut child = spawn(&scratch, "directory");
+        await_line(&scratch, 0, |_| true);
+        let site = Site {
+            config: scratch.path().join("config.json"),
+            configured: scratch.path().join("directory.json"),
+            lock: scratch.write("lock", ""),
+            scratch,
+        };
+        let edited = text(&|directory| {
+            directory["version"] = json!(2);
+            let mut added = directory["shards"][1].clone();
+            added["shard"] = json!(3);
+            directory["shards"].as_array_mut().unwrap().push(added);
+        });
+        let next = site.scratch.write(NEW, &edited);
+        let digest = sha256sum(&next);
+        let installed = site.install(&next, &digest);
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        let admitted = format!(
+            "directory file {}: admitted: version 1 -> 2; shard 3 added, units 64, slots 3, slot_units 3, entries \
+             64; 2 of at most 4096 hosts listed\n",
+            site.configured.display()
+        );
+        let log = || fs::read_to_string(site.scratch.path().join("stderr")).unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !log().contains(&admitted) {
+            assert!(Instant::now() < until && child.running(), "{}", log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let printed = status_lines(&site.scratch).len();
+        await_line(&site.scratch, printed + 2, |_| true);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let named = "the directory lists 3 shards and the census cap stays 2";
+        assert_eq!(log().matches(named).count(), 1, "{}", log());
     }
 }
 
@@ -2543,7 +3178,7 @@ mod runs {
             let unread = cause.starts_with("format version");
             let step = match unread {
                 true => format!("the file `watermark` states {cause}; {WRITER_FIRST}"),
-                false => MOVE_ASIDE.to_owned(),
+                false => KEPT_STEP.to_owned(),
             };
             let stand = (
                 fs::read(&watermark).unwrap() == file,
@@ -2581,7 +3216,9 @@ mod runs {
             link: None,
             limit: scenario == "refused",
             faults: Vec::new(),
+            lost: None,
         };
+        let lost = Rc::new(Cell::new(None));
         let record = Item {
             version: Version::FIRST,
             value: shard_record().encode(),
@@ -2590,9 +3227,10 @@ mod runs {
         let state = scratch.join("state");
         let mut block = None;
         let pause = match scenario.as_str() {
-            "steady" | "faulted" => Some(PAUSED_TICK),
+            "steady" => Some(PAUSED_TICK),
             "faulted-shards" => {
                 table.faults.push(("shard#", Fault::Unsent));
+                table.lost = Some((FAULTED_TICK, Rc::clone(&lost)));
                 Some(PAUSED_TICK)
             }
             "regression" => {
@@ -2696,24 +3334,12 @@ mod runs {
             uncaused: scenario == "uncaused",
         };
         let instances = FakeInstances(log.clone(), scenario.starts_with("unlisted"));
-        let mut asked = 0;
-        let faulted = scenario.starts_with("faulted");
         let refused = scenario == "refused";
         let faults = move || {
             if refused {
                 file_size_limit(None);
             }
-            asked += 1;
-            (faulted && asked == FAULTED_TICK).then_some(CallFaults {
-                count: 2,
-                first: CallFault {
-                    action: "GetItem",
-                    stage: Stage::Connect,
-                    step: Some(Step::Lookup),
-                    kind: std::io::ErrorKind::TimedOut,
-                    elapsed: Duration::from_secs(1),
-                },
-            })
+            lost.take()
         };
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
@@ -2790,10 +3416,10 @@ mod runs {
     /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
     /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
-    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost` and
-    /// `*resends > 0`, the client decrements `*resends` and retries the census or record read once. Tick `n`
-    /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
-    /// between the two shards.
+    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost`, the client
+    /// retries the census or record read once while the tick's `Resends` permits. A tick whose shard reads
+    /// fail leaves both shards unread, so the next tick starts at the other shard (READ-ROTATION), and the first
+    /// failed shard read alternates between the two shards.
     ///
     /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
     /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed
@@ -2805,8 +3431,15 @@ mod runs {
         let both = |faults: [&str; 2], sends: u8| {
             [1, 2].map(|shard| {
                 let fault = faults[shard - 1];
+                let (later, differs) = (3 - shard, faults[2 - shard]);
+                let other = match differs == fault {
+                    true => String::new(),
+                    false => format!(
+                        "; the first with another fault: GetItem of shard#{later} returned {differs}"
+                    ),
+                };
                 format!(
-                    "store: GetItem of shard#{shard} returned {fault}; {sends} reads of this source failed in the tick"
+                    "store: GetItem of shard#{shard} returned {fault}; {sends} reads of this source failed in the tick{other}"
                 )
             })
         };
@@ -2877,8 +3510,6 @@ mod runs {
                         .map(move |line| format!("kestrike-reconciler: tick {tick}: {line}"))
                 })
                 .collect();
-            // A failure line reads `tick <n>: <source>: ...`; the lines on a tick's length or late start hold
-            // no `: ` behind the prefix, so a slow host adds none of them here.
             let numbered = |rest: &str| {
                 (rest.split_once(": "))
                     .is_some_and(|(tick, _)| tick.bytes().all(|b| b.is_ascii_digit()))
@@ -2902,6 +3533,14 @@ mod runs {
                 .collect();
             unavailable.dedup();
             assert_eq!(unavailable, errors, "{scenario}: {document}");
+            let complete = ["instances", "volumes"].map(|listing| {
+                let failed = format!("{listing}: ");
+                let named = named[0].iter().any(|line| line.starts_with(&failed));
+                (listing, &document["complete"][listing], json!(!named))
+            });
+            for (listing, read, expected) in complete {
+                assert_eq!(read, &expected, "{scenario}: {listing}: {document}");
+            }
         }
     }
 
@@ -2981,7 +3620,7 @@ mod runs {
                 "{name}: {log}"
             );
             let opens = "kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: \
-                         report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
+                         report_period_us=3000001 (3.000001 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
             assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
@@ -3020,24 +3659,6 @@ mod runs {
             }
             published_each_tick(&scratch, began_us);
         }
-    }
-
-    #[test]
-    fn a_tick_names_its_lost_store_calls_on_standard_error_once() {
-        let scratch = Scratch::new("faulted");
-        let mut child = spawn(&scratch, "faulted");
-        await_pause(&scratch, &mut child);
-        child.signal(libc::SIGTERM);
-        assert_eq!(exit_code(&mut child), Some(0));
-        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        let named: Vec<&str> = (log.lines())
-            .filter(|line| line.contains("store calls"))
-            .collect();
-        let line = format!(
-            "kestrike-reconciler: tick {FAULTED_TICK}: store calls that ended before a complete reply: 2; the first: \
-             Fault {{ action: \"GetItem\", stage: Connect, step: lookup, kind: TimedOut, elapsed: 1s }}"
-        );
-        assert_eq!(named, [line], "{log}");
     }
 
     #[test]
@@ -3103,7 +3724,7 @@ mod runs {
             let scratch = Scratch::new(&format!("run-names-{writer}"));
             let config = scratch.config(|config| {
                 config["tick_us"] = json!(50_000);
-                config["report_period_us"] = json!(50_000);
+                config["report_period_us"] = json!(3_000_001);
                 config["writer"] = json!(writer);
             });
             let init = command("init", &config);
@@ -3563,7 +4184,7 @@ mod runs {
             let scratch = Scratch::new(name);
             let config = scratch.config(|config| {
                 config["tick_us"] = json!(50_000);
-                config["report_period_us"] = json!(50_000);
+                config["report_period_us"] = json!(3_000_001);
                 edit(config);
             });
             let init = command("init", &config);
@@ -4763,6 +5384,11 @@ mod long_ticks {
         raise_us: u64,
         fails: u8,
         unread: bool,
+        idle_us: u64,
+        quick: u8,
+        /// `lost_us` sets the total duration of a failed read, including `read_us`; 0 selects `DEADLINE_US`.
+        lost_us: u64,
+        grouped: bool,
     }
 
     pub(super) fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -4793,6 +5419,7 @@ mod long_ticks {
         extra: Rc<Cell<u64>>,
         shape: Shape,
         items: BTreeMap<String, Item>,
+        idle: Rc<Cell<u8>>,
     }
 
     impl Exchange for Slow {
@@ -4801,13 +5428,37 @@ mod long_ticks {
             if self.reads.get() == 3 {
                 self.extra.set(self.extra.get() + self.shape.pause_us);
             }
+            if self.reads.get() == 1 && self.shape.idle_us > 0 {
+                self.idle.set(1);
+            }
+            if self.shape.quick > 0 && key == "replacement#3" {
+                self.shape.quick -= 1;
+                return Err(Fault::Transport);
+            }
             if self.shape.fails > 0 && key == "shard#2" {
                 self.shape.fails -= 1;
-                let waited = DEADLINE_US - self.shape.read_us;
+                let lost_us = match self.shape.lost_us {
+                    0 => DEADLINE_US,
+                    lost_us => lost_us,
+                };
+                let waited = lost_us - self.shape.read_us;
                 self.extra.set(self.extra.get() + waited);
                 return Err(Fault::Transport);
             }
             Ok(self.items.get(key).cloned())
+        }
+
+        fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+            if !self.shape.grouped {
+                return keys.iter().map(|key| self.get(key)).collect();
+            }
+            self.reads.set(self.reads.get() + 1);
+            let held = |key: &String| Ok(self.items.get(key).cloned());
+            keys.iter().map(held).collect()
+        }
+
+        fn at_once(&self) -> usize {
+            64
         }
 
         fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
@@ -4916,11 +5567,13 @@ mod long_ticks {
             items.insert(format!("volume#{volume}"), item(record.encode()));
         }
         let (reads, extra) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let idle = Rc::new(Cell::new(0));
         let table = Slow {
             reads: reads.clone(),
             extra: extra.clone(),
             shape,
             items,
+            idle: idle.clone(),
         };
         let volumes = Erring {
             scratch: scratch.clone(),
@@ -4952,12 +5605,22 @@ mod long_ticks {
             if shape.unread && reads.get() == 3 && !tripped.replace(true) {
                 return Err(std::io::Error::other("no reading"));
             }
-            if shape.raise_us > 0 {
+            let mut raised = false;
+            if shape.raise_us > 0 || shape.idle_us > 0 {
                 let bytes = fs::read(&watermark).unwrap();
                 if *written.borrow() != bytes {
                     extra.set(extra.get() + shape.raise_us);
                     written.replace(bytes);
+                    raised = true;
                 }
+            }
+            match idle.get() {
+                1 => idle.set(2),
+                2 if !raised => {
+                    extra.set(extra.get() + shape.idle_us);
+                    idle.set(3);
+                }
+                _ => {}
             }
             let mut now = reads.get() * shape.read_us + extra.get();
             if shape.publish_us > 0 {
@@ -4982,7 +5645,7 @@ mod long_ticks {
 
     /// Runs the child over `shards` shards under `shape` and returns its exit code, its standard error and
     /// each tick's `status.json`.
-    fn documents(
+    fn published(
         name: &str,
         shards: u32,
         tick_us: u64,
@@ -5021,11 +5684,23 @@ mod long_ticks {
                 _ => read_json(&scratch.path().join(format!("status-{tick}.json"))),
             };
             assert_eq!(document["tick"], json!(tick), "{name}: {document}");
-            assert_eq!(document["overran"], json!(true), "{name}: {document}");
             assert_eq!(document["complete"]["volumes"], json!(true), "{name}");
             document
         });
         (code, log, documents.collect())
+    }
+
+    fn documents(
+        name: &str,
+        shards: u32,
+        tick_us: u64,
+        shape: Shape,
+    ) -> (Option<i32>, String, Vec<Value>) {
+        let (code, log, documents) = published(name, shards, tick_us, shape);
+        for document in &documents {
+            assert_eq!(document["overran"], json!(true), "{name}: {document}");
+        }
+        (code, log, documents)
     }
 
     fn state(document: &Value) -> Value {
@@ -5082,6 +5757,10 @@ mod long_ticks {
                 let took = |field: &str| document[field].as_u64().unwrap();
                 let length_us = took("ended_us") - took("observed_us");
                 assert_eq!(length_us, 7 * READ_US, "{name}, {seven}: {document}");
+                assert_eq!(
+                    document["part"]["surveys_late"], document["tick"],
+                    "{name}, a survey of 2.8 s on each tick of 1 s: {document}"
+                );
                 let store = &document["complete"]["store"];
                 assert_eq!(store, &json!(true), "{name}: {document}");
             }
@@ -5096,6 +5775,34 @@ mod long_ticks {
             let printed = log.matches(slow).count();
             let expected = if shape.publish_us > 0 { LAST_TICK } else { 0 };
             assert_eq!(printed, expected, "{name}: {log}");
+        }
+    }
+
+    #[test]
+    fn the_part_counts_the_one_tick_whose_survey_outlasts_its_period_and_no_tick_that_a_slow_publish_follows()
+     {
+        let slow_publish = Shape {
+            read_us: 100_000,
+            publish_us: 1_500_000,
+            ..Shape::default()
+        };
+        let one_wait = Shape {
+            wait_us: TICK_US,
+            ..slow_publish
+        };
+        for (name, shape, late) in [
+            ("survey-in-time", slow_publish, [0, 0, 0, 0]),
+            ("survey-late-once", one_wait, [0, 1, 0, 0]),
+        ] {
+            let (code, log, documents) = published(name, 2, TICK_US, shape);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            let counted: Vec<&Value> = (documents.iter())
+                .map(|document| &document["part"]["surveys_late"])
+                .collect();
+            assert_eq!(counted, late.map(Value::from).each_ref(), "{name}: {log}");
+            let overran: Vec<&Value> = documents.iter().map(|d| &d["overran"]).collect();
+            let expected = late.map(|count| json!(count > 0));
+            assert_eq!(overran, expected.each_ref(), "{name}: {log}");
         }
     }
 
@@ -5118,17 +5825,40 @@ mod long_ticks {
     }
 
     #[test]
+    fn a_tick_over_1_000_shards_sends_its_3_001_reads_in_190_calls() {
+        let shape = Shape {
+            read_us: 7_000,
+            grouped: true,
+            ..Shape::default()
+        };
+        let (code, log, _) = run("long-ticks-groups", 1_000, TICK_US, shape);
+        assert_eq!(code, Some(0), "{log}");
+        for tick in 1..=LAST_TICK {
+            let raises = if tick == 1 { 63 } else { 0 };
+            let overrun = format!(
+                "tick {tick} took 1330000 us, longer than tick_us (1000000 us): instances 0 us, volumes 0 us, \
+                 store 1330000 us in 3001 reads, watermark 0 us in {raises} raises, store calls: 190\n"
+            );
+            assert!(
+                log.contains(&overrun),
+                "one call for the census and three for each of 63 groups of sixteen shards, 7 ms each, under \
+                 an exchange that admits 64 reads at once: {log}"
+            );
+        }
+    }
+
+    #[test]
     fn a_tick_that_stood_still_between_two_reads_restarts_the_error_run() {
         let base = Shape {
             read_us: READ_US,
             ..Shape::default()
         };
-        let bound_us = 2 * DEADLINE_US + TICK_US - READ_US;
+        let bound_us = 2 * DEADLINE_US + TICK_US - 2 * READ_US;
         let stood = |pause_us| Shape { pause_us, ..base };
         let lost = |fails| Shape { fails, ..base };
         let failed = ["VolumeImpaired", UNDECIDED, "Replacing", "Replacing"];
         let shapes = [
-            ("still-hour", stood(3_600_000_000), Err(3_600_400_000_u64)),
+            ("still-hour", stood(3_600_000_000), Err(3_600_800_000_u64)),
             ("still-past", stood(bound_us + 1), Err(21_000_001)),
             ("still-bound", stood(bound_us), Ok(CONTINUED)),
             ("still-deadline", lost(2), Ok(failed)),
@@ -5149,13 +5879,14 @@ mod long_ticks {
                             assert_eq!(seconds, 0, "{name}: {log}");
                             continue;
                         }
-                        1 => (8, 2, ""),
+                        1 => (8, 1, ""),
                         _ => (6, 1, "; 2 reads of this source failed in the tick"),
                     };
                     let took = sends * READ_US + u64::from(shape.fails) * (DEADLINE_US - READ_US);
                     let overrun = format!(
                         "tick 1 took {took} us, longer than tick_us ({TICK_US} us): instances 0 us, volumes 0 us, \
-                         store {took} us in {sends} reads, watermark 0 us in {raises} raises, second sends: 1\n"
+                         store {took} us in {sends} reads, watermark 0 us in {raises} raises, second sends: 1, \
+                         store calls: 5\n"
                     );
                     assert!(log.contains(&overrun), "{name}: {log}");
                     assert_eq!(seconds, 1, "{name}: {log}");
@@ -5174,6 +5905,28 @@ mod long_ticks {
             assert_eq!(log.matches("tick started").count(), 1, "{name}: {log}");
             assert!(log.contains(&gap), "{name}: {log}");
         }
+    }
+
+    #[test]
+    fn a_standstill_ahead_of_a_read_lost_twice_is_no_time_of_its_sends() {
+        let shape = Shape {
+            read_us: READ_US,
+            listing_us: 11_000_000,
+            fails: 2,
+            idle_us: 4_000_000,
+            quick: 1,
+            lost_us: 1_000_000,
+            ..Shape::default()
+        };
+        let (code, log, _) = run("idle-ahead-of-two-lost-sends", 3, 10_000_000, shape);
+        assert_eq!(code, Some(0), "{log}");
+        let first = log.lines().find(|line| line.contains("tick 1 took "));
+        let first = first.unwrap_or_else(|| panic!("no line of tick 1: {log}"));
+        assert!(
+            first.ends_with(", second sends: 2, store calls: 6"),
+            "{log}"
+        );
+        assert_eq!(log.matches("second sends").count(), 1, "{log}");
     }
 
     #[test]
@@ -5321,9 +6074,9 @@ mod long_ticks {
             (
                 "overrun-watermark",
                 Shape { raise_us, ..slow },
-                [6_800_000, 2_800_000],
+                [4_800_000, 2_800_000],
                 "instances 0 us, volumes 0 us, store 2800000 us in 7 reads",
-                2 * raise_us,
+                raise_us,
             ),
             (
                 "overrun-store",
@@ -5358,12 +6111,12 @@ mod long_ticks {
             assert_eq!(code, Some(0), "{name}: {log}");
             for tick in 1..=LAST_TICK {
                 let (took_us, watermark) = match tick {
-                    1 => (took_us[0], format!("watermark {raised_us} us in 2 raises")),
+                    1 => (took_us[0], format!("watermark {raised_us} us in 1 raises")),
                     _ => (took_us[1], "watermark 0 us in 0 raises".to_owned()),
                 };
                 let overrun = format!(
                     "kestrike-reconciler: tick {tick} took {took_us} us, longer than tick_us (1000000 us): \
-                     {sources}, {watermark}\n"
+                     {sources}, {watermark}, store calls: 4\n"
                 );
                 assert!(log.contains(&overrun), "{name}: {overrun}: {log}");
             }
@@ -5662,3 +6415,6 @@ mod unread_shards {
         assert_eq!(pages("volume-lost", &parts), [22]);
     }
 }
+
+#[path = "service/listed_disks.rs"]
+mod listed_disks;

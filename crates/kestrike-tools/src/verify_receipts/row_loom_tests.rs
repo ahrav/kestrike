@@ -578,3 +578,99 @@ fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two
                 test --locked --workspace --no-run --lib --exclude replay-step\n";
     assert_eq!(selections.as_deref(), Some(lane), "the control builds both");
 }
+
+/// The recipe starts no step of the lane behind a home that an earlier step replaced. The
+/// recipe makes the home beside the copy's worktree, and a step can leave a link at its name,
+/// below which the next step would write outside the copy. The case runs the recipe in a copy
+/// of a commit whose lane script is a stand-in. Called as the lane's first step with
+/// `LINK_AT_HOME` set, the stand-in removes the empty home and leaves there a link to the
+/// directory which that variable names, one of the case's own with no access for another user;
+/// called as the summary step, it writes the file `reached` below its home. A stand-in Cargo,
+/// first on the search path, prints an empty configuration table. The recipe ends in the
+/// refusal of the home, and the linked directory holds no file. Under the control, the
+/// stand-in with the variable unset, the home stays the recipe's own, the summary step runs
+/// and the file stands in that home. A recipe that holds the home to no rule between its steps
+/// writes the file below the link, and so does one that reads the home behind its last step
+/// alone, or with the link followed, since the caller alone owns the linked directory. Where
+/// the build's directory is one another user can write, no copy is made there, and the case
+/// holds the copy's own refusal.
+#[test]
+fn the_recipe_starts_no_step_behind_a_home_that_an_earlier_step_replaced() {
+    let stated: String = WORKFLOW_VALUES
+        .iter()
+        .map(|name| format!("  {name}: \"1\"\n"))
+        .collect();
+    let workflow = format!("env:\n{stated}\njobs:\n  loom:\n");
+    let script = r#"case "$1" in
+  loom) [ -z "${LINK_AT_HOME-}" ] || { rmdir "$HOME" && ln -s "$LINK_AT_HOME" "$HOME"; } ;;
+  summary) : > "$HOME/reached" ;;
+esac
+"#;
+    let repository = repository(
+        "row-loom-home",
+        &[
+            (WORKFLOW, workflow.as_bytes()),
+            (LANE_SCRIPT, script.as_bytes()),
+        ],
+    );
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = Temporary(make_temp_dir("row-loom-home-tmp-", beside).expect("a directory"));
+    let tools = Scratch::new("row-loom-home-tools");
+    let cargo = tools.0.join("cargo");
+    fs::write(&cargo, "#!/bin/sh\necho '{}'\n").expect("the stand-in Cargo is written");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    let mut environ = tracked_tree::environ();
+    environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let mut path = tools.0.clone().into_os_string();
+    if let Some(caller) = environ::get(&environ, "PATH").cloned() {
+        path.push(":");
+        path.push(caller);
+    }
+    environ::set(&mut environ, "PATH", path);
+    let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
+    if !shared.is_empty() {
+        let refused = reason(ScratchCopy::within(top, &environ, &head, |_| Ok(())));
+        assert!(
+            refused.starts_with("no scratch copy: another user owns or can write "),
+            "{refused}"
+        );
+        return;
+    }
+    let checkout = checkout(top);
+    let judge = judge(Selection::Record("route-binds"));
+    let ended = |link: Option<&Path>| {
+        let mut environ = environ.clone();
+        if let Some(link) = link {
+            environ::set(&mut environ, "LINK_AT_HOME", link.into());
+        }
+        let mut run = run(&checkout, &environ, &judge);
+        run.commit = &head;
+        run.side = Tree::new(top, &environ).at(&head);
+        let mut reached = false;
+        let ended = ScratchCopy::within(top, &environ, &head, |copy| {
+            let ended = Loom.recipe(&run, copy, &copy.beside("evidence"));
+            let home = fs::symlink_metadata(copy.beside("home"));
+            let own = home.is_ok_and(|home| home.is_dir());
+            reached = own && copy.beside("home").join("reached").exists();
+            ended.map(drop)
+        });
+        let ended = ended.map_err(|refused| refused.reason().to_string());
+        (ended, reached)
+    };
+    let aside = Scratch::new("row-loom-home-aside");
+    let (refused, _) = ended(Some(&aside.0));
+    let written = aside.0.join("reached").exists();
+    let home = "the entry home of the scratch copy is no directory of the caller's alone";
+    assert!(
+        refused.as_ref().is_err_and(|said| said.starts_with(home)) && !written,
+        "the recipe ended with {refused:?}, and a file stands below the linked directory: {written}"
+    );
+    let (unjudged, reached) = ended(None);
+    assert!(
+        reached && !unjudged.as_ref().is_err_and(|said| said.starts_with(home)),
+        "the control's summary step writes below the recipe's own home: {reached}, {unjudged:?}"
+    );
+}

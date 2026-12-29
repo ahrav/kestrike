@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-noted-takeover-latches-behind-the-resume-of-the-tick-s-own-halt",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains a condition, and the code is unchanged: Gate::latch in crates/kestrike/src/failover/rollout/gate.rs takes the noted takeover only on a tick that no other reason halts, so a Resume accepted on a tick whose own view gives another halt, as a store alarm that still stands, reads that halt, keeps the note, and Takeover latches behind the Resume that ends it. It read: \"and Takeover latches on the tick of the accepted Resume, so one takeover halts the gate once;\" It reads: \"and Takeover latches on the tick of the accepted Resume, unless another reason halts that tick, and then behind the Resume that ends that halt, so one takeover halts the gate once;\" docs/runbooks/failover/RB-wave.md (steps 3 and 6) and the entry of 2026-12-27 in docs/DECISIONS.md on the gate's latch take the same clause.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "The record states when a noted takeover latches. No case joins its list: the clause states what Gate::latch already does (the note is taken only where the tick's reason is none or Takeover), and the change holds no code of the gate."
+  }
+}

@@ -34,10 +34,10 @@ use std::time::{Duration, Instant};
 use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
 use super::partial::{Access, PARTIAL_SUFFIX, Partial, partial_name, replaceable};
-use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
+use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR, shard_record};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME,
-    OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, LOCK_NAME,
+    MAPPINGS_NAME, OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
     UNCONFIRMED_PREFIX, kept_record, kept_stage, staged_record,
 };
 
@@ -457,8 +457,18 @@ impl<'p> Entry<'p> {
 
     /// # Errors
     ///
-    /// `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
+    /// - `partial` refuses a receipt whose name ends in [`PARTIAL_SUFFIX`]: an entry under such a name can hold
+    ///   the lines of a run whose receipt is the name without the suffix.
+    /// - `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
     fn partial(&self) -> Result<OsString, String> {
+        if (self.name.as_bytes()).ends_with(PARTIAL_SUFFIX.as_bytes()) {
+            return Err(format!(
+                "receipt: {}: the name ends in {PARTIAL_SUFFIX}, the name under which a run keeps its lines beside \
+                 its receipt, and a receipt published at that name replaces an entry that holds a killed or parked \
+                 run's lines: name the receipt without {PARTIAL_SUFFIX} behind it",
+                self.path.display()
+            ));
+        }
         partial_name(self.name).map_err(|length| {
             format!(
                 "receipt: {}: the run writes its lines to this name with {PARTIAL_SUFFIX} behind it, which would \
@@ -912,8 +922,13 @@ fn placed(
         .metadata()
         .map_err(|error| format!("receipt: {error}"))?;
     let shown = name.to_string_lossy();
+    let holds = |record: &str| match directory.link_metadata(OsStr::new(record)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("receipt: {error}")),
+        Ok(found) => Ok(!found.is_dir()),
+    };
     let state = state.directory();
-    if state.is(&own).map_err(state_lookup)? && reserved(name.as_bytes()) {
+    if (state.is(&own).map_err(state_lookup)? || holds(LOCK_NAME)?) && reserved(name.as_bytes()) {
         return Ok(Some(shown.into_owned()));
     }
     let held = held(store)?.is_some_and(|held| (held.dev(), held.ino()) == (own.dev(), own.ino()));
@@ -922,7 +937,7 @@ fn placed(
         None => false,
     };
     let stored = || Ok(Some(format!("{STORE_DIR}/{shown}")));
-    if held || listed {
+    if held || listed || holds("watermark")? || holds(&shard_record())? {
         return stored();
     }
     let standing = self::store(state).map_err(store_lookup)?;
@@ -1179,7 +1194,8 @@ const LISTED: usize = 1 << 14;
 /// # Errors
 ///
 /// `scanned_entry` returns an error with the text [`MOUNTED`] when the opened entry's mount ID differs from
-/// `mount`. It propagates the errors of the open, of [`Place::of`] and of the metadata reads.
+/// `mount`. `scanned_entry` propagates errors from `directory.entry` and `directory.target_metadata`. For
+/// [`Place::of`] and `entry.metadata()`, it propagates errors returned by `Opened::read`.
 fn scanned_entry(
     directory: &HeldDirectory,
     mount: u64,
@@ -1187,10 +1203,11 @@ fn scanned_entry(
     followed: bool,
 ) -> io::Result<Metadata> {
     let entry = directory.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
-    if Place::of(&entry)?.mount != mount {
+    let opened = crate::bind::Opened::Named(name);
+    if opened.read("statx", || Place::of(&entry))?.mount != mount {
         return Err(io::Error::other(MOUNTED));
     }
-    let own = entry.metadata()?;
+    let own = opened.read("fstat", || entry.metadata())?;
     if followed && own.file_type().is_symlink() {
         return directory.target_metadata(name);
     }

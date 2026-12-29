@@ -11,7 +11,7 @@ use super::outcome::{NoInformation, Outcome};
 use super::preservation::{NEVER_SERVED, preserved};
 use super::script::Script;
 use super::tenure_golden::{CUT, T1};
-use super::verdict::{Verdict, Violation};
+use super::verdict::{RuleText, Verdict, Violation};
 
 const OTHER_CUT: CutId = CutId(2);
 const T1_SECOND: Tenure = Tenure { g: 1, a: 2 };
@@ -58,7 +58,7 @@ fn excused(s: &mut Script) -> [OpId; 2] {
 }
 
 /// Asserts that the history of `s` fails `rule` at the capture `lost`.
-fn assert_lost(s: Script, rule: &'static str, lost: OpId, what: &str) {
+fn assert_lost(s: Script, rule: RuleText, lost: OpId, what: &str) {
     let failed = Verdict::Violation(Violation {
         obligation: Obligation::Restart,
         op: lost,
@@ -139,12 +139,12 @@ fn a_later_load_of_a_refused_cut_owes_its_restores() {
         });
         counts.collect::<Vec<_>>()
     };
-    let lost = "a retained entry outside every damage set was lost on host loss";
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
     let mut s = Script::new();
     let [first, second] = excused(&mut s);
     let mut cold = s.clone();
     let reopened = cold.activate(RECOVERED, Some(T1_SECOND), None);
-    let given_up = "host loss replaced a retained cut with a cold start";
+    let given_up = rule!("host loss replaced a retained cut with a cold start");
     assert_lost(cold, given_up, reopened, "a cold start with no drop");
 
     activated(&mut s, T1_SECOND);
@@ -166,7 +166,7 @@ fn a_later_load_of_a_refused_cut_owes_its_restores() {
 
 #[test]
 fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused_load_names() {
-    let lost = "a retained entry outside every damage set was lost on host loss";
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
     // Each case returns the capture its history loses first: that of `(K, A)`, or that of `(J, C)` where the damage
     // names the row unit of `(K, A)` alone, where `(K, A)` is restored, and where an invalidation removed it.
     type Rows = fn(&mut Script) -> OpId;

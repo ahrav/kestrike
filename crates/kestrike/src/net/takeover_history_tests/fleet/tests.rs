@@ -26,7 +26,9 @@ pub(super) fn assert_two_swept_recoveries(report: &Report, objects: u32) {
             "each recovery activated once"
         );
         for recovered in &shard.recoveries {
-            assert!(recovered.peak_bytes > 0);
+            let charged = recovered.share.owners > 1;
+            assert_eq!(recovered.peak_bytes > 0, charged, "{recovered:?}");
+            assert!(recovered.read_bytes > 0, "{recovered:?}");
             assert_eq!(recovered.sweep, Some((objects, objects)));
             assert!(recovered.rounds <= SETTLE_ROUNDS);
         }
@@ -340,6 +342,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v120-a-duty-exit-names-the-store-version-at-which-its-turn-read-the-owner-s-attach-ended",
         b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held",
         b"fleet-v122-a-duty-exit-names-whether-its-turn-read-the-tenure-s-lapse-verified",
+        b"fleet-v123-a-hold-s-row-names-the-first-report-sealed-under-it-and-a-composition-s-hold-reaches-the-agent-through-its-cell",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -1202,7 +1205,7 @@ fn names(version: &ShardRecord, tenure: Tenure) -> bool {
 
 fn looks_of(report: &Report, shard: u32, tenure: Tenure) -> Vec<u64> {
     let looks = report.evidence.looks.iter();
-    let own = looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure));
+    let own = looks.filter(|(of, named, ..)| (of.get(), *named) == (shard, tenure));
     own.map(|&(.., version)| version).collect()
 }
 
@@ -1223,9 +1226,45 @@ fn mark_of(report: &Report, volume: crate::failover::records::VolumeId, host: Ho
 
 fn relook(report: &mut Report, shard: u32, tenure: Tenure, version: u64) {
     let looks = report.evidence.looks.iter_mut();
-    for look in looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure)) {
-        look.2 = version;
+    for look in looks.filter(|(of, named, ..)| (of.get(), *named) == (shard, tenure)) {
+        look.3 = version;
     }
+}
+
+fn look_at_a_replacement(report: &mut Report, shard: u32, tenure: Tenure, host: Host) {
+    use crate::failover::records::{EventKind, VolumeId};
+    let mut looks = report.evidence.looks.iter_mut();
+    let look = looks.find(|(of, named, ..)| (of.get(), *named) == (shard, tenure));
+    let look = look.expect("the tenure's look");
+    let (lost, version) = (look.2, look.3);
+    let replacement = VolumeId::new("vol-0fe").expect("a volume id");
+    look.2 = replacement;
+    let histories = &mut report.evidence.volume_histories;
+    let held = histories.iter().find(|(of, _)| *of == lost);
+    let (_, versions) = held.expect("the lost volume's history");
+    let attached = versions.iter().find(|(_, held)| {
+        (held.latest_entry(host)).is_some_and(|(_, entry)| entry.kind == EventKind::Attach)
+    });
+    let (_, live) = attached.expect("a version that holds the host's attach live");
+    let record = VolumeRecord {
+        volume: replacement,
+        ..live.clone()
+    };
+    histories.push((replacement, vec![(version, record)]));
+}
+
+fn name_the_replacement_too(report: &mut Report, at: usize, tenure: Tenure) {
+    let look = report.evidence.looks.iter().find(|look| look.1 == tenure);
+    let replacement = look.expect("the tenure's look").2;
+    let (_, versions) = &mut report.evidence.histories[at];
+    let named: Vec<usize> = (0..versions.len())
+        .filter(|&version| names(&versions[version], tenure))
+        .collect();
+    assert!(
+        named.len() > 1,
+        "two versions that name the tenure: {named:?}"
+    );
+    versions[named[named.len() - 1]].active = replacement;
 }
 
 fn unname_the_loaded_checkpoint(report: &mut Report, at: usize, tenure: Tenure) {
@@ -1884,10 +1923,32 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
                 unborne(shard.get(), deposed, BringUp::Fenced),
             ),
             (
+                "the look of the tenure the fence ended, taken at a replacement volume whose record of that version holds the host's attach live",
+                &|report| look_at_a_replacement(report, shard.get(), deposed, host),
+                unborne(shard.get(), deposed, BringUp::Fenced),
+            ),
+            (
+                "that look, with the tenure's last version naming the replacement volume and its earlier versions the lost volume",
+                &|report| {
+                    look_at_a_replacement(report, shard.get(), deposed, host);
+                    name_the_replacement_too(report, at, deposed);
+                },
+                (
+                    unborne(shard.get(), deposed, BringUp::Fenced).0,
+                    Verdict::Fail(
+                        "a tenure's serving duties ended at an exit its scenario does not script",
+                        format!(
+                            "shard {} tenure {deposed:?} exit Rerun(RecordedHolder)",
+                            shard.get()
+                        ),
+                    ),
+                ),
+            ),
+            (
                 "the look of the tenure the fence ended left out",
                 &|report| {
                     let looks = &mut report.evidence.looks;
-                    looks.retain(|&(of, tenure, _)| (of, tenure) != (shard, deposed));
+                    looks.retain(|&(of, tenure, ..)| (of, tenure) != (shard, deposed));
                 },
                 unborne(shard.get(), deposed, BringUp::Fenced),
             ),
@@ -2543,6 +2604,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         roles: 2,
         shares: vec![share],
         peak_bytes: 200,
+        pass_bytes: 0,
     };
     let one = std::slice::from_ref(&used);
     assert_eq!(oracles::within_share(one), Verdict::Pass);
@@ -2565,6 +2627,20 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
     assert_eq!(
         oracles::within_share(&[over]).rule(),
         Some("a host's recovery reads passed twice its share")
+    );
+    // `within_share` applies the inclusive twice-share limit separately to `pass_bytes` and `peak_bytes`.
+    let passes = |pass_bytes| HostUse {
+        pass_bytes,
+        ..used.clone()
+    };
+    assert_eq!(oracles::within_share(&[passes(200)]), Verdict::Pass);
+    assert_eq!(
+        oracles::within_share(&[passes(201)]),
+        failed(
+            Some("a host's recovery reads passed twice its share"),
+            "host 1 pass read 201 of 100"
+        ),
+        "one read-back byte past twice the share"
     );
     let widest = HostUse {
         shares: vec![HostShare {
@@ -2980,6 +3056,7 @@ fn a_swept_tenure_is_accounted_only_with_every_object_served_and_none_excused() 
         },
         peak_bytes: 1,
         read_bytes: 0,
+        pass_bytes: 0,
         saturated: 0,
     };
     let whole = Preserved {
@@ -3145,7 +3222,12 @@ fn a_hosts_use_takes_each_shards_largest_attach_peak_and_every_share() {
     assert!(owned.len() > 1, "the host owns {} shards", owned.len());
     let share = fleet.share(owned[0]);
     let host = fleet.topology.members[member].host;
-    let charge = |load| Charge { host, share, load };
+    let charge = |load| Charge {
+        host,
+        share,
+        load,
+        pass: 0,
+    };
     fleet.cells[owned[0]].charges = vec![charge(900), charge(100)];
     fleet.cells[owned[1]].charges = vec![charge(30)];
     let used = &fleet.host_use()[member];

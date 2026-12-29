@@ -96,6 +96,20 @@ pub(crate) fn arena_sized(read: u32, read_len: u32, receive: u32) -> BufferArena
     arena_sized_on(TestPlatform::heap(4096), read, read_len, receive)
 }
 
+#[cfg(test)]
+pub(crate) fn arena_classed(
+    receive: (u32, u32),
+    (count, buffer_len): (u32, u32),
+) -> BufferArena<TestPlatform> {
+    let mut pools = specs_with((8, BUFFER), receive, maintenance_len(), 0);
+    pools.push(PoolSpec {
+        kind: PoolKind::ReceiveSmall,
+        count,
+        buffer_len,
+    });
+    arena_of(TestPlatform::heap(4096), &pools)
+}
+
 /// [`arena_sized`] uses the test heap; this variant uses the supplied `platform`.
 #[cfg(test)]
 pub(crate) fn arena_sized_on<P: super::os::Platform>(
@@ -252,12 +266,17 @@ pub(crate) fn facts(max_transfer: u32) -> AttachFacts {
 
 /// The attach facts of a `capacity`-byte device with 512-byte sectors, a device-wide atomic unit of [`unit`] bytes and a `max_transfer`-byte command limit.
 pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
+    facts_modelled(EBS.model, capacity, max_transfer)
+}
+
+pub(crate) fn facts_modelled(model: &'static str, capacity: u64, max_transfer: u32) -> AttachFacts {
     let one_block = ONE_BLOCK.get();
     let awupf = match one_block {
         Some(_) => 0,
         None => u16::try_from(unit() / 512 - 1).expect("a unit of at most BUFFER bytes"),
     };
     let fields = Fields {
+        model,
         awupf,
         nsfeat: 0,
         nawupf: 0,
@@ -271,10 +290,14 @@ pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
         },
         ..EBS
     };
-    AttachFacts {
+    let mut facts = AttachFacts {
         block_write: one_block.unwrap_or(BlockWrite::Atomic),
         ..facts_sized(fields, capacity / 512)
+    };
+    if let Some(kind) = KIND.get() {
+        kind(&mut facts);
     }
+    facts
 }
 
 thread_local! {
@@ -301,6 +324,30 @@ impl OneBlock {
 impl Drop for OneBlock {
     fn drop(&mut self) {
         ONE_BLOCK.set(None);
+    }
+}
+
+thread_local! {
+    static KIND: std::cell::Cell<Option<fn(&mut AttachFacts)>> = const { std::cell::Cell::new(None) };
+}
+
+#[must_use = "the facts return to the kind `ebs` once the guard drops"]
+#[cfg(test)]
+pub(crate) struct OfKind(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl OfKind {
+    pub(crate) fn hold(kind: fn(&mut AttachFacts)) -> Self {
+        assert!(KIND.get().is_none(), "the facts' kind is held once");
+        KIND.set(Some(kind));
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for OfKind {
+    fn drop(&mut self) {
+        KIND.set(None);
     }
 }
 
@@ -465,7 +512,7 @@ impl super::ServingClock for ServingTime {
 ///
 /// # Panics
 ///
-/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus one round per metadata unit in the prefix.
+/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus two rounds per metadata unit in the prefix.
 #[cfg(test)]
 pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     let mut out = Vec::with_capacity(16);
@@ -475,7 +522,7 @@ pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
         .descriptor()
         .geometry
         .metadata_units();
-    let rounds = u64::from(ROUNDS) + prefix;
+    let rounds = u64::from(ROUNDS) + 2 * prefix;
     for round in 0..=rounds {
         match volume.metadata_outcome() {
             MetadataOutcome::Open => {
@@ -1119,7 +1166,10 @@ pub(crate) fn settle<D: super::device::Disk>(
         out.clear();
         if control.outstanding() == 0 {
             step(volume, control, &mut out);
-            return;
+            out.clear();
+            if control.outstanding() == 0 {
+                return;
+            }
         }
     }
     panic!("the device kept a command\n{}", control.describe());

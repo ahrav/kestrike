@@ -506,6 +506,32 @@ fn a_field_ends_at_text_left_of_its_item_where_the_line_above_leaves_no_paragrap
             "the line {line:?} is a paragraph's text"
         );
     }
+    let blocks = [
+        ("\n      code", "read the gate code"),
+        ("\n      code\n      more", "read the gate code more"),
+        ("\n\t\tcode", "read the gate code"),
+        ("\n  - part\n\n        code", "read the gate - part code"),
+    ];
+    for (lines, cut) in blocks {
+        assert_eq!(
+            action(&page(lines)),
+            cut,
+            "the lines {lines:?} end in an indented code block, which takes no line left of its item"
+        );
+    }
+    let paragraphs = [
+        ("\n    text", "read the gate text"),
+        ("      text", "read the gate text"),
+        ("\n  - part\n\n      text", "read the gate - part text"),
+        ("\n      code\n\n  text", "read the gate code text"),
+    ];
+    for (lines, cut) in paragraphs {
+        assert_eq!(
+            action(&page(lines)),
+            format!("{cut} The order stands here."),
+            "the lines {lines:?} end in a paragraph's text"
+        );
+    }
 }
 
 #[test]
@@ -1680,6 +1706,32 @@ fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_wor
         !failures.is_empty() && failures.iter().all(failed),
         "{failures:#?}"
     );
+}
+
+/// Control of the walk over the volume requirement's rows. A copy whose bind runbook holds its entry
+/// conditions without the sentence that the volume it binds under kind `ebs` is a Multi-Attach io2 volume
+/// fails the row of that section twice and no other row: by the key `in`, once for each of the
+/// requirement's two marks that the sentence alone holds there, as absent from the region.
+#[test]
+fn a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions() {
+    let sentence =
+        "  For an owner's attach behind the bind, the volume, which this runbook binds under";
+    let failures = bind_runbook_walked(&|text| {
+        replaced(&text, sentence, "is a Multi-Attach io2 volume.\n", "")
+    });
+    let row = "tables/volume-requirement.json row 1 case ";
+    let document = ": document docs/runbooks/failover/RB-bind-volume.md: ";
+    let absent = [
+        r#"key in "kind `ebs`": absent from the region"#,
+        r#"key in "is a Multi-Attach io2 volume": absent from the region"#,
+    ];
+    let named = |line: &String, mark: &str| {
+        line.starts_with(row) && line.contains(document) && line.ends_with(mark)
+    };
+    let each_once = absent
+        .iter()
+        .all(|mark| failures.iter().filter(|line| named(line, mark)).count() == 1);
+    assert!(each_once && failures.len() == absent.len(), "{failures:#?}");
 }
 
 const WALKED_RECORD: &str = r#"{"entries": [

@@ -1,5 +1,5 @@
 //! `the_bootstrap_commands_are_timed` measures the longest bootstrap command wait on the bound device under random
-//! reads and the product's recovery share.
+//! reads. `PACED` preserves the host plan's recovery I/O budget of `SHARE.bytes` per owner per interval.
 //!
 //! The run's figure is the maximum `longest_wait_ns` across its spans. Count the figure only if the record's top-level
 //! `refused` is null and the test passes. Report each refused run and its reason beside the figure. `load` is the
@@ -78,6 +78,12 @@ const SHARE: HostShare = HostShare {
     bytes: 64 << 20,
     interval: 1_000_000,
     owners: 1,
+};
+/// `PACED` preserves the host plan's per-owner budget of `SHARE.bytes` per interval.
+const PACED: HostShare = HostShare {
+    bytes: 2 * SHARE.bytes,
+    owners: 2,
+    ..SHARE
 };
 const MARGIN: u128 = 4;
 const FAILED: DeviceStatus = DeviceStatus::Nvme(0x06 << 1);
@@ -329,6 +335,22 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.answered((token, Operation::Write, len), at, sent)
     }
 
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.callers(token)?;
+        let (len, at) = (device.byte_len(), (self.now)());
+        // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        let sent = unsafe { self.disk.submit_write_list(token, device, pieces) };
+        if sent.is_err_and(|refusal| refusal.reason == RefusalReason::Unsupported) {
+            return sent;
+        }
+        self.answered((token, Operation::Write, len), at, sent)
+    }
+
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.disk.reservation_limits()
     }
@@ -412,8 +434,16 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }
 
@@ -616,7 +646,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         match attached {
             Ok(mut volume) => {
                 *volume.recovery_io().0 =
-                    IoShare::of(SHARE, window).expect("the share holds a window");
+                    IoShare::of(PACED, window).expect("the share holds a window");
                 Ok(volume)
             }
             Err((error, disk)) => {
@@ -626,7 +656,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         }
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.rig.device_dir()
     }
 
@@ -929,13 +959,24 @@ fn counts(
     (write, unit): (BlockWrite, u64),
     clears: u64,
 ) -> Result<(u64, u64), String> {
-    let rereads = if kind == DeviceKind::Ebs { 0 } else { PROBES };
-    let format = rereads + clears + RESETS + RETRIES;
+    let surveys = 2 * clears;
+    let format = surveys + RESETS + RETRIES;
     match (kind, write) {
         (DeviceKind::Nvme, BlockWrite::Atomic) => Err(format!("an atomic area of {unit} bytes")),
         (_, BlockWrite::Sealed) => {
             let (blank, planted) = (HEADS.len() as u64, HEADS.iter().sum::<u64>());
-            Ok((PROBES + blank + format, PROBES + planted + clears + RESETS))
+            let covers = |block: u64| {
+                HEADS
+                    .iter()
+                    .filter(move |&&head| head <= block && block < 2 * head)
+            };
+            let once = (2..2 * HEADS[HEADS.len() - 1])
+                .filter(|&block| covers(block).count() == 1)
+                .count() as u64;
+            Ok((
+                2 * (PROBES + blank) + format,
+                PROBES + planted + once + surveys + RESETS,
+            ))
         }
         (_, BlockWrite::Atomic) => {
             let area = (2 * MAX_ROOT_UNIT).div_ceil(unit);
@@ -944,7 +985,7 @@ fn counts(
             } else {
                 area
             };
-            Ok((roots + format, roots + clears + RESETS))
+            Ok((2 * roots + format, 2 * roots - PROBES + surveys + RESETS))
         }
     }
 }
@@ -1167,8 +1208,9 @@ impl Given {
             "burst_percent": self.burst,
             "queue_asked": QUEUE,
             "load_asked": LOAD,
-            "share_bytes": SHARE.bytes,
-            "share_interval_us": SHARE.interval,
+            "share_bytes": PACED.bytes,
+            "share_owners": PACED.owners,
+            "share_interval_us": PACED.interval,
             "bound_ns": BOOTSTRAP_COMMAND_BOUND_NS,
             "margin": MARGIN as u64,
             "spans": spans.collect::<Vec<_>>(),
@@ -1199,6 +1241,8 @@ fn cell<'a, 'l>(
         cycle: 1,
         bytes: BYTES,
         depth: QUEUE,
+        tick: super::super::TICK,
+        bounded: false,
         budget: owner::ENGINE_BUDGET,
         unstopped: false,
         io: None,

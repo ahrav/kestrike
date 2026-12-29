@@ -83,6 +83,7 @@
 //! drivers.
 
 mod hit_gate;
+mod lent;
 mod raw_wire;
 
 use std::cell::RefCell;
@@ -91,6 +92,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(crate) use self::lent::lent;
 use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
@@ -105,7 +107,7 @@ use super::link::{Faults, LinkEnd, Net, TxRelease, network};
 use super::observe::Cuts;
 use super::owner::{Bundle, Keys, Owner, Shutdown};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
+    MEASURED_OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
 };
 use super::packet::PacketPool;
 use super::requests::{RequestId, RequestTable};
@@ -122,8 +124,8 @@ use crate::oracle::{
     Owner as OracleOwner, Recorder, Verdict,
 };
 use crate::sim::round::{Act, Actor, round};
-use crate::storage::device::Spdk;
 use crate::storage::device::scripted_reserving;
+use crate::storage::device::{Native, Spdk};
 use crate::storage::owner_fixture::{
     HARDWARE_METADATA_UNITS, SimControl, TestPlatform, arena_on, device_shaped,
     hardware_storage_holding, hardware_storage_on, heap_storage_on, heap_storage_with_metadata_on,
@@ -485,8 +487,10 @@ fn the_owner_serves_the_volume() {
 }
 
 /// The owner's stage: the volume's controller beside the port on the one
-/// registration, attached with no authority record. The body takes the
-/// driver for its volume and gives it back once the owner shut down.
+/// registration, attached with no authority record. The body lends the
+/// driver to its volume ([`lent()`]), and the driver is the stage's again
+/// wherever the body leaves: once the owner shut down, and where a check of
+/// the body unwinds.
 struct Controller<'l> {
     lock: &'l OwnerLock,
     disk: Option<SpdkDisk<'l, Spdk>>,
@@ -497,7 +501,7 @@ struct Controller<'l> {
 /// patience bounds the polling, not one quiesce call. A quiesce that found
 /// nothing outstanding leaves the controller enabled; its stop proof needs
 /// the disable.
-fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
+fn disable<D: Disk>(disk: &mut D) -> Result<(), String> {
     let stopping = Instant::now();
     loop {
         match disk.quiesce() {
@@ -511,8 +515,34 @@ fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
     }
 }
 
+/// The stop of a stage that bears a controller, over `disk`, the driver in
+/// the stage's hands: its disable, within the patience, and then its stop
+/// proof. The owner's stage gives this stop, to a release and to a runner
+/// that asks behind an unwind alike.
+///
+/// # Errors
+///
+/// Where the stage holds no driver, where the disable fails or outlasts
+/// the patience, and where the disabled driver gives no proof, which an
+/// earlier stop took.
+pub(crate) fn stage_stop<N: Native>(
+    disk: Option<&mut SpdkDisk<'_, N>>,
+) -> Result<Option<DeviceStopped>, String> {
+    let disk = disk.ok_or("no controller is in its stage's hands")?;
+    disable(disk)?;
+    let proof = disk
+        .stop_proof()
+        .ok_or("the controller's stop is unproven")?;
+    Ok(Some(proof))
+}
+
 impl CallerStage<TestPlatform> for Controller<'_> {
     type Error = String;
+
+    /// The stage brings the volume's controller, so its start runs over an owner's inventory.
+    fn brings_device(&self) -> bool {
+        true
+    }
 
     /// A refused attach whose rollback ended its lease leaves the
     /// registration as it found it. One whose rollback detach the device
@@ -551,12 +581,7 @@ impl CallerStage<TestPlatform> for Controller<'_> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
-        let disk = self.disk.as_mut().ok_or("the body kept the controller")?;
-        disable(disk)?;
-        let proof = disk
-            .stop_proof()
-            .ok_or("the controller's stop is unproven")?;
-        Ok(Some(proof))
+        stage_stop(self.disk.as_mut())
     }
 
     /// A refused detach hands the driver back, and the stage keeps it:
@@ -574,6 +599,9 @@ impl CallerStage<TestPlatform> for Controller<'_> {
 /// with the driver `controller` attached: over `storage` it serves `clients`
 /// clients for `seconds`, closes, drains, shuts down and disables the
 /// controller, gives the driver back to `controller` and returns the port.
+/// The volume holds the driver as a lent one, so an exit ahead of the
+/// owner's shutdown, an unwind among them, gives the driver back as well,
+/// enabled as that exit left it.
 fn serve_the_volume<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     controller: &mut Controller<'_>,
@@ -588,7 +616,7 @@ fn serve_the_volume<'e>(
         pools,
         ..
     } = dataplane;
-    let disk = controller.disk.take().expect("the stage attached it");
+    let disk = lent(&mut controller.disk).expect("the stage attached it");
     let allowances = burst.port().allowances();
     let mut volume = Volume::attach(
         storage,
@@ -607,7 +635,7 @@ fn serve_the_volume<'e>(
     let cache = storage.issue_cache().unwrap();
     let cache_registration = cache.register().unwrap();
     let mut owner = Owner::start(
-        OWNER,
+        MEASURED_OWNER,
         Bundle {
             cache,
             registration: cache_registration,
@@ -711,7 +739,8 @@ fn serve_the_volume<'e>(
     } = owner.shutdown().map_err(|_| "shut down").unwrap();
     drop((cache, cache_registration));
     // The disable stands ahead of the port's DMA stop, which follows this body. The stage's own disable then
-    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs.
+    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs, and for
+    // a body that unwinds ahead of this line, where the runner asks the stage's stop.
     disable(&mut disk).unwrap_or_else(|error| panic!("{error}"));
     let sent = burst.report();
     eprintln!("burst {sent:?}");
@@ -720,7 +749,7 @@ fn serve_the_volume<'e>(
         "allowances before {allowances:?} after {:?}",
         port.allowances()
     );
-    controller.disk = Some(disk);
+    drop(disk);
     port
 }
 
@@ -1066,7 +1095,7 @@ fn ends<'m, D: Datagrams<'m>>(
     );
 }
 
-/// Fetches record `n`, getting it again while the owner answers `RequestPressure`: the owner keeps a cancelled or timed-out GET active on its wire slot until its read drains and its terminal is sent, so a GET that reuses the slot sooner meets pressure until then.
+/// Fetches record `n`, getting it again while the owner answers `RequestPressure`: the CANCEL of a cancelled or timed-out GET frees its wire slot, and the GET's record keeps its table slot and its peer's share until its read drains, so a later GET can meet pressure until then.
 fn fetch_admitted<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     n: usize,
@@ -1810,7 +1839,7 @@ fn the_record_fill_submits_a_write_refused_at_its_last_byte() {
     let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
     let buffers = arena_on(TestPlatform::heap(4096), 16, BUFFERS);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     assert_eq!(
         owner.volume_write_room() as u64,
@@ -1859,7 +1888,7 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
         .enumerate()
         .map(|(n, bytes)| (key(n as u8 + 1), RECORDS[n].1, bytes.as_slice()))
         .collect();
-    let (client_end, owner_end, net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
     let corpus = Corpus::written(fills_written(&owner, &control));
     let mut pump = Simulated {
@@ -1941,8 +1970,8 @@ fn put_scenario_over_the_simulated_owner(
         Releases::new(4, &mut budget).unwrap(),
     ];
     let faults = [Faults::default(); 2];
-    let (reader_end, reader_owner, reader_net) = network(64, 8384, SESSION, faults);
-    let (writer_end, writer_owner, writer_net) = network(64, 8384, SESSION + 1, faults);
+    let (reader_end, reader_owner, reader_net) = network(64, 8400, SESSION, faults);
+    let (writer_end, writer_owner, writer_net) = network(64, 8400, SESSION + 1, faults);
     // The second link's peer holds PUT permission.
     let (mut owner, control) = start(
         &storage,

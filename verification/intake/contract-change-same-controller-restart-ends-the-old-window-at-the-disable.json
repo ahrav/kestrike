@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-same-controller-restart-ends-the-old-window-at-the-disable",
+  "kind": "contract-change",
+  "changed": "The transition and the reference of same-controller-restart-waits-for-custody-and-own-window name the disable in the next start's connect as the end of a killed process's landing window. They named the connect's reset. The premise STOPPED-ENDS-LANDING of docs/storage-assumptions.md rests on the disable, since writes went on landing behind the resets that the kernel makes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "same-controller-restart-waits-for-custody-and-own-window",
+    "reason": "The record keeps its model step, its cases and its controls. The step that ends pending work stands for the disable."
+  }
+}

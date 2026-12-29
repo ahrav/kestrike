@@ -112,6 +112,7 @@ pub(crate) fn nonce_from(
 }
 
 /// The test fill supplies `nonce` for the owner's boot nonce and inverts its last byte on later draws for a distinct resend key.
+/// Every later draw is nonzero.
 #[cfg(test)]
 pub(crate) fn fixed_draws(
     nonce: [u8; 16],
@@ -121,6 +122,9 @@ pub(crate) fn fixed_draws(
         *bytes = nonce;
         if !std::mem::take(&mut first) {
             bytes[15] ^= 0xFF;
+            if *bytes == [0; 16] {
+                bytes[0] ^= 1;
+            }
         }
         Ok(())
     }

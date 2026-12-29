@@ -375,7 +375,7 @@ fn another_hosts_pause_counts_no_silent_tick_of_the_silent_standby() {
         pause(4, hosts::PAUSE_ROUNDS),
     ];
     let config = Config::standby_silent(1);
-    let report = super::host_tests::scripted_with(&config, script, false);
+    let report = super::host_tests::scripted(&config, script);
     let fired = &report.hosts.fired;
     assert!(matches!(fired[..], [Some(_), Some(_)]), "{fired:?}");
     let silent = u64::from(report.recon.paused_ticks) * reconcile::TICK_ROUNDS;
@@ -1487,6 +1487,7 @@ fn a_duties_drop_lists_its_pairs_by_the_stores_commit_of_its_own_write() {
             key: crate::failover::records::attachment_key(attach).expect("the entry's key"),
         },
         attach,
+        limits: None,
     };
     let (first, second) = (pinned(2, 1), pinned(3, 2));
     let record = VolumeRecord {
@@ -3902,6 +3903,7 @@ fn a_successor_whose_wait_runs_ahead_of_its_attachment_enrolls_behind_it_and_tak
         report.lines().join("\n")
     );
     assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.alarms(), Verdict::Pass);
     let named = (report.recon.designations.iter())
         .find(|designation| designation.shard == first)
         .expect("the shard's successor");

@@ -62,9 +62,10 @@ use super::binder_tests::{
     ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
 };
 use super::eni::{Eni, EniError, NetState};
-use super::fake_links;
+use super::fake_links::{self, Address};
+use super::fake_routes::READ6;
 use super::fixture::{
-    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME,
+    BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, executable_beside,
     output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
@@ -125,15 +126,33 @@ pub(super) struct Attribute {
     pub(super) name: &'static str,
     pub(super) outputs: &'static [(&'static str, &'static str)],
     pub(super) inet6: Option<&'static str>,
+    pub(super) device: Option<fn() -> String>,
     pub(super) detail: &'static str,
 }
 
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+impl Attribute {
+    pub(super) fn planted(&self) -> Vec<(String, String)> {
+        let texts = (self.outputs.iter())
+            .map(|(command, output)| ((*command).to_owned(), (*output).to_owned()));
+        let device = (self.device).map(|device| (fake_links::address_listing("ens6"), device()));
+        texts.chain(device).collect()
+    }
+}
+
+fn leased() -> Address {
+    Address::inet("10.0.1.5", 24, "ens6")
+        .metric(1003)
+        .broadcast("10.0.1.255")
+}
+
+fn listed(link: &fake_links::Link, address: Address) -> String {
+    fake_links::addressed(link, &[address])
+}
+
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 const SHOW_RULE: &str = "ip -4 -o rule show";
-const SHOW_LINK: &str = "ip -6 -o link show dev ens6";
-const SHOW_ROUTE6: &str = "ip -6 -o route show table all dev ens6";
-const SHOW_RULE6: &str = "ip -6 -o rule show";
+const SHOW_ROUTE6: &str = READ6[1];
+const SHOW_RULE6: &str = READ6[2];
 const MAIN_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
 const DEFAULT_RULES: &str =
     "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
@@ -142,47 +161,46 @@ pub(super) const LINK_LOCAL: &str = "fe800000000000000000000000000005 03 40 20 8
 pub(super) const ATTRIBUTES: [Attribute; 13] = [
     Attribute {
         name: "scope",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope link ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().scope("253"))),
         detail: "scope",
     },
     Attribute {
         name: "label",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global ens6:x\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().label("ens6:x"))),
         detail: "label",
     },
     Attribute {
         name: "peer",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5 peer 10.0.1.6/32 scope global ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| {
+            let peered = Address::inet("10.0.1.5", 32, "ens6").peer("10.0.1.6");
+            listed(&fake_links::ens6(), peered)
+        }),
         detail: "peer",
     },
     Attribute {
         name: "deprecated",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global deprecated dynamic ens6\\       valid_lft 3000sec preferred_lft 0sec\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| {
+            let deprecated = leased()
+                .flag("deprecated")
+                .flag("dynamic")
+                .lifetimes(3000, 0);
+            listed(&fake_links::ens6(), deprecated)
+        }),
         detail: "deprecated",
     },
     Attribute {
         name: "unrecognized-word",
-        outputs: &[(
-            SHOW_ADDR,
-            "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global tentative ens6\n",
-        )],
+        outputs: &[],
         inet6: None,
+        device: Some(|| listed(&fake_links::ens6(), leased().flag("tentative"))),
         detail: "addresses",
     },
     Attribute {
@@ -192,6 +210,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.8.0.0/16 via 10.0.1.1 table 7\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -201,6 +220,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\nlocal 10.0.1.9 table local proto kernel scope host src 10.0.1.5\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
@@ -210,6 +230,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom 10.0.1.5 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
     Attribute {
@@ -219,45 +240,52 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
             "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
     Attribute {
         name: "rule-altname",
-        outputs: &[
-            (
-                SHOW_LINK,
-                "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\\    altname enp0s6\n",
-            ),
-            (
-                SHOW_RULE,
-                "0:\tfrom all lookup local\n32765:\tfrom all oif enp0s6 lookup 7\n32766:\tfrom all lookup main\n",
-            ),
-        ],
+        outputs: &[(
+            SHOW_RULE,
+            "0:\tfrom all lookup local\n32765:\tfrom all oif enp0s6 lookup 7\n32766:\tfrom all lookup main\n",
+        )],
         inet6: None,
+        device: Some(|| {
+            listed(
+                &fake_links::ens6().altname("enp0s6"),
+                fake_links::ens6_address(),
+            )
+        }),
         detail: "rules",
     },
     Attribute {
         name: "ipv6-beyond-link-local",
         outputs: &[],
         inet6: Some("fec00000000000000000000000000005 03 40 40 80     ens6\n"),
+        device: None,
         detail: "ipv6",
     },
     Attribute {
         name: "ipv6-other-table",
         outputs: &[(
             SHOW_ROUTE6,
-            "fe80::/64 proto kernel metric 256 pref medium\n2001:db8::/64 table 7 metric 1024 pref medium\n",
+            "[{\"type\":\"1\",\"dst\":\"fe80::/64\",\"dev\":\"ens6\",\"table\":\"254\",\"protocol\":\"2\",\"scope\":\"0\",\"metric\":256,\"flags\":[],\"pref\":\"medium\"},\
+             {\"type\":\"1\",\"dst\":\"2001:db8::/64\",\"dev\":\"ens6\",\"table\":\"7\",\"protocol\":\"3\",\"scope\":\"0\",\"metric\":1024,\"flags\":[],\"pref\":\"medium\"}]\n",
         )],
         inet6: None,
+        device: None,
         detail: "routes",
     },
     Attribute {
         name: "ipv6-rule-device",
         outputs: &[(
             SHOW_RULE6,
-            "0:\tfrom all lookup local\n32765:\tfrom all iif ens6 lookup 7\n32766:\tfrom all lookup main\n",
+            "[{\"priority\":0,\"src\":\"all\",\"table\":\"255\",\"protocol\":\"2\"},\
+             {\"priority\":32765,\"src\":\"all\",\"iif\":\"ens6\",\"table\":\"7\",\"protocol\":\"3\"},\
+             {\"priority\":32766,\"src\":\"all\",\"table\":\"254\",\"protocol\":\"2\"}]\n",
         )],
         inet6: None,
+        device: None,
         detail: "rules",
     },
 ];
@@ -595,12 +623,12 @@ fn refused_with(attribute: &Attribute, result: &Result<Mappings, BindError>) -> 
 fn refused_at_first_capture(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
-    for (command, output) in attribute.outputs {
+    for (command, output) in attribute.planted() {
         binder
             .kernel
             .outputs
             .borrow_mut()
-            .insert((*command).into(), Some((*output).into()));
+            .insert(command, Some(output));
     }
     let line = attribute.inet6.unwrap_or_default();
     fixture.file(
@@ -625,11 +653,14 @@ fn refused_at_first_capture(attribute: &'static Attribute) {
 fn refused_between_captures(attribute: &'static Attribute) {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
-    for (command, output) in attribute.outputs {
-        let first = binder.kernel.outputs.borrow().get(*command).cloned();
+    for (command, output) in attribute.planted() {
+        // A listing no case scripted reads, at the first capture, as the fixture's own tables
+        // print it, and as an empty text where the fixture holds none for it.
+        let first = binder.kernel.outputs.borrow().get(&command).cloned();
+        let first = first.or_else(|| binder.kernel.listed6(&command).map(Some));
         binder.kernel.queued.borrow_mut().insert(
-            (*command).into(),
-            [first.unwrap_or(Some(String::new())), Some((*output).into())].into(),
+            command,
+            [first.unwrap_or(Some(String::new())), Some(output)].into(),
         );
     }
     let table = fixture.root.join("proc/thread-self/net/if_inet6");
@@ -682,9 +713,16 @@ fn supported_bind_and_release() {
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(
-        SHOW_ADDR.into(),
-        Some(format!(
-            "{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 brd 10.0.1.255 scope global secondary noprefixroute ens6\\       valid_lft forever preferred_lft forever\n"
+        fake_links::address_listing("ens6"),
+        Some(fake_links::addressed(
+            &fake_links::ens6(),
+            &[
+                fake_links::ens6_address(),
+                Address::inet("10.0.1.6", 24, "ens6")
+                    .broadcast("10.0.1.255")
+                    .flag("secondary")
+                    .flag("noprefixroute"),
+            ],
         )),
     );
     outputs.insert(
@@ -758,12 +796,12 @@ fn release_restores_what_the_record_holds() {
         .unwrap();
     for name in ["label", "other-table", "rule-address", "ipv6-other-table"] {
         let attribute = ATTRIBUTES.iter().find(|a| a.name == name).unwrap();
-        for (command, output) in attribute.outputs {
+        for (command, output) in attribute.planted() {
             binder
                 .kernel
                 .outputs
                 .borrow_mut()
-                .insert((*command).into(), Some((*output).into()));
+                .insert(command, Some(output));
         }
     }
     fixture.file(
@@ -818,15 +856,43 @@ const IGNORE: &str =
 
 /// Runs the QEMU inventory's exact namespace members after the binder's
 /// release. Each member completes its own oracle before its guest witness.
+/// A namespace case captures the device's state, and some replay it,
+/// through the binder's runner, which starts the first `ip` of its own
+/// four directories and reads no `PATH`; a case reaches that capture with
+/// no read of the tool's version, which a bind and a release make
+/// themselves. So the campaign first reads `ip -V` through that runner,
+/// holds the line to the listing's admission and prints it: a guest whose
+/// binder would refuse its `ip` fails here, ahead of its first case, and
+/// the lane's record shows the version line of the tool a capture starts.
+/// The cases' own setup commands and snapshots start the `ip` on `PATH`,
+/// so the campaign requires that tool to print the same line ahead of its
+/// ready line. The two lines being one shows one version and not one
+/// file.
 pub(super) fn guest_namespace_campaign() {
-    for (program, args) in [
-        ("ip", &["-Version"][..]),
-        ("unshare", &["--version"][..]),
-        ("mount", &["--version"][..]),
-        ("umount", &["--version"][..]),
-    ] {
-        run(program, args);
+    guest_campaign(&|| SysfsKernel.list("ip", &["-V"], ""));
+}
+
+/// The campaign of [`guest_namespace_campaign`], with `binder_ip` as the
+/// read of `ip -V` through the binder's runner.
+fn guest_campaign(binder_ip: &dyn Fn() -> io::Result<String>) {
+    let version = match binder_ip() {
+        Ok(version) => version,
+        Err(error) => panic!("the binder's runner read no version of the guest's ip: {error}"),
+    };
+    let admitted = super::listing::admitted(&version);
+    assert!(
+        admitted.is_ok(),
+        "the guest's ip is one the binder refuses: {admitted:?} for {version:?}"
+    );
+    println!("guest-binder: ip version {}", version.trim_end());
+    for program in ["unshare", "mount", "umount"] {
+        run(program, &["--version"]);
     }
+    let on_path = run("ip", &["-V"]);
+    assert_eq!(
+        on_path, version,
+        "the ip on PATH prints another version line than the ip the binder starts"
+    );
     println!("guest-binder: namespace tools ready");
     let base = temp_base();
     for (id, deadline) in guest_namespace_cases() {
@@ -902,15 +968,55 @@ impl Drop for Stubs {
     }
 }
 
-/// Missing guest tools fail before namespace success can be reported.
+/// The variable through which a row of the stub case gives the campaign's
+/// child the line its stand-in for the binder's runner reads. A child
+/// without it reads a failed run.
+const BINDER_IP: &str = "KESTRIKE_STUB_BINDER_IP";
+
+/// One row of the stub case: the tool missing from `PATH`, the line the
+/// stand-in for the binder's runner reads (`None` for a failed run), the
+/// line the stub `ip` on `PATH` prints, whether the campaign reports its
+/// tools ready, and words of the campaign's own refusal on its standard
+/// error. The campaign reports the binder's line exactly where the binder
+/// admits it.
+struct ToolsRow {
+    missing: Option<&'static str>,
+    binder: Option<&'static str>,
+    on_path: &'static str,
+    ready: bool,
+    refusal: Option<&'static str>,
+}
+
+/// The campaign reports its tools ready only where the binder's runner
+/// reads a version line the binder admits, each of the four tools stands
+/// on `PATH`, and the `ip` there prints the same line. Each row runs the
+/// campaign over stub tools on `PATH` and a stand-in for the binder's
+/// runner, so the two readings are the row's own and none is the test
+/// host's `ip`: one of the four tools missing; a line of iproute2 6.1.0
+/// from both, and from the binder's runner alone beside an admitted `ip`
+/// on `PATH`, each refused by its number, with a libbpf version and
+/// without one; a failed run of the binder's runner; and two admitted
+/// lines that differ. The campaign reports the line the binder's runner
+/// read, whole, exactly where the binder admits it, and no line
+/// otherwise. The two rows with every tool present and
+/// one admitted line, at the floor and above it with a libbpf version,
+/// report the tools ready and then fail at the first namespace case,
+/// which the stub `unshare` does not run: they show readiness alone.
 #[test]
 fn the_guest_campaign_requires_each_namespace_tool() {
     let id = "bind::network_tests::the_guest_campaign_requires_each_namespace_tool";
     if exact_child::is_child(id) {
-        guest_namespace_campaign();
+        let line = std::env::var(BINDER_IP).ok().map(|line| line + "\n");
+        guest_campaign(&|| {
+            (line.clone()).ok_or_else(|| io::Error::other("the stand-in runner failed"))
+        });
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
+    const AT_THE_FLOOR: &str = "ip utility, iproute2-6.2.0";
+    const ABOVE: &str = "ip utility, iproute2-6.10.0, libbpf 1.3.0";
+    const BELOW: &str = "ip utility, iproute2-6.1.0, libbpf 1.3.0";
+    const BELOW_BARE: &str = "ip utility, iproute2-6.1.0";
+    const REPORT: &str = "guest-binder: ip version ";
     let tools = ["ip", "unshare", "mount", "umount"];
     // The child resolves guest tool names through the stub directory in its `PATH`.
     let base = std::env::var_os("HOME")
@@ -921,24 +1027,85 @@ fn the_guest_campaign_requires_each_namespace_tool() {
     let stubs = Stubs(crate::scratch::own_dir(&base, "guest-tools", 0o700));
     let dir = fs::canonicalize(&stubs.0).unwrap();
     let path = sole_path_entry(&dir).unwrap();
-    for missing in tools {
+    let row = |binder, on_path, ready, refusal| ToolsRow {
+        missing: None,
+        binder,
+        on_path,
+        ready,
+        refusal,
+    };
+    let missing = tools.map(|missing| ToolsRow {
+        missing: Some(missing),
+        ..row(Some(AT_THE_FLOOR), AT_THE_FLOOR, false, None)
+    });
+    let below = Some("Below(Version(6, 1, 0))");
+    let rows = missing.into_iter().chain([
+        row(Some(AT_THE_FLOOR), AT_THE_FLOOR, true, None),
+        row(Some(ABOVE), ABOVE, true, None),
+        row(Some(BELOW), BELOW, false, below),
+        row(Some(BELOW_BARE), BELOW_BARE, false, below),
+        row(Some(BELOW), AT_THE_FLOOR, false, below),
+        row(None, AT_THE_FLOOR, false, Some("read no version")),
+        row(
+            Some(AT_THE_FLOOR),
+            ABOVE,
+            false,
+            Some("another version line"),
+        ),
+    ]);
+    for ToolsRow {
+        missing,
+        binder,
+        on_path,
+        ready,
+        refusal,
+    } in rows
+    {
         for tool in tools {
             let path = dir.join(tool);
-            if tool == missing {
+            if Some(tool) == missing {
                 let _ = fs::remove_file(path);
             } else {
-                fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+                let stub = match tool {
+                    // The stub answers the one call the campaign makes of it, `ip -V`, alone.
+                    "ip" => format!(
+                        "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = -V ] || exit 2\necho '{on_path}'\n"
+                    ),
+                    _ => "#!/bin/sh\nexit 0\n".to_owned(),
+                };
+                executable_beside(&path, &stub, || {});
             }
         }
-        let outcome = ExactChild::spawn(id, &[("PATH", OsStr::new(&path))])
+        let mut env = vec![("PATH", OsStr::new(&path))];
+        env.extend(binder.map(|line| (BINDER_IP, OsStr::new(line))));
+        let outcome = ExactChild::spawn(id, &env)
             .unwrap()
             .finish(Instant::now() + SCRIPTED);
-        assert!(
-            matches!(&outcome, exact_child::Outcome::Failed { stdout, .. }
-                if stdout.iter().all(|line| !line.contains("guest-binder: namespace tools ready"))),
-            "{missing}: {outcome:?}"
+        let named = format!("{missing:?} missing, the binder's {binder:?}, PATH's {on_path:?}");
+        let exact_child::Outcome::Failed { stdout, stderr, .. } = &outcome else {
+            panic!("{named}: {outcome:?}");
+        };
+        let readied =
+            (stdout.iter()).any(|line| line.contains("guest-binder: namespace tools ready"));
+        assert_eq!(readied, ready, "{named}: {outcome:?}");
+        // The first report can stand behind the harness's own words on its line.
+        let reports: Vec<&str> = (stdout.iter())
+            .filter_map(|line| line.split_once(REPORT).map(|(_, reported)| reported))
+            .collect();
+        let admitted: Vec<&str> = (binder.into_iter())
+            .filter(|line| ![BELOW, BELOW_BARE].contains(line))
+            .collect();
+        assert_eq!(
+            reports, admitted,
+            "the campaign reports the line of an ip the binder admits, whole and once: {named}: \
+             {outcome:?}"
         );
+        if let Some(refusal) = refusal {
+            assert!(
+                stderr.iter().any(|line| line.contains(refusal)),
+                "the campaign's own refusal names {refusal:?}: {named}: {outcome:?}"
+            );
+        }
     }
     drop(stubs);
 }

@@ -9,7 +9,7 @@
 //!
 //! It prints the function's shape, its command register ahead of the first open, and for each of two opens the command register and the low word of the controller's capabilities, its configuration and its status behind the open, then the command register behind the close. It stops behind the first two lines, ahead of the first open, where the function's shape reads function-level reset or cannot be read, as the proof stops at its step 2. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
 //!
-//! The proof's case takes a volume of the kind that `kestrike-bind` bound, by the mappings file of its state directory, on a host whose hugepage counts outside a reserved pool all read 0. It makes one write, the proof's: the controller's configuration with the enable bit clear, where that bit read set. Then the driver attaches, passes its canary, stops with the disable proven and detaches.
+//! The proof's case takes a volume of the kind that `kestrike-bind` bound, by the mappings file of its state directory, on a host whose hugepage counts outside a reserved pool all read 0. Its first step is the read an owner's start makes of the host's posture ahead of its environment, [`DmaObserved::admitted`] under the policy of its attach: a host which that read refuses ends the case there, with the controller unwritten. It makes one write, the proof's: the controller's configuration with the enable bit clear, where that bit read set. Then the driver attaches, passes its canary, stops with the disable proven and detaches.
 //!
 //! ```text
 //! KESTRIKE_MAPPINGS=<the state directory's mappings file> \
@@ -26,7 +26,9 @@ use super::cell::binding::Host as CellHost;
 use super::cell::binding::proof::proved;
 use super::cell::measure::UNSTOPPED;
 use crate::bind::{Host, SysfsKernel};
-use crate::native::{BUS_MASTER, EnvConfig, Environment, MEMORY, Unopened};
+use crate::native::{
+    BUS_MASTER, DmaObserved, DmaPolicy, EnvConfig, Environment, MEMORY, NativeDma, Unopened,
+};
 use crate::storage::owner_fixture::TestPlatform;
 
 /// A part of the proof's controller with each of its answers printed behind the microseconds since the proof began: the gated run's own order log.
@@ -66,6 +68,10 @@ impl<C: Config> Config for Traced<C> {
 
     fn command(&self) -> std::io::Result<u16> {
         self.said("config: command", self.0.command())
+    }
+
+    fn no_request_pending(&self) -> std::io::Result<()> {
+        self.said("config: pending", self.0.no_request_pending())
     }
 
     fn close(self) -> std::io::Result<()> {
@@ -166,16 +172,21 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
 #[ignore = "needs a cell: root and a disposable volume of the kind that no process holds, bound by kestrike-bind with no IOMMU behind it and named by KESTRIKE_MAPPINGS, on a host whose hugepages all stand in a reserved pool"]
 fn the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_driver_attaches_behind_it()
  {
+    let observed = DmaObserved::read(&NativeDma);
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    assert!(
+        observed.admitted(policy),
+        "the start's read of the host ahead of its environment: {observed:?}"
+    );
     let (lock, mappings) = super::locked();
     let nvme = mappings.nvme.as_ref();
     let nvme = nvme.expect("the mappings record a volume");
     let bdf = &nvme.bdf;
     let host = CellHost::system();
     let (_, boot) = host.0.instance_and_boot().unwrap();
-    let marks = std::env::temp_dir().join(format!("kestrike-quiet-{}", std::process::id()));
-    let mut private = std::fs::DirBuilder::new();
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-    private.create(&marks).unwrap();
+    let marks = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "quiet-route", 0o700);
     std::fs::write(marks.join(UNSTOPPED), &boot).unwrap();
     let began = Instant::now();
     let controller = Traced(
