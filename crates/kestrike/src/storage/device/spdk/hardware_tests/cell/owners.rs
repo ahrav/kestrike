@@ -448,7 +448,20 @@ pub(super) struct Served {
     early: Option<Early>,
     said: Vec<String>,
     off_ns: Option<u64>,
-    returned_ns: Vec<Option<u64>>,
+    /// For each owner, whether it took its range, and when its arena went back.
+    returned_ns: Vec<(bool, Option<u64>)>,
+}
+
+impl Served {
+    /// Whether the holder read the controller off, and each owner that took its range gave its arena back behind that
+    /// reading. An arena that stayed gives no such word.
+    pub(super) fn off_ahead_of_each_arena(&self) -> bool {
+        let behind = |off: u64| {
+            (self.returned_ns.iter())
+                .all(|(lent, returned)| !lent || returned.is_some_and(|returned| returned >= off))
+        };
+        self.off_ns.is_some_and(behind)
+    }
 }
 
 /// The keys of a phase of gets that no owner but a sibling holds: each owner fills [`THEIRS`] new keys of its own,
@@ -618,9 +631,8 @@ where
         early: process.early(),
         said: (process.said.lock().unwrap_or_else(PoisonError::into_inner)).clone(),
         off_ns: read(&process.off_ns),
-        returned_ns: owners
-            .iter()
-            .map(|owner| read(&owner.returned_ns))
+        returned_ns: (owners.iter())
+            .map(|owner| (owner.lent.load(Ordering::Acquire), read(&owner.returned_ns)))
             .collect(),
     };
     Ok((ran, served))
@@ -742,9 +754,7 @@ pub(super) fn record(
     ),
     (shared_medium, closed): (&str, &Result<(), String>),
 ) -> (bool, Value) {
-    let off = served.off_ns;
-    let behind = |at: &Option<u64>| at.zip(off).is_some_and(|(returned, off)| returned >= off);
-    let returned = served.returned_ns.iter().all(behind);
+    let returned = served.off_ahead_of_each_arena();
     let clean = |(tenure, _): &(Tenure<Report>, _)| {
         tenure
             .report
@@ -785,7 +795,7 @@ pub(super) fn record(
             "range": mapped.volume,
             "base": slice.map(|slice| slice.base),
             "length": slice.map(|slice| slice.length),
-            "arena_returned_ns": returned_ns,
+            "arena_returned_ns": returned_ns.1,
             "life": life,
         }));
     }
@@ -804,8 +814,8 @@ pub(super) fn record(
         "ended_early": early,
         "held": served.held,
         "said": served.said,
-        "controller_off_ns": off,
-        "arenas_returned_behind_it": returned,
+        "controller_off_ns": served.off_ns,
+        "controller_off_ahead_of_each_arena": returned,
         "drive_closed": closed.as_ref().map_or_else(Clone::clone, |()| "whole".to_owned()),
         "closed_cleanly": closed_cleanly,
         "owners": parts,

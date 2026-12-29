@@ -827,6 +827,8 @@ fn owned(
         Ok(()) => why,
         Err(kept) => format!("{why}; the drive stays held: {kept}"),
     })?;
+    // Without that word the custody mark of this boot stays, so the next run on this state directory is refused.
+    bench.unstopped |= !served.off_ahead_of_each_arena();
     let mut records = Vec::with_capacity(run.len());
     let mut made = |at: usize, mut tenure: Tenure<Report>| {
         if let Ok(report) = &tenure.report {

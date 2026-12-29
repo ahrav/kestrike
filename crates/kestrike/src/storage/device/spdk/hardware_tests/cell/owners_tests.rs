@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -74,6 +74,8 @@ enum Plant {
     Killed(usize, u32),
     /// Each turn of this owner unwinds from the phase of this number on, so its teardown unwinds as well.
     Unwinds(usize, u32),
+    /// The first undo's watchdog panics, outside every tenure.
+    Outside,
     /// Every owner's commands go to the first range from the phase of this number on: the range's offset is dropped.
     OffsetDropped(u32),
 }
@@ -93,6 +95,7 @@ struct Simulated {
 struct Held {
     out: AtomicU32,
     lent: AtomicU32,
+    struck: AtomicBool,
     events: Mutex<Vec<String>>,
 }
 
@@ -346,6 +349,9 @@ impl Ranges for Simulated {
     }
 
     fn watchdog(&self) -> Result<Watchdog, String> {
+        if self.plant == Plant::Outside && !self.seats.struck.swap(true, Ordering::AcqRel) {
+            panic!("planted outside a tenure");
+        }
         Ok(registration_tests::watchdog())
     }
 
@@ -475,7 +481,7 @@ fn owners_are_served(owners: u8) {
     assert_eq!(record["owners_count"], owners);
     assert_eq!(record["ended_early"], serde_json::Value::Null);
     assert_eq!(record["said"], serde_json::json!([]));
-    assert_eq!(record["arenas_returned_behind_it"], true);
+    assert_eq!(record["controller_off_ahead_of_each_arena"], true);
     let phases = record["phases"].as_array().unwrap();
     assert_eq!(
         phases.len(),
@@ -536,7 +542,7 @@ fn a_start_in_which_one_owner_s_attach_is_refused_gives_the_sibling_s_seat_back_
     assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
     let owners = &told.record["owners"];
     assert_eq!(owners[0]["life"]["clean"], true, "{:#}", told.record);
-    assert_eq!(told.record["arenas_returned_behind_it"], true);
+    assert_eq!(told.record["controller_off_ahead_of_each_arena"], true);
     assert_eq!(told.simulated.seats.out.load(Ordering::Acquire), 0);
     let cut = owners[0]["life"]["cut"].as_str().unwrap();
     assert!(
@@ -580,8 +586,41 @@ fn an_owner_whose_life_unwinds_is_named_and_its_sibling_ends_clean_behind_it() {
     );
 }
 
+/// A panic of an owner's body outside its tenure is held by the process's loop: the owner is named as held, its arena
+/// gives no word, and its sibling ends clean. A loop that let the panic out would end this case's own thread.
+#[test]
+fn a_panic_outside_a_tenure_is_held_and_the_run_gives_no_word_of_its_arena() {
+    let told = told(2, Plant::Outside);
+    assert!(!told.stands && told.record["closed_cleanly"] == false);
+    let held = told.record["held"].as_array().unwrap();
+    assert_eq!(held.len(), 1, "{:#}", told.record);
+    let at = held[0].as_u64().unwrap() as usize;
+    let said = told.record["said"].to_string();
+    assert!(
+        said.contains(&format!("owner {at} unwound outside its tenure")),
+        "{said}"
+    );
+    assert!(
+        told.record["controller_off_ns"].is_u64(),
+        "{:#}",
+        told.record
+    );
+    assert_eq!(told.record["controller_off_ahead_of_each_arena"], false);
+    assert_eq!(
+        told.record["owners"][1 - at]["life"]["clean"],
+        true,
+        "{:#}",
+        told.record
+    );
+    assert_eq!(
+        told.simulated.seats.lent.load(Ordering::Acquire),
+        2,
+        "no second life"
+    );
+}
+
 /// With the range's offset dropped behind the lay, the second owner reads the first range at the places of its own
-/// objects. The sibling's object there fails its check, and the run fails by that refusal.
+/// objects. The sibling's object there fails its check, so each get is refused or missed, and the run fails by it.
 #[test]
 fn a_dropped_range_offset_fails_the_run_and_serves_no_sibling_s_object() {
     let told = told(2, Plant::OffsetDropped(2));
@@ -597,11 +636,9 @@ fn a_dropped_range_offset_fails_the_run_and_serves_no_sibling_s_object() {
         "{:#}",
         told.record
     );
-    let cut = told.record["owners"][1]["life"]["cut"].as_str().unwrap();
-    assert!(
-        cut.starts_with("own: ") && cut.contains("IntegrityError"),
-        "{cut}"
-    );
+    let failed = told.record["owners"][1]["life"]["failed"].to_string();
+    let named = ["IntegrityError", "gets of keys that the owner laid missed"];
+    assert!(named.iter().any(|why| failed.contains(why)), "{failed}");
 }
 
 /// A judge that read only the phases' own refusals passes both of these.
