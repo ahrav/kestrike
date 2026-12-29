@@ -7,9 +7,9 @@ use super::super::allocation::ExtentReservation;
 use super::super::budget::WorkBudget;
 use super::super::claim_exit_tests::judged;
 use super::super::config::StorageConfig;
-use super::super::extent::ExtentLocator;
+use super::super::extent::{ExtentLocator, HOLD_LIMIT};
 use super::super::lease::record_failed_write;
-use super::super::owner_fixture::write_holds;
+use super::super::owner_fixture::{fill_holds, write_holds};
 use super::super::publication_tests::{DEADLINE, drain as serve, payload};
 use super::super::publish_tests::{
     PAGE, TRIES, budget, index_config, key, storage_config, storage_from,
@@ -449,4 +449,62 @@ fn a_failed_page_reaches_the_hold_set_at_its_last_leave_and_a_full_record_keeps_
         assert_eq!(free(&storage), before - 1, "{full}: the unit stays taken");
         assert_eq!(judged(&storage), Ok(()), "{full}");
     }
+}
+
+#[test]
+fn a_failed_page_that_the_hold_set_refuses_stays_taken_and_no_page_is_promised_or_opened_behind_it()
+{
+    let storage = sharing();
+    let before = free(&storage);
+    let budget = || WorkBudget::new(1 << 16);
+    let promised = storage.promise_tail_unit(&mut budget()).unwrap();
+    let page = open_page(&storage, 1);
+    let member = joined(&storage, page);
+    fill_holds(&storage, HOLD_LIMIT);
+    end_page(&storage, page, 0, true);
+    assert_eq!(member.cancel(), Ok(()));
+    let report = storage.pool_report().unwrap();
+    assert_eq!((report.holds_refused, report.kept_units), (1, 1));
+    assert_eq!(counted(&storage, page), (0, false));
+    assert_eq!(free(&storage), before - 1, "the page's unit stays taken");
+    let refused = Some(ReserveError::WritesFailed);
+    assert_eq!(storage.promise_tail_unit(&mut budget()).err(), refused);
+    for mut promise in [None, Some(promised)] {
+        let opened = storage.open_tail_unit(1, &mut promise, &mut budget());
+        assert_eq!(opened.err(), refused);
+    }
+}
+
+#[test]
+fn one_failed_command_of_members_and_their_pages_takes_one_place_of_the_hold_set() {
+    let mut volume = test_volume(1100 * IO_UNIT, 128);
+    volume.shared_tails = true;
+    let config = StorageConfig {
+        volume,
+        ..storage_config(128)
+    };
+    let index = index_config(&[128], (1, 1), 1);
+    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    let pages = [open_page(&storage, 31), open_page(&storage, 31)];
+    let mut units: Vec<u64> = pages.iter().map(|page| page.unit()).collect();
+    let mut members = Vec::new();
+    for page in pages {
+        for _ in 0..31 {
+            let member = joined(&storage, page);
+            let marks = record_failed_write(&storage, member.locator());
+            let word = &storage.pool().records()[member.id().slot().0].ident;
+            word.fetch_or(marks, Ordering::Relaxed);
+            units.push(member.locator().start_unit());
+            members.push(member);
+        }
+    }
+    units.sort_unstable();
+    assert_eq!(units, (0..64).collect::<Vec<u64>>(), "premise: one run");
+    for page in pages {
+        end_page(&storage, page, 0, true);
+    }
+    for member in members {
+        assert_eq!(member.cancel(), Ok(()));
+    }
+    assert_eq!(write_holds(&storage), (vec![(0, 64)], 64));
 }

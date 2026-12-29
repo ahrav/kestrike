@@ -296,10 +296,13 @@ fn a_page_that_ends_badly_fails_each_member_and_keeps_its_unit_and_their_first_p
         }
         assert_eq!(records(&storage), before, "{case}: the log holds no INSERT");
         emptied(&storage, &mut dev, &[]);
-        let (mut held, units) = write_holds(&storage);
+        let (held, units) = write_holds(&storage);
+        let runs = held.into_iter();
+        let mut held: Vec<u64> = runs
+            .flat_map(|(start, len)| start..start + u64::from(len))
+            .collect();
         held.sort_unstable();
-        let expected: Vec<_> = kept.iter().map(|&unit| (unit, 1)).collect();
-        assert_eq!((held, units), (expected, 3), "{case}");
+        assert_eq!((held, units), (kept, 3), "{case}");
         assert_eq!(
             (holds(&storage, page), free(&storage)),
             (0, whole - 3),

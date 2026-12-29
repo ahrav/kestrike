@@ -85,16 +85,13 @@ fn reopen_behind<R>(
     suffix: &[Member],
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
 ) -> R {
-    let load = |storage: &Storage<TestPlatform>, _| {
-        let mut load = handed(storage, entries.to_vec());
-        load.suffix.members = suffix.to_vec();
-        load
-    };
+    let load = |storage: &Storage<TestPlatform>, _| handed(storage, entries.to_vec());
     relaunch_in(make, store, &[], load, |storage, volume, control| {
         let places = ReadPlaces::new(storage.pool().descriptor().slot_count);
         for &(allocation, unit) in rows {
             places.row(allocation, place(unit));
         }
+        places.replayed(suffix.to_vec());
         let shares = storage.pool().image.tables.shares_tails();
         volume.metadata.places = shares.then(|| Arc::new(places));
         body(storage, volume, control)

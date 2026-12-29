@@ -38,6 +38,7 @@ use super::super::geometry::DIRECT_UNITS;
 use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
+use super::super::tail_page::ReadPlaces;
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
@@ -106,7 +107,6 @@ pub struct SuffixReport {
     pub first_missed: Option<u64>,
     /// `wide` counts otherwise live INSERTs that exceed [`LoadLimits::extents`].
     pub wide: u64,
-    pub members: Vec<Member>,
 }
 
 impl SuffixReport {
@@ -571,7 +571,7 @@ pub fn replay(
     let (entries, levels, mut report, _, wide) = records(
         BlockWrite::Atomic,
         reader,
-        (layout, limits, false),
+        (layout, limits, None),
         entries,
         cut,
         ancestry,
@@ -592,7 +592,7 @@ pub fn replay(
 pub fn patch(
     write: BlockWrite,
     reader: (Crc32c, Shard, u64),
-    (layout, limits, members): (&Layout, &LoadLimits, bool),
+    (layout, limits, places): (&Layout, &LoadLimits, Option<&ReadPlaces>),
     cut: u64,
     ancestry: &[Suffix],
     read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
@@ -600,7 +600,7 @@ pub fn patch(
     let (entries, levels, mut report, checked, wide) = records(
         write,
         reader,
-        (layout, limits, members),
+        (layout, limits, places),
         Vec::new(),
         cut,
         ancestry,
@@ -708,7 +708,7 @@ type Records = (
 fn records(
     write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
-    (layout, limits, members): (&Layout, &LoadLimits, bool),
+    (layout, limits, places): (&Layout, &LoadLimits, Option<&ReadPlaces>),
     mut entries: Vec<CaptureEntry>,
     cut: u64,
     ancestry: &[Suffix],
@@ -719,6 +719,7 @@ fn records(
     let mut checked = Checked::new();
     let mut levels = vec![entries.len()];
     let mut wide_at = Vec::new();
+    let mut members = Vec::new();
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
     for (level, suffix) in ancestry.iter().enumerate() {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
@@ -826,8 +827,8 @@ fn records(
                     failed.get_or_insert((BlockHole::Content, limited, Some(start)));
                     continue;
                 }
-                let named = inserted.as_ref().zip(place).filter(|_| members);
-                load.members.extend(named.map(|(entry, unit)| Member {
+                let named = inserted.as_ref().zip(place).filter(|_| places.is_some());
+                members.extend(named.map(|(entry, unit)| Member {
                     allocation: entry.allocation,
                     session: entry.session,
                     unit,
@@ -909,12 +910,13 @@ fn records(
         checked.extend(range);
         levels.push(entries.len());
     }
-    if !load.members.is_empty() {
+    if let Some(places) = places {
         let gone = load.excluded.iter();
         let mut gone: Vec<_> = gone.map(|gone| (gone.allocation, gone.session)).collect();
         gone.sort_unstable();
         let kept = |member: &Member| (member.allocation, member.session);
-        (load.members).retain(|member| gone.binary_search(&kept(member)).is_err());
+        members.retain(|member| gone.binary_search(&kept(member)).is_err());
+        places.replayed(members);
     }
     Ok((entries, levels, load, checked, wide_at))
 }

@@ -127,7 +127,6 @@ pub(super) struct Plan {
     read_share: ReadShare,
     whole_unit: bool,
     one_copy: bool,
-    counts: bool,
     small_join: Option<u32>,
     page_wait_us: u64,
     lends_large: bool,
@@ -422,7 +421,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) whole_unit: bool,
     pub(super) one_copy: bool,
     pub(super) touches: Option<super::touches::Touches>,
-    pub(super) rewrite: bool,
+    pub(super) touches_taken: bool,
     pub(super) rewrites: super::rewrite::Rewrites,
     pub(super) fill_waits: bool,
     pub(super) small_join: Option<u32>,
@@ -470,7 +469,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) clock: Clock,
     pub(super) closed: bool,
     pub(super) ahead: bool,
-    /// Units that the warm load left out remain to return, one hold of the pool gate a tick.
     pub(super) returning: bool,
     /// Sticky once the table's admission was seen `Lost` or a driver call unwound; each tick and each `close` latch it first, because a proven stop moves the table's admission from `Lost` to `Stopped`.
     pub(super) lost: bool,
@@ -644,7 +642,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 read_share,
                 whole_unit,
                 one_copy,
-                counts,
                 small_join,
                 page_wait_us,
                 lends_large,
@@ -776,13 +773,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             whole_unit,
             one_copy,
-            rewrite: false,
+            touches_taken: false,
             rewrites: super::rewrite::Rewrites::new(),
             fill_waits: false,
-            touches: counts.then(|| {
-                let bytes = composed.geometry.volume_units() * IO_UNIT as u64;
-                super::touches::Touches::new(composed.slot_count, bytes)
-            }),
+            touches: None,
             small_join,
             page_wait_us,
             lends_large,
@@ -1109,11 +1103,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ]
         .into_iter()
         .fold(0usize, usize::saturating_add);
-        let counts = AttachShape::facts(facts.kind).read_count;
-        let arrays = arrays.saturating_add(match counts {
-            true => super::touches::Touches::bytes(composed.slot_count, raw_bytes),
-            false => 0,
-        });
         let command = size_of::<Option<super::metadata::Command<'a>>>();
         let table = CommandTable::<D>::metadata_bytes(depth)
             .saturating_add(reservation_slot_bytes(driven.reservation));
@@ -1183,7 +1172,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share: facts.read_share,
             whole_unit: AttachShape::facts(facts.kind).whole_unit,
             one_copy: AttachShape::facts(facts.kind).one_copy,
-            counts,
             small_join: AttachShape::facts(facts.kind).small_join,
             page_wait_us: AttachShape::facts(facts.kind).page_wait_us,
             lends_large,
@@ -2481,6 +2469,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub fn table_report(&self) -> TableReport {
         self.table.report()
+    }
+
+    pub(crate) fn report_timeout(&self) -> Option<u64> {
+        (self.table.reservation_limits()).map(|limits| limits.report_timeout())
     }
 }
 

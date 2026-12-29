@@ -646,7 +646,7 @@ fn install<'s, P: Platform>(
         let incumbent = placement.incumbent;
         let saving = (incumbent.map(|id| id.slot_index()))
             .filter(|&slot| capture.needs_save(pool.capture_step(&capture, slot), slot));
-        let removes = |old: AllocationId| !pool.tail_places().is_pending(old.slot_index());
+        let removes = |old: AllocationId| !pool.tail_places().pends(old.slot_index());
         let required = capture.suffix.required();
         let recording = required && (!paged || incumbent.is_some_and(removes));
         if saving.is_none() && !required {

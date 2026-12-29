@@ -29,9 +29,9 @@ use super::config::StorageConfig;
 use super::evict::{Commit, EvictReport, SELECT_CONTROLS, SELECT_PER_VISIT};
 use super::evict_tests::{drain, generous};
 use super::layout::{IO_UNIT, record_len};
-use super::lookup_tests::{key as small_key, lookup};
+use super::lookup_tests::{key as small_key, lookup, publish};
 use super::maintain::MaintainReport;
-use super::maintain_tests::behind_wide;
+use super::maintain_tests::{behind_wide, maintain};
 use super::owner::Storage;
 use super::owner_fixture::{floor_marks, held_units, largest_charge};
 use super::portable::PortableExpiry;
@@ -816,4 +816,68 @@ fn a_member_whose_read_command_is_open_at_the_device_keeps_its_units_through_a_l
     let second = fills.laps(1, |_| {});
     let placed = [first, second].concat();
     assert_whole(&placed, 2, "a read command open across a lap");
+}
+
+const PACKED_UNITS: usize = 2048;
+const PACKED_FREE: usize = 40;
+
+fn packed() -> Storage<TestPlatform> {
+    let slots = PACKED_UNITS + 64;
+    let mut config = StorageConfig {
+        body_cap: BODIES[3],
+        engine_budget: 1 << 28,
+        ..storage_config(slots)
+    };
+    config.volume = crate::storage::test_volume(PACKED_UNITS * IO_UNIT, slots);
+    config.volume.write_join = (64 * IO_UNIT) as u32;
+    let charge = largest_charge(&config);
+    config.volume.maintenance = Some(floor_marks(&config, 1, 4 * charge));
+    let (limits, fills) = ([slots], [2usize]);
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&limits, (1, 1), 1)
+    };
+    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    storage.platform.ticks(&[Some(1)]);
+    for n in 0..(PACKED_UNITS - PACKED_FREE) as u32 {
+        publish(&storage, key(n), DEADLINE, &[7; 100]);
+    }
+    storage
+}
+
+#[test]
+fn two_uploads_that_wait_on_a_full_address_ordered_volume_get_two_whole_runs_behind_the_stores_answer()
+ {
+    let storage = packed();
+    let start = storage.domain_report().expect("a volume with watermarks");
+    let charge = start.charge_units;
+    assert!(
+        start.ordered && start.free_units <= PACKED_UNITS as u64 / 32 && start.placeable_units == 0,
+        "premise: the full volume places by address and holds no whole run: {start:?}"
+    );
+    let live = storage.live_pool().expect("a live storage");
+    live.suffix_tail.store((1 << 16) + 1, Ordering::Release);
+    storage.await_runs(2, charge, 0);
+    for _ in 0..400 {
+        maintain(&storage);
+    }
+    let asked = storage.domain_report().expect("a volume with watermarks");
+    let evicted = start.members - asked.members;
+    assert!(
+        evicted as u64 >= 2 * charge && asked.free_units == start.free_units,
+        "premise: the stage removed two runs' units or more and the store has answered for none: {asked:?}"
+    );
+    live.journal_words().prefix.store(2, Ordering::Release);
+    storage.returns.certain.store(2, Ordering::Release);
+    for _ in 0..8 {
+        storage.service(&mut generous()).expect("a live storage");
+    }
+    let answered = storage.domain_report().expect("a volume with watermarks");
+    assert!(
+        answered.placeable_units >= 2 * charge,
+        "the {evicted} one-unit residents removed for two waiting uploads leave {} units in whole runs of \
+         {charge} behind the answer, the longest free run {}: {answered:?}",
+        answered.placeable_units,
+        answered.longest_run
+    );
 }

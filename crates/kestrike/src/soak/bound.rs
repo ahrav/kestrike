@@ -243,7 +243,7 @@ pub(super) const fn spdk_for(shape: &AttachShape) -> SpdkConfig {
     SpdkConfig {
         queue_depth: shape.table_depth as u32,
         queue_pairs: 1,
-        timeout_io_us: 30_000_000,
+        timeout_io_us: Some(30_000_000),
         timeout_admin_us: 30_000_000,
         slice: None,
     }
@@ -958,6 +958,7 @@ pub(super) fn concluded<W: Concluding>(
     let line = concluded_line(&outcome);
     match (receipt.receipt.conclude(&line, patience), outcome) {
         (Err(error), Ok(None)) => {
+            complain(CLEAN_AHEAD);
             let error = ReceiptError::of(&error);
             Ok(Some(SoakFailure::Receipt {
                 error,
@@ -973,6 +974,8 @@ pub(super) fn concluded<W: Concluding>(
         (Ok(()), outcome) => outcome,
     }
 }
+
+const CLEAN_AHEAD: &str = "kestrike-soak: the receipt's last line failed behind a run that recorded no failure: a run on a shared reach had removed its registration by then";
 
 /// [`soak_status`] prints its own line for a [`SoakFailure::Receipt`].
 fn unconfirmed_line(error: &std::io::Error) -> String {
@@ -1861,11 +1864,15 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         Err(error) => (Err(error), disk),
     };
     parks_behind(&outcome);
+    let shared = disk.reservation_limits().is_some();
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
         }
         Err(earlier) => format!("{error}; ahead of this stop the run ended with: {earlier}"),
+        Ok(None) if shared => {
+            format!("{error}; ahead of this stop a Report showed the run's registration removed")
+        }
         Ok(None) => error,
     })?;
     let drained = drain(storage);
@@ -2041,14 +2048,15 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     let Closed::Drained(volume) = ended.closed else {
         parked(ended.failure, "the volume's stop stayed unproven")
     };
-    let disk = match volume.release_driver() {
-        Ok((_proof, disk)) => disk,
+    let (proof, disk) = match volume.release_driver() {
+        Ok(released) => released,
         Err(kept) => {
             let _kept = kept;
             parked(ended.failure, "the quiesced volume kept its driver")
         }
     };
-    (Ok(ended.failure), disk)
+    let depth = shape.table_depth;
+    super::release::released(ended.failure, proof, disk, arena, depth, config.patience)
 }
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
@@ -2070,7 +2078,7 @@ pub(super) fn parks_behind(outcome: &Outcome) {
     connect::ahead_of_a_park(Some(lines));
 }
 
-fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+pub(super) fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
     crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
     complain(park_lines(failure));

@@ -21,7 +21,7 @@ use super::super::volume_fixture::{
 use super::super::writable_tests::{bytes, reserve, wide_config, wide_from};
 use super::ReadStatus;
 use super::authority_tests::Clock;
-use super::read_count_tests::{THREE_UNITS, first_byte, publish, storage};
+use super::read_count_tests::{THREE_UNITS, first_byte, publish, storage, turn_off, turn_on};
 use super::rewrite_tests::{
     BAR, Ends, faulted, media, missing, poll, primed, ranges, read_times, report, steps, tokens,
     until_rewrite_out, writes,
@@ -79,7 +79,7 @@ fn a_rewrite_on_a_drive_whose_unit_of_update_is_16_384_bytes_writes_the_same_byt
     let buffers = arena();
     let kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let start = first_byte(&storage, &lease);
     let laid = media(&dev, start);
@@ -106,7 +106,7 @@ fn a_volume_closed_under_a_rewrite_that_is_out_ends_its_hit_quiesced_and_changes
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let other = publish(&storage, &mut dev, 2, THREE_UNITS);
     let (start, beside) = (first_byte(&storage, &lease), first_byte(&storage, &other));
@@ -136,7 +136,7 @@ fn an_authority_lost_under_a_waiting_rewrite_sends_no_write_and_answers_no_held_
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     primed(&mut dev, &lease);
     let first = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
@@ -173,7 +173,7 @@ fn an_authority_lost_under_a_rewrite_that_is_out_answers_no_held_hit_and_changes
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let start = first_byte(&storage, &lease);
     primed(&mut dev, &lease);
@@ -208,7 +208,7 @@ fn an_invalidation_under_a_rewrite_keeps_the_place_until_the_terminal_and_its_he
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let extent = held_units(&storage, lease.id());
     primed(&mut dev, &lease);
@@ -300,7 +300,7 @@ fn warm<'s, 'a>(
     let named = (&record, layout(), session_at(3, attempt));
     let mut dev = warm_device(storage, buffers, &a.media, named, None, None).expect("warm");
     assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     dev
 }
 
@@ -442,7 +442,7 @@ fn a_hit_that_times_out_under_its_rewrite_quarantines_the_write_and_its_record_l
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let extent = held_units(&storage, lease.id());
     primed(&mut dev, &lease);
@@ -506,7 +506,7 @@ fn a_rewrite_that_is_decided_keeps_its_write_slot_while_it_waits_for_an_open_rea
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let payload = bytes(THREE_UNITS, 1);
     primed(&mut dev, &lease);
@@ -538,7 +538,7 @@ fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let payload = bytes(THREE_UNITS, 1);
     dev.control.clear_capture();
@@ -587,7 +587,7 @@ fn a_record_whose_last_unit_is_read_from_memory_is_no_source() {
         .expect("premise: a three-unit record whose last unit holds 128 bytes or fewer");
     let lease = publish(&storage, &mut dev, 1, len);
     assert_eq!(dev.read(&lease), bytes(len, 1));
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let fills = writes(&dev);
     dev.control.clear_capture();
     for _ in 0..8 * PAGE_TOUCHES {
@@ -615,7 +615,7 @@ fn an_object_whose_open_reads_take_3_000_ticks_each_time_is_not_rewritten_and_ea
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let payload = bytes(THREE_UNITS, 1);
     primed(&mut dev, &lease);
@@ -674,7 +674,7 @@ fn a_fill_that_found_no_write_room_and_went_away_does_not_stop_the_act() {
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     primed(&mut dev, &lease);
     dev.volume.bound_open_writes(0);
@@ -704,7 +704,7 @@ fn a_record_whose_rewrite_ended_unwritten_is_no_source_again_and_its_first_write
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let other = publish(&storage, &mut dev, 2, THREE_UNITS);
     let (start, beside) = (first_byte(&storage, &lease), first_byte(&storage, &other));
@@ -764,5 +764,31 @@ fn a_record_whose_rewrite_ended_unwritten_is_no_source_again_and_its_first_write
     assert!(missing(&storage, 1), "the record left");
     assert_eq!(dev.read(&other), bytes(THREE_UNITS, 2));
     drop(other);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn rewrites_turned_off_behind_one_that_failed_stay_off_so_its_place_takes_no_second_write() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let mut ends = Ends::default();
+    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+    dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+    steps(&mut dev, 4, &mut ends);
+    assert!(ends.complete(hit, &bytes(THREE_UNITS, 1)));
+    assert_eq!(report(&dev).failed, 1, "premise: the write may still land");
+    assert!(!missing(&storage, 1), "premise: its record is listed");
+    turn_off(&mut dev);
+    assert!(!turn_on(&mut dev), "off until the next attach");
+    read_times(&mut dev, &lease, 2 * BAR);
+    assert_eq!(writes(&dev), sent + 1, "no second write of the place");
+    drop(lease);
     settle(&mut dev.volume, &dev.control);
 }

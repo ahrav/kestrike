@@ -378,7 +378,7 @@ impl Pool {
         (id, now): (AllocationId, u64),
     ) -> Result<bool, SuffixRefusal> {
         let (slot, places) = (id.slot_index(), self.tail_places());
-        let stands = access.tables().owner(slot) == id && places.is_pending(slot);
+        let stands = access.tables().owner(slot) == id && places.pends(slot);
         if !stands {
             return Ok(false);
         }
@@ -1141,6 +1141,11 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn asks_certified(&self) -> bool {
         self.is_live() && self.returns.asks.load(Ordering::Relaxed)
+    }
+
+    /// Returns `true` when the request reported by [`asks_certified`](Self::asks_certified) serves a claim.
+    pub(crate) fn presses_certified(&self) -> bool {
+        self.is_live() && self.returns.presses.load(Ordering::Relaxed)
     }
 
     /// Whether a retired slot awaits its return, so a claim refused for room may find that room behind the next

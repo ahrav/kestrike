@@ -16,8 +16,9 @@ use super::record::{
     ValidRecordConfig, put_chunk_crc, seal_header, stored_chunk_crc, verify_header,
 };
 use super::recovery::delta_replay::Member;
-use super::reserve::{Failed, ReserveError, RestoreRefusal, claim_refusal, give_back};
+use super::reserve::{ReserveError, RestoreRefusal, claim_refusal, give_back, take_failed};
 use super::tables::{Tables, release_extent};
+use super::word::WRITE_FAILED;
 
 pub(crate) const TAIL_ROWS: u8 = 64;
 
@@ -68,9 +69,10 @@ impl TailPlace {
 }
 
 const SET: u64 = 1 << 40;
-const PENDING: u64 = 1 << 41;
-const ANSWERS: u64 = 1 << 42;
-const LOST: u64 = 1 << 43;
+const MEMBER: u64 = 1 << 41;
+const PENDING: u64 = 1 << 42;
+const ANSWERS: u64 = 1 << 43;
+const LOST: u64 = 1 << 44;
 const _: () = assert!(LOCATOR_START_LIMIT <= SET);
 
 /// One word a slot, which names the tail unit the slot's object joined.
@@ -81,8 +83,17 @@ impl TailPlaces<'_> {
     /// The caller holds a right on the slot's object or the pool gate.
     #[inline(always)]
     pub(crate) fn get(&self, slot: usize) -> Option<TailPlace> {
-        let word = self.0.get(slot)?.load(Ordering::Relaxed);
-        (word & SET != 0).then_some(TailPlace(word & (SET - 1)))
+        place(self.0.get(slot)?.load(Ordering::Relaxed))
+    }
+
+    #[inline(always)]
+    pub(super) fn ends_apart(&self, slot: usize) -> bool {
+        let word = self.0.get(slot);
+        word.is_some_and(|word| word.load(Ordering::Relaxed) & MEMBER != 0)
+    }
+
+    pub(super) fn begin(&self, slot: usize) {
+        self.0[slot].store(MEMBER, Ordering::Relaxed);
     }
 
     /// The caller owns `id`'s filling slot, or installs the slot under the pool gate.
@@ -92,12 +103,9 @@ impl TailPlaces<'_> {
     /// When the slot has a tail unit already or lies past the table.
     pub(crate) fn join(&self, id: AllocationId, place: TailPlace) {
         let word = &self.0[id.slot().0];
-        assert_eq!(
-            word.load(Ordering::Relaxed),
-            0,
-            "a slot joins one tail page"
-        );
-        word.store(SET | place.0, Ordering::Relaxed);
+        let begun = word.load(Ordering::Relaxed);
+        assert_eq!(begun & !MEMBER, 0, "a slot joins one tail page");
+        word.store(begun | SET | place.0, Ordering::Relaxed);
     }
 
     pub(super) fn answer(&self, slot: usize) {
@@ -105,10 +113,10 @@ impl TailPlaces<'_> {
     }
 
     pub(super) fn end_row(&self, slot: usize, place: TailPlace, landed: bool) {
-        let answers = SET | ANSWERS | place.0;
-        if self.0[slot].load(Ordering::Relaxed) == answers {
+        let word = self.0[slot].load(Ordering::Relaxed);
+        if word & !MEMBER == SET | ANSWERS | place.0 {
             let lost = if landed { 0 } else { LOST };
-            self.0[slot].store(SET | place.0 | lost, Ordering::Relaxed);
+            self.0[slot].store(word & !ANSWERS | lost, Ordering::Relaxed);
         }
     }
 
@@ -125,21 +133,29 @@ impl TailPlaces<'_> {
         self.0[slot].store(word & !ANSWERS | PENDING, Ordering::Relaxed);
     }
 
-    pub(super) fn is_pending(&self, slot: usize) -> bool {
+    pub(super) fn pends(&self, slot: usize) -> bool {
         (self.0.get(slot)).is_some_and(|word| word.load(Ordering::Relaxed) & PENDING != 0)
     }
 
     pub(super) fn unpend(&self, slot: usize) -> bool {
-        self.is_pending(slot) && self.0[slot].fetch_and(!PENDING, Ordering::Relaxed) != 0
+        self.pends(slot) && self.0[slot].fetch_and(!PENDING, Ordering::Relaxed) != 0
     }
 
     /// The caller holds the pool gate and returns the slot's extent in the same hold.
     #[inline(always)]
     pub(super) fn take(&self, slot: usize) -> Option<TailPlace> {
-        let place = self.get(slot)?;
-        self.0[slot].store(0, Ordering::Relaxed);
-        Some(place)
+        let word = self.0.get(slot)?;
+        let held = word.load(Ordering::Relaxed);
+        if held != 0 {
+            word.store(0, Ordering::Relaxed);
+        }
+        place(held)
     }
+}
+
+#[inline(always)]
+fn place(word: u64) -> Option<TailPlace> {
+    (word & SET != 0).then_some(TailPlace(word & (SET - 1)))
 }
 
 const HOLDS: u64 = 0x7F;
@@ -288,6 +304,7 @@ pub(super) fn adopt_tail_unit(
     if !units.adopt(place) {
         return Err(RestoreRefusal::TailRows);
     }
+    places.begin(id.slot_index());
     places.join(id, place);
     Ok(())
 }
@@ -332,16 +349,16 @@ impl ReadPlaces {
         let Some(word) = self.word(allocation) else {
             return;
         };
-        let own = NAMED | place.0;
-        let first = word.compare_exchange(0, own, Ordering::Relaxed, Ordering::Relaxed);
-        if first.is_err_and(|held| held != own) {
+        let first = |held: u64| (held & NAMED == 0).then_some(held | NAMED | place.0);
+        let first = word.try_update(Ordering::Relaxed, Ordering::Relaxed, first);
+        if first.is_err_and(|held| held & UNIT != place.0) {
             self.others().push(place.0);
         }
     }
 
     pub(crate) fn excluded(&self, allocation: u64) {
         if let Some(word) = self.word(allocation) {
-            word.store(0, Ordering::Relaxed);
+            word.fetch_and(REPLAYED, Ordering::Relaxed);
         }
     }
 
@@ -427,7 +444,7 @@ pub(super) fn leave_tail_unit(
 
 fn free(tables: &mut Tables<'_>, pool: &Pool, place: TailPlace) -> usize {
     let unit = place.locator();
-    let failed = (pool.failed_writes.take(unit)).then_some(Failed::Write);
+    let failed = take_failed(pool, WRITE_FAILED, unit);
     let extents = &mut tables.extents();
     let (_, visits) = give_back(extents, pool, unit, (HeldPhase::Reserved, 0), failed);
     tables.bound_runs();
@@ -510,6 +527,8 @@ impl<P: Platform> Storage<P> {
             true => Some(ReserveError::Closed),
             false => self.readiness.fill_refusal(),
         };
+        let stopped = live.fills_stopped().then_some(ReserveError::WritesFailed);
+        let refusal = refusal.or(stopped);
         let claimed = match refusal {
             Some(refusal) => Err(refusal),
             None => claim(&mut access.tables(), live, budget),

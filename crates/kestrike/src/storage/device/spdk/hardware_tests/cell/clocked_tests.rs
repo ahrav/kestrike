@@ -411,7 +411,7 @@ fn rated_run(
     (clocks.selected(), clocks.compared())
 }
 
-/// A volume of 256,000 operations and 4,194,304,000 bytes a second ends 16,000 commands of 262,144 bytes a second, 7,920 in the 495,000 us that half a Report deadline of 1,000,000 us leaves beside a Report's own service, so the table is the driver's 192. Of the 189 slots beside one metadata and two reservation commands the reads take 128, a GET for each two of the 256 read buffers. With no shape record the run takes that shape, and its record reads `shape_selected` true and the two objects equal at a table of 192. A cell that derives without the rates selects the table of 16; a product's shape planned without the rates reads 16 beside a run of 192.
+/// At 16,000 commands/s, the 495,000 µs Report budget allows 7,920 commands, but the driver caps `table_depth` at 192. The 64 MiB read pool supports 128 concurrent GETs at 524,288 bytes per GET.
 #[test]
 fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_128_reads_that_the_product_selects()
  {
@@ -421,7 +421,9 @@ fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_1
     let values = record.as_ref().expect("the product's shape").values();
     let table = (values.table_depth, values.read_commands, values.read_ops);
     assert_eq!(table, (192, 128, 128));
-    assert_eq!((values.read_buffers, values.write_buffers), (Some(256), Some(96)));
+    let read = (values.read_ahead, values.read_buffers, values.read_buffer_bytes);
+    assert_eq!(read, (3, Some(1_024), Some(65_536)));
+    assert_eq!(values.write_buffers, Some(96));
     let unrated = Record::selected("ebs", None).unwrap().unwrap().values();
     assert_eq!(unrated.table_depth, 16, "premise: the table of no rate");
 
@@ -800,7 +802,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let capacity = rig.media.borrow().len() as u64;
     let config = SimConfig {
         capacity,
-        max_transfer: arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        max_transfer: arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
         queue_depth: 192,
         ..config_for(7)
     };

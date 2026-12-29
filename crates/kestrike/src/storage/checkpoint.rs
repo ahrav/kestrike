@@ -2065,7 +2065,7 @@ impl SlotReader {
         self
     }
 
-    pub(in crate::storage) fn reading_places(&self, places: std::sync::Arc<ReadPlaces>) {
+    pub(in crate::storage) fn reading_places(&mut self, places: std::sync::Arc<ReadPlaces>) {
         self.decode.reading_places(places);
     }
 

@@ -310,6 +310,14 @@ fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
     })
 }
 
+const PAGES: &str = "kestrike-owner: run: bytes in 2 MiB pages: ";
+
+fn unpaged(direct: Vec<u8>) -> String {
+    let text = String::from_utf8(direct).expect("the lines are text");
+    let lines = text.split_inclusive('\n');
+    lines.filter(|line| !line.starts_with(PAGES)).collect()
+}
+
 /// One run of `line` on a thread of its own, on a host whose boot reads as `boot`.
 fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -332,7 +340,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
         };
         let status = start.run(&words(line));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         Ran {
             status,
             err: format!("{direct}{}", err.text()),
@@ -638,7 +646,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
         };
         let status = start.run(&words(&line(&config, "1", "none")));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, format!("{direct}{}", err.text()), cpus(&behind))
     };
     let threaded = |sample, made| {
@@ -747,8 +755,22 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
     assert_eq!(snapshot([&files, &state]), before);
     let (status, direct, lines, counts) = given(&config, Ok(BUDGETS));
     assert!(
-        status == 1 && direct.is_empty() && lines.starts_with(UNSTARTED),
+        status == 1 && lines.starts_with(UNSTARTED),
         "a start that asks one byte above the budgets ends this run short: {status}: {direct}{lines}"
+    );
+    let paged = |text: &str| {
+        let shares = text.strip_prefix(PAGES)?.strip_suffix(" bytes\n")?;
+        let (control, index) = shares.split_once(" bytes, ")?;
+        let control = control.strip_prefix("0 of the control mapping's ")?;
+        let index = index.strip_prefix("0 of the index mapping's ")?;
+        Some([control, index].map(|bytes| bytes.parse::<usize>().ok()))
+    };
+    assert!(
+        matches!(
+            paged(&direct),
+            Some([Some(4_096..2_097_152), Some(4_096..2_097_152)])
+        ),
+        "a table of less than 2 MiB lies in no page of 2 MiB, and the start's one line states both: {direct}"
     );
     assert_eq!(counts, (1, 1, false));
     assert_eq!(snapshot([&files, &state]), before);
@@ -884,7 +906,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             lines: &handoffs,
         };
         let status = start.run(&words(&line(config, "1", "none")));
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, format!("{direct}{}", err.text()), readings.get())
     };
     std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
@@ -968,7 +990,7 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
     let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
     let loaded = kestrike::host::lab::lab_provision(&config, &Host::system());
-    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64;
+    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64 + 68;
     let other = format!(
         "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
          storage's {slots} slots\n\
@@ -1162,7 +1184,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         };
         let line = words(&line(&config, "1", "none"));
         let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
-        let direct = String::from_utf8(direct).expect("the lines are text");
+        let direct = unpaged(direct);
         (status, direct, err.text(), held.get())
     };
     let ended = {

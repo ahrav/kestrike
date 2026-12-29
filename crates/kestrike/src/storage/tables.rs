@@ -92,7 +92,7 @@ pub(crate) const EXTENT_REFUSED: &str =
 
 /// A record's length modulo [`IO_UNIT`] takes these bits of its slot's
 /// `tails` entry.
-pub(crate) const TAIL_BITS: u16 = 2 * IO_UNIT as u16 - 1;
+pub(crate) const TAIL_BITS: u16 = IO_UNIT as u16 - 1;
 
 const _: () = assert!(IO_UNIT == 4096);
 
@@ -700,10 +700,15 @@ impl Tables<'_> {
         }
     }
 
-    /// Returns the length of `slot`'s held record modulo [`IO_UNIT`].
     #[inline(always)]
     pub(crate) fn tail(&self, slot: usize) -> u16 {
-        self.tails[slot] & TAIL_BITS
+        let len = self.tails[slot] & TAIL_BITS;
+        // SAFETY: as for `Self::blocks`; the place table holds only atomics.
+        let places = unsafe { self.image.tail_places(self.control) };
+        match places.ends_apart(slot) {
+            true => IO_UNIT as u16 + len,
+            false => len,
+        }
     }
 
     /// The identity of `slot`'s current incarnation, which owns its
