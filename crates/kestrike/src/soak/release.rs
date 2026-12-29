@@ -3,10 +3,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use spdk_sys::{
-    spdk_nvme_reservation_register_action_SPDK_NVME_RESERVE_UNREGISTER_KEY as UNREGISTER_KEY,
-    spdk_nvme_reservation_register_cptpl_SPDK_NVME_RESERVE_PTPL_NO_CHANGES as PTPL_UNCHANGED,
-};
+use spdk_sys::spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS_ALL_REGS as LAST_TYPE;
 
 use super::SoakFailure;
 use super::bound::parked;
@@ -17,6 +14,10 @@ use crate::storage::{
     QuiesceProgress, QuiesceStatus, Quiesced, RefusalReason, ReportError, ReservationCommand,
     ReservationLimits, SpdkDisk, SubmitRefusal, Terminal,
 };
+
+/// Only this module and its descendants can construct the token that authorizes one call to
+/// [`SpdkDisk::unregister_own`].
+pub(crate) struct OwnUnregister(());
 
 pub(super) struct Releasing<'l, N: Native>(pub(super) SpdkDisk<'l, N>);
 
@@ -70,20 +71,9 @@ unsafe impl<N: Native> Disk for Releasing<'_, N> {
             ReservationCommand::Report { .. } => unsafe {
                 self.0.submit_reservation(token, command, memory)
             },
-            // SAFETY: The caller's guarantees cover `token` and `memory`, and the closure makes one submit that
-            // reads the 16 payload bytes through the driver's handles.
+            // SAFETY: The caller's guarantees cover `token` and `memory`.
             ReservationCommand::Register { new } if Some(new) == own => unsafe {
-                self.0.submit_own_key(token, memory, |call| {
-                    N::reservation_register(
-                        call.ns,
-                        call.qpair,
-                        call.payload,
-                        UNREGISTER_KEY,
-                        PTPL_UNCHANGED,
-                        call.callback,
-                        call.arg,
-                    )
-                })
+                self.0.unregister_own(token, memory, OwnUnregister(()))
             },
             _ => Err(UNSUPPORTED),
         }
@@ -131,6 +121,7 @@ struct OwnRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     rtype: u8,
+    holders: usize,
     own_host: Option<OwnRow>,
 }
 
@@ -139,6 +130,7 @@ const EXCLUSIVE_ACCESS: u8 = 2;
 impl Shown {
     const HELD: Self = Self {
         rtype: EXCLUSIVE_ACCESS,
+        holders: 1,
         own_host: Some(OwnRow {
             own_key: true,
             holds: true,
@@ -151,15 +143,17 @@ impl Shown {
         let (rows, rest) = bytes.get(64..64 + count * 64)?.as_chunks::<64>();
         let mut own_rows = rows.iter().filter(|row| row[16..32] == own.exhid.bytes());
         let row = own_rows.next();
-        if !rest.is_empty() || own_rows.next().is_some() {
+        if !rest.is_empty() || own_rows.next().is_some() || u32::from(header[4]) > LAST_TYPE {
             return None;
         }
         let key = own.key.encode().to_le_bytes();
+        let holds = |row: &[u8; 64]| row[2] & 1 != 0;
         Some(Self {
             rtype: header[4],
+            holders: rows.iter().filter(|row| holds(row)).count(),
             own_host: row.map(|row| OwnRow {
                 own_key: row[8..16] == key,
-                holds: row[2] & 1 != 0,
+                holds: holds(row),
             }),
         })
     }
@@ -173,7 +167,11 @@ impl fmt::Display for Shown {
             Some(OwnRow { holds: false, .. }) => "this registration without the reservation",
             Some(OwnRow { holds: true, .. }) => "this registration holding the reservation",
         };
-        write!(f, "reservation type {} and {own}", self.rtype)
+        write!(f, "reservation type {} and {own}", self.rtype)?;
+        match self.holders {
+            0 | 1 => Ok(()),
+            holders => write!(f, ", with {holders} rows marked as holders"),
+        }
     }
 }
 
@@ -188,10 +186,7 @@ impl Kept {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         let (head, why) = match self {
-            Self::Unsent(why) => (
-                "the run sent no unregister, and the volume's registrants stand as they stood",
-                why,
-            ),
+            Self::Unsent(why) => ("the run sent no unregister", why),
             Self::Unshown(why) => (
                 "the run sent its unregister, and no Report shows its registration removed",
                 why,

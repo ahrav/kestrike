@@ -3318,38 +3318,59 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   six soaks that ended with exit 0, each of a build that sent no unregister; no run on a controller has shown a
   second host, a second state directory, an exit 1 or the unregister that this item states. A second start's
   Register can end the first soak.
-  A run on a shared reach that ends with exit 0 leaves no registration of its own. Behind its volume's close it
-  reads a Report, sends one Reservation Register with the action Unregister under its own key, reads a second
-  Report that lists no registration of its host ID, and only then stops and detaches the controller. The pair
-  is the measure: the host ID of the state directory's `authority` record and the key of its assignment. So a
-  clean end also takes away the registration that an earlier run from the same state directory left, and it
+  A run on a shared reach that ends with exit 0 leaves no registration of its own. Ahead of its volume's close
+  it polls until each of its commands returned, a renewal Report among them, for at most `T_REPORT`. Behind the
+  close it reads a Report, sends one Reservation Register with the action Unregister under its own key, reads a
+  second Report that lists no registration of its host ID, and only then stops and detaches the controller. The
+  pair is the measure: the host ID of the state directory's `authority` record and the key of its assignment. So
+  a clean end also takes away the registration that an earlier run from the same state directory left, and it
   ends no registration under another host ID or another key, whatever that key's value. A run from a new state
   directory registers under a new host ID: it removes the old pair in no end, and the old pair stays until the
   steps below remove it. The run holds the state directory's lock from ahead of its Register until behind that
   second Report. A volume of single reach takes none of these commands.
-  Every other end sends no unregister. A run that recorded a failure (exit 1), a run that a signal closed and a
-  run that ended on an error ahead of its close leave what they registered: a run that passed its gate leaves
-  its registration holding a type-2 reservation where no other host took it, and a run that ended `Withdrawn`
-  can have seen another holder. A run whose Acquire the controller refused leaves its registration alone. An
-  Acquire still pending at `T_PA` ends in the same `CommandFailed(Acquire)` with its outcome unknown, and the
-  controller can still grant it: that line is no ground for a release or a new bind. An end that fails behind
-  the second Report, as a stop, detach, drain or receipt error does, exits 1 or 2 with the pair removed.
+  A run that recorded a failure ahead of the release sends no unregister: a signal that ended the run and a
+  last write with no answer are such failures. A run that ended on an error ahead of its close sends none
+  either. Both leave what they registered: a run that passed its gate leaves its registration holding a type-2
+  reservation where no other host took it, and a run that ended `Withdrawn` can have seen another holder. A run
+  whose Acquire the controller refused leaves its registration alone. An Acquire still pending at `T_PA` ends
+  in the same `CommandFailed(Acquire)` with its outcome unknown, and the controller can still grant it: that
+  line is no ground for a release or a new bind. The run looks for a signal once a step ahead of its close, so
+  one that comes inside the close or the release changes neither.
+  A failure behind the second Report leaves the registration removed, and the run says so. A receipt that
+  refuses its last line ends it with exit 1 and the line
+  `kestrike-soak: the receipt's last line failed behind a run that recorded no failure: a run on a shared reach had removed its registration by then`.
+  A refused stop, unregistration or detach ends it with exit 2, and the error ends
+  `ahead of this stop a Report showed the run's registration removed`. A drain, environment finish or arena
+  release error behind that stop exits 2 with the registration removed and names itself alone.
   A run that recorded no failure and could not show its registration removed exits 2, its receipt ends
-  `"concluded": "error"`, and standard error holds one line, in this form with made-up values:
+  `"concluded": "error"`, and standard error holds one line of the release, in this form with made-up values:
   `kestrike-soak: release: the run sent its unregister, and no Report shows its registration removed: the Report behind the unregister shows reservation type 2 and this registration holding the reservation. The run registered as host ID 0123456789abcdeffedcba9876543210 under key 0x0000000100000001; RB-bind-volume, "What the run leaves on the volume", states the steps`.
-  The line starts `release: the run sent no unregister, and the volume's registrants stand as they stood:` where
-  the run sent none: its close stopped the controller with a command outstanding, the Report ahead of the
-  unregister had no answer within `T_REPORT`, failed or did not pass the driver's check, or that Report showed
-  another state than this registration holding a reservation of type 2, another reservation type among them.
+  The line says what this run sent and what it read, and it is no word on what other hosts did. Where the stop
+  behind the release is refused as well, the stop's error stands ahead of `release:` on that line; where the
+  receipt refuses its last line as well, a second line says that the receipt is not confirmed.
+  The line starts `release: the run sent no unregister:` where the run sent none: its close stopped the
+  controller with a command outstanding, the Report ahead of the unregister had no answer within `T_REPORT`,
+  failed or did not pass the driver's check, or that Report showed another state than this registration as the
+  one holder of a reservation of type 2, a second row marked as holder and another reservation type among them.
+  A close stops the controller where a command stayed out through the wait ahead of it: one that had no answer
+  within `T_REPORT`, or renewal Reports that each take longer than `KESTRIKE_REPORT_PERIOD_US`, since the poll
+  that takes such an answer sends the next Report.
   It starts `release: the run sent its unregister, and no Report shows its registration removed:` where the
   unregister failed or had no answer within `T_PA`, or the Report behind it failed, had no answer within
-  `T_REPORT` or still lists the host ID.
-  The steps behind an end other than exit 0, for a volume that goes to another host or another state directory:
-  keep the run's lines and its receipt; start a soak from the same state directory with a receipt path of its
-  own, whose exit 0 shows the pair removed; where that state directory is gone, or the further run ends other
-  than 0 as well, start no run from a new state directory for this volume and escalate to
-  `{escalation_owner}` with the lines. This runbook holds no step that removes a registration of another state
-  directory. The unregistration that the soak's teardown names in its errors is the DMA arena's.
+  `T_REPORT`, names a reservation type that NVMe reserves or still lists the host ID.
+  The steps behind an end other than exit 0, for a volume that goes to another host or another state directory,
+  start with a condition, since a further run registers on the volume and can end the service of a host that has
+  begun to serve it. Start a further run only where three things are shown: the volume is still given to this
+  soak; no other owner of it runs or may start; and its registrants, read first, are none or this run's pair
+  alone, the host ID and the key of the line. That read is a Reservation Report and no other reservation
+  command, from a host whose kernel `nvme` driver holds the volume; no program of this repository makes it.
+  Where one of the three cannot be shown, start nothing and escalate to `{escalation_owner}` with the lines and
+  the receipt. Where they are shown, keep the run's lines and its receipt and start one soak from the same
+  state directory with a receipt path of its own, whose exit 0 shows the pair removed; where that state
+  directory is gone, or the further run ends other than 0 as well, start no run from a new state directory for
+  this volume and escalate to `{escalation_owner}` with the lines. This runbook holds no step that removes a
+  registration of another state directory. The unregistration that the soak's teardown names in its errors is
+  the DMA arena's.
 - A first soak formats the volume and so destroys what it holds, and the bind checks a volume's use and not its
   contents: step 2 and the tool's count read who holds the namespace open, and step 1's read of the namespace
   is the one read of this runbook's steps that looks at what the namespace holds. The operator identifies the namespace in step 1 and reads it there, under the
@@ -5338,6 +5359,7 @@ statements, and what does not:
   behind a boot with the contiguous memory off.
 - The soak's unregister at a clean end and its two Reports
   ([the soak's item](#the-soaks-inputs-refusals-and-verdict) "What the run leaves on the volume"): no run on a
-  controller. On 2026-12-29, on one aarch64 host, the crate's cases ran the order, each refusal and the line
-  over a scripted controller, once each. No run shows a controller's answer to the unregister, what an `io2`
-  volume lists behind its holder's unregister, or a second host's start behind a clean end.
+  controller. On 2026-12-29, on one aarch64 host, the crate's cases ran the order, each refusal, the line and
+  five whole soaks over a scripted controller and a modeled medium. No run shows a controller's answer to the
+  unregister, what an `io2` volume lists behind its holder's unregister, or a second host's start behind a clean
+  end.

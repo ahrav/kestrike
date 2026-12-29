@@ -2475,6 +2475,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub fn table_report(&self) -> TableReport {
         self.table.report()
     }
+
+    pub(crate) fn report_timeout(&self) -> Option<u64> {
+        (self.table.reservation_limits()).map(|limits| limits.report_timeout())
+    }
 }
 
 /// The next command of `record`, a read of a sequence at an extent boundary, for [`Volume::submit_command`], whose device reads whole blocks of `block` bytes: the current extent's locator is read from the sequence's block first while `sequence.locate` is set, and a command ahead past the last command of the newest command's extent plans into the extent after it, whose locator the first such command reads and [`Sequence::next`] keeps. `None` while the pool gate is busy or poisoned, or once the storage left its live phase.
