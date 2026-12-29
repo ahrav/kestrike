@@ -302,7 +302,8 @@ enum Left {
     Neither,
     /// The fenced coverage page covers the entry.
     Covered,
-    /// A whole record of the entry's removal stands in the lost owner's suffix and names its allocation, `frozen`.
+    /// A whole record of the entry's removal, which the successor's load applies, stands in the lost owner's suffix and
+    /// names its allocation, `frozen`.
     Removed { frozen: u64 },
 }
 

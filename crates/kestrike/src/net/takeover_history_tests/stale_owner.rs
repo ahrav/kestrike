@@ -65,8 +65,9 @@
 //! retained set before the host loss, and the history records no row for it, so the positive-preservation judgment
 //! stays conclusive. Those runs witness C's side. In their second run, and at each cut but the acknowledged one, the
 //! history records the INVALIDATE as unanswered with one fact of what it left ([`Event::Unanswered`]), read from the
-//! stored page behind D's fence and from the blocks of C's suffix on the media ([`left`]) and never from D's report,
-//! and the judgment decides the entry by it.
+//! stored page behind D's fence and from the blocks of C's suffix on the media ([`left`]) and never from D's report.
+//! The judgment leaves the entry out of D's members by an exclusion. Where D serves the object, D's own hit already
+//! shows that the INVALIDATE did not land.
 //!
 //! The histories are outcome witnesses through the implementation under scripted faults, with no model replay. The
 //! contract is observation-based: a transmission the link accepted before the observation may finish, and the
@@ -82,7 +83,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::failover::record::LocalRecord;
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{CoveragePage, Record, ShardRecord};
 use crate::failover::restart::Restarted;
 use crate::failover::retire::{Admitted, Retirement, Role, Stale, Target, Trigger};
 use crate::failover::serving::{Cause, State};
@@ -92,7 +93,7 @@ use crate::oracle::ownership::Step;
 use crate::oracle::{Inconclusive, Obligation, Preserved, Tenure, Verdict};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::gate_fixture::Strategy;
-use crate::storage::page_coverage::Withdraw;
+use crate::storage::page_coverage::{Withdraw, decode_entries};
 use crate::storage::store::sim::{Arm, Counting, Point, Requests, Shared, hooked};
 use crate::storage::store::{Client, Key, Store, StoreError};
 use crate::storage::store_tests::{client as store_client, shard};
@@ -209,7 +210,7 @@ fn fences_hold(records: &Shared, successor: u64) -> Result<(), &'static str> {
     let mut client = store_client(records);
     for page in 0..record.pages.get() {
         let read = client
-            .read::<crate::failover::records::CoveragePage>(Key::Page(shard(), page))
+            .read::<CoveragePage>(Key::Page(shard(), page))
             .expect("a coverage page");
         if read.value().fence != successor {
             return Err(FENCED);
@@ -361,16 +362,11 @@ enum Ahead {
     Nothing,
 }
 
-/// What the INVALIDATE of object `n` that `lost`'s owner never acknowledged left of the entry A captured, behind
-/// the fence of the successor whose session is `fence`: the stored coverage page first, then the blocks of `lost`'s
-/// suffix that the shard record names, each decoded whole from the media.
-fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
-    let entry = (object_key(n), super::interval());
-    let page = world.page_key(n);
-    let stored = (world.records.0.borrow().current(&page)).map(|item| item.value.clone());
-    if covers(&stored.expect("a stored coverage page"), fence, &entry) {
-        return Left::Covered;
-    }
+/// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a block of
+/// `lost`'s suffix on the media holds one. A load applies such a record only ahead of the suffix's first hole and,
+/// where another session's suffix follows, below its certified end. This reads every block that the shard record
+/// names, so a history asserts that its load met no hole.
+fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
     let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
     let captured = captured.expect("an entry A captured");
     let record = restart_tests::shard_now(&world.records);
@@ -382,12 +378,36 @@ fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
         whole_block_records(&block, suffix.session, lsn)
             .is_some_and(|records| records.contains(&invalidation_of(captured)))
     });
-    match removed {
-        true => Left::Removed {
-            frozen: captured.allocation,
-        },
-        false => Left::Neither,
+    removed.then_some(captured.allocation)
+}
+
+/// What the INVALIDATE of object `n` that `lost`'s owner never acknowledged left of the entry A captured, behind
+/// the fence of the successor whose session is `fence`: the stored coverage page first, then the media ([`removal`]).
+///
+/// # Panics
+///
+/// When the page or its entries do not decode, when it holds another fence, and when it holds another interval of
+/// the key than the INVALIDATE's: a load omits a version 0 entry for any interval of its key, and [`covers`] reads
+/// the INVALIDATE's alone.
+fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
+    let entry = (object_key(n), super::interval());
+    let page = world.page_key(n);
+    let stored = (world.records.0.borrow().current(&page)).map(|item| item.value.clone());
+    let stored = stored.expect("a stored coverage page");
+    let page = CoveragePage::decode(&stored).expect("a coverage page that decodes");
+    assert_eq!(page.fence, fence, "the successor fenced the page");
+    let held = decode_entries(&page.entries).expect("a page's entries decode");
+    let other = held
+        .iter()
+        .find(|held| held.0 == entry.0 && **held != entry);
+    assert_eq!(
+        other, None,
+        "the page holds the INVALIDATE's interval alone"
+    );
+    if covers(&stored, fence, &entry) {
+        return Left::Covered;
     }
+    removal(world, lost, n).map_or(Left::Neither, |frozen| Left::Removed { frozen })
 }
 
 /// What one case recorded: the observation that withdrew C, the oracle history and the ownership steps.
@@ -396,6 +416,9 @@ struct Ran {
     observed: String,
     /// Whether C's withdrawal carried a flip request, which the store client's `retire` then refused.
     flip_refused: bool,
+    /// The entries C held between its withdrawal and the coverage call offered behind it: none where the call that
+    /// met the newer fence cleared them.
+    held: usize,
     /// The entries D's load installed and those it omitted; `None` with no successor.
     loaded: Option<(u64, u64)>,
     /// The members of each tenure's account, in activation order.
@@ -449,9 +472,12 @@ fn successor_step(
 /// Runs one case and returns what it recorded. `so0` ends with C serving. Every other placement asserts its
 /// premises, runs C to its observation, offers C one client frame and one coverage call, serves D, and then
 /// requires [`quiet_after`], [`fences_hold`], the refused flip request and `World::judged`. `ahead` is read by
-/// `so2` and `so3` alone.
+/// `so2` and `so3` alone, and the printed name holds it.
 fn run(case: Case, ahead: Ahead) -> Ran {
-    let name = format!("{:?} under {:?}", case.placement, case.strategy);
+    let name = format!(
+        "{:?} under {:?}, {ahead:?} ahead",
+        case.placement, case.strategy
+    );
     let mut world = World::new(OBJECTS, false);
     world.set_moving_clock(case.strategy);
     let unknown = matches!(case.placement, Placement::So2 | Placement::So3);
@@ -471,7 +497,12 @@ fn run(case: Case, ahead: Ahead) -> Ran {
         let requests = Requests::default();
         let commits_at_start = commits(&world.records);
         let own = restart_tests::shard_now(&world.records);
-        hold(c, n).expect("C holds the INVALIDATE");
+        let removed = hold(c, n).expect("C holds the INVALIDATE");
+        assert_eq!(
+            removed,
+            !unknown || ahead == Ahead::Nothing,
+            "{name}: C's hold removes the object that no earlier INVALIDATE removed"
+        );
         let observation = |c: &Serving<'_>| {
             let report = c.owner.authority_report();
             format!(
@@ -516,7 +547,7 @@ fn run(case: Case, ahead: Ahead) -> Ran {
                     "{name}: C answered the covered object's GET with a miss"
                 );
                 periodic(c);
-                return (observation(c), false, None);
+                return (observation(c), false, 0, None);
             }
             Placement::So1 => {
                 let (step, cell) = successor_step(world, c, page);
@@ -804,9 +835,10 @@ fn run(case: Case, ahead: Ahead) -> Ran {
             refused_flip(&world.records, &own, target, &name)
                 .unwrap_or_else(|violated| panic!("{name}: {violated}"));
         }
-        (observed, carried.is_some() && carried == flip, Some(loaded))
+        let flip_refused = carried.is_some() && carried == flip;
+        (observed, flip_refused, held, Some(loaded))
     });
-    let (observed, flip_refused, loaded) = ran;
+    let (observed, flip_refused, held, loaded) = ran;
     println!("{name}: C's observation: {observed}; D's load installed and omitted {loaded:?}");
     let judged = world.judged();
     let accounts = judged.unwrap_or_else(|verdict| panic!("{name}: {verdict:?}"));
@@ -819,6 +851,7 @@ fn run(case: Case, ahead: Ahead) -> Ran {
     Ran {
         observed,
         flip_refused,
+        held,
         loaded,
         members: accounts.iter().map(|account| account.members).collect(),
         history: format!("{:?}", world.history(None)),
@@ -988,7 +1021,8 @@ struct Lost {
 
 /// C holds an INVALIDATE of object 2 and its host is lost at `cut`; D takes over inside C's tenure, so C takes no
 /// turn behind the cut, and serves. With `landed`, the removal's record stands whole on the media ahead of the page
-/// write, in a suffix one block wide; otherwise C takes no owner turn behind the hold, so its device accepts no
+/// write, in a suffix one block wide, a width that the production opening refuses; otherwise C takes no owner turn
+/// behind the hold, so its device accepts no
 /// write. The history records the INVALIDATE as acknowledged at [`Cut::Acknowledged`] alone, and at every other cut
 /// as unanswered with what `recorded` gives for what [`left`] reads.
 fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> Lost {
@@ -1046,6 +1080,11 @@ fn lost_at(cut: Cut, landed: bool, recorded: impl Fn(Left) -> Option<Left>) -> L
             writes,
             usize::from(landed),
             "{name}: C's device accepted the removal's block or nothing"
+        );
+        assert_eq!(
+            removal(world, c.tenure, n).is_some(),
+            landed,
+            "{name}: C's suffix on the media holds the removal's record or none"
         );
         world.designate_fresh();
         c.idle_device();
@@ -1132,17 +1171,14 @@ fn an_owner_lost_at_each_cut_of_an_invalidate_leaves_its_entry_out_exactly_where
 fn a_tenure_that_withdraws_with_its_page_write_applied_leaves_its_successor_a_load_without_the_entry()
  {
     let unanswered = |case: &Case| matches!(case.placement, Placement::So2 | Placement::So3);
-    let mut observed = Vec::new();
+    let mut held = Vec::new();
     for case in cases().into_iter().filter(unanswered) {
         let ran = run(case, Ahead::Nothing);
         assert_eq!(ran.loaded, Some((3, 1)), "{case:?}");
         assert_eq!(ran.members, [4, 3], "{case:?}");
-        observed.push(ran.observed);
+        held.push(ran.held);
     }
-    for cause in ["cause Some(NewerFence", "cause Some(Report"] {
-        let by = observed.iter().filter(|observed| observed.contains(cause));
-        assert!(by.count() > 0, "{cause}: {observed:?}");
-    }
+    assert!(held.contains(&0) && held.contains(&1), "{held:?}");
 }
 
 /// Plant: the history hands the oracle the reading that the INVALIDATE's acknowledgment alone gives, that none was
