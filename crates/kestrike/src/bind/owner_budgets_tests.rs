@@ -1018,7 +1018,19 @@ fn an_ended_owner_s_entry_counts_its_bytes_while_its_files_stand_and_holds_no_pr
     assert_eq!(entry(), format!("1000 \"3\" {A}\n"), "an entry is one line");
     assert_eq!(beside(), format!("{owner}\n"), "the start's own directory");
     let again = scratch.lock.held_start(scratch.pool()).unwrap();
-    again.directory().unwrap();
+    let second = again.directory().map(|dir| dir.path().to_owned());
+    let refused = second.expect_err("an entry names one start's directory");
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput, "{refused}");
+    let mut stood: Vec<PathBuf> = fs::read_dir(dir.path().parent().unwrap())
+        .unwrap()
+        .map(|start| start.unwrap().path())
+        .collect();
+    stood.sort();
+    assert_eq!(
+        stood,
+        [scratch.held.path(), dir.path()],
+        "the directory of the refused start is removed"
+    );
     assert_eq!(beside(), format!("{owner}\n"), "one directory an entry");
     assert_eq!(
         names(&locks),

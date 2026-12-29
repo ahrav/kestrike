@@ -397,8 +397,11 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
         );
         return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
     }
-    super::owner_budgets::names_held(&at.join(&name))?;
     make(&owner, &name)?;
+    if let Err(refused) = super::owner_budgets::names_held(&at.join(&name)) {
+        let _ = owner.remove_directory(&name);
+        return Err(refused);
+    }
     HeldMemory::opened(owner, &at, name)
 }
 
