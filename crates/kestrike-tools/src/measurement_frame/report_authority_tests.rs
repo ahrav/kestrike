@@ -1845,7 +1845,7 @@ fn citing(records: &Records, cell: &str) -> Comparison {
 /// checks resolves on an entry that holds a listed verdict and a listed evidence kind, and on no
 /// other entry of the same receipt. Such an entry resolves only where the frame the campaign is
 /// judged under defines the key's field, as a field or as a stage, and its term of that name
-/// admits the entry's kind.
+/// admits the entry's kind and the evidence word of the key.
 ///
 /// One report holds four cells of class [`WARM`]: `bind_rate` with hardware evidence, a field no
 /// frame term names; `rto` with simulation evidence, a kind the frame's `rto` does not admit; `rto`
@@ -1868,20 +1868,25 @@ fn citing(records: &Records, cell: &str) -> Comparison {
 /// entry of the kind `model`, `simulation` or `store` with a listed verdict is refused with the
 /// sentence of a kind its field does not admit. Under the first key, an entry of a listed verdict
 /// and kind is refused as no cell identity, since the frame defines no `bind_rate`. Under the
-/// second key, whose evidence word is `simulation`, an entry of the kind `hardware` resolves: the
-/// entry's kind is held to the frame's term, and not to the evidence word of its key. That rejects
+/// second key, whose evidence word `simulation` the frame's `rto` does not admit, an entry of the
+/// kind `hardware` is refused with that sentence for the key's word. Under the fourth key, of
+/// `origin_demand` with the word `simulation`, an entry of the kind `hardware` resolves, as an
+/// entry of the kind `simulation` does: the term admits both, and the key's word and the entry's
+/// kind are each held to the frame's term and are not compared with each other. A key of `rto`
+/// whose evidence word is a null, over an entry of the kind `hardware`, is refused with the same
+/// sentence, which writes the word as `None`: no term admits a word that is no text. That rejects
 /// a test of the entry's whole member set, a kind test that takes any text, a kind test that
 /// replaces the verdict's, a test that takes `inconclusive` alone, a citation that asks the frame
-/// neither for the key's field nor for the entry's kind, and a comparison of the entry's kind with
-/// the key's evidence word. Each row holds the ticket to one citation problem and no other, or to
-/// none where the target resolves.
+/// for none of the key's field, the entry's kind and the key's evidence word, and a comparison of
+/// the entry's kind with the key's evidence word. Of the forms [`citation_problems`] reads, each
+/// row holds the ticket to one sentence and no other, or to none where the target resolves.
 ///
 /// Two of the rows the frame refuses, the `bind_rate` key and the `model` entry under the `rto`
 /// key, are cited again in a copy of their receipt that names another campaign. The ticket reads
 /// the sentence of the campaign's comparison and neither sentence of the frame, so both tests of
-/// the frame stand behind that comparison. Each of the four rows the frame refuses is cited once
+/// the frame stand behind that comparison. Each of the six rows the frame refuses is cited once
 /// more by a fresh campaign of records whose policy states version 6, and resolves under the
-/// regression of the blocks, so both tests belong to a later pin.
+/// regression of the blocks, so the frame's tests belong to a later pin.
 ///
 /// Each citing campaign names the term of its own key, `warm-takeover`, the key's field and `idle`,
 /// and its commit registers that term, so the citation alone decides each outcome. A campaign
@@ -1998,18 +2003,38 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     };
     let bind = key_of("bind_rate", "hardware");
     let simulated = key_of("rto", "simulation");
+    let demanded = key_of("origin_demand", "simulation");
+    // The `rto` key of the report with a null in the place of its evidence word.
+    let unworded = key_of("rto", "hardware").replace(r#""hardware""#, "null");
+    let simulation = of_kind("simulation");
     let rows = [
         (
             &bind,
             "bind_rate",
             "hardware",
+            &judged,
             Some(no_cell_identity(&bind)),
         ),
-        (&simulated, "rto", "simulation", None),
+        (
+            &simulated,
+            "rto",
+            "simulation",
+            &judged,
+            Some(kind_unadmitted("rto", "simulation")),
+        ),
+        (&demanded, "origin_demand", "simulation", &judged, None),
+        (&demanded, "origin_demand", "simulation", &simulation, None),
+        (
+            &unworded,
+            "rto",
+            "null",
+            &judged,
+            Some(kind_unadmitted("rto", "None")),
+        ),
     ];
-    for (cell, field, kind, problem) in rows {
-        let name = format!("{judged} under the key of {field} with {kind} evidence");
-        let copy = marked(cell, &judged);
+    for (cell, field, kind, entry, problem) in rows {
+        let name = format!("{entry} under the key of {field} with {kind} evidence");
+        let copy = marked(cell, entry);
         found.push((
             name.clone(),
             outcome(&mut citing(&records, cell), own, &copy, cell, field),
@@ -2052,16 +2077,21 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
         expected.push((entry, problem.map_or_else(|| resolved(&cell), refused)));
     }
     assert_eq!(found, expected);
-    // The rows the frame refuses: the key, its field and the entry under it.
+    // The rows the frame refuses: the key, its field, the key's evidence word and the entry under
+    // the key.
     let unframed = [
-        (&bind, "bind_rate", judged.clone()),
-        (&cell, "rto", of_kind("model")),
-        (&cell, "rto", of_kind("simulation")),
-        (&cell, "rto", of_kind("store")),
+        (&bind, "bind_rate", "hardware", judged.clone()),
+        (&cell, "rto", "hardware", of_kind("model")),
+        (&cell, "rto", "hardware", of_kind("simulation")),
+        (&cell, "rto", "hardware", of_kind("store")),
+        (&simulated, "rto", "simulation", judged.clone()),
+        (&unworded, "rto", "null", judged.clone()),
     ];
     let other = format!("measure-{}", "1".repeat(16));
-    for (cell, field, entry) in &unframed[..2] {
-        let arm = format!("{entry} under the {field} key, in a receipt of another campaign");
+    for (cell, field, kind, entry) in &unframed[..2] {
+        let arm = format!(
+            "{entry} under the key of {field} with {kind} evidence, in a receipt of another campaign"
+        );
         // The key is a JSON list whose first value is its campaign.
         let named = string(&items(&literal(cell))[0]);
         let mismatch = format!("the target cell names campaign {named}, not the receipt's {other}");
@@ -2073,8 +2103,10 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
             "{arm}"
         );
     }
-    for (cell, field, entry) in &unframed {
-        let arm = format!("{entry} under the {field} key, cited under a pin of 6");
+    for (cell, field, kind, entry) in &unframed {
+        let arm = format!(
+            "{entry} under the key of {field} with {kind} evidence, cited under a pin of 6"
+        );
         let mut earlier = citing(&six, cell);
         assert_eq!(
             at(at(&earlier.value, "policy"), "version"),
@@ -2097,7 +2129,8 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
 /// and `idle`, its whole blocks are relisted in the order that id seeds, and its commit registers
 /// that term.
 ///
-/// The target is null, and the ticket holds the identity sentence and no other citation problem:
+/// The target is null, and of the forms [`citation_problems`] reads the ticket holds the identity
+/// sentence alone:
 /// the frame defines no `bind_rate`. No reason names the campaign's id, what the commit holds or
 /// registers, or a block's order: the key names a term, so the id takes its class, field and
 /// stratum though the citation refuses it. That rejects a look-up of the frame's terms inside
@@ -2223,10 +2256,11 @@ fn ticket_citing(
 /// Two last citations change the kind of one entry of the first receipt. The entry under the
 /// `detection` key of `warm-takeover`, a stage that admits `hardware` alone, is cited with the
 /// kind `simulation`: the target is null and the ticket holds the sentence of a kind the field
-/// does not admit and no other citation problem, so a stage's kinds are asked as a field's are.
-/// The entry under the `cold_refill` key of `warm-takeover`, a class the frame excludes for that
-/// field, is cited with the kind `model`, which `cold_refill` does not admit: the ticket holds the
-/// identity sentence and no other citation problem, so the class is asked ahead of the kind.
+/// does not admit, alone of the forms [`citation_problems`] reads, so a stage's kinds are asked
+/// as a field's are. The entry under the `cold_refill` key of `warm-takeover`, a class the frame
+/// excludes for that field, is cited with the kind `model`, which `cold_refill` does not admit:
+/// the ticket holds the identity sentence, alone of those forms, so the class is asked ahead of
+/// the kind.
 ///
 /// The commit of each campaign pinned at 7 registers the term of the key it cites, the row's
 /// class, its field and `all`, also in the rows that are refused, so the citation alone decides
@@ -2468,21 +2502,26 @@ fn a_target_resolves_under_a_class_the_frame_measures_its_field_with_alone() {
 /// Above [`LAST_TARGETLESS`], the frame that decides whether a target's field is defined, and
 /// which kinds its term admits, is the one [`cited`] is given: the frame the citing campaign is
 /// judged under. No other frame decides: not the one the cited receipt was written under, and
-/// not the committed record.
+/// not the committed record. The cited receipt's own policy version decides nothing either.
 ///
-/// One report under the committed frame writes four cells of class [`WARM`]: `rto` and the stage
-/// `detection` with hardware evidence, `origin_demand` with simulation evidence, and `bind_rate`,
-/// whose entry holds no kind. Each row cites one cell of that receipt, or of a copy that changes
-/// one entry, in two direct calls of [`cited`]: under the committed frame and under a copy of it
-/// with one edit. The target, and so the bytes cited, is the same in both calls.
+/// One report under the committed frame, and under records whose policy states version 6, writes
+/// four cells of class [`WARM`]: `rto` and the stage `detection` with hardware evidence,
+/// `origin_demand` with simulation evidence, and `bind_rate`, whose entry holds no kind. The
+/// receipt states version 6 as its policy. Each row cites one cell of that receipt, or of a copy
+/// that changes one entry, in two direct calls of [`cited`]: under the committed frame and under
+/// a copy of it with one edit. The target, and so the bytes cited, is the same in both calls.
 ///
 /// The `origin_demand` entry resolves under the committed frame, whose term admits `simulation`,
 /// and reads the sentence of a kind its field does not admit where the term is cut to `hardware`.
-/// The `rto` entry resolves under the committed frame and is no cell identity where the fields
-/// hold no `rto`. An entry of the kind `hardware` under the `bind_rate` key is no cell identity
-/// under the committed frame and resolves where the fields hold a `bind_rate` that admits
-/// `hardware`. That rejects a test that reads the frame the cited receipt names or that receipt's
-/// columns, one that reads the committed record, and one that holds a table of its own.
+/// Under the same key an entry of the kind `hardware` resolves under the committed frame, whose
+/// term admits both kinds, and reads that sentence for the key's evidence word `simulation` where
+/// the term is cut to `hardware`. The `rto` entry resolves under the committed frame and is no
+/// cell identity where the fields hold no `rto`. An entry of the kind `hardware` under the
+/// `bind_rate` key is no cell identity under the committed frame and resolves where the fields
+/// hold a `bind_rate` that admits `hardware`. That rejects a test that reads the frame the cited
+/// receipt names or that receipt's columns, one that reads the committed record, one that holds a
+/// table of its own, and one that goes by the policy version of the cited receipt in the place of
+/// the citing campaign's.
 ///
 /// The last edit gives the frame a field `detection` that admits `simulation` beside the stage
 /// `detection`, which admits `hardware`. Under either frame the report's `detection` entry
@@ -2491,7 +2530,11 @@ fn a_target_resolves_under_a_class_the_frame_measures_its_field_with_alone() {
 /// look-up that reads the fields first.
 #[test]
 fn a_target_is_held_to_the_terms_of_the_frame_the_campaign_is_judged_under() {
-    let (records, log) = scored(None, &[&warm_idle()]);
+    let whole = |version: u64| Value::Integer(Integer::from(version));
+    let sixth = |policy: &mut Value| {
+        object(policy).insert("version", whole(6));
+    };
+    let (records, log) = scored(Some(&sixth), &[&warm_idle()]);
     let mut judged = Comparison::new(&records);
     let listed = [
         ("rto", "hardware"),
@@ -2503,6 +2546,11 @@ fn a_target_is_held_to_the_terms_of_the_frame_the_campaign_is_judged_under() {
         judged.cell(field, kind, "h1", None, &[]);
     }
     let held = report(&mut judged, &records, &log);
+    assert_eq!(
+        at(at(&held, "policy"), "version"),
+        &whole(6),
+        "the policy version the cited receipt states"
+    );
     let mut keys = HashMap::new();
     for (key, entry) in members(at(&held, "cells")).iter() {
         let field = string(
@@ -2548,6 +2596,12 @@ fn a_target_is_held_to_the_terms_of_the_frame_the_campaign_is_judged_under() {
         &key_of("detection"),
     ))
     .insert("evidence", word("simulation"));
+    let mut worded = held.clone();
+    object(at_mut(
+        at_mut(&mut worded, "cells"),
+        &key_of("origin_demand"),
+    ))
+    .insert("evidence", word("hardware"));
     let committed = records.get(RecordKind::Frame).document();
     let edited = |edit: &dyn Fn(&mut Object)| {
         let mut frame = committed.clone();
@@ -2590,6 +2644,13 @@ fn a_target_is_held_to_the_terms_of_the_frame_the_campaign_is_judged_under() {
         (
             "origin_demand",
             &held,
+            ("origin_demand cut to hardware", &narrowed),
+            resolves("origin_demand"),
+            unadmitted("origin_demand", "simulation"),
+        ),
+        (
+            "origin_demand",
+            &worded,
             ("origin_demand cut to hardware", &narrowed),
             resolves("origin_demand"),
             unadmitted("origin_demand", "simulation"),
@@ -3473,9 +3534,11 @@ fn policy_at(version: u64) -> (Records, Value) {
 }
 
 /// The id takes the target under every policy pin above [`LAST_TARGETLESS`] and under none at or
-/// below it, and so does a citation take two conditions: that the entry hold a listed evidence
-/// kind, and that the key name a campaign as a nonempty text. A campaign whose own pin is 5 derives the
-/// seven-part id though it cites a target, and one whose own pin is 8 the ten-part id: each is
+/// below it, and so does a citation take its further conditions. The case holds four of them:
+/// that the entry hold a listed evidence kind, that the key name a campaign as a nonempty text,
+/// that the judging frame define the key's field, and that the frame's term admit the entry's
+/// kind. A campaign whose own pin is 5 derives the seven-part id though it cites a target, and
+/// one whose own pin is 8 the ten-part id: each is
 /// judged under its own records, resolves its target and holds no reason on its id. That rejects a
 /// derivation that takes the target at version 7 alone, and one that leaves it out at version 6
 /// alone.
@@ -3483,9 +3546,9 @@ fn policy_at(version: u64) -> (Records, Value) {
 /// Each campaign then cites one more receipt, which names no campaign and holds, under [`TARGET`]
 /// with a null campaign, an entry of a verdict alone. Neither id draws a reason. Under the pin of 5
 /// the target resolves on that key. Under the pin of 8 the target is null and the ticket names the
-/// entry as unjudged. That rejects either condition under every version, a call that passes a fixed
-/// answer, a gate at version 7 alone, and a test of the key's campaign ahead of the entry's, which
-/// would name the key in the entry's place.
+/// entry as unjudged. That rejects either of the first two conditions under every version, a call
+/// that passes a fixed answer, a gate at version 7 alone, and a test of the key's campaign ahead of
+/// the entry's, which would name the key in the entry's place.
 ///
 /// Each campaign's first report is made again over a commit that holds no record of a registered
 /// target. Under the pin of 5 the whole receipt stands and the record is not read; under the pin
@@ -3495,10 +3558,15 @@ fn policy_at(version: u64) -> (Records, Value) {
 /// Each campaign last cites two cells of one more receipt: a key of the field `bind_rate`, which
 /// the frame defines neither as a field nor as a stage, over an entry of a listed verdict and
 /// kind, and [`TARGET`] over an entry of the kind `model`, which the frame's `rto` does not admit.
-/// Under the pin of 5 both targets resolve. Under the pin of 8 both are null, and the ticket holds
-/// one citation problem for each: the first key is no cell identity, and the second entry is of a
-/// kind its field does not admit. That rejects a test of the frame's terms under every version,
-/// one that leaves version 6 alone out, and one at version 7 alone.
+/// Under the pin of 5 both targets resolve, and neither receipt holds a reason on the id. Under the
+/// pin of 8 both are null, and of the forms [`citation_problems`] reads the ticket holds one
+/// sentence for each: the first key is no cell identity, and the second entry is of a kind its
+/// field does not admit. That rejects a test of the frame's terms under every version,
+/// one that leaves version 6 alone out, and one at version 7 alone. Under the pin of 8 the
+/// campaign's file holds the id of [`TARGET`]'s term, so the receipt that cites the `bind_rate` key
+/// names the id that [`worked`] gives for `warm-takeover`, `bind_rate` and `all`, and the receipt
+/// that cites [`TARGET`] holds no reason on the id. That rejects a report that makes no comparison
+/// of the id where the frame lacks the target's field.
 #[test]
 fn the_id_and_the_citation_take_the_target_s_rules_above_the_last_targetless_version_alone() {
     let (five, five_log) = policy_at(5);
@@ -3594,11 +3662,21 @@ fn the_id_and_the_citation_take_the_target_s_rules_above_the_last_targetless_ver
             TARGET.as_str(),
             literal(r#"{"evidence": "model", "verdict": "inconclusive"}"#),
         );
+        // The id that the `bind_rate` key derives: its stratum `recovery` is no phase.
+        let renamed = worked(
+            records,
+            &[COMMIT, PATCH, BASE, PATCH, WARM, "bind_rate", "all"],
+        );
+        let misnamed = format!("{ID_MISMATCH}{renamed}, the one its records and revision derive");
         let rows = [
-            (unframed.clone(), no_cell_identity(&unframed)),
-            (TARGET.clone(), kind_unadmitted("rto", "model")),
+            (
+                unframed.clone(),
+                no_cell_identity(&unframed),
+                vec![misnamed],
+            ),
+            (TARGET.clone(), kind_unadmitted("rto", "model"), Vec::new()),
         ];
-        for (cell, problem) in rows {
+        for (cell, problem, on_id) in rows {
             campaign.cite(Some(&marked));
             target_mut(&mut campaign).insert("cell", word(&cell));
             let receipt = report(&mut campaign, records, log);
@@ -3608,12 +3686,16 @@ fn the_id_and_the_citation_take_the_target_s_rules_above_the_last_targetless_ver
                 target => Some(string(at(target, "cell"))),
             };
             let expected = if resolves {
-                (Some(cell.clone()), Vec::new())
+                (Some(cell.clone()), Vec::new(), Vec::new())
             } else {
-                (None, vec![problem])
+                (None, vec![problem], on_id)
             };
             assert_eq!(
-                (found, citation_problems(&reasons_of(ticket))),
+                (
+                    found,
+                    citation_problems(&reasons_of(ticket)),
+                    id_reasons(&receipt)
+                ),
                 expected,
                 "a policy pin of {version}: {cell}"
             );

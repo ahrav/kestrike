@@ -160,22 +160,25 @@ pub fn authority_gaps(
     Ok(gaps)
 }
 
-/// The term that a cell key names: the key's class, field and stratum, with the campaign the key
-/// names.
+/// The term that a cell key names: the key's class, field and stratum, with the campaign and the
+/// evidence word the key names.
 pub(super) struct Term {
     /// The key's `campaign` value.
     campaign: Value,
+    /// The key's `evidence` value.
+    evidence: Value,
     /// The key's `class`, `field` and `stratum` in that order, as the key spells them.
     pub(super) words: [Text; 3],
 }
 
 /// `term` reads the term that the cell key `cell` names. It returns `Ok(None)` for a key whose
 /// [`identity_values`] are empty, whose `class`, `field` or `stratum` is no [`text()`], or whose class
-/// is none of [`CLASSES`]. The term's words and campaign are the decoded key's own values, moved
-/// out of it.
+/// is none of [`CLASSES`]. The term's words, its campaign and its evidence word are the decoded
+/// key's own values, moved out of it.
 ///
 /// `term` is the test of the form of a key's class, field and stratum, and it carries the key's
-/// `campaign` as the key holds it. A report applies `term` to the cell of the campaign's own
+/// `campaign` and `evidence` as the key holds them, with no test of either. A report applies
+/// `term` to the cell of the campaign's own
 /// target, with no file read, for what [`campaign_id`](super::campaign_id) takes from a target. An
 /// id that takes its target, that of a campaign whose own policy pin stands above
 /// `LAST_TARGETLESS`, uses the class, the field and the projected stratum of a key that names a
@@ -186,8 +189,9 @@ pub(super) struct Term {
 /// above that version it asks the frame the campaign is judged under. It refuses a key whose field
 /// that frame defines neither as a stage nor as a field, a key whose class the frame excludes for
 /// its field, where the row classes name the field without the class or the field is warm-only and
-/// the class the cold one, and an entry whose kind the frame's term does not admit. `term` reads no
-/// frame, so none of those tests changes a term or an id. Dropping the parsed
+/// the class the cold one, and an entry whose kind, or a key whose evidence word, the frame's term
+/// does not admit. `term` reads no frame, so none of those tests changes a term or an id.
+/// Dropping the parsed
 /// key recurses through its levels, as [`identity_values`] states.
 ///
 /// # Errors
@@ -208,8 +212,10 @@ pub(super) fn term(cell: &Text) -> Result<Option<Term>, Refusal> {
         return Ok(None);
     }
     let campaign = named.remove("campaign").unwrap_or(Value::Null);
+    let evidence = named.remove("evidence").unwrap_or(Value::Null);
     Ok(Some(Term {
         campaign,
+        evidence,
         words: [class, field, stratum],
     }))
 }
@@ -222,9 +228,10 @@ pub(super) fn term(cell: &Text) -> Result<Option<Term>, Refusal> {
 /// for a campaign whose own policy pin names a version above `LAST_TARGETLESS`, and `None` stands
 /// for every other campaign. The problems below that name `Some` are problems of such a campaign
 /// alone, and with `None` `cited` reads no frame. `cited` takes the mode and the frame as its
-/// caller gives them, and a report derives both from the campaign's pin and the records it judges
-/// under. `cited` reads the stages, the fields and `comparison.row_classes` from that one value,
-/// so the terms and the list it asks are one frame's.
+/// caller gives them: a report derives both from the campaign's pin and the records it judges
+/// under, and a direct caller passes a frame that the frame's check accepted. `cited` reads the
+/// stages, the fields and `comparison.row_classes` from that one value, so the terms and the list
+/// it asks are one frame's.
 ///
 /// A citation shows that the receipt's bytes match the `sha256` in `target.receipt` and that the
 /// receipt and the cell pass the checks below. `cited` takes `campaign_sha256` from the receipt and
@@ -232,8 +239,10 @@ pub(super) fn term(cell: &Text) -> Result<Option<Term>, Refusal> {
 /// the receipt's own claim about its campaign. The receipt stands at its own word: an entry that
 /// holds a listed verdict and a listed evidence kind passes the entry's test whoever wrote it, and
 /// a key and a receipt that name one campaign text agree with each other and show no more of the
-/// entry's origin. The tests of the frame show that the citing frame defines what the key and the
-/// entry name. They do not show that the receipt is genuine.
+/// entry's origin. The tests of the frame show that the citing frame defines the key's field, does
+/// not exclude the key's class for that field, and admits the key's evidence word and the entry's
+/// kind. They show nothing of the key's other values, and they do not show that the receipt is
+/// genuine.
 ///
 /// The problems, in order: a null target; the problem [`evidence_problem`] gives for the target's
 /// `receipt`; bytes [`parse()`] refuses; a receipt that is no object, whose `envelope` differs from
@@ -242,12 +251,12 @@ pub(super) fn term(cell: &Text) -> Result<Option<Term>, Refusal> {
 /// is no [`text()`], or whose class is none of [`CLASSES`]; an entry that is no object, whose `verdict`
 /// is none of [`VERDICT_NAMES`] or, with `Some`, whose `evidence` is none of [`EVIDENCE`]; with
 /// `Some`, a key whose `campaign` is no [`text()`]; a key's `campaign` unequal to the
-/// receipt's, null where the receipt holds none; and then, with `Some`, the three tests of the
+/// receipt's, null where the receipt holds none; and then, with `Some`, the four tests of the
 /// frame: a key whose field the frame defines neither as a stage nor as a field; a key whose class
 /// the frame excludes for its field: the list names the field without the class, or the field
-/// is warm-only and the class is the cold one, whether or not the list names the field; and last
-/// an entry whose kind the frame's term of that name does not admit. A target reads the sentence
-/// of the first check it fails.
+/// is warm-only and the class is the cold one, whether or not the list names the field; an entry
+/// whose kind the frame's term of that name does not admit; and last a key whose evidence word
+/// that term does not admit. A target reads the sentence of the first check it fails.
 /// [`parse()`] refuses a receipt nested past
 /// [`crate::json::MAX_DEPTH`] levels or holding an integer of more than 4,300 digits
 /// (`json::MAX_INTEGER_DIGITS`).
@@ -263,7 +272,7 @@ pub(super) fn term(cell: &Text) -> Result<Option<Term>, Refusal> {
 /// stands in both modes and reads a receipt with no `campaign` as naming null, so with `None` a
 /// null in the key resolves against such a receipt.
 ///
-/// The three tests of the frame stand behind the comparison of the campaigns. The first is
+/// The four tests of the frame stand behind the comparison of the campaigns. The first is
 /// `frame_term` of `columns.rs` on the key's field: the frame's stage of that name, else its
 /// field. A key whose field the frame defines as neither reads as no cell identity, the sentence
 /// of a key with no term. The test asks the two tables alone, so a term with no row in the
@@ -279,18 +288,20 @@ pub(super) fn term(cell: &Text) -> Result<Option<Term>, Refusal> {
 /// frame has a row for the field or holds a bound on it. The refused key reads as no cell
 /// identity as well.
 ///
-/// The third is `admits_kind` of `cell.rs` on the term the first test found and on the entry's
-/// `evidence`: the question [`judge_cell`](super::judge_cell) asks before it marks an entry. An
-/// entry whose kind the term does not admit reads the sentence `judge_cell` gives such a cell,
-/// with the key's field and the entry's kind. The kind is held to the frame's term, and not to
-/// the evidence word of the key: a report writes one kind into both, so that comparison would
-/// refuse nothing a report writes.
+/// The third and the fourth are `admits_kind` of `cell.rs` on the term the first test found: the
+/// question [`judge_cell`](super::judge_cell) asks before it marks an entry. The third asks it
+/// of the entry's `evidence` and the fourth of the evidence word of the key. Each refusal reads
+/// the sentence `judge_cell` gives a cell whose kind its field does not admit, with the key's
+/// field and the value the test refused. No term admits a word that is no text, and the sentence
+/// then holds the word as [`str_of`] writes it. The key's word and the entry's kind are each held
+/// to the term and are not compared with each other, since a report writes one kind into both.
 ///
 /// The frame is the citing campaign's, whatever frame the cited receipt was written under: the
 /// receipt is the one file `cited` opens. A report under that frame finds a cell's term by the
-/// same look-up and asks the same question of it before it writes a kind, so the first and the
-/// third test refuse no entry such a report marked. An entry they refuse was written or edited
-/// by hand, or written under another frame record.
+/// same look-up and asks the same question of the cell's kind before it writes that kind into the
+/// entry and the key, so the first, the third and the fourth test refuse no entry such a report
+/// marked. An entry they refuse was written or edited by hand, or written under another frame
+/// record.
 ///
 /// The test of the form of the key's class, field and stratum is `term`, which a report applies to
 /// the same text: a key that names a term is a key whose class, field and projected stratum
@@ -403,6 +414,13 @@ pub fn cited(target: &Value, frame: Option<&Value>) -> Result<Result<Object, Tex
         }
         if !admits_kind(term, kind, ["the term", "the term's evidence"])? {
             return Ok(Err(unadmitted(field, kind)));
+        }
+        let worded = match &named.evidence {
+            Value::String(word) => admits_kind(term, word, ["the term", "the term's evidence"])?,
+            _ => false,
+        };
+        if !worded {
+            return Ok(Err(unadmitted(field, &str_of(&named.evidence))));
         }
     }
     let mut citation = Object::new();

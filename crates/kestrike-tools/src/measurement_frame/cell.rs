@@ -138,8 +138,9 @@ pub(super) fn contains(container: &Value, item: &Text, what: &str) -> Result<boo
 
 /// `admits_kind` tells whether `term`, a field or a stage of a frame, admits evidence of `kind`:
 /// whether [`contains`] finds `kind` in the term's `evidence`. [`judge_cell`] asks it for a cell,
-/// the columns for a row and [`cited`](super::cited) for a target's entry. `what` names the term
-/// and then its `evidence` in the faults, so each caller keeps its own words.
+/// the columns for a row and [`cited`](super::cited) for a target's entry and for the evidence
+/// word of the target's key. `what` names the term and then its `evidence` in the faults, so each
+/// caller keeps its own words.
 ///
 /// # Errors
 ///
@@ -149,9 +150,11 @@ pub(super) fn admits_kind(term: &Value, kind: &Text, what: [&str; 2]) -> Result<
     contains(member(term, "evidence", what[0])?, kind, what[1])
 }
 
-/// The sentence for evidence of `kind` under `field`, whose term does not admit that kind: the
-/// reason of the entry [`judge_cell`] returns for such a cell, and the citation problem
-/// [`cited`](super::cited) gives for such an entry.
+/// The sentence for evidence of `kind` under `field`, whose term does not admit that kind.
+/// [`judge_cell`] gives it as the reason of a cell whose own kind its field does not admit; the
+/// entry it returns for that cell holds no kind. [`cited`](super::cited) gives it as a citation
+/// problem, for a campaign above the last targetless version, where the cited entry itself holds
+/// such a kind or the cited key holds such an evidence word.
 pub(super) fn unadmitted(field: &Text, kind: &Text) -> Text {
     text!(
         "field ",

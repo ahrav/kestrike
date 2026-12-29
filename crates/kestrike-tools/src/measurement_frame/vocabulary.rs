@@ -221,11 +221,12 @@ pub const NO_PATCH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495
 /// policy pin names a later version derives its id from its target's class, field and projected
 /// stratum as well, and its target resolves only on an entry that holds an evidence kind, under a
 /// key that names a campaign as a nonempty text, whose field the judging frame defines as a field
-/// or as a stage, whose class that frame does not exclude for the field, and over an entry whose
-/// kind the frame's term admits, as [`cited`](super::cited) states: the frame's row classes do not
-/// name the field without the class, and the field is no warm-only one under the cold class. Such a
-/// campaign that names a target stands only where its measured commit registers that term at
-/// [`CLAIMED_IMPROVEMENT`], as [`unregistered`](super::campaign::unregistered) states.
+/// or as a stage, and whose class that frame does not exclude for the field: the frame's row
+/// classes do not name the field without the class, and the field is no warm-only one under the
+/// cold class. The frame's term of that name must also admit the entry's kind and the key's
+/// evidence word, as [`cited`](super::cited) states. Such a campaign that names a target stands
+/// only where its measured commit registers the target's term at [`CLAIMED_IMPROVEMENT`], as
+/// [`unregistered`](super::campaign::unregistered) states.
 pub(super) const LAST_TARGETLESS: u64 = 6;
 
 /// The repository path at which a commit can register a term: one JSON object of exactly the
