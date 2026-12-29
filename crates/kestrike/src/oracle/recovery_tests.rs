@@ -1771,7 +1771,8 @@ fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
 /// the reading of A is the live-only member's. With that cover refused the
 /// end is the live-only B's. Without the end, with a cover of version four
 /// alone, and with a second attempt at A that the cover leaves, one order
-/// explains both.
+/// explains both. B's early end asks the same of the cover where T1 never
+/// reads B.
 ///
 /// The same holds where the tenure restores A, which T0 attempted at version
 /// three without the witness as well, and where T1 dropped the cut and the
@@ -1865,6 +1866,13 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
         let expected = fails.then(|| (revived, read.expect("the hit of A").op));
         assert_eq!(failed, expected, "{case}, dropped");
     }
+    let mut s = captured(OMITS);
+    OF_A(&mut s);
+    attempt_of_b(&mut s, 4, Some(100));
+    EITHER(&mut s);
+    hit_at(&mut s, 1);
+    let read = Due::LiveOnly(ActionKind::Lookup);
+    judges("a cover of both, B ended and never read", &s.finish(), read);
 }
 
 /// A removal of a live-only entry's label in T1, which restores nothing of
@@ -2455,7 +2463,10 @@ fn an_end_that_nothing_else_explains_selects_a_resident_member() {
         }),
         ("inside a cover, B published and read", |s, cause, read| {
             witnessed_attempt(s, None);
+            s.publish(J, C, BODY);
+            s.captured(RECOVERED, (J, C), super::tenure_golden::CUT, (0, 2));
             recovers(s);
+            restore_c(s);
             let mut cover = s.begin_invalidate(K);
             cover.set_covers(Cover::Range { lo: 1, hi: 2 });
             let shown = ends_and_reads(s, cause, read);
@@ -2814,9 +2825,10 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
 /// may have landed ahead of it, and a second capture row of the cut behind
 /// the attempt can hold it: both keep A owed.
 ///
-/// An acknowledged publication behind the capture did land. Beside it no
-/// witness makes A live-only, and it explains a hit that would otherwise
-/// show that a timed-out cover of the captured version removed nothing.
+/// An acknowledged publication or replacement behind the capture did land.
+/// Beside it no witness makes A live-only, and it explains a hit that would
+/// otherwise show that a timed-out cover of the captured version removed
+/// nothing.
 #[test]
 fn a_publication_invoked_behind_the_capture_is_not_the_cuts_member() {
     use super::tenure_golden::{CUT, T1};
@@ -2835,6 +2847,11 @@ fn a_publication_invoked_behind_the_capture_is_not_the_cuts_member() {
         let mut publication = s.begin_publish(K, A, BODY, None);
         publication.set_version(2);
         s.close(publication, Some(ACK));
+    };
+    const REPLACES: Rows = |s| {
+        let mut replacement = s.begin_replace(K, A, BODY);
+        replacement.set_version(2);
+        s.close(replacement, Some(ACK));
     };
     const MAY_COVER_AND_HIT: Rows = |s| {
         invalidate_version(s, 1, TIMED_OUT);
@@ -2867,6 +2884,13 @@ fn a_publication_invoked_behind_the_capture_is_not_the_cuts_member() {
             "witnessed, republished, omitted",
             WITNESSED,
             REPUBLISHES,
+            OMITS,
+            Due::Lost,
+        ),
+        (
+            "witnessed, republished by a replacement, omitted",
+            WITNESSED,
+            REPLACES,
             OMITS,
             Due::Lost,
         ),
