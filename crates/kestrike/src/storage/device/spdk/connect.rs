@@ -256,6 +256,10 @@ pub fn connect_single_fresh<'l, N: Native>(
 /// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::Authority` with the admission's refusal, and
 /// with `AdmissionError::Binding` for a record of another entry than `entry`.
 #[cfg(any(test, kestrike_lab))]
+#[cfg_attr(
+    not(any(test, feature = "measure")),
+    expect(dead_code, reason = "the measuring program alone lends a range")
+)]
 pub(crate) fn admit_lent(
     host: &Host,
     lock: &OwnerLock,
@@ -282,6 +286,10 @@ pub(crate) fn admit_lent(
 ///
 /// As [`connect_single_fresh`]. On [`ConnectError::Attach`] the seat is dropped, and its holder frees the range.
 #[cfg(any(test, kestrike_lab))]
+#[cfg_attr(
+    not(any(test, feature = "measure")),
+    expect(dead_code, reason = "the measuring program alone lends a range")
+)]
 pub(crate) fn connect_lent<'l, N: Native>(
     host: &Host,
     lock: &'l OwnerLock,
