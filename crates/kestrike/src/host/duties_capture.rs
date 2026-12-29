@@ -26,7 +26,8 @@
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   at most the policy's `defer_blocks` blocks from that read's cut ([`SuffixLog::blocks_from`]). The deferred
 //!   start restarts the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
-//!   ([`Owner::checkpoint_current`]), and leaves the pass idle. So between deferrals the age a report carries counts
+//!   ([`Owner::checkpoint_current`]), both at the turn's sample (TURN-SAMPLE in `duties.rs`), and leaves the pass
+//!   idle. So between deferrals the age a report carries counts
 //!   up to one ceiling while the checkpoint remains current. The age keeps counting while the duty awaits a view
 //!   that reads the tenure's record, as in a store outage.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
@@ -361,7 +362,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// The caller passes a policy from [`CapturePolicy::new`] with no pass started and no changed bytes fed, built
     /// at a turn time of the owner's turn clock: the duties give the policy each turn's `now`, in microseconds,
-    /// times 1,000. `budget` is the capture's own headroom, held apart from the policy's side-list charge, which
+    /// times 1,000. A pass's start, its pacing and its retry are each due on that sample, the reading of the turn's
+    /// start, and so can come one turn late (TURN-SAMPLE in `duties.rs`). The windows of the journal's block rate
+    /// and the times measured of a pass, on which a publication ahead and a pass's press are decided, each span
+    /// two such samples, and so does the flag `moving` of `Pace::sample`, whether the log's head rose within the
+    /// last view period, which with the blocks a pass lets in picks how many blocks ahead of a turning log's
+    /// capacity a pass starts: a pause in either turn moves an estimate by that pause and can keep the flag set
+    /// for a head that last rose up to that pause longer ago than the view period, and none of them judges a
+    /// lease, a deadline or a stamp.
+    /// `budget` is the capture's own headroom,
+    /// held apart from the policy's side-list charge, which
     /// [`CapturePolicy::new`] took from the engine budget; the checks charge copies of it, so each pass reuses it.
     /// The tenure keeps the chunks of its last walk's copy and the unit buffers of its last stage between passes,
     /// inside that headroom, so the next walk and the next encode write into memory they already hold.
