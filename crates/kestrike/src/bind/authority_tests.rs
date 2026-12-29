@@ -8742,45 +8742,72 @@ fn the_rule_judges_owner_and_mode_on_the_directory_its_walk_opened() {
     );
 }
 
-/// Behind its walk the directory check holds the saved path's own entry to the directory the lock holds by
-/// device and inode, and not by its kind alone. An act behind the walk and ahead of that reading moves the
-/// locked directory aside and puts another private directory of the same user at the saved path. The walk
-/// ended at the locked directory, so the comparison of its descriptor with the lock's holds, and the entry at
-/// the saved path is a directory and no link: the check refuses by that entry's identity. A check that read
-/// the saved path's entry to refuse a link alone would admit.
+/// Behind its walk the directory check reads the saved path's own entry and holds it to the directory the lock
+/// holds by device and inode, for a lock whose given path is its saved path as for every other. The lock is
+/// taken by its canonical path, so the check walks one path. An act behind the walk and ahead of that reading
+/// moves the locked directory aside and puts another entry at the saved path: once a link to the moved
+/// directory, once another private directory of the same user. The walk ended at the locked directory, so the
+/// comparison of its descriptor with the lock's holds in both, and the check refuses each by the saved path's
+/// own entry. A check that read that entry only where the given path is another path would admit both, and
+/// one that read it to refuse a link alone would admit the second.
 #[test]
 fn the_directory_check_holds_the_saved_path_s_own_entry_to_the_locked_directory_by_identity() {
-    use std::os::unix::fs::DirBuilderExt;
-    let setup = Setup::new();
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let mut setup = Setup::new();
     let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let canonical = fs::canonicalize(&setup.state).unwrap();
+    setup.lock = super::fixture::acquired_once_free(&setup.root).unwrap();
+    setup.lock = super::fixture::acquired_once_free(&canonical).unwrap();
+    let by_its_saved_path = setup.lock.named() == setup.lock.state_dir();
     let at_its_path = setup.lock.check_authority_directory();
-    let aside = setup.state.with_extension("aside");
-    let ran = std::rc::Rc::new(std::cell::Cell::new(0_usize));
-    let (acted, from, to) = (std::rc::Rc::clone(&ran), setup.state.clone(), aside.clone());
-    let behind = super::replay_control::ahead_of("directoryIdentity", move || {
-        fs::rename(&from, &to).unwrap();
-        fs::DirBuilder::new().mode(0o700).create(&from).unwrap();
-        acted.set(acted.get() + 1);
-    });
-    let checked = setup.lock.check_authority_directory();
-    drop(behind);
-    let another = fs::symlink_metadata(&setup.state)
-        .map(|entry| (entry.is_dir(), entry.uid(), entry.mode() & 0o777))
-        .ok();
-    if aside.exists() {
-        fs::remove_dir(&setup.state).unwrap();
-        fs::rename(&aside, &setup.state).unwrap();
-    }
+    let aside = canonical.with_extension("aside");
+    let locked = setup.lock.directory().metadata().unwrap();
+    let place = |entry: &fs::Metadata| (entry.dev(), entry.ino());
+    let behind_the_walk = |a_link: bool| {
+        let ran = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let (acted, from, to) = (std::rc::Rc::clone(&ran), canonical.clone(), aside.clone());
+        let behind = super::replay_control::ahead_of("directoryIdentity", move || {
+            fs::rename(&from, &to).unwrap();
+            match a_link {
+                true => symlink(&to, &from).unwrap(),
+                false => fs::DirBuilder::new().mode(0o700).create(&from).unwrap(),
+            }
+            acted.set(acted.get() + 1);
+        });
+        let checked = setup.lock.check_authority_directory();
+        drop(behind);
+        let entry = fs::symlink_metadata(&canonical).unwrap();
+        let leads_to_the_lock =
+            fs::metadata(&canonical).is_ok_and(|end| place(&end) == place(&locked));
+        let stands = (entry.is_symlink(), entry.is_dir(), leads_to_the_lock);
+        match a_link {
+            true => fs::remove_file(&canonical).unwrap(),
+            false => fs::remove_dir(&canonical).unwrap(),
+        }
+        fs::rename(&aside, &canonical).unwrap();
+        (checked, ran.get(), stands)
+    };
+    let (linked, link_acts, a_link) = behind_the_walk(true);
+    let (replaced, directory_acts, another_directory) = behind_the_walk(false);
     assert_eq!(
-        (at_its_path, ran.get(), another),
-        (Ok(owner), 1, Some((true, owner, 0o700))),
-        "the premise: (the check with the locked directory at its saved path, the runs of the act behind \
-         the walk, the entry at the saved path behind the act: a directory, its owner, its mode)"
+        (by_its_saved_path, at_its_path),
+        (true, Ok(owner)),
+        "the premise: (the lock's given path is its saved path, the check with the locked directory at \
+         that path)"
     );
     assert_eq!(
-        checked,
-        Err(AdmissionError::StateDirectory),
-        "the check with another private directory put at the saved path behind its walk"
+        (link_acts, a_link, directory_acts, another_directory),
+        (1, (true, false, true), 1, (false, true, false)),
+        "the premise, with a link and then with another directory: (the runs of the act behind the walk, \
+         the entry at the saved path behind it: a link, a directory, whether it leads to the locked \
+         directory)"
+    );
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        (linked, replaced),
+        (refused, refused),
+        "(the check with a link to the locked directory put at the saved path behind its walk, the check \
+         with another private directory put there)"
     );
 }
 
