@@ -519,3 +519,407 @@ fn under_its_body_an_owner_stops_by_plan_and_ends_by_a_panic_with_fills_and_hits
         load.sent
     );
 }
+
+struct Quiet {
+    dir: std::path::PathBuf,
+    asks: bool,
+    leaks: bool,
+    began: [AtomicU64; 2],
+    ends: std::sync::Mutex<Vec<(usize, bool)>>,
+}
+
+impl Quiet {
+    fn new(asks: bool, leaks: bool) -> Self {
+        let dir =
+            crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-several", 0o700);
+        for owner in 0..2 {
+            let mut made = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+            made.create(dir.join(format!("owner.{owner}")))
+                .expect("the owner's state directory");
+        }
+        Self {
+            dir,
+            asks,
+            leaks,
+            began: [AtomicU64::new(0), AtomicU64::new(0)],
+            ends: std::sync::Mutex::default(),
+        }
+    }
+
+    fn begun(&self) -> [u64; 2] {
+        [0, 1].map(|owner| self.began[owner].load(Ordering::Acquire))
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl owner_body::Owner for Quiet {
+    type Platform = TestPlatform;
+    type Seat = Seat<Scripted>;
+    type Place = ();
+    type Env = Environment;
+    type Client = ();
+    type Returned<'l>
+        = ()
+    where
+        Self: 'l;
+    type Serial<'g>
+        = ()
+    where
+        Self: 'g;
+    type Refusal = String;
+
+    fn place(&self, _: usize, _: Kept) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
+        let state = self.dir.join(format!("owner.{owner}"));
+        OwnerLock::acquire(&state).map_err(|error| error.to_string())
+    }
+
+    fn storage(&self, _: usize) -> Result<Storage<TestPlatform>, String> {
+        Ok(crate::storage::warm_sim::storage(1))
+    }
+
+    fn env(&self) -> Environment {
+        Environment::detached()
+    }
+
+    fn arena(&self, _: usize) -> Result<BufferArena<TestPlatform>, String> {
+        Ok(registration_tests::new_arena())
+    }
+
+    fn serial(&self) {}
+
+    fn register<'a>(
+        &self,
+        _: usize,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        Ok(registration_tests::ready(env, arena))
+    }
+
+    fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
+        let earlier = self.began[held.owner].fetch_add(1, Ordering::AcqRel);
+        let asked = self.asks && held.owner == 1 && earlier == 0;
+        if self.leaks && asked {
+            std::mem::forget(held.registration.device_attached());
+        }
+        let mut requested = false;
+        while !held.stop.load(Ordering::Acquire) && !requested {
+            requested = asked && self.began[0].load(Ordering::Acquire) > 0;
+            std::thread::yield_now();
+        }
+        drop(held.seat);
+        Tenure {
+            label: Some(if requested {
+                Ended::Rerun
+            } else {
+                Ended::Stopped
+            }),
+            planned: true,
+            unpublished: None,
+            client: None,
+            returned: None,
+            proof: None,
+        }
+    }
+
+    fn watchdog(&self) -> Result<Watchdog, String> {
+        Ok(registration_tests::watchdog())
+    }
+
+    fn patience(&self) -> Duration {
+        Duration::from_millis(50)
+    }
+
+    fn room(&self, _: &mut (), _: Kept) -> bool {
+        true
+    }
+
+    fn refused(&self, owner: usize, step: Step, refusal: String) {
+        panic!("owner {owner} is refused at {step:?}: {refusal}");
+    }
+
+    fn ended(&self, owner: usize, end: owner_body::End) {
+        let whole = end.kept.is_none() && end.undo.is_none() && !end.unproven && !end.unwound;
+        self.ends.lock().unwrap().push((owner, whole));
+    }
+}
+
+fn leased_drive(case: &str) -> (Lender, ArenaRegistration<'static>) {
+    let (mut disk, entry) = held(case, 4);
+    let env = Box::leak(Box::new(Environment::detached()));
+    let arena = &*Box::leak(Box::new(registration_tests::new_arena()));
+    let mut registration = registration_tests::ready(env, arena);
+    disk.lease = Some(registration.device_attached());
+    (disk.registration, disk.ready) = (registration.id(), registration.readiness());
+    rooted(FORMAT, Slot::A);
+    rooted(FORMAT, Slot::B);
+    let head = HeadRead {
+        registration: &registration,
+        buffer: arena.acquire(PoolKind::ReadResponse).unwrap(),
+        units: PREFIX,
+        bound: Duration::from_secs(5),
+    };
+    let drive = Drive::over(disk, CONFIG, &entry, 2, head);
+    let drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    SCRIPT.with_borrow_mut(|script| {
+        script.medium = false;
+        script.media.clear();
+    });
+    (sectored(drive), registration)
+}
+
+struct Losing<'c>(Lender, &'c AtomicBool);
+
+impl crate::host::owners::Holding for Losing<'_> {
+    type Seat = Seat<Scripted>;
+
+    fn lend(&mut self, range: usize) -> Option<Seat<Scripted>> {
+        self.0.lend(range).ok()
+    }
+
+    fn waits(&self, range: usize) -> bool {
+        self.0.waits(range)
+    }
+
+    fn turn(&mut self, now_us: u64) -> Turn {
+        if self.1.load(Ordering::Acquire) {
+            self.0.shared.lost.store(true, Ordering::Release);
+        }
+        self.0.turn(now_us)
+    }
+
+    fn close(&mut self, now_us: u64) {
+        self.0.close(now_us);
+    }
+
+    fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
+        self.0.ended_proof(range)
+    }
+}
+
+fn looped<H>(
+    holder: H,
+    quiet: &Quiet,
+    mut turn: impl FnMut(&AtomicBool),
+) -> crate::host::owners::Ran<H>
+where
+    H: crate::host::owners::Holding<Seat = Seat<Scripted>>,
+{
+    use crate::host::owners::{Owned, Owners};
+    use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
+
+    let (clock, turns, stop) = (Cell::new(0_u64), Cell::new(0_u32), AtomicBool::new(false));
+    let words = [AtomicBool::new(false), AtomicBool::new(false)];
+    let cells = [0, 1].map(|_| crate::host::link::StatusCell::default());
+    let ranges = [0, 1].map(|owner| Owned {
+        stop: &words[owner],
+        cell: &cells[owner],
+    });
+    let terms = Terms {
+        backoff_us: BACKOFF_US,
+        cap_us: BACKOFF_CAP_US,
+        run_behind_us: 42_000_000,
+        start_us: 10_000_000,
+        tries: PUBLISH_TRIES,
+    };
+    let mut now_us = || {
+        clock.set(clock.get() + 100_000);
+        clock.get()
+    };
+    let mut park = || {
+        turns.set(turns.get() + 1);
+        assert!(
+            turns.get() < 4_000_000,
+            "the loop ends: {:?}",
+            quiet.begun()
+        );
+        turn(&stop);
+        std::thread::yield_now();
+    };
+    let owners = Owners {
+        holder,
+        ranges: &ranges,
+        policy: Policy::new(terms, None).unwrap(),
+        time: &crate::host::time_namespace::Source::INITIAL,
+        stop: &stop,
+        now_us: &mut now_us,
+        park: &mut park,
+    };
+    crate::host::several::bodies(owners, quiet).expect("the initial time namespace is admitted")
+}
+
+#[test]
+fn a_planned_stop_of_all_behind_one_owner_s_own_end_closes_the_drive_and_hands_back_the_boot_s_mark()
+ {
+    use crate::host::several::{Closed, close};
+
+    let setup = crate::bind::authority_tests::Setup::new();
+    let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
+    let (drive, registration) = leased_drive("several-stop");
+    let quiet = Quiet::new(true, false);
+    let ran = looped(drive.marked(laid), &quiet, |stop| {
+        stop.store(quiet.begun() == [1, 2], Ordering::Release);
+    });
+    assert_eq!(
+        (ran.over, &ran.held[..]),
+        (crate::host::owners::Over::Requested, &[][..])
+    );
+    assert_eq!(
+        quiet.begun(),
+        [1, 2],
+        "the owner that ended by its own request started again"
+    );
+    let mut ends = quiet.ends.lock().unwrap().clone();
+    ends.sort_unstable();
+    assert_eq!(ends, [(0, true), (1, true), (1, true)], "each end is whole");
+    assert_eq!(count(Call::Free), 4, "the stop frees every pair");
+    assert!(
+        matches!(
+            setup.lock.lay_boot_mark(BOOT),
+            Err(crate::bind::BootMarkRefusal::Taken)
+        ),
+        "premise: the boot's mark stands until the detach hands it back"
+    );
+    let Closed::Released { mark, .. } = close(ran, registration, &registration_tests::watchdog())
+    else {
+        panic!("a drive whose owners all ended whole is released");
+    };
+    assert_eq!(count(Call::Detach), 1);
+    setup
+        .lock
+        .lift_boot_mark(mark.expect("the detach hands back the mark"))
+        .unwrap();
+    assert!(
+        setup.lock.lay_boot_mark(BOOT).is_ok(),
+        "the next start of the boot lays its mark"
+    );
+}
+
+#[test]
+fn a_controller_s_loss_ends_every_owner_and_the_mark_is_handed_back_behind_a_proven_disable_alone()
+{
+    use crate::host::owners::Over;
+    use crate::host::several::{Closed, Held as Kept, close};
+
+    for proven in [true, false] {
+        let setup = crate::bind::authority_tests::Setup::new();
+        let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
+        let (drive, registration) = leased_drive(&format!("several-loss-{proven}"));
+        if !proven {
+            SCRIPT.with_borrow_mut(|script| script.registers.extend([(1, 1); 4_000]));
+        }
+        let (quiet, lost) = (Quiet::new(false, false), AtomicBool::new(false));
+        let ran = looped(Losing(drive.marked(laid), &lost), &quiet, |_| {
+            lost.store(quiet.begun() == [1, 1], Ordering::Release);
+        });
+        let crate::host::owners::Ran { over, holder, held } = ran;
+        let expected = if proven { Over::Closed } else { Over::Kept };
+        assert_eq!((over, &held[..]), (expected, &[][..]), "proven {proven}");
+        assert_eq!(
+            quiet.begun(),
+            [1, 1],
+            "proven {proven}: a closing drive lends no range again"
+        );
+        let mut ends = quiet.ends.lock().unwrap().clone();
+        ends.sort_unstable();
+        assert_eq!(
+            ends,
+            [(0, true), (1, true)],
+            "proven {proven}: each owner ended whole"
+        );
+        let ran = crate::host::owners::Ran {
+            over,
+            holder: holder.0,
+            held,
+        };
+        let closed = close(ran, registration, &registration_tests::watchdog());
+        let stands = matches!(
+            setup.lock.lay_boot_mark(BOOT),
+            Err(crate::bind::BootMarkRefusal::Taken)
+        );
+        match (proven, closed) {
+            (true, Closed::Released { mark, .. }) => {
+                assert!(
+                    stands && count(Call::Detach) == 1,
+                    "the detach hands the mark back"
+                );
+                setup
+                    .lock
+                    .lift_boot_mark(mark.expect("the drive kept the mark"))
+                    .unwrap();
+            }
+            (
+                false,
+                Closed::Kept {
+                    held: Kept::Loop, ..
+                },
+            ) => {
+                assert!(stands, "the mark of a kept drive stands");
+                assert_eq!((count(Call::Free), count(Call::Detach)), (0, 0));
+            }
+            (_, other) => panic!(
+                "proven {proven}: released {}",
+                matches!(other, Closed::Released { .. })
+            ),
+        }
+    }
+}
+
+#[test]
+fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_drive_and_the_boot_s_mark()
+ {
+    use crate::host::several::{Closed, Held as Kept, close};
+
+    let setup = crate::bind::authority_tests::Setup::new();
+    let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
+    let (drive, registration) = leased_drive("several-held");
+    let quiet = Quiet::new(true, true);
+    let mut behind = 0;
+    let ran = looped(drive.marked(laid), &quiet, |stop| {
+        behind += u32::from(!quiet.ends.lock().unwrap().is_empty());
+        stop.store(behind > 200, Ordering::Release);
+    });
+    assert_eq!(
+        (ran.over, &ran.held[..]),
+        (crate::host::owners::Over::Requested, &[1][..]),
+        "the loop names the owner whose registration kept a device"
+    );
+    assert_eq!(
+        quiet.begun(),
+        [1, 1],
+        "the held owner starts no more in 200 turns, twenty seconds of the loop's clock"
+    );
+    let mut ends = quiet.ends.lock().unwrap().clone();
+    ends.sort_unstable();
+    assert_eq!(ends, [(0, true), (1, false)]);
+    let closed = close(ran, registration, &registration_tests::watchdog());
+    assert!(matches!(
+        closed,
+        Closed::Kept {
+            held: Kept::Owners,
+            ..
+        }
+    ));
+    assert_eq!(
+        count(Call::Detach),
+        0,
+        "a drive with a held owner stays attached"
+    );
+    assert!(
+        matches!(
+            setup.lock.lay_boot_mark(BOOT),
+            Err(crate::bind::BootMarkRefusal::Taken)
+        ),
+        "the mark stands"
+    );
+}
