@@ -22,8 +22,8 @@ use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::{OWNER, collect, payload, sourced_client};
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::net::{
-    Client, FRAGMENT_LEN, Header, Kind, Outcome as Fetched, PrepareRefused, Releases, RequestId,
-    SessionState, UploadOutcome,
+    Client, FRAGMENT_LEN, FragmentGeometry, Header, Kind, Outcome as Fetched, PrepareRefused,
+    Releases, RequestId, SessionState, UploadOutcome,
 };
 use crate::storage::device::sim::SimControl;
 use crate::storage::test_platform::TestPlatform;
@@ -131,8 +131,15 @@ impl Transfer<'_> {
             );
             self.prepared = prepared.is_ok();
         }
-        for piece in (self.object.chunks(FRAGMENT_LEN as usize)).skip(self.supplied) {
-            if !self.prepared || client.supply(put, self.supplied as u32, piece).is_err() {
+        let total = self.object.len() as u64;
+        while let Some(first) = client.put_first(put).filter(|_| self.prepared) {
+            let next = self.supplied as u32;
+            if u64::from(next) >= FragmentGeometry::cut_fragments(first, total) {
+                break;
+            }
+            let range = FragmentGeometry::cut_fragment(first, next, total);
+            let piece = &self.object[range.start as usize..range.end as usize];
+            if client.supply(put, next, piece).is_err() {
                 break;
             }
             self.supplied += 1;
@@ -196,7 +203,7 @@ fn served_over(object: &[u8], tick: TickConfig, rules: Vec<Rule>) -> (Vec<u8>, V
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let sourcing = crate::storage::owner_fixture::arena(4);
     let sources = crate::net::sources(&sourcing, 4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let rules = Chain::new(rules, &[], &MANIFEST).expect("rules inside the link's bounds");
     net.borrow_mut().set_rules(rules);
     let nonce = |nonce: &mut [u8; 16]| {
@@ -229,16 +236,23 @@ fn served_over(object: &[u8], tick: TickConfig, rules: Vec<Rule>) -> (Vec<u8>, V
     });
     let mut turns = Vec::new();
     let stop = AtomicBool::new(false);
+    let left = Cell::new(None::<u64>);
     let served = serve(
         &gate,
         owner,
         &stop,
         || {
-            let fetched =
-                (transfer.borrow_mut()).step(&mut outside.client.borrow_mut(), outside.now());
-            if let Some(outcome) = fetched {
-                assert_eq!(outcome, Fetched::Complete);
-                stop.store(true, Ordering::Release);
+            match left.get() {
+                None => {
+                    let fetched = (transfer.borrow_mut())
+                        .step(&mut outside.client.borrow_mut(), outside.now());
+                    if let Some(outcome) = fetched {
+                        assert_eq!(outcome, Fetched::Complete);
+                        left.set(Some(crate::net::owner_tests::RECEIPT_TURNS));
+                    }
+                }
+                Some(0) => stop.store(true, Ordering::Release),
+                Some(rounds) => left.set(Some(rounds - 1)),
             }
             outside.round()
         },

@@ -1,6 +1,6 @@
 /// Two incarnations of a single-reach owner share one controller. The lock
-/// tracks process custody. A stop proof, a quiet proof or the connect reset
-/// ends pending controller work.
+/// tracks process custody. A stop proof, a quiet proof or the disable in
+/// the connect ends pending controller work.
 module reopen {
   const BOUND: int
   pure val WINDOW = 3
@@ -49,7 +49,8 @@ module reopen {
   action detach = all {s.former == "stopped",
     moved({...s, former: "detached", lock: "free"})}
   /// Process exit releases the lock and closes the window. The command can
-  /// still land before a stop proof, quiet proof or connect reset ends it.
+  /// still land before a stop proof, a quiet proof or the disable
+  /// in the connect ends it.
   action crash = all {s.lock == "former",
     moved({...s, former: "crashed", lock: "free", oldUntil: NONE})}
   action takeLock = all {s.lock == "free", s.next == "idle",

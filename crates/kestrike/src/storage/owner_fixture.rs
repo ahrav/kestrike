@@ -13,7 +13,7 @@ use super::publish_tests::{TRIES, budget, index_config, storage_config, storage_
 use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header, framing};
 use super::remove::{InvalidateError, Invalidation};
 use super::volume_fixture::arena_with;
-pub(crate) use super::writable::INTERPOSE_BEFORE_REVALIDATION;
+pub(crate) use super::writable::{INTERPOSE_BEFORE_REVALIDATION, LENT};
 pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at, try_reserve_version};
 use crate::index::IndexConfig;
 use crate::index::Key;
@@ -486,6 +486,25 @@ pub(crate) fn storage_filling(read_ops: u32, fills: usize) -> Storage<TestPlatfo
         &[FIXTURE.slots],
         &[fills],
     )
+}
+
+/// The fixture supports `fills` concurrent fills of distinct keys.
+pub(crate) fn storage_filling_watched(
+    fills: usize,
+    slots: usize,
+    min_free_slots: usize,
+) -> Storage<TestPlatform> {
+    let shape = Shape { units: 512, slots };
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
+    config.lease_limit = config.lease_limit.max(2 * fills + 4);
+    config.volume.maintenance = None;
+    let allowance = 8 * largest_charge(&config);
+    let marks = floor_marks(&config, PUTS, allowance);
+    config.volume.maintenance = Some(super::VolumeWatermarks {
+        min_free_slots,
+        ..marks
+    });
+    sharded(&config, super::publish_tests::BATCH_MAX, &[slots], &[fills])
 }
 
 /// [`storage_filling`] at `read_ops` read records whose index keeps a fill record for each of `puts` PUTs and whose
@@ -1296,7 +1315,7 @@ pub(crate) fn write_holds(storage: &Storage<TestPlatform>) -> (Vec<(u64, u64)>, 
     let mut tables = access.tables();
     let extents = tables.extents();
     let holds = (extents.holds().iter())
-        .map(|held| (held.start, held.len))
+        .map(|held| (held.start_unit(), u64::from(held.len_units())))
         .collect();
     let units = extents.held_units();
     access.release();
@@ -1387,15 +1406,25 @@ impl Holders {
     }
 
     pub(crate) fn extent_count(&self) -> usize {
-        self.extents.len()
+        let slot_held =
+            |extent: &&super::conservation::Extent| extent.slot != super::conservation::LEFT_OUT;
+        self.extents.iter().filter(slot_held).count()
     }
 
     pub(crate) fn of_run(&self, (start, len): (u64, u32)) -> Vec<u32> {
         let end = start + u64::from(len);
         (self.extents.iter())
+            .filter(|extent| extent.slot != super::conservation::LEFT_OUT)
             .filter(|extent| extent.start < end && start < extent.start + extent.len)
             .map(|extent| extent.slot)
             .collect()
+    }
+
+    pub(crate) fn left_out(&self, (start, len): (u64, u32)) -> bool {
+        let end = start + u64::from(len);
+        (self.extents.iter())
+            .filter(|extent| extent.slot == super::conservation::LEFT_OUT)
+            .any(|extent| extent.start <= start && end <= extent.start + extent.len)
     }
 
     pub(crate) fn free(&self, run: (u64, u32)) -> bool {

@@ -727,6 +727,102 @@ pub(crate) fn owned(entry: &fs::Metadata, trusted: Trusted) -> bool {
     trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
 }
 
+impl Trusted {
+    /// `ruled` gives `read` a metadata check that applies [`owned`] with `self`. The callback supplies the
+    /// metadata; `ruled` uses `named` as the error path.
+    ///
+    /// # Errors
+    ///
+    /// A failed check takes precedence over the result of `read`: `ruled` then returns `Io` of kind
+    /// `InvalidData` carrying [`Unruled`]. Otherwise, `ruled` returns that result.
+    pub(crate) fn ruled<T>(
+        self,
+        named: &Path,
+        read: impl FnOnce(&dyn Fn(&fs::Metadata) -> bool) -> Result<T, MappingsError>,
+    ) -> Result<T, MappingsError> {
+        let failed = Cell::new(None);
+        let rule = |entry: &fs::Metadata| {
+            let admits = owned(entry, self);
+            if !admits {
+                failed.set(Some((entry.uid(), entry.mode() & 0o7777)));
+            }
+            admits
+        };
+        let record = read(&rule);
+        match failed.take() {
+            Some((owner, mode)) => {
+                let path = named.to_owned();
+                Err(MappingsError::Io(Unruled { path, owner, mode }.into()))
+            }
+            None => record,
+        }
+    }
+
+    /// On success, `of_directory` trusts root and the state directory's `owner` for its mappings record.
+    ///
+    /// # Errors
+    ///
+    /// `of_directory` propagates the `io::Error` from `Self::read(owner)`. The inner error is `Overflow` for
+    /// an `owner` equal to the overflow user ID. Otherwise, group or other write permission yields
+    /// `Writable(mode & 0o7777)`.
+    pub(crate) fn of_directory(owner: u32, mode: u32) -> io::Result<Result<Self, PathFault>> {
+        let trusted = Self::read(owner)?;
+        Ok(if owner == trusted.overflow {
+            Err(PathFault::Overflow(owner))
+        } else if mode & 0o022 != 0 {
+            Err(PathFault::Writable(mode & 0o7777))
+        } else {
+            Ok(trusted)
+        })
+    }
+}
+
+/// The payload of the error [`Trusted::ruled`] returns for a failed check: the path it was given, and the
+/// owner and permission bits of the metadata the check refused.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Unruled {
+    pub path: PathBuf,
+    pub owner: u32,
+    pub mode: u32,
+}
+
+impl Unruled {
+    /// Returns the refusal when `error` directly wraps an `Unruled`.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl fmt::Debug for Unruled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { path, owner, mode } = self;
+        let path = escaped_path(path);
+        write!(
+            f,
+            "Unruled {{ path: \"{path}\", owner: {owner}, mode: {mode:04o} }}"
+        )
+    }
+}
+
+impl fmt::Display for Unruled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { path, owner, mode } = self;
+        let path = escaped_path(path);
+        write!(
+            f,
+            "the mappings record \"{path}\" is user {owner}'s, with mode {mode:04o}: the tool acts on a record that root or its state directory's owner owns and no other user can write"
+        )
+    }
+}
+
+impl std::error::Error for Unruled {}
+
+impl From<Unruled> for io::Error {
+    fn from(refusal: Unruled) -> Self {
+        io::Error::new(io::ErrorKind::InvalidData, refusal)
+    }
+}
+
 /// `PathFault` names the check an entry on the way to a state directory
 /// failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1764,18 +1860,23 @@ impl<K: Kernel> Binder<K> {
         Ok((earlier.boot, mappings))
     }
 
+    fn own_record(&self, lock: &OwnerLock) -> Result<(Mappings, String), MappingsError> {
+        let directory = lock.directory();
+        let pin = directory.pinned(OsStr::new(MAPPINGS_NAME));
+        let pin = pin.map_err(MappingsError::Io)?;
+        let owner = directory.metadata().map_err(MappingsError::Io)?;
+        let trusted = Trusted::read(owner.uid()).map_err(MappingsError::Io)?;
+        let named = mappings_path(&self.state_dir);
+        trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&pin, rule))
+    }
+
     fn earlier_record(
         &self,
         request: &BindRequest<'_>,
         lock: &OwnerLock,
     ) -> Result<Mappings, BindError> {
-        let unread = |error| BindError::Mappings(MappingsError::Io(error));
-        let owner = lock.directory().metadata().map_err(unread)?.uid();
-        let record = checkpoint::step("readRecord", "", || {
-            let trusted = Trusted::read(owner).map_err(MappingsError::Io)?;
-            lock.mappings_where(|entry| owned(entry, trusted))
-        })
-        .map_err(BindError::Mappings)?;
+        let (record, _) = checkpoint::step("readRecord", "", || self.own_record(lock))
+            .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         match record.check_current(&instance, &boot) {
             Ok(()) => return Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
@@ -1979,7 +2080,7 @@ impl<K: Kernel> Binder<K> {
                 return Err(unkept(error));
             };
             let error = earlier_again(earlier, &error).err().unwrap_or(error);
-            let kept = (lock.mappings()).is_ok_and(|record| record.boot == earlier.boot);
+            let kept = (self.own_record(lock)).is_ok_and(|(kept, _)| kept.boot == earlier.boot);
             return Err(match kept {
                 true => BindError::EarlierKept {
                     error,
@@ -2210,6 +2311,11 @@ impl<K: Kernel> Binder<K> {
     /// reads the file system type on the opened descriptor before any other read of the entry, and returns
     /// `Mappings(Io(..))` carrying the entry's [`StateDirRefusal`] when `local_fs::local` refuses the type or
     /// the read fails.
+    ///
+    /// After the type check, `check_unrecorded` applies [`Trusted::of_directory`] to the owner and mode of the
+    /// opened descriptor. `check_unrecorded` returns `Mappings(Io(..))` carrying the entry's
+    /// [`StateDirRefusal`] if [`Trusted::of_directory`] rejects the directory. On acceptance, `check_unrecorded`
+    /// reads the record through [`Trusted::ruled`].
     fn check_unrecorded(
         &self,
         lock: &OwnerLock,
@@ -2242,10 +2348,20 @@ impl<K: Kernel> Binder<K> {
             if held.is(&own).map_err(io)? {
                 continue;
             }
+            let user = held.metadata().map_err(io)?;
+            let trusted = match Trusted::of_directory(user.uid(), user.mode()).map_err(io)? {
+                Ok(trusted) => trusted,
+                Err(fault) => {
+                    let fault = StateDirFault::Untrusted(fault);
+                    return Err(io(StateDirRefusal::new(state_dir.clone(), fault).into()));
+                }
+            };
             let ahead = held.link_metadata(name);
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
-            let mappings = match Mappings::read_in(&held, name) {
+            let read =
+                |rule: &dyn Fn(&fs::Metadata) -> bool| Mappings::read_in_where(&held, name, rule);
+            let mappings = match trusted.ruled(&mappings_path(state_dir), read) {
                 Ok(mappings) => Some(mappings),
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                     match ahead {
@@ -3030,7 +3146,7 @@ impl<K: Kernel> Binder<K> {
                 if let Err(marked) = self.unmarked(&lock) {
                     return (Err(marked), kept);
                 }
-                let read = checkpoint::step("readRecord", "", || lock.mappings_digested());
+                let read = checkpoint::step("readRecord", "", || self.own_record(&lock));
                 let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
                 let ended = match read {
