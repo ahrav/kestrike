@@ -29,6 +29,16 @@ use super::certify::{self, Record};
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
+/// The driver holds an accepted read pending native submission.
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    pub(crate) index: u32,
+    pub(crate) pair: usize,
+    pub(crate) lba: u64,
+    pub(crate) count: u32,
+    pub(crate) payload: *mut c_void,
+}
+
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the
 /// driver reaches it only between native calls and through [`Slots::staging`].
@@ -43,6 +53,15 @@ pub(crate) struct Staging {
     out: Box<[u32]>,
     ranges: Box<[(u64, u64)]>,
     commands: u32,
+    /// The cell retains accepted reads pending native submission so `drop_held` can release their records.
+    pub(crate) held: Vec<Held>,
+    /// `failed_write` is `true` once a write accepted since the last `discard` staged an error status.
+    pub(crate) failed_write: bool,
+    /// `polled` identifies the active completion poll's qpair.
+    polled: Option<usize>,
+    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
+    /// record's qpair in `placed`.
+    pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -90,6 +109,10 @@ impl Slots {
             out: vec![0; pairs as usize].into_boxed_slice(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
+            held: Vec::with_capacity(depth as usize),
+            failed_write: false,
+            polled: None,
+            crossed: 0,
             strays: 0,
             timeouts: 0,
             last_timeout: None,
@@ -126,6 +149,15 @@ impl Slots {
             (&raw const (*self.contexts.as_ptr())[index as usize])
                 .cast_mut()
                 .cast()
+        }
+    }
+
+    /// A second handle to the same cell and contexts. The holders of the two handles agree which one of
+    /// them uses the cell at a time.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            cell: self.cell,
+            contexts: self.contexts,
         }
     }
 
@@ -208,13 +240,25 @@ impl Staging {
         self.out[pair]
     }
 
+    pub(crate) fn poll(&mut self, pair: Option<usize>) {
+        self.polled = pair;
+    }
+
     /// Returns a record whose submission the native layer refused.
     pub(crate) fn refuse(&mut self, index: u32) {
         if matches!(self.records[index as usize], Record::Accepted { .. }) {
             self.out[self.placed[index as usize] as usize] -= 1;
         }
         self.records[index as usize] = Record::Free;
+        self.ranges[index as usize] = NO_READ;
         self.free.push(index);
+    }
+
+    /// `drop_held` releases records for reads pending native submission.
+    pub(crate) fn drop_held(&mut self) {
+        while let Some(read) = self.held.pop() {
+            self.refuse(read.index);
+        }
     }
 
     /// Stages a terminal for `index`; called from the completion callback.
@@ -228,12 +272,13 @@ impl Staging {
             return;
         };
         *record = staged;
+        if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
+            self.note_event(index, status);
+        }
         self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
+        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
         self.out[pair] = self.out[pair].saturating_sub(1);
-        if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
-            self.note_event(status);
-        }
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {
             slot -= self.fifo.len();
@@ -242,9 +287,11 @@ impl Staging {
         self.len += 1;
     }
 
+    /// `stage` calls `note_event` before clearing the range so `note_event` can use `NO_READ` to identify a failed write.
     #[cold]
     #[inline(never)]
-    fn note_event(&mut self, status: u16) {
+    fn note_event(&mut self, index: u32, status: u16) {
+        self.failed_write |= self.ranges[index as usize] == NO_READ;
         self.event = self
             .event
             .or(ControllerEvent::of_status(DeviceStatus::Nvme(status)));
@@ -290,6 +337,8 @@ impl Staging {
         self.free.extend((0..self.records.len() as u32).rev());
         self.out.fill(0);
         self.ranges.fill(NO_READ);
+        self.held.clear();
+        self.failed_write = false;
         (self.head, self.len, self.certified) = (0, 0, 0);
     }
 }

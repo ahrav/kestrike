@@ -676,6 +676,13 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn splits(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Nvme => true,
+            DeviceKind::Ebs | DeviceKind::Hdd => false,
+        }
+    }
+
     pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
 
     pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 2);

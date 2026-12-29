@@ -86,7 +86,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
-use super::capture::{CaptureEntry, CutHand, SideList};
+use super::capture::{CaptureEntry, SideList};
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
@@ -268,7 +268,7 @@ pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
 pub(crate) const MARKED_VERSION: u32 = KEYED_VERSION + 1;
 
 /// Captures write `WRITTEN_VERSION` as their checkpoint family version.
-pub(crate) const WRITTEN_VERSION: u32 = KEYED_VERSION;
+pub(crate) const WRITTEN_VERSION: u32 = MARKED_VERSION;
 
 pub(crate) const KEPT_VERSION: u32 = KEYED_VERSION;
 
@@ -474,8 +474,7 @@ impl Member<'_> {
     }
 }
 
-/// The eviction hand as unit 0 states it: the slot of the member the list's selection starts at, and the writer
-/// session whose selection set the hand.
+/// A capture writes the eviction hand's slot and writer session as zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Hand {
     slot: u32,
@@ -518,9 +517,8 @@ pub(crate) trait Members {
         None
     }
 
-    /// `hand()` supplies unit 0's eviction hand.
-    fn hand(&self) -> Option<CutHand> {
-        None
+    fn states_marks(&self) -> bool {
+        false
     }
 }
 
@@ -565,7 +563,7 @@ pub struct Cut {
     /// The bytes the chunks reserved, those kept empty included.
     chunked: usize,
     pair: Option<KeyPair>,
-    hand: Option<CutHand>,
+    marks: bool,
 }
 
 impl Cut {
@@ -685,7 +683,7 @@ impl Cut {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
-        (self.pair, self.hand) = (None, None);
+        (self.pair, self.marks) = (None, false);
         std::mem::take(&mut self.saved)
     }
 
@@ -693,8 +691,8 @@ impl Cut {
         self.pair = Some(pair);
     }
 
-    pub(crate) fn hand_at(&mut self, hand: CutHand) {
-        self.hand = Some(hand);
+    pub(crate) fn state_marks(&mut self) {
+        self.marks = true;
     }
 
     /// Frees the chunks behind those in use, so a cut recycled after a whole walk keeps what that walk filled.
@@ -763,8 +761,8 @@ impl Members for Cut {
         self.pair
     }
 
-    fn hand(&self) -> Option<CutHand> {
-        self.hand
+    fn states_marks(&self) -> bool {
+        self.marks
     }
 }
 
@@ -826,7 +824,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     next_unit(&mut out, &mut used)?;
     let (mut rows, mut entries) = (0u64, 0u64);
     let mut filled = ROWS;
-    let (pair, hand) = (members.pair(), members.hand());
+    let (pair, marks) = (members.pair(), members.states_marks());
     members.members(|member| {
         let extents = member.extents.len() as u64;
         if extents > room - rows {
@@ -847,7 +845,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
             }
             let unit = &mut out[used - 1];
             let at = start + ROWS_AT + filled * stride;
-            let marked = member.visited && hand.is_some() && index == 0;
+            let marked = member.visited && marks && index == 0;
             if write == BlockWrite::Atomic {
                 put_row(
                     &mut unit[at..at + ROW_LEN],
@@ -873,8 +871,8 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
     first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
     let mut written = FORM_AT;
-    if pair.is_some() || hand.is_some() {
-        let stated = pair.map_or(0, |_| STATES_PAIR) | hand.map_or(0, |_| STATES_HAND);
+    if pair.is_some() || marks {
+        let stated = pair.map_or(0, |_| STATES_PAIR) | if marks { STATES_HAND } else { 0 };
         let [k0, k1] = pair.map_or([0, 0], KeyPair::words);
         first[start + FORM_AT..start + KEYED_AT].fill(0);
         first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&stated.to_le_bytes());
@@ -882,11 +880,8 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
         first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
         written = PAIR_END;
     }
-    if let Some(hand) = hand {
-        let at = start + HAND_AT;
-        let session = if hand.swept { checkpoint.session } else { 0 };
-        first[at..at + 8].copy_from_slice(&u64::from(hand.slot).to_le_bytes());
-        first[at + 8..start + HAND_END].copy_from_slice(&session.to_le_bytes());
+    if marks {
+        first[start + HAND_AT..start + HAND_END].fill(0);
         written = HAND_END;
     }
     seal(0, &mut out[0], written);
@@ -1496,8 +1491,6 @@ pub struct SlotLoad {
     pub slot_found: u64,
     pub disputed_units: u32,
     pub(crate) pair: Option<KeyPair>,
-    /// Unit 0 supplies the hand slot when the hand's session matches the checkpoint's session.
-    pub(crate) hand: Option<u32>,
     /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
     pub second_reads: u32,
     /// What left [`first_unread_unit`](Self::first_unread_unit) unread, the end of the unit's own read where one
@@ -1528,7 +1521,6 @@ impl SlotLoad {
             slot_found: 0,
             disputed_units: 0,
             pair: None,
-            hand: None,
             second_reads: 0,
             first_unit_read: None,
             first_lsn_read: None,
@@ -2693,7 +2685,6 @@ pub struct SlotDecode {
     helper_failed: bool,
     settled: bool,
     pair: Option<KeyPair>,
-    hand: Option<Hand>,
     routing: bool,
     waiting: Vec<Waiting>,
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
@@ -2821,7 +2812,6 @@ impl SlotDecode {
             helper_failed: false,
             settled: false,
             pair: None,
-            hand: None,
             routing: false,
             waiting: Vec::new(),
             spares: Vec::new(),
@@ -3027,13 +3017,13 @@ impl SlotDecode {
     /// `stated` is `None` for a unit 0 that failed its checks or went unread; its slot's rows may carry read marks.
     fn settle(&mut self, stated: Option<Stated>) {
         let marks = stated.is_none_or(|(_, hand)| hand.is_some());
-        let (pair, hand) = stated.unwrap_or_default();
+        let (pair, _) = stated.unwrap_or_default();
         #[cfg(test)]
         let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
         let stated = pair.map(KeyHasher::keyed);
         let _ = self.context.routing.set(stated);
         let _ = self.context.marks.set(marks);
-        (self.settled, self.pair, self.hand) = (true, pair, hand);
+        (self.settled, self.pair) = (true, pair);
     }
 
     pub(in crate::storage) fn window_of(
@@ -3826,9 +3816,6 @@ impl SlotDecode {
             slot_found: found,
             disputed_units: self.disputed,
             pair: self.pair,
-            hand: (self.hand)
-                .filter(|hand| hand.session == self.context.checkpoint.session)
-                .map(|hand| hand.slot),
             second_reads: self.reissued,
             first_unit_read: None,
             first_lsn_read: None,

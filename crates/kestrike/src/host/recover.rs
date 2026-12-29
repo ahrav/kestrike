@@ -533,7 +533,7 @@ where
                 .map(|(acquired, read)| {
                     let taken = serving(inputs, serving_clock(), acquired.0);
                     Taken {
-                        authority: enrolled(taken.authority, read.read()),
+                        authority: enrolled(taken.authority, read.read()).headed(inputs.head()),
                         enrolled: Some(Enrollment::of(read)),
                         ..taken
                     }
@@ -547,7 +547,7 @@ where
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), serving_clock(), acquired.0);
                     Taken {
-                        authority: enrolled(authority, read.read()),
+                        authority: enrolled(authority, read.read()).headed(inputs.head()),
                         fencing,
                         lineage: false,
                         enrolled: Some(Enrollment::of(read)),

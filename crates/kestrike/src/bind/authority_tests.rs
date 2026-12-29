@@ -3732,6 +3732,7 @@ fn production_attach_refuses_keyless_and_invalid_config_without_publication() {
         queue_pairs: 1,
         timeout_io_us: 1,
         timeout_admin_us: 1,
+        slice: None,
     };
     assert!(matches!(
         SpdkDisk::<crate::storage::device::Spdk>::attach(
@@ -6567,6 +6568,7 @@ fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow
         queue_pairs: 1,
         timeout_io_us: 1,
         timeout_admin_us: 1,
+        slice: None,
     };
     let mut judged = |overflow: StandInOverflow| {
         let judged = (

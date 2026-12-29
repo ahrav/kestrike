@@ -832,6 +832,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 for line in 0..ARRIVAL_HINTS {
                     hint_read(start.wrapping_add(line * LINE));
                 }
+                // The read's last terminal subtracts its right from its object's slot word; the write hint requests that word's line ahead of the verification.
+                if let Some(id) = record.right {
+                    self.storage.pool().prefetch_record(id.slot().0);
+                }
                 record.stage = Stage::Verifying(Verifying {
                     done,
                     cursor: record.command.first,

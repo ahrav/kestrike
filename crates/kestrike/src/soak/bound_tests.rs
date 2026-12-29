@@ -2918,7 +2918,9 @@ fn a_stop_refused_at_unregistration_after_a_verify_failure_returns_its_error_wit
 /// reference, so the read works while a registration borrows the
 /// environment.
 fn counts_registrations(env: &Environment, live: u32) -> bool {
-    format!("{env:?}").contains(&format!("registrations: Cell {{ value: {live} }}"))
+    format!("{env:?}").contains(&format!(
+        "registrations: Registrations(Mutex {{ data: {live},"
+    ))
 }
 
 /// Within the stop, the controller proves its stop before the registration
@@ -6210,6 +6212,7 @@ fn the_shipped_attach_parks_behind_a_rollback_that_keeps_its_controller_and_name
             use crate::storage::device::Live;
             const BRIEF: SpdkConfig = SpdkConfig {
                 timeout_admin_us: 1,
+                slice: None,
                 ..SPDK
             };
             const KEPT: &str = "kestrike: the refused attach kept the controller attached";

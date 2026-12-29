@@ -639,6 +639,10 @@ mod claimable_units_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clean_reserve_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod close_out;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod close_out_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod closing;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod closing_tests;
@@ -1155,6 +1159,8 @@ pub use cache::{Cache, CacheError};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use capture::SUFFIX_BUSY;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use close_out::{CLOSE_PASSES, CLOSE_STEP, CloseOut, CloseRefusal};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use closing::{CloseBlockers, CloseError, CloseStage, ClosingReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use completed::{CompleteError, Completed};
@@ -1202,12 +1208,14 @@ pub use device::{
     ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use device::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Seat, SeatPhase, Turn};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
     LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError,
-    ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, SpdkAttachError,
-    SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt,
-    check_own_record, parse_extended_report, report_exhid,
+    ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, Slice,
+    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
+    StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
@@ -1352,6 +1360,7 @@ pub use recovery::{
     guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use recovery::{Head, HeadSlots};
 pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{
