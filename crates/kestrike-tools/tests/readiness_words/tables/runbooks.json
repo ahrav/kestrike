@@ -7058,7 +7058,7 @@
           "That shape meets the rule for every owner and standby, and it recovers the loss of a whole partition by itself: two lost peers stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in `crates/kestrike/src/host/agent.rs`).",
           "Past that loss the zone host hold applies as in any zone: while more hosts read lost or unknown than the largest partition holds, and more than `host_hold` of the active hosts, the loop starts no new standby attach until those hosts read live again or a person retires them.",
           "Three partitions of three hosts are the smallest other shape that meets the rule.",
-          "There the loss of a whole partition leaves that partition's shards to a person: three lost peers reach the threshold, and a standby that suspects itself publishes no nomination.",
+          "There the owners of a partition that is lost whole are named on the answers of the six hosts of the two other partitions, under the conditions above.",
           "Below the rule the loss of one host can leave a named standby whose possible probers span one partition.",
           "A standing standby keeps its role, so its row reads `Protected` with no blocker, and the owner's loss then leaves the shard to a person under `QuorumUnreachable`",
           "Three partitions of two hosts are such a shape, since a standby's own partition holds one prober, and so are four partitions of which two hold one host.",

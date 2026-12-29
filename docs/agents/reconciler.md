@@ -3148,19 +3148,66 @@ Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
 and it recovers the loss of a whole partition by itself: two lost peers
 stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in
-`crates/kestrike/src/host/agent.rs`). A third host in a partition ends that,
-whatever the count of partitions: three lost peers reach the threshold, each
-survivor that watches them suspects itself, and the shards of that partition
-wait for a person. So a zone that has to recover the loss of a partition by
-itself grows by a partition of two hosts and keeps two hosts in each. Past
+`crates/kestrike/src/host/agent.rs`). A third host in a partition reaches
+the threshold, whatever the count of partitions: each survivor that watches
+the three lost peers suspects itself and counts them as before. A survivor
+whose counted suspects all stand in one partition then asks every other
+placed host outside that partition, in each window, what that host itself
+hears of each owner it stands by for there, and it names such an owner once
+every one of those hosts has answered in two rounds, a window or more apart,
+that the owner's last heartbeat reached it three windows ago or earlier
+(PARTITION-ANSWERS in `crates/kestrike/src/failover/detect/host.rs`). The
+hosts that answer must stand in two partitions, as a quorum asks, and the
+survivor itself must have heard no host of the silent partition for three
+windows. In runs of host agents on a simulated network, with every other
+host running and no message lost or late, each standby outside a lost
+partition of three, four and twelve hosts names its owners in the sixth
+window behind the loss. In the simulated fleet of twelve hosts in four
+partitions each of the three shards of a lost partition is then acquired
+by its standby and serves again; the larger zones are followed to the
+naming alone.
+
+One answer that is missing, one host that still hears the owner and one
+host that cannot say each hold the naming, and the shards of the lost
+partition then wait for a person as before:
+
+- one more placed host outside the lost partition that is down and not
+  retired, whether a record names it or not;
+- a host outside it whose agent started behind the loss, which holds no
+  heartbeat of the lost owners and so cannot say;
+- a dead link between a survivor and one host outside the lost partition,
+  which holds that survivor and that host alone;
+- a host on a build that does not know the question, which reads it as a
+  message of an unknown kind and answers nothing;
+- a zone of two partitions, where the hosts that answer stand in one.
+
+A host that will not come back is retired, or the zone waits in this way
+while the directory lists it. The answers tell a partition that no other
+host hears from an observer that is cut off; they do not tell a stopped
+host from an unreachable one. So a partition of three hosts or more that
+every other host has lost for three windows has its owners named while its
+hosts run, as a partition of two has. An owner that comes back to a host
+outside behind that host's last answer can be named at the survivor's next
+window close, less than one window behind the heartbeat, and an owner that
+comes back while its hearers' answers are lost can be named for up to three
+and a half windows, the time for which an answer counts. The takeover's
+fence then keeps the shard to one owner. Lost messages delay the naming,
+since every asked host has to answer inside those three and a half windows:
+in drawn runs with delays up to half a window and 10 percent of all messages
+lost, every shard of a lost partition was named within 200 windows in 871
+of 1,000 runs at twelve hosts, 993 of 1,000 at sixteen, 398 of 400 at
+twenty-four and 100 of 100 at forty-eight, and with 30 percent lost in 284,
+57, 0 and 0 of those runs. So a zone that has to recover the
+loss of a partition beside one such fault grows by a partition of two hosts
+and keeps two hosts in each. Past
 that loss the zone host hold
 applies as in any zone: while more hosts read lost or unknown than the
 largest partition holds, and more than `host_hold` of the active hosts, the
 loop starts no new standby attach until those hosts read live again or a
 person retires them. Three partitions of three hosts are the smallest
-other shape that meets the rule. There the loss of a whole partition leaves
-that partition's shards to a person: three lost peers reach the threshold,
-and a standby that suspects itself publishes no nomination.
+other shape that meets the rule. There the owners of a partition that is
+lost whole are named on the answers of the six hosts of the two other
+partitions, under the conditions above.
 
 Below the rule the loss of one host can leave a named standby whose
 possible probers span one partition. A standing standby keeps its role, so
