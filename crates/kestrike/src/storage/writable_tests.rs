@@ -7333,15 +7333,17 @@ fn first_difference(
 }
 
 fn write_ranges(control: &SimControl) -> Vec<(u64, u32)> {
+    ranges_of(control, Operation::Write)
+}
+
+fn ranges_of(control: &SimControl, of: Operation) -> Vec<(u64, u32)> {
     let capture = control.capture();
     assert!(!capture.overflow, "premise: the capture holds every event");
     (capture.events.iter())
         .filter_map(|event| match event {
             super::device::sim::Captured::Submitted {
-                operation: Operation::Write,
-                device,
-                ..
-            } => Some((device.start(), device.byte_len())),
+                operation, device, ..
+            } if *operation == of => Some((device.start(), device.byte_len())),
             _ => None,
         })
         .collect()

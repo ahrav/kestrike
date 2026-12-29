@@ -643,7 +643,6 @@ pub(super) fn storage_config(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_join: shape.write_join,
-        write_cut: 0,
         payload_parts: 1,
         best_fit: false,
         hold_full: false,
