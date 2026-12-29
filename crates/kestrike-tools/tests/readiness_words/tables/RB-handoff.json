@@ -1359,7 +1359,7 @@
           "a `client.<n>` line of the target owner's configuration file with the client's principal and address"]},
   {"case": "a_committed_handoff_starts_the_moved_shards_clients_toward_the_target_ahead_of_the_served_read",
    "document": "crates/kestrike/src/host/config.rs",
-   "region": [{"after": "const FIELDS: [&str; 23] = ["}, {"before": "];"}],
+   "region": [{"after": "const FIELDS: [&str; 27] = ["}, {"before": "];"}],
    "in": ["\"endpoint\",", "\"port\","]},
   {"case": "a_committed_handoff_starts_the_moved_shards_clients_toward_the_target_ahead_of_the_served_read",
    "document": "crates/kestrike/src/host/config.rs",
