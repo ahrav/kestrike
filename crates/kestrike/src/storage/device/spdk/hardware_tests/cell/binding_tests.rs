@@ -3099,10 +3099,13 @@ const REPLACEMENTS: [(&str, &str, &str); 88] = [
     (
         JUDGED,
         concat!(
-            "        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;\n",
-            "        self.0.entry(name, flags, 0)\n",
+            "    /// `file` opens the regular file at `name` for reading: the entry is pinned with no link followed at the name and nothing opened for data, its type is read on the pin, and a regular file alone is opened, held to the pin and to this directory's mount. The caller judges the opened file's mount against its root.\n",
+            "    pub(crate) fn file(&self, name: &std::ffi::OsStr) -> io::Result<File> {\n",
+            "        self.0.regular_placed(name, false)\n",
         ),
         concat!(
+            "    /// `file` opens the entry at `name` for reading, with no link followed at the name and with no wait for a FIFO's writer. The caller judges the opened file's type and mount.\n",
+            "    pub(crate) fn file(&self, name: &std::ffi::OsStr) -> io::Result<File> {\n",
             "        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;\n",
             "        let below = descriptor_path(&self.0).join(name);\n",
             "        (OpenOptions::new().read(true).custom_flags(flags)).open(below)\n",

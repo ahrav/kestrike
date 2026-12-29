@@ -2116,10 +2116,9 @@ impl JudgedDir {
         Self::held(&self.0.placed(name)?)
     }
 
-    /// `file` opens the entry at `name` for reading, with no link followed at the name and with no wait for a FIFO's writer. The caller judges the opened file's type and mount.
+    /// `file` opens the regular file at `name` for reading: the entry is pinned with no link followed at the name and nothing opened for data, its type is read on the pin, and a regular file alone is opened, held to the pin and to this directory's mount. The caller judges the opened file's mount against its root.
     pub(crate) fn file(&self, name: &std::ffi::OsStr) -> io::Result<File> {
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        self.0.entry(name, flags, 0)
+        self.0.regular_placed(name, false)
     }
 
     /// `entry` reads the metadata of the entry at `name` itself, which for a link is the link's own, and answers `NotFound` where its lookup finds no entry of the name.

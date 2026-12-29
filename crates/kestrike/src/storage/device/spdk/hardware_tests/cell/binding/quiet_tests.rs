@@ -1,12 +1,12 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and a reuse's look-up for a live node.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory; five cases of the hugepage counts call their read, `hugepages_pooled`, by itself, and one case runs a reuse's probe under a cover of the descriptors' directory. They hold seven obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory; six cases of the hugepage counts call their read, `hugepages_pooled`, by itself, and one case runs a reuse's probe under a cover of the descriptors' directory. They hold seven obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
-//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark. The sizes and their counts are those of the directory of sizes that was judged, and both counts of a size are those of one directory. A directory of sizes that cannot be listed refuses as a count does, a listed name that has no size's form refuses the host by that name, and a zero in another spelling than the canonical decimal is no count.
+//! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark. The sizes and their counts are those of the directory of sizes that was judged, and both counts of a size are those of one directory. A directory of sizes that cannot be listed refuses as a count does, a listed name that has no size's form refuses the host by that name, and a zero in another spelling than the canonical decimal is no count. No entry at a count's name is opened for data ahead of the read of its type.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 //! - JUDGED-LOOK-UP: a reuse looks for a live node of its name through the descriptor of the `block` directory that was judged, so a cover of the descriptors' directory behind the judgment leaves the node found.
 
@@ -754,6 +754,73 @@ fn a_zero_in_another_spelling_than_the_canonical_decimal_is_no_count() {
         fs::write(&count, "0\n").unwrap();
         assert_eq!(hugepages_pooled(&place.host), Ok(()), "{name} at 0");
     }
+}
+
+const FIFO_WAIT: Duration = Duration::from_secs(5);
+
+/// HUGEPAGE-COUNTS: no entry at a count's name is opened for data ahead of the read of its type. A FIFO stands at a size's surplus count, and a writer waits in a blocking open of it, which the case knows ahead of the read: the writer's thread has told that its next call is the open, and its task sleeps. The read refuses the host by that count as one that cannot be read, and the writer still waits. A read that opens the entry for data without blocking and judges its type after releases the writer. The case then opens the FIFO itself, so the writer ends. It runs in the test's own process and starts none: no call of it waits on the FIFO, since the read under test opens no FIFO, a read that opened it would find the writer there, and the case's own open does not block.
+#[test]
+fn a_fifo_at_a_count_s_name_is_no_count_and_its_waiting_writer_is_not_released() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    let size = (place.host.sys()).join("kernel/mm/hugepages/hugepages-2048kB");
+    let fifo = size.join("surplus_hugepages");
+    fs::remove_file(&fifo).unwrap();
+    super::super::inputs_tests::fifo(&fifo);
+    let (opening, returned) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (told, heard) = std::sync::mpsc::channel();
+    let writer = {
+        let (fifo, opening, returned) = (fifo.clone(), opening.clone(), returned.clone());
+        std::thread::spawn(move || {
+            told.send(fs::read_link("/proc/thread-self")).unwrap();
+            opening.store(true, Ordering::SeqCst);
+            let end = fs::OpenOptions::new().write(true).open(&fifo);
+            returned.store(true, Ordering::SeqCst);
+            end.map(drop).map_err(|error| error.kind())
+        })
+    };
+    let task = heard.recv_timeout(FIFO_WAIT).expect("the writer");
+    let stat = Path::new("/proc")
+        .join(task.expect("the writer's task"))
+        .join("stat");
+    let asleep = || {
+        let stat = fs::read_to_string(&stat).expect("the writer's task file");
+        let state = stat
+            .rsplit_once(") ")
+            .map(|(_, fields)| fields.starts_with("S "));
+        opening.load(Ordering::SeqCst) && state == Some(true)
+    };
+    let until = Instant::now() + FIFO_WAIT;
+    while !asleep() {
+        let waited = Instant::now() < until;
+        assert!(waited, "premise: the writer waits in its open");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let early = returned.load(Ordering::SeqCst);
+    assert!(!early, "premise: the writer's open has not returned");
+    let pooled = hugepages_pooled(&place.host);
+    std::thread::sleep(Duration::from_millis(300));
+    let released = returned.load(Ordering::SeqCst);
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let ended = writer.join().unwrap();
+    drop(reader);
+    let unread = "hugepages: hugepages-2048kB/surplus_hugepages cannot be read as a count";
+    assert_eq!(
+        (pooled, released),
+        (Err(unread.to_owned()), false),
+        "the read, the writer"
+    );
+    assert_eq!(ended, Ok(()), "the writer's open behind the case's own");
 }
 
 const COVERED: &str = "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_reuse_finds_its_live_node_under_a_cover_of_the_descriptors_directory";
