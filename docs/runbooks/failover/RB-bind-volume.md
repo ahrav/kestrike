@@ -4134,9 +4134,9 @@ why. No service counts as restored.
 
 One road leads on, and it is not this section's: a planned bind behind a reboot, which follows
 `{escalation_owner}`'s word and no judgement of `{oncall}` alone, and which is not the bind at boot: the
-service manager starts that one, the run of the unit `kestrike-bind.service` where it is installed, at
-each boot on no person's word, and an operator starts the planned one by hand, on `{escalation_owner}`'s
-word. It enters at
+service manager starts that one at a boot, with no operator's request, where the unit
+`kestrike-bind.service` is enabled for `{bind_state_dir}`, and an operator starts the planned one by hand,
+on `{escalation_owner}`'s word. It enters at
 [the entry conditions](#the-entry-conditions) with none waived, the item on `AlreadyBound` of
 [step 3](#step-3-bind)'s Deviation owns its conditions and its ends, and the bar of
 [RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses) on a bind while a mark holds
