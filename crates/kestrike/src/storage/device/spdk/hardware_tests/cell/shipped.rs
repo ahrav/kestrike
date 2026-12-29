@@ -446,8 +446,9 @@ impl Plan {
 pub(super) struct Control {
     pub live: AtomicBool,
     pub stop: AtomicBool,
-    /// While set, the stop ends the life with a fault.
+    /// While set, [`Flags::stop`] sets `fault` in place of `stop`. The owner's turn reads `stop` behind the hook, and would end the life clean ahead of the hook's fault.
     pub kill: AtomicBool,
+    pub fault: AtomicBool,
     pub phase: AtomicU32,
     pub taken: AtomicU32,
     pub journal: AtomicBool,
@@ -472,7 +473,11 @@ impl Flags for Control {
     }
 
     fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
+        let ends = match self.kill.load(Ordering::Acquire) {
+            true => &self.fault,
+            false => &self.stop,
+        };
+        ends.store(true, Ordering::Release);
     }
 
     fn evicts(&self) -> bool {
@@ -1607,7 +1612,8 @@ where
                     control.evicts.store(evicts, Ordering::Release);
                     control.looks.store(false, Ordering::Release);
                 }
-                let stopping = control.stop.load(Ordering::Acquire);
+                let killed = control.fault.load(Ordering::Acquire);
+                let stopping = killed || control.stop.load(Ordering::Acquire);
                 if stopping || now.saturating_sub(told) >= 1_000_000 {
                     (told, records) = (now, true);
                     let (base, serve) = (owner.report(), owner.serve_report());
@@ -1633,7 +1639,6 @@ where
                     false => 0,
                 };
                 heavy.set(heavy.get() + made);
-                let killed = stopping && control.kill.load(Ordering::Relaxed);
                 let exit = killed.then(|| Exit::Fault(KILLED.to_owned()));
                 counted.wall_ns = done.saturating_sub(began);
                 work.set(counted);
