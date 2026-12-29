@@ -2995,3 +2995,6 @@ fn the_line_of_a_roll_behind_a_failed_metadata_write_names_its_cause_and_its_sta
     );
     assert!(aged.contains("once the tenure is 50 s old"), "{aged}");
 }
+
+#[path = "duties_roll_certified_end_tests.rs"]
+mod certified_end_tests;
