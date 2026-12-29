@@ -14,13 +14,14 @@
 //!   the supervisor's helper thread opened it, the kernel's link of the process, behind the spawn and
 //!   beside the shell's loop, or `unread` where the shell took no digest inside 1 s of the spawn's return
 //!   (`IMAGE_WAIT` of `shell`): the image could not be read, the child had ended ahead of the open, the
-//!   read was still out at that bound, an earlier start's read was still out at this start, or the helper
-//!   thread had not started; `command=`, its command line to the line's end. A child that ends behind the
-//!   open does not read `unread` for that reason. The file is the program of the command line only where
-//!   that program had not replaced itself by a further exec ahead of the open: where it had, once or more
-//!   than once, the line states, under the first program's command line, the digest of the image the
-//!   process ran at the open. The digest is of the bytes that were read: bytes of the file that another
-//!   hand changes behind the open are not excluded. The digest's field stands in that one place: the
+//!   read was still out at that bound, the shell had not offered the read by that bound, an earlier
+//!   start's read was still out at this start, or the helper thread had not started; `command=`, its
+//!   command line to the line's end. A child that ends behind the open does not read `unread` for that
+//!   reason. The file is the program of the command line only where that program had not replaced itself
+//!   by a further exec ahead of the open: where it had, once or more than once, the line states, under
+//!   the first program's command line, the digest of the image the process ran at the open. The digest is
+//!   of the bytes that were read: bytes of the file that another hand changes behind the open are not
+//!   excluded. The digest's field stands in that one place: the
 //!   command line's text neither supplies a digest nor invalidates the field's. A line that an earlier
 //!   build wrote holds no such field, and reads as a start whose digest is `unread`. A reader of the build
 //!   before the field stops at `pid=` and ignores the field.
