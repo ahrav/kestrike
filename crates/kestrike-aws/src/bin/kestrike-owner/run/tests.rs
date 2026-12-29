@@ -973,6 +973,52 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     removed([files, state]);
 }
 
+#[test]
+fn a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock()
+{
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let _locks = locking();
+    let mode = |path: &Path, bits| {
+        let bits = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(path, bits).expect("the entry's mode");
+    };
+    for (row, directory) in [("run-ruled-0755", 0o755), ("run-ruled-0700", 0o700)] {
+        let (files, state, config) = keyed_host(row);
+        drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+        let record = state.join("mappings");
+        mode(&state, directory);
+        mode(&record, 0o666);
+        let owner = std::fs::metadata(&record).expect("the record").uid();
+        let refused = format!(
+            "kestrike-owner: run: the mappings: Io(Custom {{ kind: InvalidData, error: Unruled {{ \
+             path: \"{}\", owner: {owner}, mode: 0666 }} }})\n",
+            record.display()
+        );
+        let before = snapshot([&files, &state]);
+        assert_eq!(
+            planned_run(&config, None, BUDGETS),
+            (1, refused.clone(), 0),
+            "{row}: the plan's read"
+        );
+        let planned = mapping(DeviceKind::Ebs, 0x8061);
+        let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
+        assert_eq!(
+            (status, lines),
+            (1, refused),
+            "{row}: the read under the owner lock, behind a plan made on a stub of the record's entry"
+        );
+        assert_eq!(snapshot([&files, &state]), before, "{row}");
+        drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+        mode(&record, 0o600);
+        let (status, lines, _) = planned_run(&config, None, BUDGETS);
+        assert!(
+            status == 1 && lines.starts_with(UNSTARTED),
+            "{row}: a record of mode 0600 passes both reads, to the assignment's read: {status}: {lines}"
+        );
+        removed([files, state]);
+    }
+}
+
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
 /// `quiet_boot` refusal line. The run preserves the mark and all other entries and leaves the owner lock available. So
 /// does every mark where the host's boot does not read, and so does a mark of the running boot that stands at
