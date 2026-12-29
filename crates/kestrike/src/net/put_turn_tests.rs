@@ -6,7 +6,7 @@ use super::owner::{
     OwnerConfig, Step, TURN_STEPS,
 };
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
-use super::put::{OFFERED_PIECES, PutConfig, take_fill_reads};
+use super::put::{OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, request, scene_roomy, scene_roomy_over,
     scene_roomy_windowed,
@@ -1510,6 +1510,33 @@ fn a_body_of_one_fragment_leaves_ahead_of_a_longer_body_whose_fragments_surround
         inject(&mut scene, one, &long, 2..6);
         scene.turns(1);
         assert_eq!(write_lens(&scene, mark), [8_192, 16_384, 16_384, 16_384]);
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 2);
+        scene.reopen(OTHER);
+        assert_eq!((scene.fetch(5), scene.fetch(6)), (long, short));
+    });
+}
+
+#[test]
+fn sixty_four_short_datagrams_of_one_client_hold_no_fragment_of_another_client_past_its_own_batch()
+{
+    scene_of_sixteen(|mut scene| {
+        let (long, short) = (payload(253_888, 4318), payload(4_096, 4319));
+        let (one, count) = ready(&mut scene, OTHER, request(1, 1), 5, &long);
+        let (two, _) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        for _ in 0..64 {
+            inject(&mut scene, two, &short, 0..1);
+        }
+        inject(&mut scene, one, &long, 0..16);
+        OFFERS.set(Some(Offers::default()));
+        scene.turns(1);
+        let offers = OFFERS.take().expect("the turn's record").offered;
+        assert_eq!(
+            offers[..2],
+            [(PEER as u16, 1), (OTHER as u16, 17)],
+            "the turn takes the sixteen fragments of its batch behind the sixteen short datagrams beside them"
+        );
+        inject(&mut scene, one, &long, 16..count);
         scene.turns(10);
         assert_eq!(scene.owner.put_report().published, 2);
         scene.reopen(OTHER);
