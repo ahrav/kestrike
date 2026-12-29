@@ -2112,9 +2112,10 @@ impl Gate {
     fn slot(&self, row: &Admitted, record: &ShardRecord) -> bool {
         let installed = self.wave.as_ref().map(|started| started.release.id);
         let (_, generation, _) = row.action.shard;
-        let read =
-            (row.action.release()).is_some_and(|release| installed.is_none_or(|id| id == release));
-        read && record.owner == row.action.host && record.generation == generation
+        let read = |release: u64| row.of(release) && installed.is_none_or(|id| id == release);
+        row.action.release().is_some_and(read)
+            && record.owner == row.action.host
+            && record.generation == generation
     }
 
     fn shown(&self, row: &Admitted, observation: &Observation<'_>) -> bool {
