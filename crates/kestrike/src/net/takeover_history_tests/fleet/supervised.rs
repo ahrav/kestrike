@@ -42,8 +42,9 @@
 //! builds a status of the volume under the newer run, which is that later publication. Such a child leaves a
 //! status that its predecessor published itself there as well: the agent's turn receives it as that
 //! incarnation's ([`Fleet::announced`]), ahead of each status the fleet makes for the volume under its run, but
-//! in a turn where the fleet builds a status of the volume under a newer run: that status stands for the newer
-//! run's first publication, behind which the product's cell holds no untaken status of an earlier incarnation,
+//! in a turn where the fleet builds a status of the volume under a newer run, a deposed tenure's sample apart:
+//! that status stands for the newer run's first publication, behind which the product's cell holds no untaken
+//! status of an earlier incarnation,
 //! and it stands alone. The planted early start publishes the final status behind the successor's, in place of the
 //! status the fleet built for the successor in that turn. An agent that received the successor's `Starting`
 //! status ahead of it drops it as a predecessor's late one, by the incarnation order of `host::agent`; where
@@ -56,10 +57,10 @@
 //! publish to a status cell of the period, and the fleet builds the wait's status from what that cell held
 //! ([`Fleet::statuses`]). The link side takes a `Starting` status inside the wait of
 //! the `begin` that published it, and the agent's next turn receives it with the status the cell holds then,
-//! where the turn builds none of the volume under a newer run, each volume's statuses in the order the volume
-//! published them and ahead of each status the fleet makes for the volume that turn under their run or a newer
-//! one ([`Fleet::announced`], [`Fleet::statuses`]). If the volume's next start finds an untaken status, the
-//! successor's `Starting` status replaces it.
+//! where the turn builds none of the volume under a newer run, a deposed tenure's sample apart, each volume's
+//! statuses in the order the volume published them and ahead of each status the fleet makes for the volume that
+//! turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). If the volume's next start
+//! finds an untaken status, the successor's `Starting` status replaces it.
 //!
 //! A cell's log ([`Supervised`]) keeps what its supervisors and incarnations did, in order, and
 //! [`starting_order`] judges it.
