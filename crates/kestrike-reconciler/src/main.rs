@@ -40,13 +40,14 @@ use kestrike_reconciler::{directory, status, viewers};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
-const FORMATS: [Format; 10] = [
+const FORMATS: [Format; 11] = [
     Format::Family(Family::ShardRecord, Access::Reads),
     Format::Family(Family::VolumeRecord, Access::Reads),
     Format::Family(Family::Census, Access::Reads),
     Format::Family(Family::Receipt, Access::Reads),
     Format::Family(Family::Watermark, Access::Both),
     Format::Family(Family::AttachmentEra, Access::Reads),
+    Format::Family(Family::Report, Access::Reads),
     Format::Own(
         "configuration",
         Versions::one(config::FORMAT),

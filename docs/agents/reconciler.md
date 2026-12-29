@@ -676,7 +676,8 @@ format the binary reads or writes,
 `family=<name> reads=<low>-<high> writes=<low>-<high>`,
 with `reads=` for a format it reads and `writes=` for one it writes, each
 with the lowest and the highest version: the store records its survey
-decodes, the watermark, and its own configuration, directory,
+decodes, the watermark, the host report that its word `report` reads, and
+its own configuration, directory,
 `status.json` and `status.sealed`. It exits
 0. A build whose command gave no `KESTRIKE_SOURCE_REVISION` prints
 `kestrike-reconciler unrecorded` in the first line's place, names the
