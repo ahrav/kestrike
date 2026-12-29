@@ -59,6 +59,7 @@ pub(super) fn given(row: Row, state: &Path) -> Given {
         workload_sha256: "5".repeat(64),
         manifest_file: (0, 0),
         workload_file: (0, 0),
+        shape_file: None,
     }
 }
 

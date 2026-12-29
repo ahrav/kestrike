@@ -10,6 +10,7 @@ use serde::de::IgnoredAny;
 use serde_json::json;
 
 use super::super::cell::owner::OpenRecord;
+use super::super::cell::shape::Record;
 use super::super::cell::state;
 use super::given::Given;
 use super::requests::Row;
@@ -97,7 +98,7 @@ pub(super) fn published(dir: &Path, name: &str, line: &str) -> Result<(), String
     })
 }
 
-/// The record's line. `open` is the record of the open ahead of the counted work, `lines` the `BATCH` and the `WORK` line as printed, and `shipped_tick` whether the storage's install run is the cell's shipped one. The record's member `workload` holds the kind word and the SHA-256 that `given` read of the workload file whose sizes the run took.
+/// The record's line. `open` is the record of the open ahead of the counted work, `lines` the `BATCH` and the `WORK` line as printed, and `shipped_tick` whether the storage's install run is the cell's shipped one. The record's member `workload` holds the kind word and the SHA-256 that `given` read of the workload file whose sizes the run took. Its member `shape` states the shape of `given`, which is the shape the frame hands every attach of the run: for a shape record the run named, the record's values and the SHA-256 of its file, and for the harness's default its six values with no digest, so a reader compares two records by their values and need not know the default.
 pub(super) fn line(
     given: &Given,
     open: &OpenRecord,
@@ -106,6 +107,8 @@ pub(super) fn line(
 ) -> String {
     let opened = open.json();
     let batch = &given.batch;
+    let named = batch.shape.record.as_ref().map(Record::json);
+    let shape = named.unwrap_or_else(|| json!(batch.shape.values()));
     let record = json!({
         "row": batch.row.word(),
         "seed": batch.pattern.seed,
@@ -119,6 +122,7 @@ pub(super) fn line(
         "work": lines.1,
         "shipped_tick": shipped_tick,
         "workload": {"kind": given.kind, "sha256": given.workload_sha256},
+        "shape": shape,
     });
     format!("{record}\n")
 }
