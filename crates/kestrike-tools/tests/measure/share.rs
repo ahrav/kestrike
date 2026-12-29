@@ -298,7 +298,7 @@ impl Made {
             "{{\"form\": 1, \"instance_type\": \"i9g.24xlarge\", \"boot_id\": \"boot-1\", \
              \"seed\": 6, \"bytes\": {SPAN}, \"commit\": \"{}\", \"executable_sha256\": \"{}\", \
              \"workload_sha256\": \"{digest}\", \"shape\": {{\"read_ops\": 64}}, \
-             \"compare\": \"edges\", \"clock\": \"trusted\", \"journal\": \"closed\", \
+             \"compare\": \"edges\", \"clock\": \"segment\", \"journal\": \"closed\", \
              \"fills_in_flight\": 64, \
              \"run_phases\": [\"load\", \"steady\", \"saturation\"], \
              \"owners\": [{}], \"phases\": [{}], \"latency\": {{\"count\": {}}}, \
@@ -558,7 +558,7 @@ fn ten_pairs_give_the_ratio_the_bound_and_the_share_worked_by_hand() {
             ("rows.0.builds.0.one_queue_bytes_per_s", "4500000000"),
             ("rows.0.builds.0.journal", "closed"),
             ("series.0.compare", "edges"),
-            ("series.0.clock", "trusted"),
+            ("series.0.clock", "segment"),
             ("series.0.run_phases", "[load, steady, saturation]"),
             ("series.0.population", "1000"),
             ("series.0.burst_s", "20"),
@@ -980,7 +980,7 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
             _ => text,
         }),
         ("clock", |name, text| match name {
-            "cache-3" => swapped(text, "\"trusted\"", "\"shipped\""),
+            "cache-3" => swapped(text, "\"segment\"", "\"shipped\""),
             _ => text,
         }),
         ("journal", |name, text| match name {
@@ -1441,11 +1441,11 @@ fn a_side_that_was_cut_is_compared_with_none() {
 #[test]
 fn a_pair_whose_clock_alone_reads_untrusted_does_not_refuse_the_series() {
     judged(&edited("hit", "half", |name, text| match name {
-        "cache-0" => swapped(text, "\"trusted\"", "\"segment-untrusted\""),
+        "cache-0" => swapped(text, "\"segment\"", "\"segment-untrusted\""),
         _ => text,
     }));
     judged(&edited("hit", "half", |_, text| {
-        text.replace("\"trusted\"", "\"segment-untrusted\"")
+        text.replace("\"segment\"", "\"segment-untrusted\"")
     }));
 }
 
@@ -1453,12 +1453,12 @@ fn cut_early(text: String) -> String {
     let text = swapped(text, "\"exit\": 0", "\"exit\": 1");
     let own = "\"refusal\": {\"word\": \"apart\", \"reason\": \"made\"}";
     let text = swapped(text, "\"refusal\": null", own);
-    swapped(text, "\"clock\": \"trusted\"", "\"clock\": null")
+    swapped(text, "\"clock\": \"segment\"", "\"clock\": null")
 }
 
 #[test]
 fn a_met_bar_of_a_scripted_clock_or_an_unselected_shape_reads_of_a_trial() {
-    let clock: Edit = |_, text| text.replace("\"trusted\"", "\"scripted\"");
+    let clock: Edit = |_, text| text.replace("\"segment\"", "\"scripted\"");
     let shape: Edit =
         |_, text| text.replace("\"shape_selected\": true", "\"shape_selected\": false");
     for edit in [clock, shape] {
@@ -1482,7 +1482,7 @@ fn a_row_states_its_queue_pairs_its_counted_seconds_and_a_busy_line_that_no_owne
             ("rows.0.builds.0.queue_pairs", "2"),
             ("rows.0.builds.0.queue_pairs_requested", "2"),
             ("rows.0.builds.0.shape_selected", "true"),
-            ("rows.0.builds.0.clock", "trusted"),
+            ("rows.0.builds.0.clock", "segment"),
             ("rows.0.builds.0.counted_s", "10.000000"),
             ("rows.0.builds.0.population", "1000"),
         ],
@@ -1510,7 +1510,7 @@ fn a_row_states_its_queue_pairs_its_counted_seconds_and_a_busy_line_that_no_owne
 #[test]
 fn an_untrusted_clock_voids_its_own_pair_alone() {
     let one: Edit = |name, text| match name {
-        "cache-3" => swapped(text, "\"trusted\"", "\"segment-untrusted\""),
+        "cache-3" => swapped(text, "\"segment\"", "\"segment-untrusted\""),
         _ => text,
     };
     let (_, record) = judged(&edited("hit", "saturation", one));
@@ -1522,7 +1522,7 @@ fn an_untrusted_clock_voids_its_own_pair_alone() {
             ("rows.0.builds.0.pairs", "9"),
         ],
     );
-    let each: Edit = |_, text| text.replace("\"trusted\"", "\"segment-untrusted\"");
+    let each: Edit = |_, text| text.replace("\"segment\"", "\"segment-untrusted\"");
     let (_, record) = judged(&edited("hit", "saturation", each));
     stated(&record, &[("rows.0.builds.0.pairs", "10")]);
 }
@@ -1549,7 +1549,7 @@ fn a_run_cut_early_with_no_clock_leaves_the_untrusted_sides_builds_compared() {
         Some(("cache", "3")) => cut_early(text),
         Some(("cache", at)) if !at.starts_with("state") => {
             let own = "\"clock\": \"segment-untrusted\"";
-            let text = swapped(text, "\"clock\": \"trusted\"", own);
+            let text = swapped(text, "\"clock\": \"segment\"", own);
             match at {
                 "5" => swapped(
                     text,
@@ -1563,6 +1563,23 @@ fn a_run_cut_early_with_no_clock_leaves_the_untrusted_sides_builds_compared() {
     };
     let reasons = ["the settings differ in queue pairs asked: "];
     refused("unlike", &reasons, &edited("hit", "half", clocks));
+    let unstated: Edit = |name, text| match name.split_once('-') {
+        Some(("cache", "9")) => swapped(text, "\"clock\": \"segment\"", "\"clock\": null"),
+        Some(("cache", at)) if !at.starts_with("state") => {
+            let own = "\"clock\": \"segment-untrusted\"";
+            let text = swapped(text, "\"clock\": \"segment\"", own);
+            match at {
+                "2" => swapped(
+                    text,
+                    "\"pairs_requested\": 2, \"pairs\": 2",
+                    "\"pairs_requested\": 1, \"pairs\": 1",
+                ),
+                _ => text,
+            }
+        }
+        _ => text,
+    };
+    refused("unlike", &reasons, &edited("hit", "half", unstated));
 }
 
 #[test]
@@ -2884,7 +2901,7 @@ fn a_void_pair_is_the_cache_s_own_fault_where_its_side_alone_failed() {
             "cache-3" | "cache-4" => {
                 let text = swapped(text, "\"failed\": 0", "\"failed\": 101");
                 let own = "\"clock\": \"segment-untrusted\"";
-                swapped(text, "\"clock\": \"trusted\"", own)
+                swapped(text, "\"clock\": \"segment\"", own)
             }
             "series" => {
                 let text = swapped(text, "\"first_us\": 1261000900", "\"first_us\": 1271000001");
@@ -2897,7 +2914,7 @@ fn a_void_pair_is_the_cache_s_own_fault_where_its_side_alone_failed() {
             "cache-3" | "cache-4" => {
                 let text = settled_null(text, "\"saturation\", \"begin");
                 let own = "\"clock\": \"segment-untrusted\"";
-                swapped(text, "\"clock\": \"trusted\"", own)
+                swapped(text, "\"clock\": \"segment\"", own)
             }
             _ => text,
         }),
@@ -2931,7 +2948,7 @@ fn a_void_pair_is_the_cache_s_own_fault_where_its_side_alone_failed() {
             at_both!(|text| {
                 swapped(
                     text,
-                    "\"clock\": \"trusted\"",
+                    "\"clock\": \"segment\"",
                     "\"clock\": \"segment-untrusted\"",
                 )
             }),
@@ -2944,7 +2961,7 @@ fn a_void_pair_is_the_cache_s_own_fault_where_its_side_alone_failed() {
                 let text = swapped(text, "\"failed\": 0", "\"failed\": 101");
                 swapped(
                     text,
-                    "\"clock\": \"trusted\"",
+                    "\"clock\": \"segment\"",
                     "\"clock\": \"segment-untrusted\"",
                 )
             }),
@@ -3165,11 +3182,11 @@ fn a_refused_side_with_no_clock_leaves_a_series_of_untrusted_clocks_whole() {
     let clocks: Edit = |name, text| match name.split_once('-') {
         Some(("cache", "3")) => {
             let text = refusal(text, "apart");
-            swapped(text, "\"clock\": \"trusted\"", "\"clock\": null")
+            swapped(text, "\"clock\": \"segment\"", "\"clock\": null")
         }
         Some(("cache", at)) if !at.starts_with("state") => swapped(
             text,
-            "\"clock\": \"trusted\"",
+            "\"clock\": \"segment\"",
             "\"clock\": \"segment-untrusted\"",
         ),
         _ => text,

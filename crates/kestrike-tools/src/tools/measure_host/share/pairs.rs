@@ -9,6 +9,7 @@ use crate::measure::reader::Value;
 
 const PAIRS_LEAST: usize = 10;
 const UNTRUSTED: &str = "segment-untrusted";
+const SOUND: [&str; 2] = ["segment", "scripted"];
 const RAW_BAND: [f64; 2] = [0.85, 1.15];
 const MEAN_BAND: [f64; 2] = [0.97, 1.05];
 const OWN_VOIDS_MOST: usize = 1;
@@ -252,10 +253,13 @@ impl Series {
     }
 
     fn untrusted(&self, side: &Side) -> bool {
-        let clock = |side: &Side| side.record.text("clock").unwrap_or_default() == UNTRUSTED;
+        fn clock(side: &Side) -> &str {
+            side.record.text("clock").unwrap_or_default()
+        }
         let sides = self.pairs.iter().filter_map(|pair| pair.cache.as_ref());
         let mut sides = sides.map(|cache| &cache.side);
-        clock(side) && sides.any(|side| matches!(cut(side), Ok(None)) && !clock(side))
+        let sound = |side: &Side| matches!(cut(side), Ok(None)) && SOUND.contains(&clock(side));
+        clock(side) == UNTRUSTED && sides.any(sound)
     }
 
     /// The figures of a paced load compare the raw side's whole run with the cache's whole phase.
