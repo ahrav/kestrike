@@ -2283,3 +2283,49 @@ fn a_window_s_victim_past_the_retired_allowance_stays_and_the_call_names_the_all
     assert_eq!((evicted, after.retired_units, named), (1, 3, true));
     drop(protected);
 }
+
+#[test]
+fn runs_named_for_four_uploads_stay_out_until_the_give_back_has_returned_their_slots() {
+    let (keys, units) = (8_192, 8 * 8_192);
+    let storage = full_volume(units + 1, keys);
+    drawn_apart(&storage, keys, 8, 95);
+    let live = storage.live_pool().unwrap();
+    let journal = |block: u64| {
+        let tail = (block << super::recovery::LSN_SHIFT) + 1;
+        live.suffix_tail.store(tail, Ordering::Release);
+        live.journal_words().prefix.store(block, Ordering::Release);
+        storage.returns.certain.store(block, Ordering::Release);
+    };
+    journal(5);
+    refuse_the_largest(&storage);
+    let least = storage.maintain_minimum();
+    let calls = |range: std::ops::Range<u64>| {
+        for call in range {
+            storage.await_runs(4, 0, 1_000 + 100 * call);
+            let maintained = storage.maintain(&mut WorkBudget::new(least));
+            assert!(matches!(maintained, Ok(Maintained::Open(_))));
+        }
+        storage.maintain_totals().evicted
+    };
+    journal(6);
+    let made = calls(0..20);
+    let named = storage.domain_report().unwrap();
+    assert_eq!(
+        (named.runs_wanted, named.runs_out, named.in_flight as u64),
+        (4, 4, made),
+        "premise: four uploads wait, and the residents that left for four runs of 63 units are all in \
+         flight, their runs named in block 6: {named:?}"
+    );
+    journal(7);
+    let later = calls(20..60);
+    let back = storage.domain_report().unwrap();
+    assert_eq!(
+        (later - made, back.runs_free, back.in_flight),
+        (0, 4, 0),
+        "block 6 is certified, and a give-back of a call's least funds returns the slots over several \
+         calls. A run is on its way while a slot of it stands in the retired order, so no resident \
+         leaves behind the four runs, and the four stand free once the slots are back. A reading that \
+         lands a run on the certified end alone finds no run free for those calls and evicts 24 more \
+         residents: {back:?}"
+    );
+}
