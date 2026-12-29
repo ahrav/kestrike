@@ -3583,6 +3583,23 @@ stopped: starting it over an older copy accepts that regression. `init`
 refuses a directory that holds other entries, since a run over an empty
 watermark accepts a store that has gone back to any version.
 
+While the unit runs, the unit alone writes its `watermark`, and a copy goes
+back over the file of a stopped unit alone. A running service does not
+notice that another writer wrote over its file at the file's own length, as
+`cp`, `dd conv=notrunc` and `rsync --inplace` write a copy there: a raise in
+place looks at the link count of its file, at the file that the name holds
+and at the length, and reads none of the file's bytes. The run prints no
+line on the write and its status shows nothing of it, so no alarm row fires
+for it, and a later start that loads the file takes its floor from it with
+no line. The running process still holds every mark in memory and checks
+each store result against them. A raise in place writes the slots of its
+own marks and leaves every other slot as the copy left it, and a raise that
+replaces the file whole writes the file's every mark from memory. So leave
+such a unit running, start and restart nothing, keep the file, run no
+`init`, lay no copy over it, and take the case to the escalation that step
+W1 of `docs/runbooks/failover/RB-store-degraded.md` names: the process alone
+holds the marks that the file lacks, and they end with it.
+
 A store table that is deleted and made again under its name, as a first day
 can bring, holds none of the records that the watermark of a run over the
 first table marks. A later run that reads a marked record absent
