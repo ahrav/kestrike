@@ -905,6 +905,12 @@ impl Tables<'_> {
         (head != POLICY_NONE).then_some(head as usize)
     }
 
+    /// Whether `slot`, a retired one, stands in the order: its link names the next slot, or it is the last.
+    #[inline(always)]
+    pub(crate) fn stands(&self, slot: usize) -> bool {
+        self.records[slot].prev() != POLICY_NONE || self.state.order.1 as usize == slot
+    }
+
     /// `order_slots` returns the order's slots from head to tail.
     #[cfg(test)]
     pub(crate) fn order_slots(&self) -> Vec<usize> {
