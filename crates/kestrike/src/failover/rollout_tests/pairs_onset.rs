@@ -614,3 +614,21 @@ fn a_standby_entry_that_leaves_behind_the_release_holds_the_wave_for_its_ticks_a
         }
     }
 }
+
+#[test]
+fn a_pair_that_is_short_on_both_sides_holds_the_wave_with_the_owner_s_reason() {
+    let cell = Cell {
+        shape: Some(Shape::Unlisted),
+        each: false,
+        ..BEHIND_THE_RELEASE
+    };
+    let (read, mut gate, mut world) = rolled_with(cell);
+    assert_eq!((read.admitted, read.last), (2, WAITLESS));
+    let pair = shard(5);
+    assert_eq!(world.records[&pair].standby, Some(host(1)));
+    assert_eq!(world.unlisted, [pair]);
+    world.later(TICK_US);
+    Shape::Starting.leaves(&mut world, pair);
+    let both = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((both.state, both.reason), OWNERLESS);
+}
