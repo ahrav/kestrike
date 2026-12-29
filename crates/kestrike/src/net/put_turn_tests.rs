@@ -407,29 +407,42 @@ fn a_held_tenure_sends_no_write_ahead_of_a_count_and_both_roads_publish_the_same
 
 #[test]
 fn a_fill_answers_its_client_behind_its_last_verdict_and_its_last_terminal() {
-    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
-        scene.owner.lend_ahead(true);
-        let object = payload(12_000, 4210);
-        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
-        let before = written(&scene);
-        let held = Held::hold();
-        send(&mut scene, upload, &object, 0..count);
-        scene.turns(6);
-        assert_eq!(written(&scene) - before, 0, "the header's command waits");
-        assert_eq!(results(&scene.replies(PEER)), 0, "a verdict is out");
-        drop(held);
-        scene.polls(3);
-        assert_eq!(
-            written(&scene) - before,
-            1,
-            "the counts release the command"
-        );
-        assert_eq!(results(&scene.replies(PEER)), 0, "the write is out");
-        assert_eq!(scene.owner.put_report().published, 0);
-        scene.turns(2);
-        assert_eq!(results(&scene.replies(PEER)), 1);
-        assert_eq!(scene.fetch(5), object);
-    });
+    for terminal_first in [true, false] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            scene.owner.lend_ahead(true);
+            let object = payload(12_000, 4210);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            let before = written(&scene);
+            let held = Held::hold();
+            send(&mut scene, upload, &object, 0..count);
+            assert_eq!(
+                (written(&scene) - before, writes_out(&scene)),
+                (1, 1),
+                "terminal first {terminal_first}: the header's page leaves with the last piece"
+            );
+            if terminal_first {
+                scene.turns(6);
+                assert_eq!(writes_out(&scene), 0, "the terminal came");
+                assert_eq!(results(&scene.replies(PEER)), 0, "a verdict is out");
+                drop(held);
+                scene.polls(3);
+            } else {
+                drop(held);
+                scene.polls(3);
+                assert_eq!(writes_out(&scene), 1, "the verdicts came");
+                assert_eq!(results(&scene.replies(PEER)), 0, "the write is out");
+                assert_eq!(scene.owner.put_report().published, 0);
+                scene.turns(2);
+            }
+            assert_eq!(
+                results(&scene.replies(PEER)),
+                1,
+                "terminal first {terminal_first}"
+            );
+            assert_eq!(written(&scene) - before, 1, "one command wrote the object");
+            assert_eq!(scene.fetch(5), object);
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -530,7 +543,11 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
         let failed = scene.owner.put_report().failed_other;
         let held = Held::hold();
         send(&mut scene, upload, &object, 0..count);
-        assert_eq!(written(&scene) - before, 0, "the header's command waits");
+        assert_eq!(
+            (written(&scene) - before, writes_out(&scene)),
+            (1, 1),
+            "the header's page leaves with the last piece"
+        );
         scene.replies(PEER);
         time.set(u64::MAX);
         drop(held);
@@ -549,8 +566,8 @@ fn a_verdict_of_a_later_turn_is_settled_behind_that_turn_s_reading_of_the_author
         );
         assert_eq!(
             written(&scene) - before,
-            0,
-            "the turn reads the authority ahead of the verdicts, so the counts release no command"
+            1,
+            "the turn reads the authority ahead of the verdicts, so the counts cause no command"
         );
         scene.turns(4);
         let replies = scene.replies(PEER);
