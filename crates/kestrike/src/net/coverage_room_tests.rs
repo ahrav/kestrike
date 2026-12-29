@@ -184,3 +184,62 @@ fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_
         );
     });
 }
+
+/// Key `n` of those whose two pages among `pages` are `first` and `second` in a spread fencing.
+fn key_of_pages(pages: NonZeroU16, first: u16, second: u16, n: u64) -> [u8; 32] {
+    use crate::storage::page_coverage::pages_of;
+    let count = u64::from(pages.get());
+    let step = (u64::from(second) + count - u64::from(first)) % count;
+    let mut key = [n as u8; 32];
+    key[..8].copy_from_slice(&(u64::from(first) + count * n).to_le_bytes());
+    key[8..16].copy_from_slice(&(step - 1 + (count - 1) * n).to_le_bytes());
+    assert_eq!(pages_of(&key, pages), [first, second], "key {n}");
+    key
+}
+
+/// The owner's own holds and page writes over a spread fencing. Four INVALIDATEs of keys that share the pages 0
+/// and 1 are held ahead of any write, on pages that take two entries: each hold takes the emptier page, the owner
+/// keeps that page with the held pair, and one pass of page writes commits two keys on each page and answers all
+/// four with no page saturated. An owner that takes a held pair's page from the key's first eight bytes asks
+/// page 0's write to carry the keys that stand on page 1, which the fencing refuses.
+#[test]
+fn an_owner_over_a_spread_fencing_writes_each_held_key_to_the_page_its_hold_took() {
+    use std::collections::BTreeSet;
+
+    use crate::storage::page_coverage::{decode_entries, page_len};
+
+    let pages = NonZeroU16::new(4).unwrap();
+    scene(&[], |mut scene| {
+        viewed(&mut scene, active());
+        let (store, record) = seeded(&scene, pages, page_len(2) as u32);
+        let mut client = store_tests::client(&store);
+        let mut fencing = Fencing::new(&record, scene.owner.tenure(), 4)
+            .unwrap()
+            .spread();
+        for page in 0..pages.get() {
+            let fence = fencing.fence(&mut client, page);
+            assert_eq!(fence, Ok(Progress::Done), "page {page}");
+        }
+        scene.owner.install_coverage(fencing).unwrap();
+        let keys: Vec<[u8; 32]> = (1..=4).map(|n| key_of_pages(pages, 0, 1, n)).collect();
+        let mut budget = WorkBudget::new(1 << 12);
+        for key in &keys {
+            let held = (scene.owner).invalidate_interval(key, versions(1, 1), 4, &mut budget);
+            assert!(matches!(held, Ok(Some(_))), "{key:?}");
+        }
+        let mut acknowledged = Vec::new();
+        let covered = scene.owner.cover_pending(&mut client, &mut acknowledged, 0);
+        assert_eq!(covered, Ok(()));
+        let answered: BTreeSet<[u8; 32]> = acknowledged.iter().map(|(key, _)| *key).collect();
+        assert_eq!(answered, keys.iter().copied().collect::<BTreeSet<_>>());
+        let on = |page: u16| -> BTreeSet<[u8; 32]> {
+            let stored = store_tests::page(&store, page);
+            assert!(!stored.saturated, "page {page}");
+            let entries = decode_entries(&stored.entries).expect("a stored page decodes");
+            entries.into_iter().map(|(key, _)| key).collect()
+        };
+        assert_eq!(on(0), BTreeSet::from([keys[0], keys[2]]));
+        assert_eq!(on(1), BTreeSet::from([keys[1], keys[3]]));
+        assert!(on(2).is_empty() && on(3).is_empty());
+    });
+}
