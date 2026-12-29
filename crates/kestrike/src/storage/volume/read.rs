@@ -56,6 +56,11 @@ pub(crate) trait ChunkFold {
     }
 
     fn handed(&mut self, _op: ReadOp, _range: Range<u64>, _note: &HitNote, _result: &HitResult) {}
+
+    /// Whether `handed` can take a second command's result for a read whose first result the caller has yet to use.
+    fn holds_another(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -883,6 +888,14 @@ impl ReadRecord<'_> {
             _ => false,
         };
         verifying || self.lends()
+    }
+
+    pub(super) fn checked(&self, hits: Option<&HitChecks>) -> bool {
+        let Self { stage, .. } = self;
+        match (stage, hits) {
+            (Stage::Verifying(verifying), Some(hits)) => verifying.done.is_back(hits),
+            _ => false,
+        }
     }
 
     pub(super) fn newest(&self) -> &Command {

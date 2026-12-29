@@ -620,6 +620,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     continue;
                 };
                 let place = record.place(closed);
+                let checked = record.checked(self.hits.as_ref()) && fold.holds_another();
                 if matches!(record.stage, Stage::Reading) {
                     bound = bound.min(deadline);
                 }
@@ -629,6 +630,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     Some(_) => self.waiting.unshare(slot),
                     None if behind => self.waiting.wait(slot, true),
                     None => {}
+                }
+                // Revisiting `slot` lets the same call take the next command when its check has already finished.
+                if checked {
+                    (from, unvisited) = (slot, unvisited + 1);
                 }
                 continue;
             }

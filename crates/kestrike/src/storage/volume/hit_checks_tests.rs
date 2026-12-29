@@ -11,7 +11,8 @@ use super::hit_checks::{Arrived, HitChecks, Lent, Noted, Settled};
 use super::lifecycle_tests::{dones, step};
 use super::volume_tests::{
     CHUNK, PLACED, Record, SESSION, TICK, TestVolume, arena, attach, last_submitted, place, record,
-    record_chunked, storage_reading_ahead, storage_with, write, write_set,
+    record_chunked, storage_reading_ahead, storage_reading_ahead_by, storage_shared_reading_ahead,
+    storage_with, write, write_set,
 };
 use super::{
     ChunkFold, Grant, HitChunk, HitFold, HitNote, HitResult, HitTaker, ReadEvent, ReadOp,
@@ -692,6 +693,89 @@ fn until_both_handed<'a>(
     );
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Left {
+    Bytes(Range<u64>),
+    End(ReadStatus),
+}
+
+fn left(out: &mut Vec<ReadEvent<'_>>, of: ReadOp) -> Vec<Left> {
+    let events = out.iter().filter_map(|event| match event {
+        ReadEvent::Chunk { op, range, .. } => (*op == of).then(|| Left::Bytes(range.clone())),
+        ReadEvent::Done { op, status, .. } => (*op == of).then_some(Left::End(*status)),
+    });
+    events.collect()
+}
+
+#[test]
+fn two_hits_whose_four_commands_are_checked_ahead_of_one_call_leave_whole_in_that_call() {
+    let storage = storage_shared_reading_ahead(2, 4);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut taker = taker_of(&mut volume);
+    let first = two_commands(150);
+    let units = u64::from(first.read.locator.len_units());
+    let second = record(units, 0, 3 * CHUNK + 100, SESSION, 151);
+    let ops = [&first, &second].map(|record| {
+        place(&storage, &control, record);
+        let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+        assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+        op
+    });
+    let mut out = Vec::with_capacity(8);
+    for _ in 0..8 {
+        step(&mut volume, &control, 0, &mut out);
+    }
+    assert_eq!((volume.hit_jobs_out(), out.len()), (4, 0), "premise");
+    assert_eq!(take_all(&mut taker), 8);
+    step(&mut volume, &control, 0, &mut out);
+    let third = first.layout.chunk(2).expect("in range").start;
+    let whole = first.payload.len() as u64;
+    for op in ops {
+        let expected = [
+            Left::Bytes(0..third),
+            Left::Bytes(third..whole),
+            Left::End(ReadStatus::Complete),
+        ];
+        assert_eq!(left(&mut out, op), expected, "{op:?}");
+    }
+}
+
+#[test]
+fn a_hit_of_four_checked_commands_leaves_in_one_call_and_waits_where_the_events_have_no_room() {
+    for (room, calls) in [(8, vec![5]), (4, vec![3, 2]), (2, vec![1, 1, 1, 2])] {
+        let storage = storage_reading_ahead_by(2, 3);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let mut taker = taker_of(&mut volume);
+        let record = record(0, 0, 7 * CHUNK + 100, SESSION, 160);
+        assert_eq!(record.layout.chunk_count(), 8, "premise: four commands");
+        place(&storage, &control, &record);
+        let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+        for _ in 0..3 {
+            let _ = volume.grant_read(op);
+            for _ in 0..4 {
+                step(&mut volume, &control, 0, &mut Vec::with_capacity(8));
+            }
+        }
+        assert_eq!(volume.hit_jobs_out(), 4, "premise");
+        assert_eq!(take_all(&mut taker), 8);
+        let mut bytes = Vec::new();
+        for (call, events) in calls.into_iter().enumerate() {
+            let mut out = Vec::with_capacity(room);
+            step(&mut volume, &control, 0, &mut out);
+            assert_eq!(out.len(), events, "room {room}, call {call}");
+            for event in out {
+                if let ReadEvent::Chunk { chunk, .. } = event {
+                    bytes.extend_from_slice(chunk.bytes());
+                }
+            }
+        }
+        assert_eq!(bytes, record.payload, "room {room}");
+        assert_eq!((free(&arena), volume.hit_jobs_out()), (BUFFERS, 0));
+    }
+}
+
 #[test]
 fn both_commands_of_a_hit_are_handed_over_as_they_land_and_the_hit_ends_behind_its_last_check() {
     let storage = storage_reading_ahead(2);
@@ -888,6 +972,47 @@ fn a_hit_cancelled_with_one_thread_s_command_back_keeps_the_other_s_bytes_until_
         step(&mut volume, &control, 0, &mut out);
         assert!(out.is_empty());
         assert_eq!(held(&volume), (true, BUFFERS, 0), "thread {first}");
+    }
+}
+
+#[test]
+fn a_hit_on_two_threads_ends_with_its_own_bytes_behind_an_invalidation_and_no_eviction_takes_it() {
+    use crate::storage::owner_fixture::{Device, arena, held_units, invalidate};
+    use crate::storage::publish_tests::key;
+    for (evicts, first) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let case = format!("evicts {evicts}, thread {first} ends first");
+        let storage = crate::storage::owner_fixture::storage_reading_ahead(4);
+        let buffers = arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let mut takers = takers_of(&mut dev.volume);
+        let payload = crate::storage::writable_tests::bytes(3 * 8192 + 15, 9);
+        let lease = crate::storage::hit_tests::published(&storage, &mut dev, &key(1), 0, &payload);
+        let id = lease.id();
+        let (idle, units) = (free(&buffers), held_units(&storage, id));
+        let op = dev.volume.read(lease, NEVER).expect("admitted");
+        let mut out = Vec::with_capacity(8);
+        until_both_handed(&mut dev.volume, &dev.control, op, &mut out);
+        assert_eq!(take_all(&mut takers[first]), 2, "{case}");
+        if evicts {
+            let mut budget = crate::storage::WorkBudget::new(1 << 16);
+            let step = storage.evict_step(&mut budget, |_, _| true).unwrap();
+            let passed = step.commit.is_none() && step.blocked_by_readers_or_io;
+            assert!(passed, "{case}: {step:?}");
+        } else {
+            invalidate(&storage, &key(1)).unwrap();
+        }
+        for _ in 0..3 {
+            crate::storage::attempt_tests::service(&storage);
+        }
+        let held = (free(&buffers), dev.volume.hit_jobs_out());
+        assert_eq!(held, (idle - 2, 2), "{case}: no hold ends with its key");
+        assert_eq!(held_units(&storage, id), units, "{case}: nor its place");
+        assert_eq!(take_all(&mut takers[1 - first]), 2, "{case}");
+        let ended = finish(&mut dev.volume, &dev.control, op, 0, &mut out, None);
+        assert_eq!(ended.status, Some(ReadStatus::Complete), "{case}");
+        assert!(ended.bytes == payload, "{case}: the hit's own bytes");
+        let held = (free(&buffers), dev.volume.hit_jobs_out());
+        assert_eq!(held, (idle, 0), "{case}");
     }
 }
 
@@ -1091,6 +1216,7 @@ fn a_command_that_lands_ahead_of_the_current_one_is_handed_over_at_its_terminal_
 
 #[derive(Default)]
 struct Noting {
+    full: bool,
     asked: Vec<ReadOp>,
     handed: Vec<(ReadOp, Range<u64>, HitNote, [u64; 3])>,
     folded: usize,
@@ -1114,6 +1240,10 @@ impl ChunkFold for Noting {
     fn handed(&mut self, op: ReadOp, range: Range<u64>, note: &HitNote, result: &HitResult) {
         self.handed
             .push((op, range, *note, [result[0], result[1], result[81]]));
+    }
+
+    fn holds_another(&self) -> bool {
+        !self.full
     }
 }
 
@@ -1170,6 +1300,35 @@ fn noting_step<'a>(
 }
 
 #[test]
+fn a_caller_that_holds_no_second_result_gets_the_second_checked_command_in_its_next_call() {
+    for (full, calls) in [(false, [3, 0]), (true, [1, 2])] {
+        let storage = storage_reading_ahead(2);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let mut taker = taker_of(&mut volume);
+        let record = two_commands(170);
+        place(&storage, &control, &record);
+        let op = volume.read_raw(&record.read, NEVER).expect("admitted");
+        assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+        let mut out = Vec::with_capacity(8);
+        let mut fold = Noting {
+            full,
+            ..Noting::default()
+        };
+        for _ in 0..8 {
+            noting_step(&mut volume, &control, &mut out, &mut fold);
+        }
+        assert_eq!((volume.hit_jobs_out(), out.len()), (2, 0), "premise");
+        while taker.take_one_with(&mut Echo::default()) {}
+        for (call, events) in calls.into_iter().enumerate() {
+            noting_step(&mut volume, &control, &mut out, &mut fold);
+            assert_eq!(out.drain(..).count(), events, "full {full}, call {call}");
+        }
+        assert_eq!(fold.handed.len(), 2, "full {full}");
+    }
+}
+
+#[test]
 fn a_handed_command_carries_the_caller_s_note_and_its_result_comes_back_ahead_of_its_chunks() {
     let storage = storage_reading_ahead(2);
     let arena = arena();
@@ -1222,8 +1381,8 @@ fn a_handed_command_carries_the_caller_s_note_and_its_result_comes_back_ahead_of
             match event {
                 ReadEvent::Chunk { range, .. } => {
                     assert_eq!(
-                        fold.handed.last().map(|handed| handed.1.clone()),
-                        Some(range.clone()),
+                        fold.handed.get(ranges.len()).map(|handed| &handed.1),
+                        Some(&range),
                         "the result of these chunks is in ahead of them"
                     );
                     ranges.push(range);
