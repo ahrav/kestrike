@@ -523,6 +523,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
+    pub(crate) fn names_runs(&self) {
+        let facts = self.table.attach_facts();
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        self.storage.names_runs(AttachShape::names_runs(kind));
+    }
+
     /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
