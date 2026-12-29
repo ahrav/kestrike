@@ -543,13 +543,13 @@ pub struct RetainedCensus {
 }
 
 /// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns, and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
-pub(super) const MAINTAIN_REST_US: u64 = 1_000;
+pub(crate) const MAINTAIN_REST_US: u64 = 1_000;
 
 /// An ended fill's publication or a PUT BEGIN can defer maintenance for at most this many consecutive turns.
-pub(super) const MAINTAIN_PASS_TURNS: u32 = 4;
+pub(crate) const MAINTAIN_PASS_TURNS: u32 = 4;
 
 /// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
-pub(super) const MAINTAIN_PASS_US: u64 = 15;
+pub(crate) const MAINTAIN_PASS_US: u64 = 15;
 
 /// The gate tries and work the planted aborting detach's invalidation takes.
 #[cfg(test)]
@@ -6793,7 +6793,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// When maintenance rests until, or `None` while it has more work.
     #[cfg(test)]
-    pub(super) fn maintain_rest_until_us(&self) -> Option<u64> {
+    pub(crate) fn maintain_rest_until_us(&self) -> Option<u64> {
         self.maintain_rest_until_us
             .filter(|until| *until != u64::MAX)
     }

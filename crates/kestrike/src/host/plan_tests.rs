@@ -147,6 +147,25 @@ pub(crate) fn start_refusal(word: &str, (operations, bytes): (u64, u64)) -> Opti
     start.err().map(|refused| refused.to_string())
 }
 
+pub(crate) fn planned_suffix(word: &str) -> SuffixBounds {
+    let kind = DeviceKind::parse(word).expect("a kind of the product");
+    let plan = Plan::of(&configured(), cpus(), Some(&mapped(kind)));
+    plan.expect("the configuration plans").suffix
+}
+
+pub(crate) fn planned_pace(word: &str) -> [u64; 4] {
+    let kind = DeviceKind::parse(word).expect("a kind of the product");
+    let plan = Plan::of(&configured(), cpus(), Some(&mapped(kind)));
+    let plan = plan.expect("the configuration plans");
+    let io = plan.storage.volume().recovery.io;
+    [
+        plan.capture.paced_unit_ns,
+        plan.capture.fast_unit_ns,
+        io.bytes,
+        io.interval,
+    ]
+}
+
 /// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
 /// warm restart's scoped workers take them where the kernel admits them.
 pub(in crate::host) fn cpus() -> CpuSet {

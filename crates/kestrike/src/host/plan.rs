@@ -169,6 +169,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::Duration;
 
 use super::config::Config;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use super::duties::{Ahead, blocks_let_in, publish_ahead_due};
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::inputs::Inputs;
@@ -239,16 +241,16 @@ const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
 const EXTENTS: usize = (OBJECT_LIMIT + METADATA_CAP as u64).div_ceil(EXTENT_PAYLOAD) as usize;
 const _: () = assert!(EXTENTS == 1);
 /// The minimum delta layout uses [`SUFFIX_SMALL`].
-const JOURNAL_MIN: u64 =
+pub(crate) const JOURNAL_MIN: u64 =
     2 * (SUFFIX_SMALL.step + SUFFIX_SMALL.margin) + SUFFIX_SMALL.limits.uncertified;
 /// The minimum delta region size in blocks for [`SUFFIX`].
 const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. Under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
-const CHANGES_A_KEY: u64 = 4;
+pub(crate) const CHANGES_A_KEY: u64 = 4;
 /// [`Plan::recorded`] accepts `JOURNAL_MAX` when that delta-block limit reproduces the recorded layout.
-const JOURNAL_MAX: u64 = 16_384;
+pub(crate) const JOURNAL_MAX: u64 = 16_384;
 /// [`Plan::recorded`] accepts `JOURNAL_LONG` on every device kind when that delta-block limit reproduces the
 /// recorded layout.
 const JOURNAL_LONG: u64 = 65_536;
@@ -296,7 +298,7 @@ const ONE_LINK: usize = 14_336;
 /// that the view keeps from data use. [`receive`] gives the pool's count.
 const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least.
-const SLOTS: u64 = 4;
+pub(crate) const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// Each checkpoint unit in a capture pass consumes two I/O units of the recovery I/O share.
@@ -393,7 +395,7 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
 /// `AttachShape::suffix_queue`. With `step = uncertified` and `margin = uncertified / 2`, `suffix_bounds` returns
 /// the row when `held <= region`, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
 /// arithmetic. Every result carries `flush_ns` and `rest_ns`.
-fn suffix_bounds(
+pub(crate) fn suffix_bounds(
     (flush_ns, rest_ns): (u32, u32),
     (uncertified, queue, run): (u64, usize, u64),
     region: u64,
@@ -529,7 +531,7 @@ fn layout(keys: u64, largest: u64, spare: u32, most: u64) -> Result<Layout, Stri
 /// open owes, which the duties count as the byte trigger, and where a roll asks its start. The duties feed the
 /// byte trigger no changed
 /// bytes, so it stands at its type's bound.
-fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
+pub(crate) fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
     CaptureConfig {
         n_max: slots,
         slot_bound: slots,
@@ -560,7 +562,7 @@ fn warm_windows(buffer_bytes: u32) -> usize {
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
 /// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
 /// each payload unit in words of 64.
-fn recovery(
+pub(crate) fn recovery(
     cpus: CpuSet,
     slots: usize,
     payload: usize,
@@ -800,6 +802,12 @@ pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> O
     Requests::of(shaped, clients).counted(config)
 }
 
+/// The work of one turn's maintenance call of an owner over `storage`: the storage's least, which is never
+/// zero, times `multiple`, the count a shape states for its kind ([`Shaped::maintain`]).
+pub(crate) fn maintain_work<P: Platform>(storage: &Storage<P>, multiple: u32) -> usize {
+    (storage.maintain_minimum()).saturating_mul(multiple as usize)
+}
+
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
@@ -809,7 +817,7 @@ pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> O
 /// The retired allowance holds `rest.units` above the greater of the PUT cap's charge and the charge of the
 /// REMOVE records of two log commands of `gathered` blocks each. The free-slot floor is the greater of the spare
 /// slots, `config.volume.slot_count - keys`, and the kind's share of the slots with `rest.slots` above it.
-fn watermarked(
+pub(crate) fn watermarked(
     mut config: StorageConfig,
     keys: usize,
     (requests, puts): (u32, (u32, u32)),
@@ -975,7 +983,7 @@ pub struct Plan {
     hugepages: PathBuf,
     /// Whether the configuration puts its host on the no-IOMMU allowlist, for the dataplane's DMA policy.
     no_iommu: bool,
-    owner: OwnerConfig,
+    pub(crate) owner: OwnerConfig,
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
@@ -1620,8 +1628,7 @@ impl Plan {
         match storage.floor_terms().and_then(|terms| terms.marks) {
             None => Err("the storage answers no maintenance watermarks".to_owned()),
             marks if marks == planned => Ok(OwnerConfig {
-                maintain_work: (storage.maintain_minimum())
-                    .saturating_mul(self.shaped.maintain as usize),
+                maintain_work: maintain_work(storage, self.shaped.maintain),
                 ..self.owner
             }),
             marks => Err(format!(
@@ -2092,7 +2099,7 @@ pub mod sizing;
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
 #[cfg(test)]
-pub(crate) use tests::{planned_shape, start_refusal};
+pub(crate) use tests::{planned_pace, planned_shape, planned_suffix, start_refusal};
 #[cfg(test)]
 #[path = "plan_range_tests.rs"]
 mod range_tests;
