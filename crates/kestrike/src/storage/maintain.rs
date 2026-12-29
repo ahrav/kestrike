@@ -147,7 +147,8 @@ use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
 use super::evict::{
-    Admit, AllowanceRound, BESIDE, Commit, EvictError, EvictReport, SELECT_MIN, SweepWords,
+    Admit, AllowanceRound, BESIDE, Commit, EvictError, EvictReport, HAND_PASS, SELECT_MIN,
+    SweepWords,
 };
 use super::fill;
 use super::finalize::Phase;
@@ -1358,6 +1359,7 @@ impl<P: Platform> Storage<P> {
         }
         let left = self.maintain.left_short.load(Ordering::Relaxed);
         let mut first = true;
+        let mut hand_left = HAND_PASS;
         loop {
             report.headroom.done = false;
             // The predicate is read under the selection hold, so an extent or a
@@ -1412,7 +1414,7 @@ impl<P: Platform> Storage<P> {
                 report.domain = Some(read);
                 admit
             };
-            let evicted = match self.removal_step(budget, admit) {
+            let evicted = match self.removal_step(budget, hand_left, admit) {
                 Ok(evicted) => evicted,
                 Err(EvictError::Gate(error)) => {
                     // A poisoned pool gate stays poisoned; only a busy one may
@@ -1427,6 +1429,7 @@ impl<P: Platform> Storage<P> {
                     )
                 }
             };
+            hand_left -= evicted.visited.min(hand_left);
             if short && first {
                 saturating_add(&self.maintain.short_stages, 1);
             }
@@ -1559,6 +1562,10 @@ impl<P: Platform> Storage<P> {
                 return;
             }
             if !pressed && report.evicted >= UNPRESSED_VICTIMS && (left == 0 || lacks <= left) {
+                return;
+            }
+            if hand_left == 0 {
+                report.headroom.done = false;
                 return;
             }
             if !self.may_repeat(minimum, budget, report) {
