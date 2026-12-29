@@ -8072,6 +8072,45 @@ fn three_sealed_blocks<'s, 'a>(
     (dev, possible, stage, first)
 }
 
+/// Each row charges the share until it holds one unit and 16 journal blocks, and then a block less. A pass whose
+/// command asks for its own room alone goes ahead of the journal's blocks there. A pressed pass pays for one unit in four, and
+/// a volume that adds the journal's blocks ahead of that price asks for 5 units where 17 stand here.
+#[test]
+fn a_checkpoint_unit_asks_for_a_journal_command_s_room_beside_its_own_on_ebs_alone() {
+    use super::super::super::recovery::IoClass;
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    let rows = [(Ebs, false), (Nvme, true), (Hdd, true)];
+    let prices = [(1, None), (4, Some((1, 4)))];
+    for ((kind, goes), (units, price)) in rows
+        .into_iter()
+        .flat_map(|row| prices.map(|price| (row, price)))
+    {
+        let _kind = of_kind(kind);
+        let storage = storage(1);
+        let buffers = arena_with(4, 9);
+        let mut dev = tenure(&storage, &buffers, 16);
+        settle(&storage, &mut dev.volume, &dev.control);
+        dev.volume.price_units(price, false);
+        let (now, unit) = (dev.volume.recovery.now(), IO_UNIT as u64);
+        let share = &mut dev.volume.recovery_io;
+        let taken = share
+            .bulk_room()
+            .checked_sub(17 * unit)
+            .expect("premise: an empty share holds 17 units");
+        assert!(share.admit(now, taken, IoClass::Bulk));
+        assert!(
+            dev.volume.unit_share_holds(units),
+            "{kind} {price:?}: room for 17"
+        );
+        assert!(dev.volume.recovery_io.admit(now, unit, IoClass::Bulk));
+        assert_eq!(
+            dev.volume.unit_share_holds(units),
+            goes,
+            "{kind} {price:?}: room for 16"
+        );
+    }
+}
+
 fn unit_write_charge(price: Option<(u64, u64)>) -> u64 {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
