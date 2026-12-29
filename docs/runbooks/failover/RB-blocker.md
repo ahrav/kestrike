@@ -2241,7 +2241,8 @@ for it (`MAX_ENTRIES`). So a report with no entry of the shard does not show how
   and `entries.metadata` `unloadable` with its `entries.load_refusal`, and `entries.load_cause` and
   `entries.retention` where the load recorded them. The label of the
   park itself reaches no report. Where the record names a standby on another host, the health bit reads false
-  at any age of that status and the standby takes the shard over as
+  at any age of that status, but for a role under the agent's takeover mark
+  ([the health bit of a host](#the-health-bit-of-a-host)), and the standby takes the shard over as
   [step H1](#step-h1-read-the-holds-cause-and-the-standbys-readiness) states.
 - A load that ended `collided` or `metadata-failed` behind its stage's account handed over a held final status
   as well (`held_load_status` in `host/recover.rs`), which names no refusal. Its entry reads
@@ -2253,11 +2254,17 @@ for it (`MAX_ENTRIES`). So a report with no entry of the shard does not show how
   helpers that did
   not start, handed nothing over, and neither did a bring-up whose turn unwound; a held final status that the
   host agent took on no try of its hand-over reads the same. The host's reports carry no
-  entry of that start. An entry they do carry is of another tenure or role, the held entry of the start before it
-  for up to `RESTART_GRACE_US` or a waiting standby's while it is fresh, and says nothing of this load. The agent's
+  entry of that start's load. An entry they do carry is of another tenure or role, the held entry of the start before it
+  for up to `RESTART_GRACE_US` or a waiting standby's while it is fresh, or it is the entry the agent seals for a
+  process that entered no tenure (`Agent::began_short` in `host/agent.rs`): `entries.phase` `starting` or
+  `recovering` with no tenure, the label of the process's last end and nothing observed of the load, where that
+  label reads `held` or the agent counted an earlier start of the role since it last served. None of them says
+  anything of this load. The agent's
   last status of the process reads `Starting`, `Recovering` where the
   load published its progress, or `Standby` behind a takeover: where the record names a
-  standby on another host, the health bit reads false once that status is older than `RESTART_GRACE_US` (60 s),
+  standby on another host, the health bit reads false once the silence clock of that status's row is more than
+  `RESTART_GRACE_US` (60 s) old, which [the health bit of a host](#the-health-bit-of-a-host) states and which a
+  count of starts that did not serve turns back to the first of them,
   and from the agent's first turn where that status carries the label `held` of the process's last end.
 
 After a restart of the host agent no status of the process stands, and with a standby named the bit reads false

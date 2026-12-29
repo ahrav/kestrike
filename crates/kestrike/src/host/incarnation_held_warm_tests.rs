@@ -6,7 +6,7 @@
 use super::standby::{nominated, witness_of};
 use super::unheld_park::{sealed, watched};
 use super::*;
-use crate::failover::report::{Metadata, held_tenure};
+use crate::failover::report::{Metadata, VolumeEntry, held_tenure};
 use crate::failover::takeover::tests::fence_owner;
 use crate::host::Inbound;
 use crate::host::fallback::tests::Planted as PlantedFallback;
@@ -22,6 +22,19 @@ const COUNT: u32 = 5;
 
 /// The view periods a parked start waits through before its caller's stop: four.
 const PERIODS: u32 = 4;
+
+/// The entry the host agent seals for a process that entered no tenure (`Agent::began_short`), where `status`
+/// is a `Starting` status with no entry that carries the label `held` of the process's last end: that phase,
+/// that label and nothing else observed. `None` for every other status.
+fn began_short(status: &Status) -> Option<VolumeEntry> {
+    let began = (status.phase, status.ended, status.entry.is_none())
+        == (Phase::Starting, Some(Label::Held), true);
+    began.then(|| VolumeEntry {
+        phase: Some(Phase::Starting),
+        ended: Some(Label::Held),
+        ..VolumeEntry::unobserved(status.volume, status.shard)
+    })
+}
 
 /// What ends a start's warm load short of `Live`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -713,7 +726,9 @@ fn a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_
 /// load's refusal and cause at the tenure of the start's own bump, since the agent's latch of a final held status
 /// stands outside its freshness rule. Behind an end that handed nothing
 /// over, a slot job that panicked and a turn that unwound, the agent takes the `Starting` status and nothing
-/// after it, and no report carries an entry of the shard. Where a standby is named the bit then reads false once
+/// after it, and no report carries an entry of the shard, save where that status carries the label `held`: there
+/// every report carries the one entry the agent seals for a process that entered no tenure, the status's phase
+/// and label and nothing else observed. Where a standby is named the bit then reads false once
 /// the silence passes the restart grace, and from the first turn where that status carries the label `held` of
 /// the process's last end, as a start behind a held one does; behind an unwound one it carries `rerun`, and the
 /// grace runs. The park publishes nothing in either class.
@@ -786,7 +801,7 @@ fn through_the_park_the_agent_reads_a_handed_over_hold_as_held_and_a_silent_end_
             .map(|entry| (entry.phase, entry.ended, entry.tenure));
         let own = (Some(Phase::Held), Some(Label::Held), held_tenure(target));
         assert_eq!(shape, handed.then_some(own), "{row}");
-        let sealed_entry: Vec<_> = took.entry.into_iter().collect();
+        let sealed_entry: Vec<_> = took.entry.into_iter().chain(began_short(took)).collect();
         for (at, (turn, entries)) in turns.iter().zip(&reports).enumerate() {
             let age = at as u64 * STATUS_US;
             assert!(
@@ -810,7 +825,8 @@ fn through_the_park_the_agent_reads_a_handed_over_hold_as_held_and_a_silent_end_
 /// end held, the fifth parks, and the agent, which takes one status a turn here, takes the start's `Starting`
 /// status at its first turn, the final status at its second and nothing after. The final status reads the
 /// load's own label, no refusal, no cause and the account its stage recorded, and every report from that turn
-/// on carries its entry. The agent gives that status no row, so the health bit reads by the `Starting` status
+/// on carries its entry; the report of the first turn carries none, or, where the `Starting` status carries the
+/// label `held`, the agent's entry for a process that entered no tenure. The agent gives that status no row, so the health bit reads by the `Starting` status
 /// ahead of it, as behind an end that handed nothing over: true inside the restart grace and, where a standby
 /// is named, false once that status is older, or from the first turn where that status carries the label `held`
 /// of the process's last end; the held status of a refused load turns the bit at its
@@ -888,11 +904,11 @@ fn through_the_park_the_agent_reads_a_load_that_ended_behind_its_account_by_its_
                 !(standby && (ended == Some(Label::Held) || age > RESTART_GRACE_US)),
                 "{row}: turn {at}"
             );
-            assert_eq!(
-                entries[..],
-                [entry][..usize::from(at > 0)],
-                "{row}: report {at}"
-            );
+            let expected = match at {
+                0 => began_short(starting),
+                _ => Some(entry),
+            };
+            assert_eq!(entries[..], expected.as_slice()[..], "{row}: report {at}");
         }
     }
 }
