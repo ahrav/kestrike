@@ -1,3 +1,7 @@
+//! This module checks one load's request history against the wrapper's records when the wrapper delays `Report` completions.
+//!
+//! In the 13 s run, the wrapper's 300 ms delay frees both reservation commands in time for the owner to submit a `Report` near the serving window's end. Its reply arrives after the window closes. The judge flags admissions between closure and the next timely `Report`.
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
