@@ -162,6 +162,8 @@ pub(super) struct Pool {
     pub(super) failed_writes: super::failed_writes::FailedWrites,
     pub(super) holds_refused: AtomicU64,
     pub(super) place: super::place::PlaceLists,
+    /// The expiry sweep's deadline bounds, which stand once a caller has asked for them.
+    pub(super) range_bounds: super::deadline_bounds::DeadlineBounds,
 }
 
 impl Pool {

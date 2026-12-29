@@ -31,7 +31,7 @@ pub(super) struct PlaceLists {
 }
 
 /// `zeroed` returns `None` if `count` exceeds the array layout limit or allocation fails.
-fn zeroed(count: usize) -> Option<Box<[AtomicU32]>> {
+pub(super) fn zeroed(count: usize) -> Option<Box<[AtomicU32]>> {
     #[cfg(test)]
     if REFUSED.with(std::cell::Cell::get) {
         return None;

@@ -693,6 +693,7 @@ pub(crate) fn initialize<P: Platform>(
         warm_hold: std::sync::atomic::AtomicBool::new(false),
         failed_writes: super::failed_writes::FailedWrites::new(),
         holds_refused: std::sync::atomic::AtomicU64::new(0),
+        range_bounds: super::deadline_bounds::DeadlineBounds::new(config.volume().slot_count),
         place: super::place::PlaceLists::new(
             config.volume().slot_count,
             config.geometry().payload_units(),

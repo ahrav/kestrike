@@ -642,7 +642,14 @@ fn a_chosen_candidate_names_the_next_expired_resident() {
     let run = |tables: &mut _| {
         let mut report = ExpiryReport::default();
         let mut next = None;
-        let chosen = sweep(tables, live, sample, 16, &mut report, &mut next);
+        let (chosen, _) = sweep(
+            tables,
+            live,
+            sample,
+            (16, usize::MAX),
+            &mut report,
+            &mut next,
+        );
         (chosen.map(|victim| victim.id.slot_index()), next)
     };
     let fingerprint = |slot: usize| live.records()[slot].fingerprint();
@@ -797,5 +804,192 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
                 stepped.is_ok()
             ),
         }
+    }
+}
+
+/// A key for resident `n` of a table that holds more residents than a byte counts.
+fn numbered(n: usize) -> [u8; 32] {
+    let mut key = [0xA5; 32];
+    key[..8].copy_from_slice(&n.to_le_bytes());
+    key
+}
+
+/// Allocates the sweep's deadline bounds, which a storage holds at its caller's word alone.
+fn bounded(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    let allocated = storage.bound_deadlines();
+    assert!(allocated, "premise: the bounds stand");
+    storage
+}
+
+/// Publishes resident `n` with a deadline of `deadline` seconds.
+fn lay(storage: &Storage<TestPlatform>, n: usize, deadline: u64) -> usize {
+    super::lookup_tests::publish(storage, numbered(n), deadline * SECOND, &body(n as u8))
+        .slot_index()
+}
+
+/// A due resident far ahead of the cursor costs the walk the bounds on the
+/// way and the records of its own range, once a first pass has read the
+/// table: the bounds read zero from their allocation until a
+/// walk has read their slots.
+///
+/// The table's 1,024 slots are 128 ranges of 8 under two bounds of 512 slots.
+/// Residents fill slots 0 to 999 and end at second 100, but slot 300, which
+/// ends at 10, and slot 700, which ends at 20. Sixteen bounds cost one visit.
+///
+/// At sample 15 the first step reads the records up to slot 300, 301 of
+/// them. The second reads the 723 records to the table's end, wraps, and
+/// passes as many slots as the table holds, so it ends at slot 301 again:
+/// behind the wrap it reads 39 bounds for 3 visits, the first of 512 slots,
+/// which reaches past slot 301, the 37 ranges it passes and the range of
+/// slot 296, which reaches past slot 301 as well, and then the 5 records up
+/// to slot 301; its wrap publishes the removed resident's 10. The third step
+/// reads 3 records to its range's end, 27 bounds for 2 visits, the 26 ranges
+/// to slot 511 and the second bound of 512 slots, which it passes, and
+/// behind the wrap the same 39 bounds and 5 records: 13 visits for a pass
+/// that a walk without bounds pays 1,024 for. It publishes 20.
+///
+/// At sample 50 the walk reads 3 records, then 51 bounds for 4 visits: the
+/// 26 ranges to slot 511, the second bound of 512 slots, which the sample
+/// has reached, the 23 ranges from slot 512 to slot 695, and the range of
+/// slot 696, which it has reached; and the 5 records up to slot 700. A walk
+/// without bounds pays 400.
+#[test]
+fn a_walk_passes_the_slots_whose_bounds_the_sample_has_not_reached() {
+    let storage = bounded(roomy(1_024));
+    assert_eq!(storage.live_pool().unwrap().records().len(), 1_024);
+    for n in 0..1_000 {
+        let deadline = match n {
+            300 => 10,
+            700 => 20,
+            _ => 100,
+        };
+        assert_eq!(lay(&storage, n, deadline), n);
+    }
+    ticks(&storage, &[Some(15)]);
+    let first = expire(&storage);
+    assert_eq!((removed(&first), first.visited), (Some(300), 301));
+    let second = expire(&storage);
+    assert_eq!(
+        (removed(&second), second.visited, second.wrapped),
+        (None, 731, true)
+    );
+    assert_eq!(earliest_deadline(&storage), 10);
+    let third = expire(&storage);
+    assert_eq!(
+        (removed(&third), third.visited, third.wrapped),
+        (None, 13, true)
+    );
+    assert!(!third.budget_exhausted);
+    assert_eq!(earliest_deadline(&storage), 20);
+    assert_eq!(
+        expire(&storage).visited,
+        0,
+        "the sample lies below the bound"
+    );
+    ticks(&storage, &[Some(50)]);
+    let due = expire(&storage);
+    assert_eq!((removed(&due), due.visited), (Some(700), 12));
+    assert_eq!(in_flight_and_cursor(&storage), (2, 701));
+    drain(&storage);
+}
+
+/// The walk leaves its candidate's deadline out of the bounds over it, and a
+/// commit that leaves the resident in place notes the deadline again. The
+/// one due resident stands in slot 23, the last of its range, so the step
+/// that stops at it rests the cursor on the next range's first slot, and
+/// the next pass comes back to the range by its bound. A held shard gate
+/// refuses the commit. The next step reads the 40 records to the table's
+/// end, passes the first two ranges, reads the third and removes the
+/// resident. The wrong form leaves the note out: the range's bound then
+/// reads the 100 of its other residents, every later pass goes by it, and
+/// the resident stands.
+#[test]
+fn a_candidate_that_its_commit_left_in_place_is_the_candidate_of_the_next_pass() {
+    let storage = bounded(ready(64));
+    for n in 0..32u8 {
+        let deadline = if n == 23 { 10 } else { 100 };
+        assert_eq!(publish(&storage, n + 1, deadline), usize::from(n));
+    }
+    ticks(&storage, &[Some(50)]);
+    let guard = super::attempt_tests::gate(&storage).try_lock().unwrap();
+    let refused = expire(&storage);
+    drop(guard);
+    assert_eq!(refused.commit, Some(Commit::Contended));
+    assert_eq!(in_flight_and_cursor(&storage), (0, 24));
+    let next = expire(&storage);
+    assert_eq!((removed(&next), next.visited), (Some(23), 49));
+    drain(&storage);
+}
+
+/// Wherever binds and removals leave the residents, funded steps remove each
+/// one that is due and no other.
+///
+/// The table holds three levels of bounds: its 40,000 slots are 5,000 ranges
+/// under 79 bounds of 512 slots under 2 of 32,768. At each of six samples
+/// some residents leave by their keys, which leaves bounds below the
+/// residents that stay, and others are bound into the freed slots, ahead of
+/// the cursor and behind it, some of them due at a later sample. Each step
+/// funds 41 visits, so steps end inside a range and inside a pass. The model
+/// is the list of the deadlines by slot: a removed slot is due in it, and
+/// when no due resident stands the removed are as many as the model's due.
+#[test]
+fn funded_steps_remove_every_due_resident_wherever_binds_and_removals_left_it() {
+    const SLOTS: usize = 40_000;
+    let storage = bounded(roomy(SLOTS));
+    let mut stream = super::seeded::SplitMix64::new(7);
+    // Each standing resident's number and deadline, by its slot.
+    let mut model: Vec<Option<(usize, u64)>> = vec![None; SLOTS];
+    let mut next = 0;
+    for _ in 0..36_000 {
+        let deadline = 10 + stream.below(31);
+        model[lay(&storage, next, deadline)] = Some((next, deadline));
+        next += 1;
+    }
+    let allowance = SELECT_MIN + storage.commit_bundle() + 40 * SELECT_PER_VISIT;
+    for now in [12, 15, 20, 27, 33, 41] {
+        ticks(&storage, &[Some(now)]);
+        for _ in 0..500 {
+            let slot = stream.below(SLOTS as u64) as usize;
+            if let Some((n, deadline)) = model[slot].filter(|(_, deadline)| *deadline > now) {
+                super::attempt_tests::invalidate(&storage, &numbered(n)).unwrap();
+                assert!(deadline > now);
+                model[slot] = None;
+            }
+        }
+        drain(&storage);
+        for _ in 0..500 {
+            let deadline = now + 1 + stream.below(12);
+            let slot = lay(&storage, next, deadline);
+            assert_eq!(model[slot], None, "a bind into a slot that stands");
+            model[slot] = Some((next, deadline));
+            next += 1;
+        }
+        let due = model
+            .iter()
+            .flatten()
+            .filter(|(_, deadline)| *deadline <= now)
+            .count();
+        let mut gone = 0;
+        for _ in 0..200_000 {
+            let report = storage
+                .expire_step(&mut WorkBudget::new(allowance))
+                .unwrap();
+            if let Some(slot) = removed(&report) {
+                let (_, deadline) = model[slot].take().expect("a removed slot stood");
+                assert!(
+                    deadline <= now,
+                    "slot {slot} ends at {deadline}, removed at {now}"
+                );
+                gone += 1;
+            } else if storage.expired_in_place() == Some(0) {
+                break;
+            }
+        }
+        assert_eq!(
+            (gone, storage.expired_in_place()),
+            (due, Some(0)),
+            "sample {now}: residents removed of {due} due, and those that still stand"
+        );
+        drain(&storage);
     }
 }

@@ -2288,6 +2288,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let walk = PoisonOnUnwind(&mut capture);
         let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
         walk.returned();
+        if let Some(bounds) = pool.range_bounds.get().filter(|_| installed > 0) {
+            // The fold names no slot, so every bound of the expiry sweep takes the volume's bound,
+            // which lies at or below each deadline the fold made resident.
+            bounds.lower_all(tables.state.earliest_deadline);
+        }
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
