@@ -21,15 +21,20 @@ use super::super::io2::admission::Io2;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::bound::Asked;
 use super::bound_tests::{PACE_NS, over_the_rig, small};
+use super::fill::{FillLeft, Filled};
+use super::fill_tests::filled;
 use super::hit::Left;
+use super::log::Sampling;
 use super::measure::{
     Behind, End, Entered, Entry, FILL_SAMPLES, SERIAL, Stated, entered, probed, retaken, retired,
     targeted, vacant,
 };
+use super::passes::Flight;
 use super::sizing::Plan;
 use super::span_tests::spanned;
 use super::tenure_tests::shape;
-use crate::storage::CpuSet;
+use crate::failover::records::Suffix;
+use crate::storage::{CaptureError, CpuSet};
 
 /// The serial of the volume that [`shown`] shows, and another volume's.
 const OWN: &str = "vol0123456789abcdef0";
@@ -272,15 +277,17 @@ fn the_volume_is_released_behind_every_end_but_an_unproven_stop() {
     }
 }
 
-/// The lines of the kind's judge over a samples file of the hit span, the ones of its empty phases among them.
-const JUDGED: [&str; 3] = [
+/// The lines of the kind's judge over the samples files of the two spans, the ones of their empty phases among them.
+const JUDGED: [&str; 4] = [
+    super::fill_tests::JUDGED,
     r#"MEASURE {"target": "io2.hit-latency-p50", "value": 0.400, "low": 0.400, "high": 0.400}"#,
     r#"MEASURE {"target": "io2.hit-latency-p99", "value": 0.713, "low": 0.700, "high": 0.730}"#,
     r#"MEASURE {"target": "io2.first-recovered-hit", "value": 60.000, "low": 60.000, "high": 60.000}"#,
 ];
 
 /// A state directory of a run, with a shell in the place of the tools binary and a script in the place of the checkout
-/// that it runs on. The script writes its arguments to `words` and the bytes of the samples to `read`.
+/// that it runs on. The script writes its arguments to `words` and the bytes of the samples to `read`, behind those of its
+/// earlier runs.
 struct Stand {
     state: Dir,
     lock: OwnerLock,
@@ -300,7 +307,7 @@ impl Stand {
         let printed: String = lines.iter().map(|line| format!("{line}\n")).collect();
         std::fs::write(state.path().join("printed"), printed).unwrap();
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncat \"$6\" > {}\ncat {}\nexit {status}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncat \"$6\" >> {}\ncat {}\nexit {status}\n",
             at("words"),
             at("read"),
             at("printed"),
@@ -346,52 +353,70 @@ fn stated() -> Stated {
 /// The end of the clock that a run's end reads, far behind the case.
 const LATE_US: u64 = u64::MAX;
 
-/// A run whose span the module played over the simulated rig ends with exit 0, its two lines and its `RECORD`. The judge
-/// runs once, over the workload file and the bytes that the run published as its samples, and is handed no targets file
-/// in a candidate's run. The row's line holds the judge's figures under the row's own id, and no other line of the judge
-/// is printed. `RECORD` states the samples' digest, the passes planned and used, and the pace.
+/// A run whose spans the module played over the simulated rig ends with exit 0, the two lines of its hit span, the three of
+/// its fill span and its `RECORD`. The judge runs once for each span, over the workload file and the bytes that the run
+/// published as that span's samples, and is handed no targets file in a candidate's run. Each row's line holds the judge's
+/// figures under the row's own id, and no other line of the judge is printed. `RECORD` states the digest of each samples
+/// file, both samples of the log with its bounds, and the passes planned and used.
 #[test]
-fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
+fn a_run_over_the_rig_ends_with_both_rows_and_its_record_by_one_judge_run_a_span() {
     let (cell, tape) = small();
     let mut asked = Asked::of(&cell, &tape).unwrap();
     asked.plan.paced_unit_ns = PACE_NS;
-    let left = over_the_rig(&asked);
-    let (used, plan) = (left.used, asked.plan.clone());
+    let spans = over_the_rig(&asked);
+    let (used, plan) = (spans.1.used, asked.plan.clone());
     let stand = Stand::new("candidate", &JUDGED, 0);
-    let behind = Behind::of(Ok((Ok((left, plan.clone())), Stopped::Clean)), whole);
+    let behind = Behind::of(Ok((Ok((spans, plan.clone())), Stopped::Clean)), whole);
     let ended = stand.end(true, LATE_US).ended(behind, stated());
-    let samples = stand.read(SAMPLES).unwrap();
-    assert_eq!(stand.read("read").as_ref(), Some(&samples));
+    let samples = [SAMPLES, FILL_SAMPLES].map(|name| stand.read(name).unwrap());
+    assert_eq!(stand.read("read").unwrap(), samples.concat());
+    let fills = samples.each_ref().map(|text| text.contains("\"acked\"]"));
+    assert_eq!(fills, [false, true]);
     let words = stand.read("words").unwrap();
     let workload = stand.inputs.workload.display();
     let asks = format!("measure-judge samples --workload {workload} --samples /proc/");
-    assert!(
-        words.starts_with(&asks) && words.lines().count() == 1,
-        "{words}"
-    );
-    assert_eq!(words.split_whitespace().count(), 6, "{words}");
+    assert_eq!(words.lines().count(), 2, "{words}");
+    for words in words.lines() {
+        assert!(words.starts_with(&asks), "{words}");
+        assert_eq!(words.split_whitespace().count(), 6, "{words}");
+    }
     let mut printed = Vec::new();
     let inputs = &stand.inputs;
     let exit = finished_held(inputs, ended.clone(), true, &mut printed, || ());
     let printed = String::from_utf8(printed).unwrap();
     let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty()).collect();
-    let [row, beside, record] = lines[..] else {
+    let [row, beside, fill, under, log, record] = lines[..] else {
         panic!("{printed}");
     };
     let line = r#"MEASURE {"target": "io2.hit-latency-p99-duties-capture", "value": 0.713, "low": 0.700, "high": 0.730, "members": "#;
     assert!(row.starts_with(line), "{row}");
     let span = r#"SPAN {"target": "io2.hit-latency-p99-duties-capture", "in_flight_percent": "#;
     assert!(beside.starts_with(span), "{beside}");
+    let line = r#"MEASURE {"target": "io2.fill-latency-p99-duties-capture", "value": 1.912, "low": 1.801, "high": 2.033, "members": "#;
+    assert!(fill.starts_with(line), "{fill}");
+    assert!(under.starts_with(&span.replace("hit", "fill")), "{under}");
+    let log: Value = serde_json::from_str(log.strip_prefix("LOG ").unwrap()).unwrap();
     let record: Value = serde_json::from_str(record.strip_prefix("RECORD ").unwrap()).unwrap();
     assert_eq!((exit, &record["exit"]), (0, &json!(0)));
     let published: Value = serde_json::from_str(&stand.read(RECORD).unwrap()).unwrap();
     assert_eq!(published, record);
-    let spanned = &record["duties"]["spans"][0];
-    assert_eq!(spanned["printed"], true);
-    assert_eq!(spanned["samples_sha256"], sha256_of(samples.as_bytes()));
+    let spans = &record["duties"]["spans"];
+    for (nth, samples) in samples.iter().enumerate() {
+        assert_eq!(spans[nth]["printed"], true);
+        assert_eq!(spans[nth]["samples_sha256"], sha256_of(samples.as_bytes()));
+    }
+    for member in ["moved", "opening", "closing"] {
+        assert_eq!(spans[1]["log"][member], log[member], "{member}");
+    }
+    let certified = log["closing"]["certified"].as_u64().unwrap();
+    assert!(
+        certified >= log["opening"]["head"].as_u64().unwrap() + 2,
+        "{log}"
+    );
     let working = &record["duties"]["working"];
     assert_eq!(working["passes_planned"], plan.layout.slots);
     assert_eq!(working["passes_used"], used);
+    assert_eq!(working["suffix_log"], super::fill::working());
     assert_eq!(record["commit"], "0123456789".repeat(4));
     assert_eq!(record["shape"]["read_ops"], 16);
     for member in ["cut", "teardown", "release", "targets_sha256"] {
@@ -403,8 +428,8 @@ fn whole() -> Released {
     Ok("ok".to_owned())
 }
 
-/// What a run left whose span stands at the share, with a samples file of its five phases and no row.
-fn left() -> (Left, Plan) {
+/// A samples file of the five phases with no row.
+fn samples() -> Samples {
     let mut samples = Samples::bounded(1 << 20);
     let header = Header {
         kind: "io2".to_owned(),
@@ -417,14 +442,24 @@ fn left() -> (Left, Plan) {
         samples.begin(phase, 7, command_us).unwrap();
         samples.end(8).unwrap();
     }
+    samples
+}
+
+/// What a run left whose spans stand, each by every condition of its own.
+fn left() -> ((Left, FillLeft), Plan) {
+    let fill = FillLeft {
+        span: filled(),
+        samples: samples(),
+        used: 7,
+    };
     let left = Left {
         span: spanned(),
-        samples,
+        samples: samples(),
         used: 5,
         waits: false,
         load_refused: 3,
     };
-    (left, Plan::new(&shape(), &[24], 24, 8).unwrap())
+    ((left, fill), Plan::new(&shape(), &[24], 24, 8).unwrap())
 }
 
 /// Each end but a whole one prints no line, exits with 1 and leaves a `RECORD` that says why, and the volume's end stands
@@ -432,14 +467,15 @@ fn left() -> (Left, Plan) {
 #[test]
 fn a_run_that_is_not_whole_prints_no_line_and_its_record_says_why() {
     let cut = |what: &str| {
-        let (mut left, plan) = left();
-        left.span.cut = Some(Cut::new(what));
-        Ok((left, plan))
+        let ((mut hit, mut fill), plan) = left();
+        hit.span.cut = Some(Cut::new(what));
+        fill.span.span.cut = Some(Cut::new("the tenure ended while the fill span Waits"));
+        Ok(((hit, fill), plan))
     };
     let undone = Stopped::Unfinished("environment".to_owned());
     let unreleased = || Err("release: WouldBlock".to_owned());
     let refused = Untenured::refused("the limit passed ahead of the first tenure".to_owned());
-    let none = [JUDGED[0], JUDGED[2]];
+    let none = [JUDGED[1], JUDGED[3]];
     let connect = "recover: refused; connect: Attach";
     let span = |word: &'static str| ("/duties/spans/0/withheld", json!(word));
     let why = |word: &'static str| ("/duties/spans/0/why", json!(word));
@@ -536,4 +572,161 @@ fn a_run_with_no_lock_to_publish_under_writes_nothing_and_prints_no_line() {
     let alone = printed.trim_start().starts_with("RECORD ");
     assert_eq!((exit, alone), (1, true), "{printed}");
     assert_eq!(names(&held_state(&stand.lock)), before);
+}
+
+/// The spans stand apart. Each end of the fill span that a condition, the gate or a void holds back prints no line of it,
+/// and `RECORD` keeps its counts, its log and the word of why. The hit span's two lines are printed all the same, and the
+/// run exits with 0. The ends, by the condition or the clause that each fails:
+///
+/// - The first condition: a microsecond of gaps more than 5 percent of the span, and reads that bound no share.
+/// - The second: one Publish inside the span.
+/// - The third: a span that never opened, since no turn showed an open log behind two captures.
+/// - The fourth, and the gate's one log: a closing sample of another session or of another start, and two samples of a log
+///   that never opened.
+/// - The fifth: a judge that printed no line of a fill, as over too few of them.
+/// - The sixth: a get or a fill that was refused, and one that failed.
+/// - The gate's other clauses: a sample that no turn read, an end that reads lower at the close, and a closing certified end
+///   one block above the opening head.
+/// - A loaded key that missed.
+///
+/// A hit span that is held back leaves the fill span's three lines standing as well.
+#[test]
+fn an_end_that_holds_the_fill_row_back_leaves_the_hit_row_printed() {
+    type Change = fn(&mut Filled);
+    fn recorded(sampling: &mut Sampling) -> &mut Suffix {
+        &mut sampling.ended.as_mut().unwrap().as_mut().unwrap().recorded
+    }
+    fn flight(fill: &mut Filled) -> &mut Flight {
+        fill.span.flight.as_mut().unwrap()
+    }
+    let changes: [(Change, &str, Option<&str>); 17] = [
+        (
+            |fill| flight(fill).idle.as_mut().unwrap().total_us += 1,
+            "share",
+            None,
+        ),
+        (
+            |fill| fill.span.flight = Err("a count moved".to_owned()),
+            "passes",
+            Some("a count moved"),
+        ),
+        (
+            |fill| flight(fill).adopted = 1,
+            "adopted",
+            Some("fewer than two Publishes were adopted"),
+        ),
+        (
+            |fill| {
+                (fill.opening, fill.closing) = Default::default();
+                fill.span.cut = Some(Cut::new("the tenure ended while the fill span Waits"));
+            },
+            "cut",
+            Some("the tenure ended while the fill span Waits"),
+        ),
+        (
+            |fill| recorded(&mut fill.closing).session += 1,
+            "log",
+            Some("another"),
+        ),
+        (
+            |fill| recorded(&mut fill.closing).start += 1,
+            "log",
+            Some("another"),
+        ),
+        (
+            |fill| {
+                recorded(&mut fill.opening).session = 0;
+                recorded(&mut fill.closing).session = 0;
+            },
+            "log",
+            Some("another"),
+        ),
+        (|_| {}, "judge", None),
+        (|fill| fill.span.counts.refused = 1, "requests", None),
+        (|fill| fill.span.counts.failed = 1, "requests", None),
+        (|fill| fill.span.counts.fills_refused = 1, "requests", None),
+        (|fill| fill.span.counts.fills_failed = 1, "requests", None),
+        (
+            |fill| fill.opening.ended = Some(Err(CaptureError::Unavailable)),
+            "log",
+            Some("unread"),
+        ),
+        (
+            |fill| fill.closing.ended = Some(Err(CaptureError::Unavailable)),
+            "log",
+            Some("unread"),
+        ),
+        (
+            |fill| recorded(&mut fill.closing).end = 183,
+            "log",
+            Some("back"),
+        ),
+        (
+            |fill| recorded(&mut fill.closing).certified = 121,
+            "log",
+            Some("idle"),
+        ),
+        (
+            |fill| fill.loaded = 1,
+            "loaded",
+            Some("a loaded key missed"),
+        ),
+    ];
+    for (change, word, why) in changes {
+        let ((hit, mut fill), plan) = left();
+        change(&mut fill.span);
+        let (counts, log) = (fill.span.span.counts, fill.span.json("io2", None, None));
+        let lines = match word {
+            "judge" => &JUDGED[1..],
+            _ => &JUDGED,
+        };
+        let stand = Stand::new("baseline", lines, 0);
+        let behind = Behind::of(Ok((Ok(((hit, fill), plan)), Stopped::Clean)), whole);
+        let ended = stand.end(true, LATE_US).ended(behind, stated());
+        let (record, measures) = (&ended.record, &ended.measures);
+        assert_eq!((ended.exit, measures.len()), (0, 2), "{word}: {measures:?}");
+        let own = "\"target\": \"io2.hit-latency-p99-duties-capture\"";
+        assert!(
+            measures.iter().all(|line| line.contains(own)),
+            "{measures:?}"
+        );
+        let spans = &record["duties"]["spans"];
+        assert_eq!(spans[0]["printed"], true, "{word}");
+        let told = ["printed", "withheld", "why", "relayed"].map(|member| &spans[1][member]);
+        assert_eq!(json!(told), json!([false, word, why, null]));
+        assert_eq!(spans[1]["log"], log["log"], "{word}");
+        let ends = [
+            "completed",
+            "refused",
+            "failed",
+            "fills_refused",
+            "fills_failed",
+        ];
+        let counted = json!([
+            counts.completed,
+            counts.refused,
+            counts.failed,
+            counts.fills_refused,
+            counts.fills_failed
+        ]);
+        assert_eq!(
+            json!(ends.map(|member| &spans[1][member])),
+            counted,
+            "{word}"
+        );
+        assert!(stand.read(FILL_SAMPLES).is_some(), "{word}");
+    }
+    let ((mut hit, fill), plan) = left();
+    hit.span.counts.refused = 1;
+    let stand = Stand::new("baseline", &JUDGED, 0);
+    let behind = Behind::of(Ok((Ok(((hit, fill), plan)), Stopped::Clean)), whole);
+    let ended = stand.end(true, LATE_US).ended(behind, stated());
+    assert_eq!(
+        (ended.exit, ended.measures.len()),
+        (0, 3),
+        "{:?}",
+        ended.measures
+    );
+    assert_eq!(ended.record["duties"]["spans"][0]["withheld"], "requests");
+    assert_eq!(ended.record["duties"]["spans"][1]["load_refused"], 3);
 }

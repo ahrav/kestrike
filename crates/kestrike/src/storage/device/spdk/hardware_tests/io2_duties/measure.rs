@@ -14,11 +14,14 @@
 //! - RELEASED: the release runs behind every end of a tenure whose driver's stop is proven. Behind an unproven one
 //!   nothing is released: the environment and the arena stay, the lock stays with the process, and the boot's mark
 //!   refuses the next bind.
-//! - ROW-OR-EXIT-1: a run ends with exit 0 only where it printed the row. Every other end behind the bind prints no line
-//!   of a measure and publishes a `RECORD` that states why.
-//! - ONE-CALL: the judge reads the workload file and the sealed copy of the samples, and no targets file, in a run of any
-//!   class. A candidate's run reads the targets file for the measure's own rows alone, and is refused ahead of the bind
-//!   where the file lacks one, since a row's id that a run printed ahead of its append is refused for good.
+//! - ROW-OR-EXIT-1: a run ends with exit 0 where it printed a row, of either span. Every other end behind the bind prints
+//!   no line of a measure. `RECORD` states of each span whether its row was printed, and why not.
+//! - SPANS-APART: each span has its own samples file, its own run of the judge and its own word. So a fill span that was
+//!   cut or voided takes no line from the hit span.
+//! - ONE-CALL: for one span the judge reads the workload file and the sealed copy of that span's samples, and no targets
+//!   file, in a run of any class. A candidate's run reads the targets file for the measure's own rows alone, and is refused
+//!   ahead of the bind where the file lacks one, since a row's id that a run printed ahead of its append is refused for
+//!   good.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -47,6 +50,7 @@ use super::super::io2::relay::clipped;
 use super::super::io2::stand::{Volume, tenured};
 use super::super::io2::tenure::identity as numbers;
 use super::bound::{Asked, spanned};
+use super::fill::{FillLeft, working};
 use super::hit::Left;
 use super::host_form;
 use super::record::{Built, record};
@@ -80,10 +84,12 @@ It takes that text's variables with these differences:
   refused: the entry runs a shape of its own and has no phases.
   KESTRIKE_CELL_CLASS takes every class of that text but characterization, which is the raw volume's.
 A run zeroes the volume's metadata, loads the workload's population through the owner's own datagram path, and times
-the tape's steady gets of loaded keys against an owner whose duties run capture passes back to back. It prints one
-line of a measure, io2.hit-latency-p99-duties-capture, and one line SPAN beside it, or neither. The rule file
-value-rules-io2-duties.md states what the row holds. The samples file is cell-samples, with the span as its phase
-steady. An admitted run removes cell-record, cell-samples and cell-samples-capture of an earlier run ahead of the bind.
+two spans against an owner whose duties run capture passes back to back: the tape's steady gets of loaded keys, and
+behind them the whole steady tape, whose gets of other keys miss and are answered by fills. For the first it prints
+one line of a measure, io2.hit-latency-p99-duties-capture, and one line SPAN beside it, or neither. For the second it
+prints io2.fill-latency-p99-duties-capture with a line SPAN and a line LOG, or none of them. The rule file
+value-rules-io2-duties.md states what the rows hold. The samples files are cell-samples and cell-samples-capture, each
+with its span as the phase steady. An admitted run removes both and cell-record of an earlier run ahead of the bind.
 The volume stays reserved behind a run, to the pair that every run of the kind's cell issues as.";
 
 fn usage(why: &str) -> i32 {
@@ -263,8 +269,8 @@ pub(super) fn retired(held: &Path) -> Result<(), String> {
     removed.map_err(|error| format!("{FILL_SAMPLES}: {:?}", error.kind()))
 }
 
-/// The span that a run timed with the plan of its tenure, or why it timed none.
-type Timed = Result<(Left, Plan), String>;
+/// The two spans that a run timed with the plan of their tenure, or why it timed none.
+type Timed = Result<((Left, FillLeft), Plan), String>;
 
 /// What a run has behind its bind and its tenure, for its end.
 pub(super) struct Behind {
@@ -306,7 +312,7 @@ impl Behind {
     }
 }
 
-/// The digests, the figures and the values that `RECORD` states of a run beside its span.
+/// The digests, the figures and the values that `RECORD` states of a run beside its spans.
 pub(super) struct Stated {
     pub(super) executable_sha256: String,
     pub(super) workload_sha256: String,
@@ -316,6 +322,13 @@ pub(super) struct Stated {
     pub(super) cpus: Cpus,
     pub(super) hugepages: Option<Value>,
 }
+
+/// What a run of the judge gave: its lines, or the text of its refusal.
+type Judged = Result<Vec<String>, String>;
+/// The lines that a span prints of the judge's, or the word of why it prints none.
+type Lines<'l> = &'l dyn Fn(&[String]) -> Result<Vec<String>, &'static str>;
+/// The member of `RECORD` of a span whose samples have the digest of the first argument.
+type Member<'l> = &'l dyn Fn(Option<&str>, Option<&Judged>) -> Value;
 
 /// The end of a run, over the lock that it publishes under.
 pub(super) struct End<'e> {
@@ -328,9 +341,9 @@ pub(super) struct End<'e> {
 }
 
 impl End<'_> {
-    /// Publishes the samples, has the judge read their sealed copy where the span stands and the run is whole behind it,
-    /// and returns the run's lines with its `RECORD`. A run is whole where the volume was handed back and the teardown
-    /// left nothing undone. The judge's run holds itself to the run's limit.
+    /// Publishes the samples of each span, has the judge read their sealed copy where that span stands and the run is
+    /// whole behind it, and returns the run's lines with its `RECORD`. A run is whole where the volume was handed back and
+    /// the teardown left nothing undone. Each run of the judge holds itself to the run's limit.
     pub(super) fn ended(&self, behind: Behind, stated: Stated) -> Ended {
         let Behind {
             ran,
@@ -342,29 +355,41 @@ impl End<'_> {
             Ok(ran) => (None, Some(ran)),
             Err(why) => (Some(why), None),
         };
-        let copy = (ran.as_ref()).and_then(|(left, _)| self.published(left.samples.text()));
         let whole = released.is_ok() && teardown.is_none();
-        let stands = |left: &Left| whole && left.span.withheld().is_none();
-        let judged = match (&ran, &copy) {
-            (Some((left, _)), Some(copy)) if stands(left) => Some(self.judged(copy)),
-            _ => None,
-        };
-        let printed = match (&ran, &judged) {
-            (Some((left, _)), Some(Ok(lines))) => left.span.lines(self.kind, lines).ok(),
-            _ => None,
-        };
         let install_run = warm_cycle::install_run();
-        let exit = i32::from(printed.is_none());
-        let sha256 = copy.as_ref().map(Pinned::sha256);
-        let duties = ran.map(|(left, plan)| {
-            let span = left.span.json(self.kind, sha256, judged.as_ref());
+        let (mut measures, mut rows) = (Vec::new(), 0);
+        let duties = ran.map(|((hit, fill), plan)| {
+            let (kind, span) = (self.kind, &hit.span);
+            let (hits, stated) = self.span(
+                (SAMPLES, hit.samples.text()),
+                whole && span.withheld().is_none(),
+                &|judged| span.lines(kind, judged).map(Vec::from),
+                &|sha256, judged| span.json(kind, sha256, judged),
+            );
+            let span = &fill.span;
+            let (fills, mut filled) = self.span(
+                (FILL_SAMPLES, fill.samples.text()),
+                whole && span.withheld().is_none(),
+                &|judged| span.lines(kind, judged).map(Vec::from),
+                &|sha256, judged| span.json(kind, sha256, judged),
+            );
+            filled["load_refused"] = hit.load_refused.into();
+            for mut lines in [hits, fills].into_iter().flatten() {
+                rows += 1;
+                lines[0] = membered(&lines[0], install_run);
+                measures.extend(lines);
+            }
             let built = Built {
                 commit: &self.inputs.commit,
                 install_run,
             };
-            record(vec![span], (&plan, left.used, left.waits), built)
+            let used = hit.used.max(fill.used);
+            let mut duties = record(vec![stated, filled], (&plan, used, hit.waits), built);
+            duties["working"]["suffix_log"] = working();
+            duties
         });
-        let limit_reached = printed.is_none() && !inside(clock_us(), self.limit_us);
+        let exit = i32::from(rows == 0);
+        let limit_reached = rows < ROWS.len() && !inside(clock_us(), self.limit_us);
         let clip = |text: &String| clipped(text).to_owned();
         let record = json!({
             "form": 1,
@@ -398,9 +423,6 @@ impl End<'_> {
             "limit_reached": limit_reached,
             "exit": exit,
         });
-        let measures = printed.map_or(Vec::new(), |[row, beside]| {
-            vec![membered(&row, install_run), beside]
-        });
         Ended {
             exit,
             measures,
@@ -408,15 +430,35 @@ impl End<'_> {
         }
     }
 
-    /// Seals a copy of `text` and publishes `text` as the run's samples file. A run judges no samples without that copy.
-    fn published(&self, text: &str) -> Option<Pinned> {
+    /// Publishes one span's samples, `text` as the file `name`, and has the judge read their sealed copy where the span
+    /// `stands`. Returns the span's lines of what the judge gave, where it prints any, and its member of `RECORD`.
+    fn span(
+        &self,
+        (name, text): (&str, &str),
+        stands: bool,
+        lines: Lines<'_>,
+        json: Member<'_>,
+    ) -> (Option<Vec<String>>, Value) {
+        let copy = self.published(name, text);
+        let judged = copy
+            .as_ref()
+            .filter(|_| stands)
+            .map(|copy| self.judged(copy));
+        let given = judged.as_ref().and_then(|judged| judged.as_ref().ok());
+        let printed = given.and_then(|given| lines(given).ok());
+        let sha256 = copy.as_ref().map(Pinned::sha256);
+        (printed, json(sha256, judged.as_ref()))
+    }
+
+    /// Seals a copy of `text` and publishes `text` as the samples file `name`. A run judges no samples without that copy.
+    fn published(&self, name: &str, text: &str) -> Option<Pinned> {
         let held = binding::held_state(self.publishing?);
         let copy = Pinned::of(text.as_bytes()).ok()?;
-        state::publish(&held, SAMPLES, text.as_bytes()).ok()?;
+        state::publish(&held, name, text.as_bytes()).ok()?;
         Some(copy)
     }
 
-    /// The lines of the one judge run, over the workload file and `copy`.
+    /// The lines of one judge run, over the workload file and `copy`.
     ///
     /// # Errors
     ///
@@ -557,7 +599,7 @@ fn measured(var: Var<'_>) -> i32 {
                 let run = |volume: &mut Volume<'_, '_>| spanned(volume, &asked, &mut clock_us);
                 // The tenure opens over a store of its own, which leaves with the next run's zeroing, so no session of
                 // the stand's store is owed behind it.
-                let (left, stopped) = tenured(
+                let (spans, stopped) = tenured(
                     &of,
                     &mut None,
                     &mut custody,
@@ -565,7 +607,7 @@ fn measured(var: Var<'_>) -> i32 {
                     run,
                     |_| None,
                 )?;
-                let ran = (left.map(|left| (left, asked.plan))).map_err(|cut| cut.what);
+                let ran = (spans.map(|spans| (spans, asked.plan))).map_err(|cut| cut.what);
                 Ok((ran, stopped))
             });
             // The release of a bind record that a run holds, held to the guarded directory and asked again while busy.

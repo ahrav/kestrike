@@ -9,10 +9,10 @@ use crate::net::ownership::Shard;
 use crate::storage::CaptureError;
 use crate::storage::recovery::delta::UNIT_LEN;
 
-const SESSION: u64 = 7;
+pub(super) const SESSION: u64 = 7;
 
 /// A log of [`SESSION`] that starts at block 100, with its certified end, its durable end, its head and its reserved end.
-fn sample((certified, durable, head, end): (u64, u64, u64, u64)) -> Sample {
+pub(super) fn sample((certified, durable, head, end): (u64, u64, u64, u64)) -> Sample {
     Sample {
         recorded: Suffix {
             session: SESSION,

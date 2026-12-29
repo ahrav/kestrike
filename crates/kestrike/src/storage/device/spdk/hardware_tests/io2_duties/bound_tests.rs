@@ -1,5 +1,5 @@
 //! The bound volume's side of a measured run, with no volume: the plan of its tenure, what its rig brings, and the whole
-//! hit span over the simulated rig.
+//! run of both spans over the simulated rig.
 
 use std::fmt::Write;
 
@@ -8,15 +8,20 @@ use serde_json::{Value, json};
 use super::super::TICK;
 use super::super::cell::device::{self, Spdk};
 use super::super::cell::inputs::Workload;
-use super::super::cell::owner::{CellRig, ENGINE_BUDGET, Shape};
+use super::super::cell::owner::{CellRig, Cut, ENGINE_BUDGET, Shape};
 use super::super::cell::phases;
 use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
-use super::bound::{Asked, Bound, Local, most, played, shaped};
+use super::bound::{Asked, Bound, Local, cut_by, most, played, shaped};
 use super::client_tests::now_us;
+use super::fill::FillLeft;
+use super::fill_tests::filled;
 use super::hit::Left;
+use super::passes::Flight;
 use super::sizing::Plan;
+use super::span::Spanned;
+use super::span_tests::spanned;
 use super::tenure::{Adapter, timed};
 use super::tenure_tests::doubled;
 use crate::bind::authority_tests::{owner_records, owner_setup};
@@ -103,8 +108,8 @@ pub(super) fn small() -> (phases::Plan, Tape) {
     (plan, Tape::parse(&text).unwrap())
 }
 
-/// Plays the span of `asked` over the simulated rig, under a host-local record that the module wrote itself.
-pub(super) fn over_the_rig(asked: &Asked<'_>) -> Left {
+/// Plays both spans of `asked` over the simulated rig, under a host-local record that the module wrote itself.
+pub(super) fn over_the_rig(asked: &Asked<'_>) -> (Left, FillLeft) {
     let setup = owner_setup();
     let host = owner_records(&setup).host;
     let pair = Adapter::<Sim<'_>>::pair(&doubled());
@@ -114,9 +119,9 @@ pub(super) fn over_the_rig(asked: &Asked<'_>) -> Left {
     let mut rig = Sim::shaped(&arena, &asked.shape);
     let records = local.records(&setup.lock, host);
     let clock = &mut || Some(now_us());
-    let left = played(&mut rig, &doubled(), records, asked, clock).unwrap();
+    let both = played(&mut rig, &doubled(), records, asked, clock).unwrap();
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
-    left
+    both
 }
 
 /// The bound volume's rig carries the tenure of the sealed workload: the stand's arena holds the plan's pools and the
@@ -155,12 +160,13 @@ fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
         .unwrap();
 }
 
-/// A run of the module's own parts over the simulated rig plays the span whole: the tenure takes the host-local record
-/// that the module wrote, and the span plays the tape's steady rows of loaded keys. The plan holds each new key of the
-/// steady rows and its fill beside the population's. The passes used are fewer than the ones planned. A run whose time
-/// ends ahead of its span's end is cut there, and the tenure stops clean.
+/// A run of the module's own parts over the simulated rig plays both spans whole: the tenure takes the host-local record
+/// that the module wrote, the hit span plays the tape's steady rows of loaded keys, and the fill span behind it all of the
+/// steady rows. Each of its gets of a new key is answered by an acknowledged fill, and no loaded key misses. The plan holds
+/// each of those keys and its fill beside the population's. The passes used are fewer than the ones planned. A run whose
+/// time ends ahead of its first span's end is cut there, and the tenure stops clean.
 #[test]
-fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
+fn a_run_plays_its_spans_under_the_record_it_wrote_and_ends_at_its_limit() {
     let (cell, tape) = small();
     let mut asked = Asked::of(&cell, &tape).unwrap();
     assert_eq!(
@@ -183,14 +189,46 @@ fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
     assert_eq!(asked.plan.layout, both);
     assert_eq!(both.entries - loaded.entries, added as u32);
     asked.plan.paced_unit_ns = PACE_NS;
-    let left = over_the_rig(&asked);
-    assert_eq!(left.span.withheld(), None, "{:?}", left.span);
-    assert_eq!(left.span.counts.hits, asked.hits.len() as u64);
-    assert!(left.used < asked.plan.layout.slots, "{} used", left.used);
+    let hits = asked.hits.len() as u64;
+    let (hit, fill) = over_the_rig(&asked);
+    assert_eq!(hit.span.withheld(), None, "{:?}", hit.span);
+    assert_eq!(hit.span.counts.hits, hits);
+    assert_eq!(fill.span.withheld(), None, "{:?}", fill.span);
+    let measured = |flight: &Result<Flight, String>| flight.as_ref().unwrap().idle.is_some();
+    let spans = [&hit.span.flight, &fill.span.span.flight];
+    assert_eq!(spans.map(measured), [false, true]);
+    let counts = fill.span.span.counts;
+    assert_eq!((counts.completed, counts.hits), (550 + added, hits));
+    assert!(fill.used > hit.used && fill.used < asked.plan.layout.slots);
     asked.limit_us = now_us() + 3_000_000;
-    let left = over_the_rig(&asked);
-    assert_eq!(left.span.withheld(), Some("cut"), "{:?}", left.span);
-    let cut = left.span.cut.unwrap();
+    let (hit, fill) = over_the_rig(&asked);
+    assert_eq!(hit.span.withheld(), Some("cut"), "{:?}", hit.span);
+    assert_eq!(fill.span.withheld(), Some("cut"), "{:?}", fill.span);
+    let cut = hit.span.cut.unwrap();
     let ended = cut.what.starts_with("the tenure ended while the span ");
     assert_eq!((ended, cut.unproven), (true, false), "{cut:?}");
+}
+
+/// The end of a tenure that nobody asked to stop cuts the span that it stood in. Behind a hit span that had closed it cuts
+/// the fill span alone, and the hit span stands as it ended. Where the hit span was cut, or had not ended, the tenure's end
+/// stands behind that span's own cut, and the fill span keeps the text of the wait that it never left.
+#[test]
+fn a_tenure_that_ends_in_the_fill_span_cuts_that_span_alone() {
+    let ended = |cut: Option<&str>, waits: Option<&str>| {
+        let (mut hit, mut fill) = (spanned(), filled().span);
+        (hit.cut, fill.cut) = (cut.map(Cut::new), waits.map(Cut::new));
+        cut_by(Cut::new("the tenure: Fault"), (&mut hit, &mut fill));
+        let what = |span: Spanned| span.cut.map(|cut| cut.what);
+        (what(hit), what(fill))
+    };
+    let text = |text: &str| Some(text.to_owned());
+    assert_eq!(ended(None, None), (None, text("the tenure: Fault")));
+    assert_eq!(
+        ended(None, Some("plays")),
+        (None, text("plays; stop the tenure: Fault"))
+    );
+    assert_eq!(
+        ended(Some("loads"), Some("waits")),
+        (text("loads; stop the tenure: Fault"), text("waits"))
+    );
 }

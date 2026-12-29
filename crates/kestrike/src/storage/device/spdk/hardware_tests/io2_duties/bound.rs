@@ -1,4 +1,4 @@
-//! The hit span over the volume that a measured run bound: what the tenure takes of the cell's rig, the host-local record
+//! The two spans over the volume that a measured run bound: what the tenure takes of the cell's rig, the host-local record
 //! that the tenure's fence asks for, and the plan of the tenure.
 //!
 //! Invariants:
@@ -28,9 +28,10 @@ use super::super::gated::owner::{Direct, Inside, limits};
 use super::super::io2::stand::Volume;
 use super::super::io2::tenure::held_path;
 use super::client::Objects;
+use super::fill::{FillLeft, FillSpan, Filling};
 use super::hit::{HitSpan, Left, Played};
 use super::sizing::{Plan, RECORD};
-use super::span::{hits, steady};
+use super::span::{Spanned, hits, steady};
 use super::tenure::{Adapter, tenure};
 use crate::bind::{FreshRecords, Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
@@ -161,8 +162,12 @@ impl Local {
 /// What a run asks of its tenure.
 pub(super) struct Asked<'r> {
     pub(super) tape: &'r Tape,
-    /// The span's rows.
+    /// The hit span's rows.
     pub(super) hits: Vec<Row>,
+    /// The fill span's rows, the tape's steady ones.
+    pub(super) steady: &'r [Row],
+    /// The loaded keys.
+    pub(super) population: u64,
     pub(super) shape: Shape,
     pub(super) plan: Plan,
     /// The run's name, which the samples file's header states.
@@ -175,8 +180,8 @@ pub(super) struct Asked<'r> {
 
 impl<'r> Asked<'r> {
     /// The tenure of a run whose workload is planned as `cell` and whose tape is `tape`: over the population and each key
-    /// that the tape's steady rows add to it, and with a checkpoint slot for each of the most passes that the volume holds
-    /// beside them. Its journal holds a block for each fill of the load and of those keys.
+    /// that the fill span adds to it, and with a checkpoint slot for each of the most passes that the volume holds beside
+    /// them. Its journal holds a block for each fill of the load and of the fill span.
     ///
     /// # Errors
     ///
@@ -207,6 +212,8 @@ impl<'r> Asked<'r> {
         Ok(Self {
             tape,
             hits,
+            steady,
+            population: cell.population,
             shape,
             plan,
             run: &cell.run,
@@ -248,8 +255,9 @@ pub(super) fn most(of: impl Fn(u32) -> Result<Plan, String>) -> Result<Plan, Str
     Ok(best)
 }
 
-/// Plays the hit span of `asked` over one tenure of `rig`, and stops the tenure behind it or at the run's limit. Any other
-/// end of the tenure is a cut of the span, behind the span's own where it had one.
+/// Plays the hit span of `asked` over one tenure of `rig` and the fill span behind it, and stops the tenure behind both or
+/// at the run's limit. A hit span that was cut has no fill span behind it. Any other end of the tenure is a cut of the span
+/// that it stood in, behind the span's own where it had one. A hit span that ended ahead of it keeps its own end.
 ///
 /// # Errors
 ///
@@ -260,51 +268,82 @@ pub(super) fn played<'a, R, W>(
     local: FreshRecords<'_>,
     asked: &Asked<'_>,
     clock: &mut dyn FnMut() -> Option<u64>,
-) -> Result<Left, Cut>
+) -> Result<(Left, FillLeft), Cut>
 where
     R: CellRig<'a>,
     W: Adapter<'a, R>,
 {
     let header = asked.tape.header();
+    let objects = Objects {
+        seed: header.seed,
+        classes: &asked.shape.classes,
+    };
+    let flights = asked.shape.concurrency as usize;
     let played = Played {
         load: asked.tape.load(),
         hits: &asked.hits,
-        objects: Objects {
-            seed: header.seed,
-            classes: &asked.shape.classes,
-        },
-        flights: asked.shape.concurrency as usize,
+        objects,
+        flights,
     };
-    let mut span = HitSpan::new(played, (header, asked.run, asked.samples))?;
+    let filling = Filling {
+        rows: asked.steady,
+        population: asked.population,
+        objects,
+        flights,
+    };
+    let file = (header, asked.run, asked.samples);
+    let mut hits = Some(HitSpan::new(played, file)?);
+    let (mut fills, mut hit) = (FillSpan::new(filling, file)?, None);
     let stop = AtomicBool::new(false);
     let ended = tenure(rig, adapter, (&asked.plan, local), &stop, &mut |turn| {
-        let over = span.turn(turn, clock) || !inside(clock(), asked.limit_us);
+        let over = match hits.take_if(|span| span.turn(turn, clock)) {
+            Some(span) => {
+                let (left, passes) = span.over();
+                fills.behind(passes);
+                hit.insert(left).span.cut.is_some()
+            }
+            None => hits.is_none() && fills.turn(turn, clock),
+        };
+        let over = over || !inside(clock(), asked.limit_us);
         stop.store(over, Ordering::Release);
     });
-    let mut left = span.left();
-    let ended = match ended {
-        Ok(Exit::Stopped) => return Ok(left),
-        Ok(exit) => Cut::new(format!("the tenure: {exit:?}")),
-        Err(cut) => cut,
+    let mut hit = (hit.or_else(|| hits.map(HitSpan::left))).expect("a hit span ends once");
+    let mut fill = fills.left();
+    match ended {
+        Ok(Exit::Stopped) => {}
+        Ok(exit) => {
+            let ended = Cut::new(format!("the tenure: {exit:?}"));
+            cut_by(ended, (&mut hit.span, &mut fill.span.span));
+        }
+        Err(cut) => cut_by(cut, (&mut hit.span, &mut fill.span.span)),
+    }
+    Ok((hit, fill))
+}
+
+/// Cuts by `ended`, the end of a tenure that nobody asked to stop, the span that it stood in, behind the span's own cut
+/// where it had one. That is the fill span where the hit span had closed, and else the hit span.
+pub(super) fn cut_by(ended: Cut, (hit, fill): (&mut Spanned, &mut Spanned)) {
+    let span = match hit.cut {
+        None => fill,
+        Some(_) => hit,
     };
-    left.span.cut = Some(match left.span.cut.take() {
+    span.cut = Some(match span.cut.take() {
         Some(cut) => cut.behind(Err(ended)),
         None => ended,
     });
-    Ok(left)
 }
 
-/// Plays the hit span of `asked` over the stand's bound volume: a zeroing over a rig of its own, and the tenure over the
+/// Plays the spans of `asked` over the stand's bound volume: a zeroing over a rig of its own, and the tenure over the
 /// next one.
 ///
 /// # Errors
 ///
-/// The cut of the zeroing, or of a step ahead of the tenure. The tenure's own cut stands in the span.
+/// The cut of the zeroing, or of a step ahead of the tenure. The tenure's own cut stands in a span.
 pub(super) fn spanned(
     volume: &mut Volume<'_, '_>,
     asked: &Asked<'_>,
     clock: &mut dyn FnMut() -> Option<u64>,
-) -> Result<Left, Cut> {
+) -> Result<(Left, FillLeft), Cut> {
     let adapter = Bound::new()?;
     volume.rigged(|rig| {
         let held = held_path(rig.lock);
@@ -319,8 +358,9 @@ pub(super) fn spanned(
         let (lock, host) = (&rig.lock.0, rig.host.0.clone());
         let local = Local::written(lock, adapter.pair())?;
         let records = local.records(lock, &host);
-        let left = played(rig, &adapter, records, asked, clock)?;
-        rig.unstopped |= (left.span.cut.as_ref()).is_some_and(|cut| cut.unproven);
-        Ok(left)
+        let (hit, fill) = played(rig, &adapter, records, asked, clock)?;
+        let cuts = [&hit.span.cut, &fill.span.span.cut];
+        rig.unstopped |= cuts.into_iter().flatten().any(|cut| cut.unproven);
+        Ok((hit, fill))
     })?
 }

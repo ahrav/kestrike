@@ -20,7 +20,7 @@ The run zeroes the volume's metadata, opens cold, loads the workload's populatio
 - **The wire is the test build's link inside one process, and no network between hosts.** The client runs on the owner's thread.
 - **The figures are a test build's.** The executor is a release test build, named by the commit whose files ran and by three constants that `RECORD` states: the install tick, which a counted run has at 1,048,576, the publication run of 4, and the 2 group bits.
 
-A fill under a pass of the duties is not in this row. It is a span and a row of its own.
+A fill under a pass of the duties is not in this row. It is a span and a row of its own, which "The fill row" states.
 
 ## The row
 
@@ -51,6 +51,116 @@ A run that prints the row prints two lines and its `RECORD`, and exits with 0. E
 The judge runs once, over the workload file and a sealed copy of the samples file, and is handed no targets file in a run of any class. It prints lines for other measures of the kind as well. Those are relayed under no id. `io2.first-recovered-hit` among them reads the workload's restart span from an empty phase and measures nothing. `RECORD` states the digest of the judge's whole output, the measure whose line was relayed, and the relayed line. A candidate's run reads the targets file for the row's own entry alone, and is refused ahead of the bind where the file holds none: a row's id that a run printed ahead of its append is refused for good.
 
 The samples file is one file for the span, `cell-samples` in the state directory. The span stands in it as the phase `steady`. The phases `load`, `saturation`, `restart` and `refill` stand there for the judge's form alone and hold no sample.
+
+## The fill row
+
+`io2.fill-latency-p99-duties-capture` is the 99th percentile of an acknowledged fill over the fill span, in milliseconds, and lower is better. The kind's sealed judge computes it by the kind's percentile rule, from the fill span's own samples file.
+
+- **The span.** The fill span runs in the hit span's tenure and opens behind it. It plays every steady row of the tape at its intended time: gets of the population, and gets of keys outside it, each of which misses and is answered by a fill. Its hits count for no row.
+- **What a sample holds.** A fill is timed from the intended time of the get that missed to the client's first read behind the owner's send of its `PutResult`. So it holds that get, the fill's wait for one of the 8 flights, the payload write, the publication with the append of its record to the open log, and the owner's datagram path both ways. The owner sends the `PutResult` once the record stands in the log's memory. No block has to be durable for it.
+- **The spans stand apart.** The hit span closes ahead of the first fill of this one. Each span has its own bound, its own counts, its own samples file and its own run of the judge. A void, a cut or a withheld line of the fill span withholds no hit line.
+- **A row of the tape's rate.** The tape asks for 50 fills a second. Whether the owner serves another rate is not in this row.
+
+### The conditions of the fill line
+
+A run prints the line only where all six hold, each read of the fill span alone:
+
+1. A pass of the duties stood in flight for 95 percent or more of the span, bounded from below as "The gaps of the fill span" states.
+2. Two or more Publishes of this tenure's lane were adopted inside the span.
+3. The span opened behind the second of two captures of this tenure that the owner's report named in a line, and behind a sample that read the log open. A pass starts only once the duties read their open as done, so the second capture shows that they did.
+4. Every fill that the span counts was recorded in a log that stood open. The opening sample reads the tenure's own session, which the log takes at its open. From then on the owner records a fill or refuses it, and a refused fill voids the span.
+5. The span holds the acknowledged fills that the judge asks of a 99th percentile, 368 or more. Under that the judge prints no line.
+6. No request of the span was refused, and none failed.
+
+### The gaps of the fill span
+
+Fills move the log, so the hit span's ceiling of 100 ms on a gap is not proven here. The fill span measures each gap in its place. The watch reads the age of the last record view once in each serving turn, and it sees by it the turn that adopted each view. A gap counts from the view ahead of a naming to the view behind it, and to the next one where that view came back in the very turn behind the naming. By the order of the duties' turn the Publish was adopted behind the first of these views, and the next pass started ahead of the last. At the start commit a gap also goes on until the policy's time ceiling has passed. By the periods and the store's deadlines alone, such a gap comes to about 100 ms at the start commit and 110 ms in the head's tree. The file store enforces no deadline, so the count measures each gap and assumes neither figure: a store call that stalls inside a gap makes the gap longer and the share smaller, and a view that failed ends no gap. `RECORD` states the share that the count leaves (`in_flight_percent`), the time counted (`idle_us`), the gaps (`gaps`) and the longest one (`longest_gap_us`).
+
+### The suffix log under load
+
+The case samples the log twice for each fill span, on the owner's thread between turns. One closure under one try of the capture mutex returns the log's session, its first block, its certified end, its reserved end, its head and its durable end, and changes nothing. The opening sample stands ahead of the span's first request and the closing one behind its last. A try that finds the mutex held is made again at a later turn, up to 1,024 later turns. No run changes that bound.
+
+The gate passes only where both samples were read, both are of the log of this tenure, with one session that is not 0 and one first block, none of the four differences is below 0, and the closing certified end stands two blocks or more above the opening head.
+
+- The line `LOG` states the four differences and both samples. The differences are of the certified end, the reserved end, the head and the durable end. They count blocks of the log (LSNs) and no steps.
+- A certified difference above 0 shows one or more certifying steps of the log inside the span, each behind a committed store write. It gives no count of the steps that ran.
+- The reserved difference is printed and withholds no line, since the log's opening extends that end itself.
+
+### Voids of the fill row
+
+A void run stays on record with its counts and its word, and it voids nothing of the hit row. `RECORD` states the word under `withheld` in the fill span's entry.
+
+| Word | What voids the row |
+|---|---|
+| `cut` | The span did not run to its end, or its tenure ended inside it |
+| `requests` | A refused or a failed request, a get or a fill. A percentile over the successes alone is no result |
+| `log` | The gate. `why` gives its reason: `unread`, a sample that no turn read; `another`, samples that are not of the tenure's one log; `back`, an end that read lower at the close; `idle`, a measured certified end that did not move past the opening head |
+| `passes`, `share` | Reads that bound no share, or a share under 95 percent |
+| `loaded` | A get of a key below `population_objects` that missed inside the span. This is stricter than the sealed fill row's rule |
+| `adopted` | Fewer than two Publishes adopted inside the span |
+| `judge` | A judge that gave no line of the row, as under condition 5 |
+
+The report voids the row behind a run as well, by three rules that no run applies to itself:
+
+- The span's samples file was not saved, or does not match the digest that `RECORD` states. The counts that it alone holds cannot be read then.
+- Two sources of a count differ.
+- The report counts the misses on loaded keys again from the saved file, by key against the `population_objects` of the run's own workload. It states that count beside the row, apart from the refused and the failed.
+
+A fill of the population's load that the owner refused is sent again until it is acknowledged. `RECORD` counts such fills, and they void nothing.
+
+### What can refuse a fill here
+
+| Refusal | Status at the client | In this composition |
+|---|---|---|
+| The log is required and not open | `ObjectPressure` | Between the tenure's first Publish and the log's opening alone, so in the load |
+| The log's reserved end | `ObjectPressure` | A step of the log extends it once the head stands within 32 blocks of it. At the tape's rate a step has to come more than half a second late |
+| The certified end and `uncertified` | `ObjectPressure` | A step certifies what is durable. At the tape's rate no step for more than a second |
+| The log's capacity and the tenure's bound | `ObjectPressure` | Ruled out by the plan, whose journal holds a block for each fill of the load and of the span |
+| The log's queue of 8 blocks | `ObjectPressure` | Ruled out: the writer seals the open block only while no block is being written, so records gather in one open block |
+| The age of the oldest block | `ObjectPressure` | Ruled out by a limit of 18 minutes |
+| The entry cap of a checkpoint | `ObjectPressure` | Ruled out: the cap is the pool's slots |
+| The capture mutex, lost at each of 4 tries | `Contended` | A step of the log holds it for a read or a change of the log. A fill's publication waits for none of it and is refused. Rare, and it voids the span |
+| The pool's slots, its free units and its retired units | `StoragePressure` | Ruled out by the plan, which counts the span's new keys with the population |
+| The owner's PUTs | `RequestPressure` | Ruled out: 8 PUTs for 8 flights |
+
+How rare `Contended` is on the cell is not known. Over a simulated rig on a test build, which is no figure of this measure, none of 120,315 acknowledged fills had one beside it. Fourteen further spans of 60 seconds there, seven on each tree, made the same four tries once in every turn. At the share of turns that lost all four, a span of 15,000 fills expects 0.01 to 0.07 of them. A span that one voids is not played again inside its run.
+
+The duties run no certify job of their own: the tenure builds them with a capture policy and with neither a roll nor a restart request (`Duties::rolling`, `Duties::requesting`), and the roll alone submits `Job::Certify`.
+
+### Working values of the log
+
+They read the same in the `RECORD` of every run of the fill row. A run whose `RECORD` reads another value is void for the fill row, and no value changes between two runs.
+
+| Value | Figure |
+|---|---|
+| `flush_ns` | 1 |
+| `queue_blocks` | 8 |
+| `oldest_ns` | 1,099,511,627,776 |
+| `uncertified` | 64 blocks |
+| `step` | 64 blocks |
+| `margin` | 32 blocks |
+| Period of a suffix step | 50,000 microseconds, the record view's period, since the tenure sets no other. It is a period and no count of steps |
+| Later turns of a sample | 1,024 |
+| Fills planned | the population and the steady rows whose key lies outside it |
+
+`step` and `uncertified` each stand far below the 15,000 blocks or so that the span writes, so no one reservation covers the tenure.
+
+### What the fill row does not hold
+
+- The tenure opened cold and its fills are recorded in an open log. So the charge for superseded units that a tenure's first recorded fill takes is 0 there, and a met fill row is no evidence on that charge.
+- The row holds nothing that the owner does behind its acknowledgment of a fill. A step of the log runs on the lane's thread and holds the capture mutex for up to three closures, none with a store call. A fill that meets it is refused and does not wait, and a refused fill enters no percentile. The journal tenure's rows measure a fill's publication with a pass in flight on an owner with no duties and no lane. This row measures it on an owner whose duties and lane run. A change that touches the lane or the duties on a fill's path still supplies the fuller composition, as the kind's sealed file asks.
+
+### The limit of the fill row
+
+The limit is the hit row's one term: the transfer time of the largest object by body plus metadata, 241,059 bytes, at the volume's stated 4,000 MiB a second, 57.47 microseconds. No figure in it is measured.
+
+- Its assumption: the stated maximum throughput caps the rate at which the bytes of one command move.
+- Its evidence is the saved copy of the vendor's statement that the kind's targets file names.
+- The host's stated throughput to its volumes, 18,750 MB/s, stands above the volume's.
+- A run whose largest class holds one in a hundred or fewer of the span's acknowledged fills, or whose samples cannot be read, is void for the row.
+- A text that states the row as met or missed prints three shares together: the row's share of its limit, the ceiling's share of the limit, and the row's share of its ceiling. It says beside them that the limit is loose: no statement of the device puts a floor under the round trip of one command.
+
+No ceiling is measured with this file, and no fraction of it is ruled here.
 
 ## Working values
 

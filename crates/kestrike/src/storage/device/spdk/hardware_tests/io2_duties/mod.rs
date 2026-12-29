@@ -12,8 +12,10 @@
 //!
 //! `hit` plays the timed span of hits from that watch: the load, the span between two namings of a capture, and the
 //! naming behind its close. `passes` bounds from below the share of a timed span for which a pass of the duties stood in
-//! flight, and `witness` asks the storage for the pass itself, by whose answers a hit span prints its row or none. `rows` holds
-//! the ids of the measure's rows and splits a targets file for the judge, `span` cuts the tape's rows for a span and
+//! flight, and `witness` asks the storage for the pass itself, by whose answers a hit span prints its row or none. `fill`
+//! plays the timed span of fills behind the one of hits, over the same tenure. `log` samples the suffix log at its two ends
+//! and holds the gate by which the log was at work between them, and `gaps` measures the time between its passes. `rows`
+//! holds the ids of the measure's rows and splits a targets file for the judge, `span` cuts the tape's rows for a span and
 //! holds the rule by which a span prints its row, and `record` states the working values of a run.
 //!
 //! The module's files are laid over the tree of the start commit that the kind's baseline is built from, so they call
@@ -32,6 +34,8 @@ mod bound;
 mod bound_tests;
 mod client;
 mod client_tests;
+mod fill;
+mod fill_tests;
 mod front;
 mod front_tests;
 mod gaps;
