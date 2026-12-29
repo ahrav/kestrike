@@ -1028,11 +1028,11 @@ the drive's controller, and owner k serves range k of n of the drive on a
 thread of its own, under the state directory `owner.<k>` and at the
 endpoint number plus k. `volume_bytes`, `keys_max` and `engine_bytes` are
 one owner's, so n owners take n times the arena, the engine's budget and the
-four processors of one owner: its thread's, its recovery helpers' and its two
+five processors of one owner: its thread's, its recovery helpers' and its three
 body-check threads'. The process's permitted CPUs are dealt out in turn, so
 owner k holds the k-th of each n in their sorted order
 (`share` in `crates/kestrike/src/bind/owner_budgets.rs`), and a start whose
-share holds fewer than four free ones is refused by the owner's index. Each
+share holds fewer than five free ones is refused by the owner's index. Each
 owner's `volume_bytes` lies inside its
 range. The recovery share is n times the kind's over the n owners. The
 plan's 4 is a bound: the count that a drive carries is read on a drive, pair
