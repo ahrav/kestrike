@@ -2569,6 +2569,7 @@
     "read-defect",
     "read-failed",
     "read-failed-byte",
+    "serving-window-closed",
     "unit-disputed",
     "volume-lost",
     "volume-slot-bound",
