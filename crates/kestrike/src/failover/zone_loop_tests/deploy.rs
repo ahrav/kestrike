@@ -4320,16 +4320,14 @@ fn actuate_refuses_a_survey_that_read_a_host_lost_before_an_observe_read_it_othe
 
 struct Unwinds<'a> {
     world: &'a mut super::world::World,
-    at: crate::failover::records::Host,
 }
 
 impl crate::failover::zone_loop::sources::ReportSource for Unwinds<'_> {
     fn latest(
         &mut self,
-        host: crate::failover::records::Host,
-    ) -> Result<Option<Vec<u8>>, crate::failover::zone_loop::sources::Unreachable> {
-        assert_ne!(host, self.at, "the source unwinds at this host");
-        self.world.latest(host)
+        hosts: &[crate::failover::records::Host],
+    ) -> Vec<Result<Option<Vec<u8>>, crate::failover::zone_loop::sources::Unreachable>> {
+        self.world.latest(hosts)
     }
 }
 
@@ -4341,6 +4339,7 @@ impl crate::failover::zone_loop::sources::InstanceSource for Unwinds<'_> {
         Vec<crate::failover::zone_loop::evidence::Instance>,
         crate::failover::attachments::Unlisted,
     > {
+        assert_ne!(zone, self.world.zone, "the source unwinds at this listing");
         self.world.instances(zone)
     }
 }
@@ -4357,8 +4356,8 @@ impl crate::failover::zone_loop::sources::VolumeSource for Unwinds<'_> {
     }
 }
 
-/// TICK-ORDER: `observe` revokes the survey on entry, so a source that unwinds at a
-/// later host leaves the survey revoked.
+/// TICK-ORDER: `observe` revokes the survey on entry, so a source that unwinds at the instance listing, after the
+/// report reads, leaves the survey revoked.
 #[test]
 fn actuate_refuses_a_survey_taken_before_an_observe_that_accepted_a_report_and_unwound() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -4378,7 +4377,6 @@ fn actuate_refuses_a_survey_taken_before_an_observe_that_accepted_a_report_and_u
     let now_us = cell.now_us;
     let mut sources = Unwinds {
         world: &mut cell.fixture.world,
-        at: host(2),
     };
     let zone = &mut cell.zone;
     let unwound = catch_unwind(AssertUnwindSafe(|| {
