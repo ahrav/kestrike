@@ -639,6 +639,25 @@ fn a_send_due_while_its_place_is_taken_is_told_apart_from_one_the_peer_began_lat
     }
 }
 
+/// The owner stays idle for five `FetchConfig::DEFAULT_RETRY_US` intervals to test that the peer sends the GET only once.
+#[test]
+fn a_get_is_asked_once_however_long_the_owner_stands_still() {
+    each(PLAIN, |mut scene| {
+        ready(&mut scene);
+        let begin = scene.peer.offer(&[send(Op::Get, 1, 0)]);
+        let begin = begin.expect("the peer takes the phase");
+        while loads::clock().expect("the monotonic clock reads") < begin + 15_000_000 {
+            std::thread::yield_now();
+        }
+        let mut answers = Vec::new();
+        scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+        assert_eq!(answers[0].end_kind, End::Miss);
+        let seen = scene.seen.borrow();
+        let gets = seen.iter().filter(|(head, _)| head.kind == Kind::Get);
+        assert_eq!(gets.count(), 1);
+    });
+}
+
 /// The peer divides the sends by turns, so the four gets of one key fall two to each session. A book by the key would
 /// give one get the instants of another.
 #[test]
