@@ -198,6 +198,32 @@ fn objects_name_their_key_version_and_owner() {
     }
 }
 
+/// The object a checker keeps for a key changes no decode: bytes decode as
+/// a fresh decode decodes them whichever object the key's last decode kept,
+/// the kept object, one changed in its last byte, another version's,
+/// another owner's and a shorter one among them.
+#[test]
+fn a_kept_object_decodes_as_a_fresh_decode_does() {
+    let kept = super::Decodes::default();
+    let object = content(3, 7, 1, 2000);
+    let mut changed = object.clone();
+    changed[1999] ^= 1;
+    let cases = [
+        object.clone(),
+        changed,
+        content(3, 8, 1, 2000),
+        object[..1500].to_vec(),
+        content(3, 7, 0, 2000),
+        object,
+    ];
+    // The second pass meets what the first one kept.
+    for bytes in cases.iter().chain(&cases) {
+        assert_eq!(kept.decoded(bytes), decoded(bytes));
+    }
+    assert_eq!(kept.decoded(&cases[0]), Some((3, 1, 7)));
+    assert_eq!(kept.decoded(&cases[1]), None);
+}
+
 /// The broad profile on one retained world: several owners, faults
 /// delivered, a logical client reading across owners, every healthy phase's
 /// probes passing, and the bundle counting as a pass; at root 4 a passing

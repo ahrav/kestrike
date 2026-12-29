@@ -122,6 +122,48 @@ fn bindings_and_raw_media_agree_with_the_registry() {
     });
 }
 
+/// What a boundary keeps of the records it verified is, binding for binding,
+/// what a read of each bound record returns: every binding's where the
+/// boundary passed, the bindings' up to the one it failed on where it failed
+/// in its walk, and none where it failed ahead of the walk.
+#[test]
+fn a_boundary_keeps_the_records_it_verified_as_a_read_returns_them() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (_, object) = uploaded(&mut scene, 6, Label(6));
+        let media = scene.media();
+        let (mut bindings, mut facts, mut buffer) = (Vec::new(), Vec::new(), Vec::new());
+        scene.storage.bindings_into(&mut bindings).unwrap();
+        scene.storage.slot_facts_into(&mut facts).unwrap();
+        let read: Vec<_> = bindings
+            .iter()
+            .map(|&binding| {
+                let (key, _, payload) = media.bound_record(binding, &facts, &mut buffer).unwrap();
+                (binding, key, payload.to_vec())
+            })
+            .collect();
+        let kept = |lenses: &Lenses| -> Vec<_> {
+            let records = lenses.verified();
+            records
+                .map(|(binding, key, payload)| (binding, key, payload.to_vec()))
+                .collect()
+        };
+        let mut lenses = Lenses::default();
+        let mut both = registry();
+        both.register(key(6), Label(6), 0, object);
+        assert_eq!(boundary(&media, &both, &mut lenses), Ok(2));
+        assert_eq!(kept(&lenses), read);
+        // The upload's key has no content in this registry, so the walk ends at its binding.
+        assert_eq!(boundary(&media, &registry(), &mut lenses), Err(UNEXPECTED));
+        let stopped = kept(&lenses);
+        assert_eq!(stopped.last().map(|record| record.1), Some(key(6)));
+        assert_eq!(stopped[..], read[..stopped.len()]);
+        let mut full = Registry::new(0);
+        full.register(key(1), Label(1), 0, payload(1000, 1));
+        assert!(boundary(&media, &full, &mut lenses).is_err());
+        assert!(kept(&lenses).is_empty());
+    });
+}
+
 /// A binding whose key has no registered content fails `History`; one
 /// byte changed anywhere in a bound record's header, chunk table or payload
 /// fails `Bytes`; a verified record whose payload is not the key's
