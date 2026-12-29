@@ -98,6 +98,12 @@ use crate::index::Key;
 )]
 pub(crate) mod coverage;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the cases of the tip pages hold one")
+)]
+pub(crate) mod tip;
+
 /// Why no facade was issued. `Closed` may leave the issuance bit claimed
 /// when the close landed between the claim and its cutoff read; no later
 /// call could have claimed it either, since issuance after close is
