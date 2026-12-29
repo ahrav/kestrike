@@ -43,15 +43,16 @@ struct Scene<'p, 's, 'a, 'm> {
     peer: Peer<'p>,
     rings: Arc<Rings>,
     seen: Rc<RefCell<Vec<(Header, u32)>>>,
-    loses: Rc<Cell<(u32, u32)>>,
+    loses: Rc<Cell<(u8, u32, u32)>>,
 }
 
 /// The owner's end of the rings, which keeps the header and the body checksum of each frame the owner receives.
 struct Tapped<'a> {
     inner: Memory<'a>,
     seen: Rc<RefCell<Vec<(Header, u32)>>>,
-    /// The DATA fragment of this index is lost to the owner as often as the second number says.
-    loses: Rc<Cell<(u32, u32)>>,
+    /// Of the fill of this key, the DATA fragment of this index is lost to the owner as often as the last number says. A
+    /// repeat that an earlier fill left in the ring is no fragment of that fill.
+    loses: Rc<Cell<(u8, u32, u32)>>,
 }
 
 impl<'a> Datagrams<'a> for Tapped<'a> {
@@ -71,14 +72,16 @@ impl<'a> Datagrams<'a> for Tapped<'a> {
             }
         }
         for lease in &mut into[..count] {
-            let (index, times) = self.loses.get();
+            let (key, index, times) = self.loses.get();
             let lost = lease.as_ref().is_some_and(|lease| {
                 let frame = parse(Crc32c::detect(), lease.bytes(), false);
                 let header = frame.ok().map(|frame| frame.header());
-                header.is_some_and(|header| header.kind == Kind::PutData && header.index == index)
+                header.is_some_and(|header| {
+                    (header.kind, header.key[0], header.index) == (Kind::PutData, key, index)
+                })
             });
             if lost && times > 0 {
-                self.loses.set((index, times - 1));
+                self.loses.set((key, index, times - 1));
                 *lease = None;
             }
         }
@@ -218,7 +221,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     };
     let rings = Rings::new(asked.rings.0, asked.rings.1);
     let seen = Rc::new(RefCell::new(Vec::new()));
-    let loses = Rc::new(Cell::new((0, 0)));
+    let loses = Rc::new(Cell::new((0, 0, 0)));
     let transport = Tapped {
         inner: Memory::over(Arc::clone(&rings)),
         seen: Rc::clone(&seen),
@@ -687,11 +690,11 @@ fn lost(
     (index, times): (u32, u32),
     wanted: impl Fn(&Answer) -> bool,
 ) -> Answer {
-    for key in 1..=20 {
-        scene.loses.set((index, times));
+    for key in (1..=20).map(|at| index as u8 * 20 + at) {
+        scene.loses.set((key, index, times));
         let answer = scene.answered(&[send(Op::Fill, key, 0)])[0];
         assert_eq!(answer.end_kind, End::Stored, "fragment {index}: {answer:?}");
-        assert_eq!(scene.loses.get(), (index, 0), "the owner lost it");
+        assert_eq!(scene.loses.get(), (key, index, 0), "the owner lost it");
         assert!(answer.again >= times, "fragment {index}: {answer:?}");
         if wanted(&answer) {
             return answer;
