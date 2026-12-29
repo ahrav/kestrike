@@ -275,9 +275,11 @@ const UNDER_GATE: &str = "under the pool gate no other thread writes the word, s
 
 #[cfg(test)]
 const NO_START: &str = "no profile enters the function: by the callers in the source, only \
-                        `OwnerBudgets::enter_within` calls it, and only `OwnerBudgets::enter` and \
-                        the crate's tests call that; `run` of a lab build of the owner binary \
-                        calls `enter`, and no profile's plan runs that binary";
+                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running` calls \
+                        `table` and `standing` as well; only `OwnerBudgets::enter`, the word \
+                        `owners` of `kestrike-inspect` and \
+                        the crate's tests call those; `run` of a lab build of the owner binary \
+                        calls `enter`, and no profile's plan runs either binary";
 
 #[cfg(test)]
 const RETRIES: &str = "the failure branch retries and returns no outcome";
@@ -292,7 +294,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 56] = [
+pub(crate) const DECLINED: [Candidate; 58] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -575,7 +577,7 @@ pub(crate) const DECLINED: [Candidate; 56] = [
              and `hold_once` call it; `hold` is called by the native driver's attach, stop, \
              fence and teardown and their watchdogs, on a controller they hold, by the soak's \
              park and, in a test build, by the hardware cases and the cases that read a park; \
-             `hold_once` is called by the hosted client's three parks; no profile's plan \
+             `hold_once` is called by the hosted client's parks; no profile's plan \
              attaches a controller, runs a soak, starts a hosted client or runs such a case",
         ),
     },
@@ -671,6 +673,26 @@ pub(crate) const DECLINED: [Candidate; 56] = [
             "the exchange expects zero, so it fails only at an entry that holds a range; \
              the documentation permits `false` only when every entry is taken, and a fire \
              at an empty entry passes over a free one",
+        ),
+    },
+    Candidate {
+        function: "Kept::store",
+        file: "storage/kept.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "`false`; the place keeps its tag, and a hit reads its last unit from the device",
+        disposition: Disposition::Declined(
+            "the word reads zero ahead of the exchange, so it fails only where another store \
+             claimed the place in between, and that store keeps the same record's bytes",
+        ),
+    },
+    Candidate {
+        function: "Kept::refuse",
+        file: "storage/kept.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "returns; the place holds the tag that another call left",
+        disposition: Disposition::Declined(
+            "the tag it read is valid, and only another refusal or the extent's return changes a \
+             valid tag, so a failure leaves a place that hands out no byte of that record",
         ),
     },
     Candidate {

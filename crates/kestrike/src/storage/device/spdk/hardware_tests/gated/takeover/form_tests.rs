@@ -808,11 +808,13 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
             .collect();
         text
     };
-    let sized = "letshape=takeover::shortened(sizing::kinded(shape)?,crash.takeover)?;";
+    let sized = "let(shape,cut)=super::cut::shaped(&base.state,\
+                 takeover::shortened(sizing::kinded(shape)?,crash.takeover)?,)?;";
     assert_eq!(body("pub(crate) fn carried(").matches(sized).count(), 1);
     let served = body("pub(crate) fn served(");
     let kinded = "letkinded=sizing::kinded(shape.clone())\
-                  .and_then(|kinded|takeover::shortened(kinded,crash.takeover));";
+                  .and_then(|kinded|takeover::shortened(kinded,crash.takeover))\
+                  .and_then(|kinded|super::cut::shaped(state,kinded));";
     let lent = "letlent=crash.takeover.map_or(0,|_|takeover::EXTENTSasu32);\
                 letbuffers=planned.pool(PoolKind::ReceiveWrite).count;\
                 fills_held(buffers.saturating_sub(lent),&storage)";

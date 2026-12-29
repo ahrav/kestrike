@@ -59,13 +59,24 @@ start toward a successor needs and which of it this tree gives no place for.
 
 `--mappings` names the file `kestrike-bind` wrote on this instance during
 the present boot. A start refuses mappings of another instance and of
-another boot. Its line for another boot clears no release and no bind: the
+another boot. Over a file of mappings format 5 it also refuses, with
+`Inventory("function")` and ahead of every open of the function, an
+interface that was exchanged at the recorded address inside the boot: the
+file states the inode number of the bound function's directory under
+`/sys/bus/pci/devices`, and the function there shows another. The way on is a
+reboot and a bind behind it: this start bars every release and bind on this
+boot. Its line for another boot clears no release and no bind: the
 Entry conditions of `docs/runbooks/failover/RB-bind-volume.md` say when this
 host may take either. The unit `crates/kestrike/kestrike-bind.service` binds
 an owner's volume, and its ENI with it, again at each boot, as that
 runbook's section The bind at boot states, on a host whose configuration
 gives the ENI at each boot the network state a bind takes; it binds no ENI
 alone, so on a client host the bind behind a reboot is an operator's act.
+A client unit that starts by itself at a boot, ahead of that bind, counts as
+a hosted client that ran on the boot and bars the bind until the next
+reboot, so enable the unit only where each of its starts stands behind a
+bind of the same boot, or leave it disabled and start it by hand behind the
+bind.
 
 A start reads this instance's ID and the boot's ID as `kestrike-bind` stamps
 them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
@@ -111,7 +122,8 @@ buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
 `--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and
 not an 81st slot: 30,801,920 bytes of receive buffers where the pools above
 hold 16,777,216. A client that keeps `--slots 2` under such an owner holds
-2 requests in flight, whatever the owner's table.
+2 requests in flight, whatever the owner's table. Over a
+volume of 98,304 slots the session holds 88, 24 of them a client's puts.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
@@ -125,6 +137,55 @@ pages ahead of a start and 2,101 with the dataplane up: a drop of eleven on
 the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
+
+On a host with no guest IOMMU the network device keeps the physical address
+of each of these pages. A running client pins each page, and the kernel ends
+every pin where the process ends: behind a kill the pages keep their frames
+by the host's two settings alone. Such a host runs with two
+settings, under which its kernel moves no huge page by itself. A start
+refuses the host without them, at exit status 1 and ahead of every stage.
+The program writes the refusal on standard error as one line, which starts
+`kestrike-client: the start failed: Dma(` and holds
+`no IOMMU pins a huge page here`, what stood and the act. A service that
+links the hosted client reads the same words in the `cause` of its start's
+error, with no `kestrike-client: the start failed: ` ahead of them, and a
+caller of the C library reads the number `KESTRIKE_START_STAGE_THREAD` and
+no words. The two settings, each with its act:
+
+- the kernel has no contiguous memory: take `numa_cma=` off the kernel's
+  command line, add `cma=0` there and boot the host. `CmaTotal` of
+  `/proc/meminfo` then reads `0 kB`;
+- the kernel offlines no page softly: `vm.enable_soft_offline = 0` in a file
+  under `/etc/sysctl.d`, and `sysctl -w vm.enable_soft_offline=0` for the
+  boot that runs.
+
+A line that says a setting `gives no reading` shows no open road: the start
+did not read the kernel's own file, and the line names the cause. A mount
+stands over `/proc/meminfo` or over a file of `/proc/sys/vm`, as a container
+that lays a file of its own there makes, or the text is malformed, or the
+read failed. Neither act above lifts that refusal. Lift the cause that the
+line names, and start the client where the kernel's own file reads.
+
+A start also needs to read whether the host has an IOMMU and whether VFIO runs
+without one. Where it cannot, no act on the two settings above helps. The line
+then holds `guest_iommu: None`: the start could not list `/sys/class/iommu`,
+or a mount stands over it. Or it holds `vfio_no_iommu: None`:
+`/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` stands and did not
+open, or gave no byte. A caller of the C library reads
+`KESTRIKE_START_STAGE_THREAD` here too. Let the client's own user list the
+directory and read the file on the host: `ls /sys/class/iommu` and
+`cat /sys/module/vfio/parameters/enable_unsafe_noiommu_mode`. An empty or
+absent class and an absent parameter are readings and refuse no start by
+themselves. Then start the client where both read. The start touched no device.
+
+The environment reads the two once more behind the arena. A reading that fails
+only then prints `PinError { step: Posture, code: 0, cause: ... }`, whose cause
+names the same two paths, and the C library returns
+`KESTRIKE_START_STAGE_ENVIRONMENT`. The act is the same.
+
+"A host whose kernel can move its huge pages" in
+`docs/runbooks/failover/RB-bind-volume.md` holds the order for a host that
+already stands. A host with a guest IOMMU needs neither setting.
 
 The counts are the host's. They show a start's own pages only while each
 pool keeps its size (`nr_hugepages`), holds and allows no surplus page
@@ -280,7 +341,9 @@ and a service that links the library has no state directory.
 
 `--state`, the directory of `--mappings` and every directory above them are
 root's or the unit's user's and writable by them alone. Each stands on one of
-these file system types, by the `f_type` that `fstatfs` reports:
+these file system types, by the `f_type` that `fstatfs` reports, and so does
+the `mappings` file itself, which a start (`serve`, `start-fail`) judges by
+its own file system under the lock of its directory:
 
 | File system | `f_type` |
 | --- | --- |
@@ -300,6 +363,12 @@ directory of `--mappings`: it lays its mark of the boot there as a file with
 no name that it links, and lifts it by a rename and a removal. So that
 directory's file system takes `O_TMPFILE` as well, and the unit's mount
 namespace lets the start create, link, rename and remove an entry there.
+
+Put neither `--state` nor the directory of `--mappings` back from a copy
+while the boot runs in which one of their processes ended, since a copy
+from ahead of that process's start holds no mark of the boot and the next
+start is admitted, and behind a restore of either reboot the host ahead of
+the first start.
 
 A step works in the directory that check judged and holds it open from the
 check on. `serve`, `start-fail` and `check` take their lock in that
@@ -343,7 +412,7 @@ ran.
 | `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read none of its records and gave the lock back. The line names both directories by device and inode. Where a mount came to stand on the path and shows the same directory, the line names the inode once with both mount IDs, and `findmnt -T <path>` prints the mount the path leads through now. Before the step runs again, read which directory the path leads to (`stat -L <path>` prints its device and inode) and hold it against the directory this client's records stand in: a step that runs again works in the directory the path names then. |
 | ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable or fails its check. A table whose records all read can fail the check: it asks each mount ID once, no cycle of parents, each mount point at or below its parent's, at most one parent that the table leaves out, and a root mount the reading can verify. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
-| `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
+| `check:state: --state: this thread's user: ...`, `... the rule of owner: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
 | `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. On a host that runs another hosted client, read "Hugepages" for `check:unequal`. |
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
@@ -357,6 +426,11 @@ ran.
 | `the mappings' directory: cell-unstopped: listing: <error>` | The start was refused under its locks, at status 1, and removed no record, read no count and called no stage: it could not list its mappings' directory, which it does to find a mark that a removal set aside. The line holds the listing's error and names no reboot: the listing was not made, so it shows neither a mark nor that none stands. A directory whose mode keeps its read from the unit's user is refused at the lock, by another line, so this one is a fault behind the lock, as a limit on the process's open files is. The next start does not meet the line again once the fault has passed. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
+
+`kestrike-client --version` prints the frame version that the program reads
+and writes, in its line `family=Frame reads=<low>-<high> writes=<low>-<high>`,
+and the client and an owner whose build reads and writes another frame
+version take no frame of each other.
 
 ## Requests across an owner's restart
 
@@ -388,3 +462,24 @@ recovery"). Three of them shape a caller that reads at a low rate:
   the owner has served again. A get in flight when the new session arrives
   ends `Failed` with status 20. The caller reads each as a miss and submits
   again.
+
+What a caller can count on from an INVALIDATE that the owner acknowledged:
+
+- **`0..=high` keeps every version up to `high` out,** through a crash, a
+  restart and a takeover. A caller who sends `v..=v` behind the PUT of `v`
+  can read version `v-1` behind a cut while that PUT's block rested; to keep
+  every earlier version out through a crash it sends `0..=high`.
+- **An interval keeps out every version it names, and it can keep out
+  more.** One interval of a key keeps out version 0 of that key as well. A
+  coverage page holds 4 intervals of one key: a fifth that neither meets nor
+  touches the four makes the page hold one interval from their lowest
+  version to their highest, which keeps out the versions between them too.
+  A coverage page that is full keeps out every version of every key on it,
+  the keys that no INVALIDATE named among them
+  ([Invalidated keys](sizing.md#invalidated-keys)).
+- **So a PUT of a version that no INVALIDATE named can be refused,** for the
+  shard's life: it ends `Failed` with status 30, and with status 27 where the
+  owner knows the page full when the PUT begins
+  (`docs/agents/hosted-client.md`, "Status and endpoint"). The same version
+  sent again is refused again. A version above every interval that was sent
+  for its key meets that refusal on a full page alone.

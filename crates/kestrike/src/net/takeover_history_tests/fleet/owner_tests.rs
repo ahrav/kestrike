@@ -208,8 +208,13 @@ fn a_bring_up_ends_the_incarnation_that_returned_its_tenure_and_no_other_of_its_
 }
 
 /// One restart of cell `at` by its owner on `fleet`, by hand: the owner's incarnation, its rise, and the host loop's
-/// looks at the rises, one fleet turn apart, until the rise is accounted. Returns the sweep of its recovery.
-fn restarted_sweep(fleet: &mut Fleet<'_>, at: usize) -> Option<(u32, u32)> {
+/// looks at the rises, one fleet turn apart, until the rise is accounted. Returns what `read` reads of the fleet and
+/// its live tenures behind that.
+fn restarted<R>(
+    fleet: &mut Fleet<'_>,
+    at: usize,
+    read: impl FnOnce(&mut Fleet<'_>, &mut Live<'_>) -> R,
+) -> R {
     let owner = fleet.cells[at].placement.owner;
     let grounds = [Grounds::shared(fleet.share_on(owner))];
     let pools = [Pools::new(&grounds[0])];
@@ -226,8 +231,15 @@ fn restarted_sweep(fleet: &mut Fleet<'_>, at: usize) -> Option<(u32, u32)> {
         fleet.step_rises(&mut live).expect("a rise inside its wait");
         fleet.turn(&mut live);
     }
-    let recovered = fleet.cells[at].recoveries.last();
-    recovered.expect("the restart's recovery").sweep
+    read(fleet, &mut live)
+}
+
+/// The sweep of the recovery of one restart of cell `at` by its owner on `fleet` ([`restarted`]).
+fn restarted_sweep(fleet: &mut Fleet<'_>, at: usize) -> Option<(u32, u32)> {
+    restarted(fleet, at, |fleet, _| {
+        let recovered = fleet.cells[at].recoveries.last();
+        recovered.expect("the restart's recovery").sweep
+    })
 }
 
 /// A rise's source is the one its tenure carries, and a tenure that carries none over a volume that holds a
@@ -254,6 +266,7 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
     // A record that names no checkpoint names no cut and no suffix.
     (record.cut, record.ancestry) = (0, crate::failover::records::Ancestry::default());
     super::host_tests::commit_shard(&cold, &record);
+    super::host_tests::unobserve(&cold, cold.cells[at].placement.owner);
     let sweep = restarted_sweep(&mut cold, at);
     assert_eq!(sweep, Some((8, 0)));
     let retention = Retention {
@@ -264,6 +277,89 @@ fn a_restart_whose_record_names_no_checkpoint_rises_cold_and_its_sweep_fails_the
     };
     let unserved = "a retained entry was not served its exact bytes at the recovered tenure";
     assert_eq!(oracles::retained(&[retention]).rule(), Some(unserved));
+}
+
+/// A cold tenure of the drawn cycles, in a cell of neither `Fleet::plain` nor `Fleet::capturing`, takes one
+/// capture pass, at its open, and none by time.
+/// With the checkpoint's name taken from s3's record on the cycles' layout, its owner's restart
+/// attaches cold, and the open of its duties makes its first pass due (`Duties::settle`): the record names
+/// capture 1 of the tenure once its rise is accounted. The tenure then publishes one FILL and holds the
+/// INVALIDATE of its object, as the cycles' background workload does in a span that fills, and the fleet steps on
+/// for twice the rounds the run had run by then, past twice the time of the tenure's open. Under the standing
+/// policy, which [`Fleet::duties_of`] gives such a tenure, the record names that one capture and no second, and
+/// the tenure serves on, by the fleet's own reading of a cell that serves ([`Fleet::serves`]) and with its duties'
+/// open ended `Opened`, with that pass the last its storage started. A pass by time would name capture 2, as
+/// under a policy whose time ceiling is the time of the tenure's open, where the product's rule
+/// `CeilingNeedsChange` lets that ceiling start a pass; where another zone's outage covers such a pass, its
+/// Publish commits the shard record of a healthy zone inside the outage, which the zone check fails.
+#[test]
+fn a_cold_tenure_of_the_drawn_cycles_names_one_checkpoint_and_takes_no_pass_by_time() {
+    let config = Config::large(1);
+    let _inline = Inline::set();
+    let at = 3;
+    let (mut fleet, draws) = hosted(&config);
+    fleet.draws = Some(draws);
+    let mut record = fleet.record_now(at);
+    let named = record.checkpoint.take();
+    assert!(named.is_some(), "the seeded record names its checkpoint");
+    (record.cut, record.ancestry) = (0, crate::failover::records::Ancestry::default());
+    super::host_tests::commit_shard(&fleet, &record);
+    super::host_tests::unobserve(&fleet, fleet.cells[at].placement.owner);
+    let captures = restarted(&mut fleet, at, |fleet, live| {
+        let serving = live[at].as_mut().expect("the restart's tenure");
+        assert_eq!(serving.restores, None, "the tenure attached cold");
+        let tenure = serving.tenure;
+        // The captures of the tenure that the versions of the shard's record name, in order.
+        let named = |fleet: &Fleet<'_>| -> Vec<u32> {
+            let versions = fleet.cells[at].history(&fleet.store);
+            let checkpoints = versions.iter().filter_map(|version| version.checkpoint);
+            let mut captures: Vec<u32> = checkpoints
+                .filter(|named| tenure_of(named.session) == tenure)
+                .map(|named| named.capture)
+                .collect();
+            captures.dedup();
+            captures
+        };
+        assert_eq!(named(fleet), [1], "the first pass is due at the open");
+        let (fill, _) = super::cycles::background_objects(0);
+        let world = &mut fleet.cells[at].world;
+        let filled = serving.try_fill(world, fill, |serving, _| {
+            serving.step();
+        });
+        assert!(filled, "the tenure's storage grants the fill");
+        let removed = super::super::hold(serving, fill);
+        assert_eq!(removed, Ok(true), "the INVALIDATE removes the filled entry");
+        for _ in 0..2 * fleet.round {
+            fleet.turn(live);
+        }
+        let serving = live[at].as_ref().expect("the cold tenure serves on");
+        assert_eq!(serving.tenure, tenure, "the tenure the restart started");
+        assert!(
+            fleet.serves(live, at),
+            "the tenure serves its shard behind its last turn"
+        );
+        // An idle capture side is the policy's only where the duties stand and their open did not stop.
+        let open = serving.duties.as_ref().map(|duties| duties.open());
+        assert_eq!(
+            open,
+            Some(crate::host::duties::Open::Opened),
+            "the tenure's duties and their open"
+        );
+        // The storage's last started pass is the first, and it ended: a pass started behind it reads
+        // `Superseded` here whether or not its Publish committed.
+        let first = serving.storage.capture_side_len(1);
+        assert_eq!(
+            first,
+            Err(crate::storage::CaptureError::Idle),
+            "a pass started behind the first"
+        );
+        named(fleet)
+    });
+    assert_eq!(
+        captures,
+        [1],
+        "a pass by time published a second checkpoint"
+    );
 }
 
 /// `overlapped` counts a takeover load that starts while its member has another takeover load in progress, by the

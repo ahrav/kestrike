@@ -72,7 +72,7 @@ pub(crate) fn turned() {
 
 /// `asked` is what the last look found, until the disk's next pick takes it or leaves it for a later look, and
 /// `answered` is the number of the last ask the disk took. `looked_us` is the reading at which the last look was handed
-/// over. `refused` is set once an ask that the disk does not take was told. `waits` holds at most one record of a kind.
+/// over. `denied` is set once an ask that the disk does not take was told. `waits` holds at most one record of a kind.
 /// `unconfirmed` is set once a record's publication failed. `unwound` holds what a pick of the driver said that unwound
 /// at the hand-back.
 pub(super) struct Desk {
@@ -82,7 +82,7 @@ pub(super) struct Desk {
     pub(super) asked: Option<Ask>,
     pub(super) answered: u64,
     looked_us: u64,
-    refused: bool,
+    denied: bool,
     waits: Vec<(&'static str, String)>,
     pub(super) unconfirmed: bool,
     pub(super) unwound: Option<String>,
@@ -98,7 +98,7 @@ pub(super) fn laid(armed: Armed) -> (Shared, Worker) {
         asked: None,
         answered: 0,
         looked_us: 0,
-        refused: false,
+        denied: false,
         waits: Vec::new(),
         unconfirmed: false,
         unwound: None,
@@ -158,7 +158,7 @@ impl Desk {
         match done {
             Done::Look(Ok(ask)) => self.asked = ask,
             Done::Look(Err(why)) => {
-                if !std::mem::replace(&mut self.refused, true) {
+                if !std::mem::replace(&mut self.denied, true) {
                     told(format_args!("{why}"));
                 }
             }

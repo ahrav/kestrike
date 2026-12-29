@@ -266,6 +266,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         self.disk.geometry()
     }
 
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
+    }
+
     unsafe fn submit_read(
         &mut self,
         _: CommandToken,
@@ -287,6 +291,15 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         // SAFETY: The caller satisfies the inner driver's `submit_write` preconditions for the unchanged `token`,
         // `device` and `memory`.
         unsafe { self.disk.submit_write(token, device, memory) }
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        _: CommandToken,
+        _: DeviceRange,
+        _: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        Err(self.barred(|seen| &mut seen.medium))
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -370,6 +383,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     fn lost(&self) -> bool {
         self.disk.lost()
     }
@@ -380,6 +397,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }
 
@@ -953,6 +974,7 @@ fn status_json(status: DeviceStatus) -> Value {
             json!({"nvme": raw, "type": (raw >> 9) & 7, "code": (raw >> 1) & 255})
         }
         DeviceStatus::Kernel(result) => json!({"kernel": result}),
+        DeviceStatus::Unsent => json!({"unsent": true}),
     }
 }
 

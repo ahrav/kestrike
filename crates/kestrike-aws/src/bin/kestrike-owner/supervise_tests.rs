@@ -25,7 +25,8 @@ use kestrike::host::link::Incarnation;
 
 use crate::lab_tests::{lab_host, locking};
 use crate::run::tests::{
-    alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, removed, swapped, words,
+    alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child, removed,
+    swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, own, status};
@@ -362,6 +363,59 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
     removed([files, state]);
 }
 
+#[test]
+fn supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_record_and_its_first_child()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let _locks = locking();
+    let mode = |path: &Path, bits| {
+        let bits = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(path, bits).expect("the entry's mode");
+    };
+    for (row, directory) in [
+        ("supervise-ruled-0755", 0o755),
+        ("supervise-ruled-0700", 0o700),
+    ] {
+        let (files, state, config) = lab_host(row, None);
+        let loaded = Config::load(&config).expect("the configuration");
+        let supervised = || {
+            let (stop, mut err) = (AtomicBool::new(true), Vec::new());
+            let word = Supervise {
+                program: Path::new("/nonexistent/kestrike-owner"),
+                stop: &stop,
+                err: &mut err,
+            };
+            let ended = word.run(&config, &loaded);
+            (ended, String::from_utf8(err).expect("lines of text"))
+        };
+        let mappings = state.join("mappings");
+        mode(&state, directory);
+        mode(&mappings, 0o666);
+        let owner = std::fs::metadata(&mappings).expect("the mappings").uid();
+        let refused = format!(
+            "kestrike-owner: supervise: the mappings: Io(Custom {{ kind: InvalidData, error: Unruled \
+             {{ path: \"{}\", owner: {owner}, mode: 0666 }} }})\n",
+            mappings.display()
+        );
+        assert_eq!(supervised(), (1, refused), "{row}");
+        let record = state.join(RECORD_NAME);
+        let made = std::fs::symlink_metadata(&record).map_err(|error| error.kind());
+        assert_eq!(
+            made.err(),
+            Some(io::ErrorKind::NotFound),
+            "{row}: the refusal stands ahead of the supervisor's record"
+        );
+        mode(&mappings, 0o600);
+        assert_eq!(
+            supervised(),
+            (0, String::new()),
+            "{row}: a record of mode 0600 passes to the stop request"
+        );
+        assert_eq!(std::fs::read(&record).expect("the record"), b"", "{row}");
+        removed([files, state]);
+    }
+}
+
 /// The case whose child answers `supervise` through the binary's entry under a file size limit.
 const LIMIT_CASE: &str = "supervise_tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor";
 /// The case whose child supervises with a standard error nobody reads.
@@ -554,8 +608,9 @@ fn limited() {
 /// binary's entry sets the write signals ignored ahead of `supervise` and `status` as ahead of its other
 /// words, and both are reached through that entry ([`limited`]). A child the signal ended is credited with
 /// nothing and fails the case, and so ends an entry that answers `supervise` ahead of the signals' setting.
-/// An entry that handed `status` to no module would answer nothing for it. The child's deadline runs from its
-/// start.
+/// An entry that handed `status` to no module would, behind its signals' setting, refuse the command line
+/// with status 2 and print neither `no start` nor `no end`, where the case requires status 0 and both lines
+/// on standard output. The child's deadline runs from its start.
 #[test]
 fn a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor() {
     let deadline = Duration::from_secs(60);
@@ -571,6 +626,7 @@ fn a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_s
 /// error, which takes them without a wait, so the supervision ends with the status of a stop that was
 /// carried out, and the pipe, read behind the word's return, holds both lines behind its fill.
 fn unread() {
+    one_case_child();
     kestrike::native::ignore_write_signals().expect("the signals' dispositions");
     let (files, state, config) = lab_host("supervise-unread", None);
     let config = config.to_str().expect("a path of text");

@@ -579,7 +579,7 @@ toolchain files from the checkout's top and the directories above it, as
 every Cargo call made there does, and none from the directories above the
 merge base's tree; Cargo reads a `config.toml` at a tree's top as its home's
 configuration. The launcher builds the tools crate
-on a checkout's first call, which took 36 s on a host of 32 processors, and
+on a checkout's first call, which took 104 s on a host of 64 processors, and
 each later call starts the built tool. The plant's line says
 `Cargo names no root file for the test target`, with the target as JSON text,
 only where no changed path names the plant: where the change holds a file
@@ -1246,11 +1246,11 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 12
-minutes, the least whole minute that holds 1.8 times the step's 377 s in
-the lane's record of 2026-12-26 with 10 s added, the rule
+builds the target in its step `build-storage`, with a deadline of 15
+minutes, the least whole minute that holds 1.8 times the step's 484 s in
+the lane's record of 2026-12-28, the rule
 [the CI guide](ci.md) states for each build step; the
-lane's deadlines sum to 317 minutes, 14 above the workflow's 303-minute step. In
+lane's deadlines sum to 361 minutes, 58 above the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
@@ -1263,11 +1263,11 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 49 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 51 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 13 minutes.
+step `build-cell`, with a deadline of 18 minutes.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
@@ -1373,10 +1373,11 @@ verification/reach/measure.sh storage /data/dst/reach-1 "$TMPDIR/reach-1"
 ```
 
 The second argument is a new directory that meets the supervisor's state
-requirements and receives the coverage-instrumented archive and three sweep
+requirements and receives the coverage-instrumented archive and four sweep
 roots that freeze the manifests: default counts, `restarts=20` for the
-profiles the worker's listing marks `class=recovery`, and `turns`,
-`records` and `bytes` raised for `cluster-long`. The third is a new
+profiles the worker's listing marks `class=recovery`, `turns`,
+`records` and `bytes` raised for `cluster-long`, and `same_time=800` for
+`cluster-extent`. The third is a new
 scratch directory, which the script creates with mode 0700, for the
 build, the profiles and the export. The named run is roots 1 to 50 of each live and
 recovery profile the worker lists. The script starts the batches of five

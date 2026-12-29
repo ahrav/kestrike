@@ -17,7 +17,9 @@ use crate::sim::choice::{ChoiceError, Chooser, Domain, Site};
 use crate::storage::{NicHold, RxPosted};
 
 use super::audit::{Audit, Class, Reason, Source, Verdict};
-use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Received};
+use super::datagram::{
+    DatagramError, Datagrams, FRAME_OVERHEAD, Outgoing, Payload, PeerId, Received,
+};
 use super::packet::{PacketLease, PacketPool};
 use super::rules::{Bound, Chain, Corruption, Decision, Dropped, MANIFEST, Message};
 
@@ -949,9 +951,9 @@ impl<'a> Net<'a> {
             self.outcome(side, class, Reason::Altered);
         }
         let mut bytes = read.clone();
-        // A truncating fault delivers the datagram grown past the buffer, so the buffer keeps its first `capacity` bytes.
+        // The simulated receive path reserves `FRAME_OVERHEAD` bytes for Ethernet, IPv4 and UDP headers. When `entry.truncate` is set or `bytes.len() > capacity`, the device delivers `capacity` payload bytes and zero-fills any tail after `kept`.
         let layout = pool.layout();
-        let capacity = layout.data_room;
+        let capacity = layout.data_room - FRAME_OVERHEAD;
         let kept = bytes.len().min(capacity);
         let truncated = entry.truncate || bytes.len() > capacity;
         let len = if truncated { capacity } else { kept };
@@ -973,12 +975,16 @@ impl<'a> Net<'a> {
         }
         // SAFETY: the posted buffer, whichever call posted it, is the device's alone until `received`; it belongs to `pool`, checked above, so `len <= capacity` keeps the copy and the zero fill of the grown tail inside its data room.
         unsafe {
-            let room = posted.device_addr().add(layout.data_offset).as_ptr();
+            let room = posted
+                .device_addr()
+                .add(layout.data_offset + FRAME_OVERHEAD);
+            let room = room.as_ptr();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), room, kept);
             std::ptr::write_bytes(room.add(kept), 0, len - kept);
         }
         // SAFETY: this device finished writing the posted buffer above.
-        let lease = unsafe { pool.received(posted, len) };
+        let mut lease = unsafe { pool.received(posted, FRAME_OVERHEAD + len) };
+        lease.keep(FRAME_OVERHEAD..FRAME_OVERHEAD + len);
         self.directions[side].report.delivered += 1;
         if truncated {
             // A truncation fault is injected; a datagram longer than the receive buffer is the model's bound.

@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::super::super::super::disk_tests::Kind;
+use super::super::super::super::pairs_tests::{driver as scripted_pairs, limits_of, submit_at};
 use super::super::super::cell::cap::Capped;
 use super::super::super::cell::commands::own_euid;
 use super::super::super::cell::exercise::{Exercise, opening, record_name};
@@ -218,6 +220,10 @@ unsafe impl Disk for Handle {
             false if bare.stop_fails => QuiesceStatus::Failed(None),
             false => QuiesceStatus::Pending,
         }
+    }
+
+    fn ring(&mut self) -> u32 {
+        0
     }
 }
 
@@ -1276,8 +1282,9 @@ fn the_recording_disk_forwards_its_simulated_device_s_loss_and_word() {
 }
 
 /// The methods that `Disk` answers for a driver that does not: each answer here is another than that default, so a
-/// forward that was left out fails. A gate pass that stopped at the disk would leave a real driver refusing the
-/// medium.
+/// forward that was left out fails. `ring` has no default, and one that answers 0 fails. A gate pass that stopped at
+/// the disk would leave a real driver refusing the medium. A write by a list is refused under a token of the disk, as
+/// every other command is.
 #[test]
 fn the_recording_disk_forwards_the_gate_pass_and_the_other_calls_that_have_a_default() {
     let setup = owner_setup();
@@ -1292,6 +1299,50 @@ fn the_recording_disk_forwards_the_gate_pass_and_the_other_calls_that_have_a_def
     assert!(disk.attach_facts().is_some());
     turned(&mut disk, 1);
     assert!(disk.drained(), "an idle device behind an empty pick");
+    let transfer = disk.geometry().max_transfer;
+    control.set_long_write(4 * transfer);
+    assert_eq!(disk.long_write(), 4 * transfer);
+    let lane = Some((3, 8));
+    disk.write_lane(lane);
+    assert_eq!(control.named_writes(), (0, lane), "the lane");
+    let filled = |byte: u8| {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        buffer.bytes_mut()[..UNIT].fill(byte);
+        buffer
+    };
+    let (first, second) = (filled(0xA1), filled(0xB2));
+    let pieces = [&first, &second].map(|buffer| buffer.range(UNIT as u32).unwrap());
+    let range = DeviceRange::new(UNIT as u64, 2 * UNIT as u32).unwrap();
+    let mut listed = |raw: u64| {
+        let token = CommandToken::from_raw(raw);
+        // SAFETY: Both buffers outlive the command, which ends below, and nothing writes them until then.
+        let given = unsafe { disk.submit_write_list(token, range, &pieces) };
+        given.map_err(|refusal| refusal.reason)
+    };
+    let calls = control.driver_calls();
+    let private = [1, 2, 3, 4].map(|extent: u64| u64::MAX - (extent << 16));
+    assert_eq!(
+        private.map(&mut listed),
+        [Err(RefusalReason::NotVerified); 4]
+    );
+    assert_eq!(control.driver_calls(), calls, "the driver saw none");
+    assert_eq!(listed(1 << 16), Ok(()));
+    assert_eq!(control.named_writes(), (1, lane), "the list in the lane");
+    control.tick(64);
+    let ended = Completion {
+        token: CommandToken::from_raw(1 << 16),
+        status: DeviceStatus::Kernel(8192),
+    };
+    assert_eq!(picked(&mut disk, 8), [ended]);
+    let expected = [[0xA1; UNIT], [0xB2; UNIT]].concat();
+    assert!(control.device(UNIT, 2 * UNIT) == expected, "both pieces");
+
+    let mut page = vec![0; UNIT];
+    let mut driver = scripted_pairs("scripted:ring-recorded", limits_of(8, 10, 2), 2, &mut page);
+    let written = submit_at(&mut driver, Kind::Write, (0, 3), &mut page);
+    assert_eq!(written, Ok(()));
+    let mut disk = Recorder::new(driver, armed(&setup, 0), &arena, Kept::default());
+    assert_eq!(disk.ring(), 1, "the write that the driver kept");
 }
 
 /// A submit that unwinds can leave its write with the device. The extent then takes no further command, and its
@@ -1605,6 +1656,14 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
             }
             let (exit, out) = ran(exercise);
             assert_eq!(exit, 0, "{out}");
+            // The record can be read behind its rename, ahead of the worker's own look at its name. The next look for an
+            // ask reaches the worker only behind the answer to the record.
+            let begun = std::time::Instant::now();
+            while reached.lock().unwrap().last() == Some(&RECORD)
+                && begun.elapsed() < Duration::from_secs(20)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             std::fs::remove_file(&record).unwrap();
             std::fs::create_dir(&record).unwrap();
             exit

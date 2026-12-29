@@ -83,7 +83,7 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::incarnation::OPEN;
-use crate::host::link::{Incarnation, Status, StatusCell};
+use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, State, Terms,
     Unpublished,
@@ -300,7 +300,9 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         read_us: 0,
         child: None,
         wake: None,
+        spaced: false,
         forward: false,
+        signaled: false,
         last: None,
     };
     shell.run(stop)
@@ -335,8 +337,11 @@ struct Shell<'s> {
     child: Option<Child>,
     /// The time of the tick the core asked for.
     wake: Option<u64>,
+    /// [`Core::spaced`] at the last tick the shell gave the core, for the start that tick asked for.
+    spaced: bool,
     /// Whether the core's forwarded stop has yet to reach the child.
     forward: bool,
+    signaled: bool,
     /// The exit code of the volume's last end under this supervisor, once a child ended with one.
     last: Option<i32>,
 }
@@ -454,8 +459,9 @@ impl Shell<'_> {
         ended: Option<Ended>,
         unsettled: bool,
     ) -> Result<Option<Output>, Failed> {
-        let words = |status: RawFd| (self.program.words)(incarnation, ended, unsettled, status);
-        match launch(self.program.path, &words, incarnation, ended) {
+        let shown = ended.or(self.signaled.then_some(Ended::Fault));
+        let words = |status: RawFd| (self.program.words)(incarnation, shown, unsettled, status);
+        match launch(self.program.path, &words, (incarnation, self.spaced), ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();
                 let started = leader_start_tick(Path::new("/proc"), child.pid);
@@ -504,6 +510,7 @@ impl Shell<'_> {
         };
         if due {
             self.wake = None;
+            self.spaced = self.core.spaced(now_us);
             if let Some(output) = self.core.step(Event::Tick { now_us }) {
                 return Ok(Some(output));
             }
@@ -598,8 +605,21 @@ impl Shell<'_> {
                 }
                 Ok(status) => status,
                 Err(refused) => {
+                    let versioned = refused == LinkError::Version;
+                    if versioned {
+                        self.cell.count_other_version();
+                        if std::mem::replace(&mut child.versioned, true) {
+                            continue;
+                        }
+                    }
+                    let counted = match versioned {
+                        true => {
+                            "; the child's later frames of another link version are counted and not said"
+                        }
+                        false => "",
+                    };
                     self.say(format_args!(
-                        "a frame of incarnation {}'s status pipe is refused and dropped: {refused:?}",
+                        "a frame of incarnation {}'s status pipe is refused and dropped: {refused:?}{counted}",
                         running.get()
                     ));
                     continue;
@@ -662,6 +682,10 @@ impl Shell<'_> {
         let (waited, ended, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
+                let kept = (self.program.exited)(code, Some(Ended::Fault))
+                    .label
+                    .is_some();
+                self.signaled &= kept;
                 if exited.last {
                     self.last = Some(code);
                 }
@@ -671,6 +695,7 @@ impl Shell<'_> {
             }
             None => {
                 let signal = status.signal().unwrap_or_default();
+                self.signaled = true;
                 (Waited::Signal(signal), (None, false), None)
             }
         };
