@@ -872,6 +872,13 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn part_bytes(kind: DeviceKind) -> Option<u32> {
+        match kind {
+            DeviceKind::Hdd => Some(65_536),
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
     pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (36 << 20, 8 << 20),

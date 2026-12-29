@@ -3094,6 +3094,7 @@ fn the_scripted_namespace_accessors_take_the_handle_of_the_last_successful_looku
 #[test]
 fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_controller_grants() {
     use crate::storage::QueueGrant;
+    const WHOLE: u32 = 131_072;
     let rows = [
         (
             1,
@@ -3101,6 +3102,7 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             1024,
             896,
+            WHOLE,
             "nvme: 1,024 entries keep 128 of completion headroom",
         ),
         (
@@ -3109,6 +3111,7 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             1024,
             896,
+            WHOLE,
             "nvme: the controller's largest queue is the ask",
         ),
         (
@@ -3117,27 +3120,49 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             256,
             192,
+            WHOLE,
             "nvme: a queue of 256 keeps 64, as without the ask",
         ),
-        (1, 64, 1024, 64, 48, "nvme: a queue of 64 keeps 16"),
+        (1, 64, 1024, 64, 48, WHOLE, "nvme: a queue of 64 keeps 16"),
         (
             0,
             4096,
             256,
             256,
             192,
+            WHOLE,
             "ebs: the connect keeps the layer's default",
         ),
         (
             3,
             4096,
+            272,
+            272,
+            204,
+            65_536,
+            "hdd: 47 commands of four parts and one of sixteen are 204, which 272 entries hold",
+        ),
+        (
+            3,
             256,
+            272,
             256,
             192,
-            "hdd: the connect keeps the layer's default",
+            65_536,
+            "hdd: the attach's 8 commands take 7 x 4 + 16 parts, 44, which 192 hold",
+        ),
+        (
+            3,
+            24,
+            272,
+            24,
+            18,
+            262_144,
+            "hdd: a queue of 24 holds 18, under the 44 parts, so each command stays one transfer",
         ),
     ];
-    for (case, (row, largest, asked, entries, commands, why)) in rows.into_iter().enumerate() {
+    for (case, row) in rows.into_iter().enumerate() {
+        let (row, largest, asked, entries, commands, part, why) = row;
         SCRIPT.take();
         let bdf = format!("0000:ab:16.{case}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
@@ -3170,6 +3195,7 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             entries,
             commands,
             pairs: 1,
+            part,
         };
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
