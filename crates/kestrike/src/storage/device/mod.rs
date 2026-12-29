@@ -123,6 +123,8 @@ mod shape_tests;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
+mod sim_range_tests;
+#[cfg(test)]
 mod sim_tests;
 #[allow(
     clippy::disallowed_methods,
@@ -243,9 +245,10 @@ pub(crate) use spdk::{
     withdraw_with,
 };
 pub use spdk::{
-    DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
-    LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
-    StatisticsFailure, StatisticsHandle, StatisticsReceipt,
+    DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,
+    LatencyHistogram, LendRefusal, Lent, LimitsError, Reading, Seat, SeatPhase, Slice,
+    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
+    StatisticsReceipt, Turn,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 #[cfg(any(test, kestrike_lab))]

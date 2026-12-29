@@ -65,6 +65,7 @@ thread_local! {
     static UNBOUNDED: Cell<bool> = const { Cell::new(false) };
     static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
+    static REFUSED_ALONE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -117,6 +118,13 @@ pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
 
+pub(super) fn refused_alone(counts: [u64; 3]) -> [u64; 3] {
+    match REFUSED_ALONE.with(Cell::get) {
+        true => [counts[0], 0, 0],
+        false => counts,
+    }
+}
+
 pub(super) fn unbound() -> bool {
     UNBOUND.with(Cell::get)
 }
@@ -162,6 +170,7 @@ pub(crate) fn armed() -> bool {
         &UNBOUNDED,
         &UNMARKED,
         &FIRST_KEYS,
+        &REFUSED_ALONE,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -192,6 +201,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unbounded" => &UNBOUNDED,
         "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
+        "refused-alone" => &REFUSED_ALONE,
         _ => panic!("no plant {plant}"),
     }
 }
