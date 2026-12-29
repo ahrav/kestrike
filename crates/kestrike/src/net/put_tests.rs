@@ -11076,7 +11076,7 @@ fn a_waiters_retry_at_a_busy_pool_gate_keeps_it_counted() {
 }
 
 /// A fencing of tenure 0 of the store-test shard with every page fenced over `store`.
-pub(super) fn fenced_coverage(
+pub(crate) fn fenced_coverage(
     store: &crate::storage::store::sim::Shared,
     session: &crate::storage::Session,
 ) -> (

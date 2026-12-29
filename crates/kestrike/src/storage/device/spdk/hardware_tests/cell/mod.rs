@@ -87,6 +87,8 @@ pub(super) mod pattern;
     )
 )]
 pub(super) mod peer;
+#[cfg(test)]
+mod peer_tests;
 pub(super) mod phases;
 #[cfg(test)]
 mod phases_tests;

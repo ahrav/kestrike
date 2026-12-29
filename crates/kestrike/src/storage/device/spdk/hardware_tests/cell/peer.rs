@@ -186,12 +186,12 @@ pub(crate) struct Setup<'e> {
     pub(crate) cpu: Option<usize>,
 }
 
-const IDLE: u8 = 0;
 const OPENING: u8 = 1;
 const READY: u8 = 2;
 
 const LEAD_NS: u64 = 2_000_000;
 const WAIT_US: u64 = 10_000_000;
+const INVALIDATE_WAIT_US: u64 = 1_000_000;
 const TTL_MS: u32 = 3_600_000;
 const OPENINGS: u32 = 64;
 const BOXES: u32 = 4096;
@@ -204,6 +204,7 @@ struct Mail {
     answers: VecDeque<Answer>,
     owed: usize,
     failed: Option<String>,
+    gone: bool,
 }
 
 #[derive(Default)]
@@ -277,6 +278,7 @@ struct Flight {
     session: usize,
     id: Option<RequestId>,
     invalidate: u64,
+    until_us: u64,
     op: Op,
     kind: usize,
     prepared: bool,
@@ -296,6 +298,8 @@ struct Phase {
     next: usize,
     answers: Vec<Option<Answer>>,
     published: usize,
+    closed: bool,
+    waiting: [VecDeque<usize>; 3],
 }
 
 const GETS: usize = 0;
@@ -325,10 +329,13 @@ fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
         cpu,
     } = setup;
     if let Some(cpu) = cpu {
-        CpuSet::from_cpus(&[cpu])
+        let refused = CpuSet::from_cpus(&[cpu])
             .ok_or_else(|| format!("the peer's processor {cpu} is outside a seat's range"))?
-            .apply_current()
+            .seat_current()
             .map_err(|error| format!("the peer's seat on processor {cpu}: {error}"))?;
+        if let Some(error) = refused {
+            return Err(format!("the peer's memory policy: {error}"));
+        }
     }
     let slots = wire.config.caps.slots.min(wire.config.peer_requests).max(1);
     let window = wire.config.caps.window.max(1);
@@ -440,12 +447,13 @@ fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
     }
     let puts = &wire.config.put;
     let bounds = [
-        slots,
+        slots.saturating_sub(wire.config.peer_put_reserve),
         puts.peer_puts.saturating_sub(puts.peer_small_puts),
         puts.peer_small_puts,
     ];
     let mut turn = Turn {
         sessions,
+        slots,
         bounds,
         bodies,
         classes,
@@ -460,6 +468,10 @@ fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
     while !shared.stop.load(Ordering::Acquire) {
         let now = loads::clock().ok_or("the load's clock gave no reading")?;
         turn.step(now, shared)?;
+        if turn.closed() {
+            turn.abandon(shared);
+            break;
+        }
         std::hint::spin_loop();
     }
     Ok(())
@@ -467,6 +479,7 @@ fn run(setup: Setup<'_>, shared: &Shared) -> Result<(), String> {
 
 struct Turn<'m, 'e> {
     sessions: Vec<Session<'m>>,
+    slots: u32,
     bounds: [u32; 3],
     bodies: &'e [u8],
     classes: &'e [Class],
@@ -501,10 +514,12 @@ impl Turn<'_, '_> {
             }
             self.phase = Some(Phase {
                 begin,
+                closed: sends.last().is_none_or(|last| last.at == 0),
                 answers: vec![None; sends.len()],
                 sends,
                 next: 0,
                 published: 0,
+                waiting: Default::default(),
             });
         }
         let Some(mut phase) = self.phase.take() else {
@@ -516,7 +531,7 @@ impl Turn<'_, '_> {
             most.fetch_max(held, Ordering::Relaxed);
         }
         if stirred || admitted {
-            self.progress(&mut phase)?;
+            self.progress(&mut phase, now_us)?;
         }
         let from = phase.published;
         while phase
@@ -616,87 +631,145 @@ impl Turn<'_, '_> {
     }
 
     fn admit(&mut self, phase: &mut Phase, now: u64, now_us: u64) -> Result<bool, String> {
-        let from = phase.next;
+        let mut admitted = false;
         while let Some(planned) = phase.sends.get(phase.next).copied() {
-            let due = phase.begin.saturating_add(planned.at);
-            if due > now {
+            if phase.begin.saturating_add(planned.at) > now {
                 break;
             }
-            let class = self.class(&planned)?;
-            let (metadata, body) = (class.metadata as u32, class.body as u32);
-            let small = FragmentGeometry::fragments(class.staged() as u64)
-                <= u64::from(SMALL_FRAGMENTS)
-                && self.bounds[SMALL] > 0;
-            let kind = match planned.op {
-                Op::Fill if small => SMALL,
-                Op::Fill => LARGE,
-                Op::Get | Op::Invalidate => GETS,
-            };
-            let mut placed = None;
-            for turn in 0..PEERS {
-                let at = (phase.next + turn) % PEERS;
-                let session = &mut self.sessions[at];
-                let held: u32 = session.held.iter().sum();
-                if held >= self.bounds[GETS]
-                    || (kind != GETS && session.held[kind] >= self.bounds[kind])
-                {
-                    continue;
-                }
-                let client = &mut session.client;
-                let started = match planned.op {
-                    Op::Get => client
-                        .get_intended(planned.key, metadata, body, due / 1_000, now_us, WAIT_US)
-                        .ok()
-                        .map(|id| (Some(id), 0)),
-                    Op::Fill => client
-                        .put(planned.key, CacheVersion(0), now_us, WAIT_US)
-                        .ok()
-                        .map(|id| (Some(id), 0)),
-                    Op::Invalidate => client
-                        .invalidate(planned.key, 0, 0)
-                        .ok()
-                        .map(|request| (None, request)),
-                };
-                if let Some((id, invalidate)) = started {
-                    session.held[kind] += 1;
-                    placed = Some(Flight {
-                        send: phase.next,
-                        session: at,
-                        id,
-                        invalidate,
-                        op: planned.op,
-                        kind,
-                        prepared: false,
-                        supplied: 0,
-                        got: 0,
-                        like: true,
-                        sent: 0,
-                        first_data: 0,
-                        ready: 0,
-                        last_data: 0,
-                        acked: false,
-                    });
+            let kind = self.kind(&planned)?;
+            if phase.closed {
+                if !self.start(phase, phase.next, kind, now_us)? {
                     break;
                 }
+                admitted = true;
+            } else {
+                phase.waiting[kind].push_back(phase.next);
             }
-            let Some(flight) = placed else {
-                break;
-            };
-            let slot = match self.free.pop() {
-                Some(slot) => slot,
-                None => {
-                    self.flights.push(None);
-                    self.flights.len() - 1
-                }
-            };
-            self.flights[slot] = Some(flight);
-            self.keys.entry(planned.key).or_default().push(slot);
             phase.next += 1;
         }
-        Ok(phase.next != from)
+        for kind in [GETS, LARGE, SMALL] {
+            while let Some(&send) = phase.waiting[kind].front() {
+                if !self.start(phase, send, kind, now_us)? {
+                    break;
+                }
+                phase.waiting[kind].pop_front();
+                admitted = true;
+            }
+        }
+        Ok(admitted)
     }
 
-    fn progress(&mut self, phase: &mut Phase) -> Result<(), String> {
+    fn kind(&self, planned: &Planned) -> Result<usize, String> {
+        let staged = self.class(planned)?.staged() as u64;
+        let small = FragmentGeometry::fragments(staged) <= u64::from(SMALL_FRAGMENTS);
+        Ok(match planned.op {
+            Op::Fill if small && self.bounds[SMALL] > 0 => SMALL,
+            Op::Fill => LARGE,
+            Op::Get | Op::Invalidate => GETS,
+        })
+    }
+
+    fn start(
+        &mut self,
+        phase: &Phase,
+        send: usize,
+        kind: usize,
+        now_us: u64,
+    ) -> Result<bool, String> {
+        let planned = phase.sends[send];
+        let class = self.class(&planned)?;
+        let (metadata, body) = (class.metadata as u32, class.body as u32);
+        let due_us = (phase.begin.saturating_add(planned.at) / 1_000).min(now_us);
+        for turn in 0..PEERS {
+            let at = (send + turn) % PEERS;
+            let session = &mut self.sessions[at];
+            let held: u32 = session.held.iter().sum();
+            if held >= self.slots || session.held[kind] >= self.bounds[kind] {
+                continue;
+            }
+            let client = &mut session.client;
+            let started = match planned.op {
+                Op::Get => client
+                    .get_intended(planned.key, metadata, body, due_us, now_us, WAIT_US)
+                    .ok()
+                    .map(|id| (Some(id), 0)),
+                Op::Fill => client
+                    .put(planned.key, CacheVersion(0), now_us, WAIT_US)
+                    .ok()
+                    .map(|id| (Some(id), 0)),
+                Op::Invalidate => client
+                    .invalidate(planned.key, 0, 0)
+                    .ok()
+                    .map(|request| (None, request)),
+            };
+            let Some((id, invalidate)) = started else {
+                continue;
+            };
+            session.held[kind] += 1;
+            let flight = Flight {
+                send,
+                session: at,
+                id,
+                invalidate,
+                until_us: now_us.saturating_add(INVALIDATE_WAIT_US),
+                op: planned.op,
+                kind,
+                prepared: false,
+                supplied: 0,
+                got: 0,
+                like: true,
+                sent: 0,
+                first_data: 0,
+                ready: 0,
+                last_data: 0,
+                acked: false,
+            };
+            let slot = self.free.pop().unwrap_or_else(|| {
+                self.flights.push(None);
+                self.flights.len() - 1
+            });
+            self.flights[slot] = Some(flight);
+            self.keys.entry(planned.key).or_default().push(slot);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn closed(&self) -> bool {
+        (self.sessions.iter()).any(|session| session.client.transport().port.closed())
+    }
+
+    fn abandon(&mut self, shared: &Shared) {
+        self.note();
+        let phase = self.phase.take().map(|mut phase| {
+            for slot in 0..self.flights.len() {
+                self.end(&mut phase, slot, End::Unanswered);
+            }
+            phase
+        });
+        let mut mail = shared.mail();
+        mail.gone = true;
+        let (answered, sends) = match phase {
+            Some(phase) => (phase.answers, phase.published),
+            None => (
+                vec![None; mail.offer.take().map_or(0, |(_, sends)| sends.len())],
+                0,
+            ),
+        };
+        let unsent = Answer {
+            sent: 0,
+            first_data: 0,
+            end: 0,
+            own: 0,
+            copied: false,
+            end_kind: End::Unanswered,
+        };
+        let rest = answered.into_iter().skip(sends);
+        mail.answers
+            .extend(rest.map(|answer| answer.unwrap_or(unsent)));
+    }
+
+    fn progress(&mut self, phase: &mut Phase, now_us: u64) -> Result<(), String> {
         let mut invalidated = Vec::new();
         for (at, session) in self.sessions.iter_mut().enumerate() {
             while let Some(done) = session.client.take_invalidated() {
@@ -775,6 +848,7 @@ impl Turn<'_, '_> {
                         UploadOutcome::NotStarted | UploadOutcome::Unknown => End::Unanswered,
                     })
                 }
+                (_, None) if now_us > flight.until_us => Some(End::Unanswered),
                 _ => None,
             };
             if let Some(end_kind) = ended {
@@ -796,7 +870,10 @@ impl Turn<'_, '_> {
         phase.answers[flight.send] = Some(Answer {
             sent: flight.sent,
             first_data: flight.first_data,
-            end: session.client.transport().took.get(),
+            end: match end_kind {
+                End::Unanswered => 0,
+                _ => session.client.transport().took.get(),
+            },
             own,
             copied: flight.op == Op::Fill,
             end_kind,
@@ -828,6 +905,9 @@ impl loads::Peer for Peer<'_> {
     fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
         self.failed()?;
         let mut mail = self.shared.mail();
+        if mail.gone {
+            return Err("the owner closed the rings".to_owned());
+        }
         if mail.owed != 0 || mail.offer.is_some() {
             return Err("the phase before has sends with no answer taken".to_owned());
         }

@@ -102,6 +102,7 @@ pub(crate) struct Rings {
     buffers: u32,
     lanes: [Lane; PEERS],
     closed: AtomicBool,
+    moved: Index,
 }
 
 // SAFETY: Entry pointers refer to copied bytes in the entry or retained bytes in the owner's arena. ONE-WRITER assigns each index a single writer. A `Release` store publishes entry writes to the reader's `Acquire` load; CUSTODY and STOP keep the referenced bytes live during peer access.
@@ -116,7 +117,13 @@ impl Rings {
             buffers,
             lanes: std::array::from_fn(|_| Lane::new(buffers, tx_ring)),
             closed: AtomicBool::new(false),
+            moved: Index::new(),
         })
+    }
+
+    /// After each nonzero `receive` or `send`, the owner's end publishes the cumulative count of datagrams drawn and datagrams sent.
+    pub(crate) fn moved(&self) -> u64 {
+        self.moved.0.load(Ordering::Relaxed)
     }
 
     /// Closing the rings blocks new port access to the owner's buffers. `Memory::settle` waits for accesses already in progress.
@@ -140,6 +147,7 @@ pub(crate) struct Memory<'a> {
     lanes: [Near<'a>; PEERS],
     next: usize,
     drawn: u64,
+    moved: u64,
     settled: bool,
 }
 
@@ -160,6 +168,7 @@ impl<'a> Memory<'a> {
             lanes,
             next: 0,
             drawn: 0,
+            moved: 0,
             settled: false,
         }
     }
@@ -269,6 +278,10 @@ impl<'a> Datagrams<'a> for Memory<'a> {
             near.post(lane, pool, room, layout.data_offset);
         }
         self.next = (self.next + 1) % PEERS;
+        if count > 0 {
+            self.moved += count as u64;
+            self.rings.moved.0.store(self.moved, Ordering::Relaxed);
+        }
         Ok(count)
     }
 
@@ -360,6 +373,10 @@ impl<'a> Datagrams<'a> for Memory<'a> {
             lane.sent.0.store(near.sent, Ordering::Release);
             count += 1;
         }
+        if count > 0 {
+            self.moved += count as u64;
+            self.rings.moved.0.store(self.moved, Ordering::Relaxed);
+        }
         Ok(count)
     }
 }
@@ -433,6 +450,10 @@ impl Port {
             return Err(DatagramError::Closed);
         }
         Ok(Inside { port: self })
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.rings.closed.load(Ordering::Relaxed)
     }
 
     pub(crate) fn carried(&self) -> (u64, u64) {
