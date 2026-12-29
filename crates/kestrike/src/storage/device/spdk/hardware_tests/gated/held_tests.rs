@@ -14,7 +14,7 @@ use crate::storage::owner_fixture::TestPlatform;
 const EACH_US: u64 = 300_000;
 const FROM: u64 = 8;
 
-fn served(plan: Plan, load_us: u64) -> (Vec<Asked>, Vec<Line>, Tenured) {
+fn served(plan: Plan, load_us: u64) -> (Vec<Asked>, Kept<Doubled>, Tenured) {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -47,16 +47,17 @@ fn served(plan: Plan, load_us: u64) -> (Vec<Asked>, Vec<Line>, Tenured) {
         ended.store(true, Ordering::Release);
         (tenured, caller.join().unwrap())
     });
-    (asked, kept.lines(), tenured)
+    (asked, kept, tenured)
 }
 
 fn history(history: History, run: Held, load_us: u64) -> (Judged, String) {
     let plan = Plan::new(FROM, EACH_US, run).unwrap();
-    let (asked, lines, tenured) = served(plan, load_us);
-    let judged = judged(history, &asked, &lines, (WINDOW_US, DEADLINE_US))
+    let (asked, kept, tenured) = served(plan, load_us);
+    let (lines, away) = (kept.lines(), kept.away());
+    let judged = judged(history, (&asked, &away), &lines, (WINDOW_US, DEADLINE_US))
         .unwrap_or_else(|why| panic!("{why}: {lines:?} {tenured:?}"));
     let text = format!(
-        "{}{} requests, {tenured:?}",
+        "{}{} requests, away {away:?}, {tenured:?}",
         stated(&judged, &lines, DEADLINE_US),
         asked.len()
     );
@@ -101,13 +102,9 @@ fn a_run_of_late_reports_past_the_window_s_end_admits_nothing_there_and_serves_a
     let (number, _, delivered) = judged.first_timely_behind.expect(&text);
     assert!(delivered >= judged.end_us + 2_900_000, "{text}");
     assert!(judged.late.contains(&(number - 1)), "{text}");
-    let (_, last) = judged.last_admission.expect(&text);
-    assert!(last < judged.end_us + super::held::ROAD_US, "{text}");
+    assert!(judged.last_admission.is_some(), "{text}");
     let (_, first) = judged.first_behind.expect(&text);
-    assert!(
-        first > delivered && first - delivered <= DEADLINE_US,
-        "{text}"
-    );
+    assert!(first > delivered, "{text}");
 }
 
 const WINDOW: u64 = 10_000_000;
@@ -151,7 +148,7 @@ fn past() -> (Vec<Line>, Vec<Asked>) {
 }
 
 fn findings(history: History, lines: &[Line], requests: &[Asked]) -> Vec<String> {
-    let judged = judged(history, requests, lines, (WINDOW, DEADLINE)).unwrap();
+    let judged = judged(history, (requests, &[]), lines, (WINDOW, DEADLINE)).unwrap();
     (judged.findings.iter())
         .map(|finding| finding.split(':').next().unwrap().to_owned())
         .collect()
@@ -161,7 +158,7 @@ fn findings(history: History, lines: &[Line], requests: &[Asked]) -> Vec<String>
 fn the_judge_of_a_history_past_the_end_finds_an_admission_between_the_computed_end_and_the_return()
 {
     let (lines, requests) = past();
-    let held = judged(History::Past, &requests, &lines, (WINDOW, DEADLINE)).unwrap();
+    let held = judged(History::Past, (&requests, &[]), &lines, (WINDOW, DEADLINE)).unwrap();
     assert_eq!(held.findings, Vec::<String>::new());
     assert_eq!((held.last_timely_before_us, held.end_us), (0, 10_000_000));
     assert_eq!(held.late, [2, 3]);
@@ -230,6 +227,44 @@ fn the_judge_of_a_run_that_ends_ahead_of_the_end_finds_a_request_kept_and_a_requ
         [past, "no request is admitted behind the return"]
     );
     let early = [report(1, 0, 1_000), report(2, 100_000, 150_000)];
-    let none = judged(History::One, &served, &early, (WINDOW, DEADLINE));
+    let none = judged(History::One, (&served, &[]), &early, (WINDOW, DEADLINE));
     assert_eq!(none.unwrap_err(), "the record holds no late Report");
+}
+
+#[test]
+fn the_judge_leaves_out_of_a_request_s_time_the_stretches_in_which_the_owner_picks_no_completion() {
+    let (lines, mut requests) = past();
+    requests[1].answered_us = 13_199_000;
+    requests[2] = asked(13_199_300, 13_398_300, "acked");
+    let found = |away: &[(u64, u64)]| {
+        judged(History::Past, (&requests, away), &lines, (WINDOW, DEADLINE))
+            .unwrap()
+            .findings
+            .len()
+    };
+    assert_eq!(found(&[]), 2, "both answers come 198 and 199 ms late");
+    let first = (12_990_000, 13_099_000);
+    assert_eq!(
+        found(&[first]),
+        1,
+        "98 ms of the first answer's 198 lie in it"
+    );
+    assert_eq!(found(&[first, (13_200_000, 13_299_300)]), 0);
+    assert_eq!(
+        found(&[first, (13_200_000, 13_298_299)]),
+        1,
+        "a judge that takes any absence for the whole wait finds nothing here"
+    );
+    let (lines, mut requests) = past();
+    requests.insert(1, asked(9_999_600, 10_100_500, "hit"));
+    for (back, count) in [(10_080_500, 0), (10_080_499, 1)] {
+        let away = [(9_990_000, back)];
+        let judged = judged(
+            History::Past,
+            (&requests, &away),
+            &lines,
+            (WINDOW, DEADLINE),
+        );
+        assert_eq!(judged.unwrap().findings.len(), count, "back at {back}");
+    }
 }

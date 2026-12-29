@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 pub(crate) use super::capture::KEYED_ALONE;
-use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
+use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Behind, Pass, STALE_EPOCH, Unit};
 use super::step_tests::{STEP_US, fill, step_duties_on, tick_fills};
 use super::tests::{
     Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite, unnamed_volume,
@@ -73,7 +73,7 @@ use crate::storage::{
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
-pub(crate) const EVERY_INPUT: u16 = (1 << 14) - 1;
+pub(crate) const EVERY_INPUT: u16 = (1 << 15) - 1;
 
 pub(crate) fn ahead_turns() -> (u64, u64, u64) {
     super::capture::AHEAD_TURNS.with(Cell::take)
@@ -393,6 +393,7 @@ fn one_transition(from: (u8, Option<Unit>), to: (u8, Option<Unit>)) -> bool {
         Some(Unit::Reading(at, end)) => (3, at, end),
         Some(Unit::Rewrite(at, end)) => (4, at, end),
         Some(Unit::Rewritten(at, end)) => (5, at, end),
+        Some(Unit::Ended) => (6, 0, 0),
         None => (0, 0, 0),
     };
     match (from, to) {
@@ -3352,7 +3353,12 @@ fn a_unit_write_while_the_publish_holds_the_set_fails_the_single_holder_check() 
                     vec![Box::new([0; UNIT_LEN])],
                 );
                 let planted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    duties.unit(owner, (1, staged), (Unit::Write(0), 0), now + VIEW_US);
+                    duties.unit(
+                        owner,
+                        (1, staged),
+                        (Unit::Write(0), 0, Behind::None),
+                        (now + VIEW_US, false),
+                    );
                 }));
                 failure = planted
                     .err()
@@ -6968,7 +6974,12 @@ fn unit_write_of(
                 let abandoned = duties.capture.as_ref().unwrap().abandoned;
                 control.clear_capture();
                 let before = control.accepted(Operation::Write);
-                let pass = duties.unit(owner, (counter, staged), (Unit::Write(0), 0), now);
+                let pass = duties.unit(
+                    owner,
+                    (counter, staged),
+                    (Unit::Write(0), 0, Behind::None),
+                    (now, false),
+                );
                 let capture = duties.capture.as_ref().unwrap();
                 written = Some(UnitWritten {
                     step: step_of(&pass),

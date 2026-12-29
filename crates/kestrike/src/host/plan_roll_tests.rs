@@ -943,7 +943,7 @@ fn a_seated_plan_s_next_start_places_its_storage_and_its_arena_on_the_seat_s_nod
         )
     };
     assert_eq!(placed(&plan), (vec![0], 0, vec![0], false));
-    let seated = plan.seated(recovery, Some(1)).expect("node 1");
+    let seated = plan.seated(recovery, (&[], None), Some(1)).expect("node 1");
     assert_eq!(placed(&seated), (vec![1], 1, vec![1], true));
 }
 
