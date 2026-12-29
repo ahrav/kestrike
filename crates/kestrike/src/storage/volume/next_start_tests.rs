@@ -2328,3 +2328,30 @@ fn a_table_depth_is_judged_against_the_next_driver_s_queue_depth() {
     assert_eq!(started(&past, &written), Err(refused));
     assert_eq!(admitted(&past, &written), Err(refused));
 }
+
+#[test]
+fn a_plan_of_two_receive_pools_whose_counts_pass_u32_is_judged_and_not_refused_for_its_fills() {
+    let written = written();
+    let wide = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        for pool in &mut c.pools {
+            if pool.kind == PoolKind::ReceiveWrite {
+                pool.count = u32::MAX;
+            }
+        }
+        c.pools.push(PoolSpec {
+            kind: PoolKind::ReceiveSmall,
+            count: 1,
+            buffer_len: super::super::device::SMALL_EXTENT,
+        });
+    });
+    let judged = admitted(&wide, &written);
+    assert!(
+        !matches!(
+            judged,
+            Err(StartRefusal::Attach(
+                AttachError::ReceiveBuffersBelowFills { .. }
+            ))
+        ),
+        "{judged:?}"
+    );
+}

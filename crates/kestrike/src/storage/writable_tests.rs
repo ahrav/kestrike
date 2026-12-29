@@ -3026,6 +3026,11 @@ fn a_fill_of_one_unit_stages_on_a_small_buffer_and_a_fill_of_five_units_on_a_rec
         "two small buffers stage two fills of one unit, and the third finds none"
     );
     assert_eq!((free(ReceiveSmall), free(ReceiveWrite)), (0, 3));
+    assert_eq!(
+        dev.volume.held_buffers(),
+        2,
+        "two fills hold a small buffer each"
+    );
     let long = bytes(BUFFER as usize + 1_000, 4);
     let mut large = reserve(&storage, &key(4), 0, long.len()).unwrap();
     let first = large.receive(&mut dev.volume, &long[..500], &mut ample_io());
@@ -3035,6 +3040,7 @@ fn a_fill_of_one_unit_stages_on_a_small_buffer_and_a_fill_of_five_units_on_a_rec
         (0, 2),
         "a record of 17,504 bytes stages on a receive-write buffer"
     );
+    assert_eq!(dev.volume.held_buffers(), 3);
     let mut out = Vec::with_capacity(16);
     let mut sent = [500, 500, 0, 500];
     let payloads = [&short, &short, &short, &long];
@@ -3049,6 +3055,7 @@ fn a_fill_of_one_unit_stages_on_a_small_buffer_and_a_fill_of_five_units_on_a_rec
         out.clear();
     }
     assert_eq!((free(ReceiveSmall), free(ReceiveWrite)), (2, 3));
+    assert_eq!(dev.volume.held_buffers(), 0);
     for (fill, payload) in small.into_iter().zip(payloads) {
         let lease = fill
             .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
