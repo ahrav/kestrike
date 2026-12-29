@@ -694,8 +694,10 @@ impl SuffixLog {
         let ends = (self.durable)
             .wrapping_add(self.certified)
             .wrapping_add(self.reserved);
-        let word =
-            ends.wrapping_mul(4) | u64::from(self.open.is_none()) << 1 | u64::from(self.short());
+        let word = ends.wrapping_mul(8)
+            | u64::from(self.required) << 2
+            | u64::from(self.open.is_none()) << 1
+            | u64::from(self.short());
         word as u16
     }
 

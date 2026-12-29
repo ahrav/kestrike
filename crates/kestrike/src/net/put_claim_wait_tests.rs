@@ -14,6 +14,8 @@ use super::put_tests::{
 };
 use super::put_waiter_bound_tests::settle;
 use super::upload::UploadOutcome;
+use crate::failover::records::{Layout, Suffix};
+use crate::storage::checkpoint::SuffixLimits;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     CacheVersion, ExtentReservation, IO_UNIT, ReserveError, SuffixShort, WorkBudget,
@@ -587,26 +589,39 @@ fn a_waiting_claim_that_meets_the_clean_reserve_waits_on_and_its_span_s_end_coun
 /// Opens the owner's suffix log by the storage's own call, under the owner's shard and session, with its reserved
 /// end `end` blocks from its start and limits under which no flush comes due inside a scene, so each record stands
 /// in the open block and the head stays at the start.
+pub(super) const JOURNAL: SuffixLimits = SuffixLimits {
+    flush_ns: u32::MAX,
+    queue_blocks: 8,
+    oldest_ns: 1 << 41,
+    uncertified: 16,
+    rest_ns: 50_000_000,
+};
+
 pub(super) fn open_log(scene: &Scene<'_, '_>, end: u64) {
-    use crate::failover::records::Suffix;
-    use crate::storage::checkpoint::SuffixLimits;
+    open_log_over(
+        scene,
+        (JOURNAL, crate::failover::sim::layout()),
+        (0, end),
+        0,
+    );
+}
+
+pub(super) fn open_log_over(
+    scene: &Scene<'_, '_>,
+    (limits, layout): (SuffixLimits, Layout),
+    (start, end): (u64, u64),
+    floor: u64,
+) {
     let tenure = scene.owner.tenure();
     let identity = (crate::storage::Crc32c::detect(), tenure.shard());
     let own = Suffix {
         session: tenure.get(),
-        start: 0,
-        certified: 0,
+        start,
+        certified: start,
         end,
     };
-    let limits = SuffixLimits {
-        flush_ns: u32::MAX,
-        queue_blocks: 8,
-        oldest_ns: 1 << 41,
-        uncertified: 16,
-        rest_ns: 50_000_000,
-    };
-    let layout = crate::failover::sim::layout();
-    let opened = (scene.storage).with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    let opened =
+        (scene.storage).with_suffix(|log| log.open(identity, (limits, &layout), own, floor));
     assert_eq!(
         opened,
         Ok(true),

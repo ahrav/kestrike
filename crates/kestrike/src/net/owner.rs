@@ -6081,6 +6081,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let invalidation =
             (self.volume.storage()).invalidate_sparing(key, spares, tries, budget)?;
         self.maintain_rest_until_us = None;
+        if invalidation.revoked.is_some() {
+            self.put.revoked();
+        }
         Ok(invalidation)
     }
 
