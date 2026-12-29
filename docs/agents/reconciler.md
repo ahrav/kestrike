@@ -2136,9 +2136,10 @@ shard's `page_cap`, and DynamoDB counts a write by the item's size, so such a
 write takes many times the capacity of a shard record's. A change is a
 publication, an invalidation, an eviction or an expiry
 (`crates/kestrike/src/host/plan.rs`): a workload's changes a second are its
-puts, its purges, a save's and a delete's among them, its expiries, the
-objects that reach their time to live, and, once the cache is full, the
-evictions that make room for its puts.
+puts, its purges, a save's and a delete's among them, and, once the volume
+is short of room, the removals that make room for its puts, each an expiry
+or an eviction. An object that reaches its time to live on a volume with
+room stays in place and is no change.
 
 A table in the provisioned mode therefore takes a read capacity at or above
 `2 / view_us` for each owner and each waiting host, and one read more for
