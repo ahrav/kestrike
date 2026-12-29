@@ -1375,6 +1375,30 @@ behind such a write:
   failed with none of its bytes sent, and a removal that needs a record is
   refused, each ahead of its acknowledgment. The cure is a shorter pass or
   fewer keys.
+  **An owner on `ebs` with a large table refuses PUTs for want of journal
+  room.** The journal's region is 16,384 blocks, and a checkpoint pass gives
+  back only the blocks written ahead of its begin, so the region has to hold
+  the blocks of two passes. A pass writes and reads back one unit for each 41
+  objects, so its length follows the objects that the volume holds. Over about
+  a million objects it takes 3.3 to 3.7 seconds, and over more objects or
+  behind a slow shard store longer. When the region is full, every PUT is
+  refused for 0.6 to 1.1 seconds at a time, again every 7 to 8 seconds while
+  the load lasts. A refused PUT ends `ObjectPressure`, as it does where the
+  table is full, and nothing acknowledged is lost: the caller sends it again.
+  These figures and those of the table were read on a device, one run each, on
+  a volume of 256,000 operations a second. They are what was seen and no bound.
+
+  | Objects the volume holds | Load | Refused for want of journal room |
+  | --- | --- | --- |
+  | 0.96 million | 1,500 and 3,000 PUTs a second, 20 s each | none |
+  | 0.96 million | 4,364 PUTs a second beside 19 GETs for each | 1,305 of 87,277 |
+  | 1.5 million | 400 PUTs a second offered | none |
+  | 1.5 million | 2,000 a second offered, a store that answers at once | 1,775 a second taken |
+  | 1.5 million | 2,000 a second offered, a store that answers after 20 ms | 1,409 a second taken |
+
+  For about a million objects plan at most 3,000 PUTs a second, and for 1.5
+  million at most 400. Fewer objects carry more.
+
   On the plan's simulated device, with the pass's unit lengthened so that a
   pressed pass took 9.6 s and 29.9 s, an owner of 32,633 members under 3,500
   and under 4,500 changes of cached keys a second was acknowledged 0.9986
