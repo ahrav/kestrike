@@ -632,7 +632,7 @@ answers each reservation Report inside 100 ms:
 | Key | Value | What it decides |
 | --- | --- | --- |
 | `window_us` | 10,000,000 | The owner serves for this long behind the submission of the last Report that showed it holding, and admits nothing outside that window. A shard of single reach starts only at 10,000,000 or below (`WINDOW_MAX_US` in `crates/kestrike/src/failover/single_reach.rs`). |
-| `report_period_us` | 1,000,000 | A serving owner submits its next Report this long behind the one before it, whatever it serves. An owner of single reach sends no Report and reads its shard record at this period, which renews its window the same way. |
+| `report_period_us` | 1,000,000 | A serving owner of a shared volume submits its next Report this long behind the one before it, whatever it serves. An owner of single reach sends no Report: its bring-up reads its shard record at this period, and once it serves, each view's read of that record renews its window ([On a local NVMe device](#on-a-local-nvme-device)). |
 | `report_deadline_us` | 100,000 | A Report that is not certified this long behind its submission renews no window, and the owner gives it up. |
 | `clock_error_us` | 1,000 | The host's clock error, which the loader's rule adds to what the window has to pass. No code enforces it. |
 | `retry_max` | 2 | A bring-up whose driver refuses its periodic Report as unverified, out of range or unsupported more than this many times in a row ends held. |
@@ -772,6 +772,31 @@ owners of one drive.
 
 Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs`.
+
+An owner on a local drive puts the store's table into the path of its
+reads. Its shard record is of single reach, and its serving window is the
+one that each view's read of that record opens (`Duties::viewed` in
+`crates/kestrike/src/host/duties.rs`; RECORD-WINDOW in
+`crates/kestrike/src/failover/serving.rs`). A view whose read of the shard
+record fails closes the window at the instant the read was sent, and the
+next view is due a view period later. So each failed view costs one view
+period of reads, 50 ms at a `view_us` of 50,000, and an outage of the table
+costs its own length and up to a view period more. `window_us` adds nothing
+against a failed read: it counts only where the store answers nothing at
+all. An owner on `ebs`, whose window its reservation Reports renew, answers
+its hits through the same outage
+([The serving bounds of an owner](#the-serving-bounds-of-an-owner)).
+
+Runs of another session on the plan's simulated device and store, one run a
+row: the session store's owner of 28 on `nvme` under a `view_us` of 50,000.
+Through 60 s in which one view in ten failed, the window closed in 109
+stretches of 50.00 ms and the owner completed 194,805 of 214,285 GETs, 9 in
+100 fewer; at one view in a hundred, 212,320. In an outage of 5 s whose
+calls failed at once it completed 48 of 17,857 GETs, published 3 of the 72
+changes it was offered, and gave its first hit 29 ms behind the outage's
+end. The same owner on `ebs` completed every GET of both. Each owner kept
+its tenure and its keys. No device and no provider's table ran, and no row
+held an owner of reach `Attached`.
 
 An owner of this kind checks the bodies of its uploads and of its hits on two
 threads beside its own, each bound to a CPU of its own, on which it polls
