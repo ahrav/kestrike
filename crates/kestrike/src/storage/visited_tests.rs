@@ -104,7 +104,8 @@ fn only_a_retain_sets_visited() {
     assert!(!visited(&storage, id));
 }
 
-/// Eviction selection reads and clears `VISITED`, and on an ordered volume masks it from each visit. The extent
+/// Eviction selection reads and clears `VISITED`, masks it from each visit on an ordered volume and in a pressed
+/// step, and reports a pressed step's victim that carried it. The extent
 /// return clears all flags, including `VISITED`. Capture reads `VISITED` when copying a member. Installing a
 /// restored binding sets `VISITED` from the binding's mark.
 #[test]
@@ -153,7 +154,9 @@ fn only_eviction_the_return_the_capture_and_the_restored_install_name_the_visite
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
+            "evict.rs: report.read_taken = pressed && seen & VISITED != 0;",
             "evict.rs: use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};",
+            "evict.rs: walked.read = seen & VISITED != 0;",
             "lanes.rs: let mark = if restored.visited { VISITED } else { 0 };",
             "lanes.rs: use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY, VISITED};",
             "reserve.rs: !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),",

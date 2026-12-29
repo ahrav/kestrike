@@ -288,6 +288,10 @@ pub struct Storage<P: Platform> {
     pub(super) maintain: super::maintain::MaintainCursor,
     /// The finalization cursor, outside every mapping.
     pub(super) finalize: FinalizeCursor,
+    /// Whether a headroom step under half of a mark takes a read member (PRESSED-READ): false as the storage is
+    /// initialized, and set by [`Storage::pressing`] alone, which takes the storage by value, so no holder of
+    /// a shared borrow sees it change.
+    pub(super) press: bool,
 }
 
 // SAFETY: the raw pointers inside are bases of mappings this value owns

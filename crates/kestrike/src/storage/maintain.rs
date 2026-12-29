@@ -86,6 +86,16 @@
 //! While grace is blocked, eviction stops when `longest_run >= kept_run` and
 //! LOW-UNITS and FREE-SLOTS both meet their thresholds with in-flight credit.
 //!
+//! PRESSED-READ. On a storage set to press ([`Storage::pressing`]), a
+//! policy step is admitted as [`Admit::Pressed`] while
+//! [`DomainReport::half_short`] holds: the free slots with the `Filling`
+//! and in-flight ones stand under half of `min_free_slots`, or the free
+//! units less the escrow, with the in-flight units, under half of
+//! `low_units`. Such a step takes the hand's member whatever a read marked
+//! (see the `evict` module), and [`Storage::taken_read`] counts the victims
+//! that carried a mark. A storage is not set to press until its owner sets
+//! it.
+//!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
 //! storage's tables and lives in memory alone. Three operations raise it
 //! under the pool gate: a claim of one extent that the allocator refuses for
@@ -244,6 +254,9 @@ pub(super) struct MaintainCursor {
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
+    /// Victims a pressed step took with a set visited bit, saturating; it
+    /// decides nothing.
+    pub(super) taken_read: AtomicU64,
     window: std::sync::Mutex<Window>,
 }
 
@@ -265,6 +278,7 @@ impl MaintainCursor {
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
+            taken_read: AtomicU64::new(0),
             window: std::sync::Mutex::new(Window::idle()),
         }
     }
@@ -415,6 +429,16 @@ impl DomainReport {
         self.longest_run < self.kept_run
             || 2 * self.free_slots < self.min_free_slots
             || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units
+    }
+
+    /// PRESSED-READ's reading: the slots that FREE-SLOTS counts stand under half of `min_free_slots`, or the free
+    /// units less the escrow, with the units in flight, stand under half of `low_units`. Evictions in flight
+    /// count as they do for the two marks, so a pressed step's own victims end the reading once enough of them
+    /// are on their way.
+    pub(super) fn half_short(&self) -> bool {
+        let slots = self.free_slots + self.filling_slots + self.in_flight;
+        let units = self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units;
+        2 * slots < self.min_free_slots || 2 * units < self.low_units
     }
 
     /// True when `members * charge_units > 8 * used_units`: the mean member holds under an eighth of
@@ -809,6 +833,20 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    /// The storage, whose headroom steps take the hand's member whatever a read marked while the volume stands
+    /// under half of a mark where `press` (PRESSED-READ). A storage is initialized with the rule off, and its
+    /// owner sets it here before it shares the storage.
+    #[must_use]
+    pub fn pressing(mut self, press: bool) -> Self {
+        self.press = press;
+        self
+    }
+
+    /// Victims that pressed steps took with a set visited bit over every call, saturating.
+    pub fn taken_read(&self) -> u64 {
+        self.maintain.taken_read.load(Ordering::Relaxed)
+    }
+
     /// The exact state of the volume's domain, read under the pool gate,
     /// which this waits for like [`pool_report`](Self::pool_report); `None`
     /// for an owner that is not live, a storage configured without
@@ -1144,6 +1182,10 @@ impl<P: Platform> Storage<P> {
                     }
                     admit => admit,
                 };
+                let admit = match admit {
+                    Admit::Policy if self.press && read.half_short() => Admit::Pressed,
+                    admit => admit,
+                };
                 report.domain = Some(read);
                 admit
             };
@@ -1189,6 +1231,7 @@ impl<P: Platform> Storage<P> {
             );
             if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
+                saturating_add(&self.maintain.taken_read, usize::from(evicted.read_taken));
             }
             let domain = report
                 .domain

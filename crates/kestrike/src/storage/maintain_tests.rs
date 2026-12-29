@@ -4431,3 +4431,40 @@ fn every_fill_read_inside_a_tenth_of_the_pool_behind_its_publication_is_found() 
         );
     }
 }
+
+#[test]
+fn a_step_under_half_of_the_mark_takes_the_read_tail_where_the_storage_presses() {
+    // (whether the storage presses, objects published behind the met reading, victims, whether the read
+    // tail leaves): the mark is 4 free units and each object holds one, so 15 objects leave 1 unit free,
+    // under half of the mark, and 14 leave 2, which is half of it.
+    for (press, late, victims, taken) in [
+        (true, 3, 3, true),
+        (false, 3, 3, false),
+        (true, 2, 2, false),
+    ] {
+        let storage = storage_with(Some(watermarks(4, 1))).pressing(press);
+        for n in 1..=12 {
+            publish_big(&storage, n);
+        }
+        assert_eq!(maintain(&storage).evicted, 0, "four units are free");
+        read_keys(&storage, [1, 2]);
+        for n in 13..13 + late {
+            publish_big(&storage, n);
+        }
+        let report = maintain(&storage);
+        assert_eq!(
+            report.evicted, victims,
+            "press {press}, {late} late: each victim returns one unit toward the mark of four: {report:?}"
+        );
+        assert_eq!(
+            (gone(&storage, [1, 2]), storage.taken_read()),
+            (Vec::from_iter(taken.then_some(1)), u64::from(taken)),
+            "press {press}, {late} late: the two oldest were read. Under half of the mark a storage that \
+             presses takes the tail and counts it, and its victim in flight brings the next step back to \
+             half of the mark, which keeps the second read member; at half of the mark, and on a storage \
+             that does not press, the hand clears both bits and takes the unread members beside them. The \
+             wrong forms press at the mark itself, which takes the tail at 2 free units, or count no \
+             eviction in flight, which takes the second read member as well"
+        );
+    }
+}

@@ -1369,7 +1369,9 @@ impl Plan {
         Some(stated.map_or(inputs, |limits| inputs.stating(limits)))
     }
 
-    /// The plan's storage, initialized on `platform` with its index.
+    /// The plan's storage, initialized on `platform` with its index and set to press
+    /// ([`Storage::pressing`]): an owner's puts wait a bounded time for room, so its headroom steps take a
+    /// read member once the volume stands under half of a mark.
     ///
     /// # Errors
     ///
@@ -1378,6 +1380,7 @@ impl Plan {
         let placement = self.placement();
         let index = self.index.clone();
         let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
+        let initialized = initialized.map(|storage| storage.pressing(true));
         initialized.map_err(|failure| match failure.cleanup {
             Cleanup::Complete => format!("storage: {:?}", failure.error),
             Cleanup::Incomplete(retained) => format!(

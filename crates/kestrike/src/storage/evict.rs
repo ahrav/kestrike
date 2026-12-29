@@ -25,6 +25,18 @@
 //!
 //! Retained members keep their visited bit and their place. A word with a
 //! reserved bit set panics under the gate and poisons it.
+//!
+//! Pressed step (PRESSED-READ). A step that its caller admits as
+//! [`Admit::Pressed`] reads each member's word without its visited bit, as
+//! a step on an ordered volume does, so the hand's member is the candidate
+//! whatever a read marked, no bit is cleared, and the victim costs one
+//! visit. The Headroom stage admits a step so only where the storage was
+//! set to press ([`Storage::pressing`]) and the volume's free slots or
+//! free units, with the evictions in flight, stand under half of their
+//! mark: the hand that crosses a run of read members makes no room for the
+//! run's length, and a put waits for room a bounded time. Above half of a
+//! mark the selection is the one above, so a read keeps its member wherever
+//! the mark's reserve lasts the hand's way through the run.
 //! After the passes the call reports `blocked_by_readers_or_io`, as it does
 //! when the domain has no member, the volume's free units sit at or below
 //! the clean reserve `R` plus the escrow `U` of units promised to builders,
@@ -235,12 +247,18 @@ pub(crate) struct EvictReport {
     pub units: usize,
     pub scanned: usize,
     pub window: Option<Stepped>,
+    /// The chosen candidate carried a set visited bit, which a pressed step
+    /// read past (PRESSED-READ).
+    pub read_taken: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Admit {
     Rest,
     Policy,
+    /// Policy selection that reads each member without its visited bit
+    /// (PRESSED-READ).
+    Pressed,
     Place(u32),
 }
 
@@ -310,7 +328,8 @@ impl<P: Platform> Storage<P> {
         })
     }
 
-    /// `admit` can return `Admit::Rest` to skip selection, `Admit::Policy` to request policy selection, or
+    /// `admit` can return `Admit::Rest` to skip selection, `Admit::Policy` to request policy selection,
+    /// `Admit::Pressed` to request policy selection that takes a read member (PRESSED-READ), or
     /// `Admit::Place(units)` to request one window step with `units`.
     ///
     /// # Errors
@@ -329,11 +348,16 @@ impl<P: Platform> Storage<P> {
         let mut behind_refused = None;
         let mut ordered = false;
         let mut counted = false;
+        let mut pressed = false;
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             let place = match admit(tables, budget) {
                 Admit::Rest => return None,
                 Admit::Policy => None,
+                Admit::Pressed => {
+                    pressed = true;
+                    None
+                }
                 Admit::Place(units) => Some(units),
             };
             let Some(steps) = budget.remaining().checked_sub(reserve) else {
@@ -372,6 +396,7 @@ impl<P: Platform> Storage<P> {
                 live,
                 (visits, spare),
                 (round, newest),
+                pressed,
                 &mut report,
                 &mut ahead,
             );
@@ -690,11 +715,14 @@ impl Victim {
 /// If the hand's candidate tests fail, [`walk`] starts with the queue hand
 /// present on entry to `select`, and its counts add to the report values
 /// present then. A choice sets `ahead` to the member the hand then names.
+/// A `pressed` selection reads each member as an ordered volume's does,
+/// without its visited bit (PRESSED-READ), and reports a victim that
+/// carried the bit in [`EvictReport::read_taken`].
 #[inline(always)]
 fn select(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, newest): (usize, Newest<'_>),
+    (visits, pressed, newest): (usize, bool, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
@@ -702,12 +730,13 @@ fn select(
         newest.restart(&mut tables.queue());
     }
     let at = tables.queue().start();
-    let ordered = tables.places() != 0;
+    let ordered = tables.places() != 0 || pressed;
     if at != POLICY_NONE && visits != 0 {
         let records = live.records();
         let slot = at as usize;
         let record = &records[slot];
-        let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
+        let seen = record.ident.load(Ordering::Relaxed);
+        let current = seen & read_bits(ordered);
         let newer = record.prev();
         let others = tables.queue().members_len() >= 2;
         if candidate(current) && !newest.turns(tables.domain, at) {
@@ -716,6 +745,7 @@ fn select(
             tables.queue().set_hand(newer);
             prefetch_after_selection(tables, live, slot, newer);
             report.visited += 1;
+            report.read_taken = pressed && seen & VISITED != 0;
             return Some(victim);
         }
         if current & VISITED != 0 && candidate(current & !VISITED) && visits >= 2 && others {
@@ -754,6 +784,7 @@ fn select(
         let victim = Victim::read(live, slot, incarnation);
         *ahead = newer;
         prefetch_after_selection(tables, live, slot, newer);
+        report.read_taken = pressed && walked.read;
         return Some(victim);
     }
     // No member, or every member detached on sighting: nothing to select.
@@ -773,13 +804,14 @@ fn select(
 /// behind a round that ended under a room no smaller, it prices those that
 /// joined alone. The victim is the first candidate that fits, else the first
 /// fitting member with a set visited bit. The pass keeps the members that
-/// [`Newest::keeps`] names.
+/// [`Newest::keeps`] names. `pressed` is [`select`]'s.
 #[inline(always)]
 fn select_within_allowance(
     tables: &mut Tables<'_>,
     live: &Pool,
     (visits, spare): (usize, usize),
     (round, newest): (&AllowanceRound, Newest<'_>),
+    pressed: bool,
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
@@ -800,7 +832,7 @@ fn select_within_allowance(
         let members = tables.queue().members_len();
         (None, left.min(members), funded, rooms)
     } else {
-        let chosen = select(tables, live, (visits, newest), report, ahead)?;
+        let chosen = select(tables, live, (visits, pressed, newest), report, ahead)?;
         let units = tables.held_units(chosen.id.slot().0);
         if fits(units) {
             report.units = units as usize;
@@ -1219,6 +1251,9 @@ impl AllowanceRound {
 #[derive(Default)]
 struct Walked {
     found: Option<(usize, u32, u32)>,
+    /// The found member's word carried a set visited bit, which the walk's
+    /// mask read past.
+    read: bool,
     visited: usize,
     held: usize,
     unpublished: usize,
@@ -1250,7 +1285,8 @@ fn walk(
         visited += 1;
         let slot = at as usize;
         let record = &records[slot];
-        let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
+        let seen = record.ident.load(Ordering::Relaxed);
+        let current = seen & read_bits(ordered);
         let newer = record.prev();
         let mut turned = false;
         match visit(current) {
@@ -1308,6 +1344,7 @@ fn walk(
             Visit::Candidate(incarnation) => {
                 queue.set_hand(newer);
                 walked.found = Some((slot, incarnation, newer));
+                walked.read = seen & VISITED != 0;
                 walked.visited = visited;
                 return walked;
             }
@@ -1402,8 +1439,8 @@ pub(super) fn pay_visits(budget: &mut WorkBudget, visits: usize) {
     probe::note_n(Primitive::Load, visits);
 }
 
-/// `read_bits` masks a member's word for a visit. On an ordered volume the mask clears the visited bit, so the
-/// visit treats a read member as a candidate and victims leave in queue order.
+/// `read_bits` masks a member's word for a visit. On an ordered volume, and in a pressed step (PRESSED-READ), the
+/// mask clears the visited bit, so the visit treats a read member as a candidate and victims leave in queue order.
 #[inline(always)]
 fn read_bits(ordered: bool) -> u64 {
     if ordered { !VISITED } else { u64::MAX }

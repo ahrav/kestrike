@@ -9845,11 +9845,31 @@ fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_b
     }
 }
 
-#[test]
-fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put_s_wait() {
+/// What a full owner of 1,000,000 residents of 4,096 bytes on `nvme` did under 27,500 puts a second, behind a
+/// read of each resident since the hand last passed it, in the turns of a case.
+struct ReadOwner {
+    /// The turns a put waits for its room: the plan's 60 ms.
+    wait_turns: u64,
+    /// The most turns in a row in which a waiting put found no room. The puts are served in the order they
+    /// came, so no put waits longer than this and one turn.
+    longest: u64,
+    evicted: u64,
+    /// The victims that carried a read's mark ([`Storage::taken_read`]).
+    taken: u64,
+    /// The steps of a turn's maintenance call.
+    work: usize,
+}
+
+/// Fills the owner, rests it at the plan's work, reads each resident and then runs `turns` turns of 20
+/// microseconds, each with 11/20 of a put and one maintenance call of the steps `work` gives for the storage's
+/// least and the plan's work, on a storage that presses (PRESSED-READ) where `press`.
+fn read_owner_under_puts(
+    press: bool,
+    turns: u64,
+    work: impl Fn(usize, usize) -> usize,
+) -> ReadOwner {
     use crate::storage::{Maintained, WorkBudget};
     const TURN_US: u64 = 20;
-    const TURNS: u64 = 12_000;
     let sized = |volume_bytes| Config {
         keys_max: 1_000_000,
         volume_bytes,
@@ -9862,21 +9882,21 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
     let config = sized((prefix + 2_200_000) * IO_UNIT as u64);
     let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
     let storage = plan.storage(TestPlatform::heap(4096));
-    let storage = storage.expect("the storage initializes");
+    let storage = storage.expect("the storage initializes").pressing(press);
     set_clock(&storage, &[Some(1)]);
     let caps = plan.owner(&storage).expect("the plan's owner");
     let wait_turns = caps.put.run_wait_us / TURN_US;
-    assert_eq!(wait_turns, 3_000, "premise: a put waits 60 ms for its room");
-    let work = || WorkBudget::new(1 << 16);
+    let steps = work(storage.maintain_minimum(), caps.maintain_work);
+    let budget = || WorkBudget::new(1 << 16);
     let laid = Cell::new(0_u64);
     let fill = || {
-        let Ok(reserved) = storage.reserve(Some(4), Some(4_096), &mut work()) else {
+        let Ok(reserved) = storage.reserve(Some(4), Some(4_096), &mut budget()) else {
             return false;
         };
-        let Ok(completed) = reserved.complete(numbered(laid.get()), u64::MAX, &mut work()) else {
+        let Ok(completed) = reserved.complete(numbered(laid.get()), u64::MAX, &mut budget()) else {
             panic!("object {} binds", laid.get());
         };
-        assert!(completed.publish(4, &mut work()).is_ok());
+        assert!(completed.publish(4, &mut budget()).is_ok());
         laid.set(laid.get() + 1);
         true
     };
@@ -9887,14 +9907,14 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
     }
     let mut reader = storage.register().expect("a reader registers");
     let read = (0..laid.get())
-        .filter(|key| reader.lookup(&numbered(*key), 4, &mut work()).is_ok())
+        .filter(|key| reader.lookup(&numbered(*key), 4, &mut budget()).is_ok())
         .count();
     assert!(
         read >= 990_000,
         "premise: {read} residents, each read once since the hand last passed it"
     );
     let (mut waiting, mut stop, mut longest, mut evicted) = (0_u64, 0_u64, 0_u64, 0_u64);
-    for turn in 0..TURNS {
+    for turn in 0..turns {
         waiting += (turn + 1) * 11 / 20 - turn * 11 / 20;
         let before = waiting;
         while waiting > 0 && fill() {
@@ -9906,22 +9926,72 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
             0
         };
         longest = longest.max(stop);
-        match storage.maintain(&mut WorkBudget::new(caps.maintain_work)) {
+        match storage.maintain(&mut WorkBudget::new(steps)) {
             Ok(Maintained::Open(report)) => evicted += report.evicted as u64,
             other => panic!("an open report: {other:?}"),
         }
     }
+    ReadOwner {
+        wait_turns,
+        longest,
+        evicted,
+        taken: storage.taken_read(),
+        work: steps,
+    }
+}
+
+#[test]
+fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put_s_wait() {
+    const TURNS: u64 = 12_000;
+    let run = read_owner_under_puts(false, TURNS, |_, planned| planned);
+    assert_eq!(
+        run.wait_turns, 3_000,
+        "premise: a put waits 60 ms for its room"
+    );
     assert!(
-        evicted > 0,
+        run.evicted > 0,
         "premise: the hand comes through the run of read residents within {TURNS} turns"
     );
     assert!(
-        longest < wait_turns,
-        "27,500 fills a second found no room for {longest} turns of {TURN_US} microseconds in a row, at {} \
-         steps a turn, while the hand passed residents that a read had marked; a put waits {wait_turns} \
-         turns. The wrong form funds a turn's maintenance with the storage's least, at which the hand \
-         needs more turns for the run than a put waits",
-        caps.maintain_work
+        run.longest < run.wait_turns,
+        "27,500 fills a second found no room for {} turns of 20 microseconds in a row, at {} steps a turn, \
+         while the hand passed residents that a read had marked and the storage kept each of them; a put \
+         waits {} turns. The wrong form funds a turn's maintenance with the storage's least, at which the \
+         hand needs more turns for the run than a put waits",
+        run.longest,
+        run.work,
+        run.wait_turns
+    );
+}
+
+#[test]
+fn a_full_owner_whose_residents_were_each_read_makes_room_at_the_least_where_it_presses() {
+    const TURNS: u64 = 20_000;
+    let run = read_owner_under_puts(true, TURNS, |least, _| least);
+    assert_eq!(
+        run.wait_turns, 3_000,
+        "premise: a put waits 60 ms for its room"
+    );
+    assert!(
+        run.taken > 0,
+        "premise: the free slots fell under half of their mark while the hand passed read residents, so a \
+         pressed step took one"
+    );
+    assert!(
+        run.taken <= TURNS * 11 / 20,
+        "{} read residents left for {} puts: a pressed step takes one victim, for a put that came",
+        run.taken,
+        TURNS * 11 / 20
+    );
+    assert!(
+        run.longest < run.wait_turns,
+        "27,500 fills a second found no room for {} turns of 20 microseconds in a row, at the storage's \
+         least of {} steps a turn, on a storage that presses; a put waits {} turns. The wrong form keeps \
+         each read resident while the free slots stand under half of their mark: the hand then needs more \
+         turns for the run than the mark's slots last, and 336 of the 11,000 puts wait their 60 ms out",
+        run.longest,
+        run.work,
+        run.wait_turns
     );
 }
 
