@@ -127,14 +127,15 @@
 //! suffix, each a maximum over what is owed already. Three adoptions set them: a step that lost an apply and
 //! returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
 //! step that lost an apply and returned a refusal, the next view's read that the duties take for their read. While
-//! an end is owed, each turn of the owner thread, the adopting one included, tries the capture mutex once
-//! ([`Duties::land`]) and raises the log's ends to the owed ones, with no lane job and no store write. The ends
-//! stay owed until one try finds both standing in the log, or finds a log that opened and is not of the tenure's
-//! pair, or finds the mutex poisoned; a submit, a lost try and a step's store error clear nothing. A try that finds
-//! the mutex held raises the pool's count of lost tries by one, as the owner thread's other calls of the suffix
-//! entry do, and nothing in the lane's counts. A step whose sample lost its try made none of the sample's writes,
-//! so the step behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands. An Open that lost
-//! a try keeps its view period.
+//! an end is owed, each turn of the owner thread that goes on past its adoption, the adopting one included, tries
+//! the capture mutex once ([`Duties::land`]) and raises the log's ends to the owed ones, with no lane job and no
+//! store write; a turn that returns an exit at or ahead of its adoption tries nothing. The ends stay owed until one
+//! try finds both standing in the log, or finds a log that opened and is not of the tenure's pair, or finds the
+//! mutex poisoned; a submit, a lost try and a step's store error clear nothing. A try that finds the mutex held
+//! raises the pool's count of lost tries by one, as the owner thread's other calls of the suffix entry do, and
+//! nothing in the lane's counts. A step whose sample lost its try made none of the sample's writes, so the step
+//! behind it goes out whatever [`Duties::needed`] reads, until a step's sample lands. An Open that lost a try keeps
+//! its view period.
 //!
 //! Invariants:
 //!
@@ -745,16 +746,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// After `owner` polls at `now`, the turn drains the link inbox, admits the planned requests it delivered to
     /// duties built through [`Duties::requesting`], and adopts at most one lane completion; adopting a View runs the
-    /// owner poll and the reclaim step. Behind the adoption, while the duties owe the log an end the store committed,
-    /// the turn tries once to raise the log to it ([`Duties::land`]). While a withdrawn tenure's transfer waits for
-    /// its outcome the turn submits no view and no listing. The turn then submits, in order: the view when due and
-    /// no view, shard-record or page job is outstanding; the open's next job when the lane is idle and the owner
-    /// admits the job; the listing when due and no view, shard-record, page or drop job is outstanding; the drop of
-    /// the pairs the adopted View's reclaim step returned when no drop job is outstanding; and a page job when the
-    /// lane is idle and the turn adopted no page completion. The planned exit's step runs last, and it can withdraw
-    /// the authority, close the owner and submit the transfer job in that turn. It publishes the owner's status
-    /// last; a turn that returns an exit, or that leaves the owner in a state for which [`super::serve::ended`]
-    /// names one, publishes it whatever the status period.
+    /// owner poll and the reclaim step. While a withdrawn tenure's transfer waits for its outcome the turn submits no
+    /// view and no listing. The turn then submits, in order: the view when due and no view, shard-record or page job
+    /// is outstanding; the open's next job when the lane is idle and the owner admits the job; the listing when due
+    /// and no view, shard-record, page or drop job is outstanding; the drop of the pairs the adopted View's reclaim
+    /// step returned when no drop job is outstanding; and a page job when the lane is idle and the turn adopted no
+    /// page completion. The planned exit's step runs last, and it can withdraw the authority, close the owner and
+    /// submit the transfer job in that turn. It publishes the owner's status last; a turn that returns an exit, or
+    /// that leaves the owner in a state for which [`super::serve::ended`] names one, publishes it whatever the status
+    /// period.
     ///
     /// The turn returns [`Exit::Rerun`] with [`Rerun::Unwound`] if the adopted completion is [`Done::Panicked`]; for
     /// an adopted View, the exit of its poll, and otherwise [`Rerun::Withdrawn`] if its reads show the client withdrawn
@@ -764,6 +764,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// transfer, [`Exit::Deposed`] when the view after a refused or unknown transfer shows a later tenure, or the exit
     /// [`super::serve::ended`] names when an earlier cause withdrew the tenure), and `None` otherwise. A panicked job
     /// loses the set or the listing's plane it carried.
+    ///
+    /// While the duties owe the log an end the store committed, a turn that goes on past its adoption tries once,
+    /// ahead of its submits, to raise the log to it ([`Duties::land`]).
     ///
     /// Each step runs behind a test of conditions it needs, so a turn with no completion to adopt, an open that
     /// ended with no settling Confirm pending, no view, listing or suffix step due, no coverage work and no capture
@@ -1863,7 +1866,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if early && !self.sampling && !self.needed() {
             return;
         }
-        self.step_from = Some((read.version(), early));
+        // A step sent for a lost sample went out for no need of the log, so one that finds no work is no idle early
+        // step: `stepped` then leaves the steps by need standing.
+        self.step_from = Some((read.version(), early && !self.sampling));
         let job = Job::Step {
             possible: self.take_set(),
             read,

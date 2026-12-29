@@ -120,8 +120,8 @@ struct Seen {
     at: Option<u32>,
     /// The store's ends and the log's ends with its room, behind the step.
     behind: Option<Stood>,
-    /// Whether `Storage::admits_prepare` read room behind the step, read by a case whose stale end leaves that
-    /// reservation short.
+    /// Whether `Storage::admits_prepare` read room behind the step, for a case that asks it there. The question
+    /// of a PREPARE that finds the room short records its ask in the log.
     ahead: Option<bool>,
     /// The lane's counts of lost tries on the turn that adopted the step.
     counted: LostTries,
@@ -164,8 +164,8 @@ impl Seen {
 /// Holds what a case read to the property of a lost try: behind the step the log stood behind the store, as
 /// `stale` reads the store's ends and the log's; on the turn that adopts the step, or behind a held adopting turn
 /// on the next, the log's ends stand at the store's, at or above the ends the step left in the store, and
-/// `Storage::admits_prepare` reads room for the PUTs the case asks for. A case whose stale end left that
-/// reservation short read it short behind the step.
+/// `Storage::admits_prepare` reads room for the PUTs the case asks for. A case that asked the same reservation
+/// behind the step read it short there.
 fn landed(seen: &Seen, stale: impl Fn(Ends, Ends) -> bool) {
     let (committed, (behind, room)) = seen.behind.expect("premise: a step lost its try");
     assert!(
@@ -191,7 +191,7 @@ fn landed(seen: &Seen, stale: impl Fn(Ends, Ends) -> bool) {
     assert_ne!(
         seen.ahead,
         Some(true),
-        "premise: behind the lost try the stale end left the same reservation short"
+        "premise: behind the lost try the same reservation read the journal short"
     );
 }
 
@@ -434,9 +434,10 @@ fn far() -> SuffixBounds {
 /// applies behind that commit, and the case then raises the log's certified end to the store's itself, which
 /// leaves the log as a landed certification and a lost extension leave it: the certified end at the store's, the
 /// reserved end at 39, the head outside the margin of it, and no need. The log's room takes one PUT's record, 39
-/// less the head less 1 over a widest record of 5 blocks, where the store's ends give room for two, so
-/// `Storage::admits_prepare` reads the journal short for two PUTs. On the turn that adopts the step the log's
-/// reserved end stands at 44 and `Storage::admits_prepare` reads room for the two.
+/// less the head less 1 over a widest record of 5 blocks, where the reservation of two PUTs needs room for two
+/// and the store's ends give it. The case asks `Storage::admits_prepare` nothing behind the step: a PREPARE
+/// that finds the room short records its ask in the log, and that ask makes an extension due. On the turn that
+/// adopts the step the log's reserved end stands at 44 and `Storage::admits_prepare` reads room for the two.
 #[test]
 fn an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification_lands_with_no_need_standing()
  {
@@ -444,7 +445,8 @@ fn an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification
         more: 1,
         ..Seen::default()
     };
-    let mut sampled = None;
+    let (mut sampled, mut needs) = (None, None);
+    let SuffixBounds { step, margin, .. } = far();
     staged_over(warm_volume_certified(0), |mut stage| {
         let (store, armed) = Planted::over(&stage.store);
         let client = Client::open(store, MemLog::default()).unwrap();
@@ -475,10 +477,15 @@ fn an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification
                 SUFFIX_BUSY.set(0);
                 if arm && armed.get().is_none() {
                     let ends = stored(&shared, session).expect("the tenure's suffix");
-                    let certified = storage.with_suffix(|log| log.certified(ends.0));
-                    certified.expect("the capture mutex is free");
+                    let certified = storage.with_suffix(|log| {
+                        log.certified(ends.0);
+                        log.extension(step, margin).is_some()
+                            || log.certification_due(margin)
+                            || log.handoff_due(margin)
+                            || log.publication_due(margin)
+                    });
+                    needs = Some(certified.expect("the capture mutex is free"));
                     (seen.at, seen.behind) = (Some(turn), Some((ends, logged(storage))));
-                    seen.ahead = Some(seen.admits(storage));
                     sampled = ahead;
                 }
                 let read = seen.read(turn, owner, (&shared, storage));
@@ -504,10 +511,11 @@ fn an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification
     let (head, durable) = sampled.expect("premise: a step wrote");
     let (committed, (behind, room)) = seen.behind.expect("premise: a step wrote");
     assert_eq!(
-        (head, committed, behind, room, seen.ahead),
+        (head, committed, behind, room, needs),
         (30, (durable, 44), (durable, 39), 1, Some(false)),
         "premise: at the head 30 the step commits the durable end {durable} and the reserved end 44, and the \
-         log keeps the reserved end 39 with room for one record, short of the two PUTs' reservation"
+         log keeps the reserved end 39 with room for one record, where two PUTs need room for two, and shows \
+         no need"
     );
     landed(&seen, |store, log| log.0 == store.0 && log.1 < store.1);
 }
@@ -603,6 +611,75 @@ fn a_step_whose_sample_lost_the_capture_mutex_goes_again_where_the_log_shows_no_
             after,
             Some((false, 45)),
             "that step's sample clears the inheritance flag and raises the capacity to the settled floor's"
+        );
+    });
+}
+
+/// Behind the step that a lost sample sent. The history is the one of the case above to the lost sample, where
+/// the log shows no need: the step sent one turn behind its adoption samples, finds no work and writes nothing.
+/// FILLs then move the head toward the reserved end 31. The steps by need still stand: three FILLs, each with its
+/// INVALIDATE in a block of its own, move the head from 23 to 26, which lies within the margin of 5 blocks of
+/// 31, and a step by need records the head plus 8, 34, as the reserved end, so no FILL is refused at 31. Duties
+/// that count the sent step as an early step that found no work hold every step by need to the end of the step
+/// period, which never ends here, and the FILL that reaches the reserved end is refused.
+#[test]
+fn a_step_sent_behind_a_lost_sample_that_finds_no_work_leaves_the_steps_by_need_standing() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_every(&stage, Some(policy_every(NEVER)), 1 << 40);
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let first = shard_record(&shared).checkpoint;
+        let (mut turn, mut lost_at, mut owed) = (0_u32, None::<u32>, false);
+        let mut churn = Churn::new();
+        let (mut written, mut sent, mut raised) = (0, None, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let clear = duties.viewing.is_none() && duties.view_at >= now + 23 * ROUND_US;
+                if !owed && clear {
+                    duties.owe_publication();
+                    owed = true;
+                }
+                let published = shard_record(&shared).checkpoint != first;
+                let exit = match published && lost_at.is_none() {
+                    true => {
+                        let held = storage.with_suffix(|_| duties.turn(owner, now));
+                        (lost_at, written) = (Some(turn), commits(&shared));
+                        held.expect("the capture mutex")
+                    }
+                    false => duties.turn(owner, now),
+                };
+                // The turn three behind the lost step adopts the step sent for it.
+                if let Some(lost) = lost_at.filter(|lost| turn >= lost + 3) {
+                    let ((_, end), _) = logged(storage);
+                    if turn == lost + 3 {
+                        let head = storage.with_suffix(|log| log.head()).ok();
+                        sent = Some((commits(&shared) - written, head, end));
+                    }
+                    let risen = sent.is_some_and(|(_, _, was)| end > was);
+                    if risen && raised.is_none() {
+                        raised = Some((end, churn.published));
+                    }
+                    churn.step(owner, storage, now);
+                }
+                let ended = raised.is_some() || !churn.refused.is_empty() || turn > 6_000;
+                exit.or(ended.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            sent,
+            Some((0, Some(23), 31)),
+            "premise: the step sent for the lost sample wrote nothing, over a log at the head 23 with the \
+             reserved end 31"
+        );
+        assert_eq!(
+            (raised, churn.refused.len()),
+            (Some((34, 3)), 0),
+            "behind three published FILLs a step by need raises the reserved end to 34, ahead of any refused FILL"
         );
     });
 }

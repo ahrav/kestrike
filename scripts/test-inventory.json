@@ -4482,6 +4482,7 @@
             "host::duties::step_tests::an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear",
             "host::duties::step_tests::lost_try_tests::a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next_view_s_read",
             "host::duties::step_tests::lost_try_tests::a_certified_end_whose_apply_and_whose_repeat_lost_the_capture_mutex_lands_on_the_turn_behind_the_repeat",
+            "host::duties::step_tests::lost_try_tests::a_step_sent_behind_a_lost_sample_that_finds_no_work_leaves_the_steps_by_need_standing",
             "host::duties::step_tests::lost_try_tests::a_step_whose_applies_lost_the_capture_mutex_lands_its_ends_on_the_turn_that_adopts_it",
             "host::duties::step_tests::lost_try_tests::a_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_the_turn_that_adopts_it",
             "host::duties::step_tests::lost_try_tests::a_step_whose_sample_lost_the_capture_mutex_goes_again_where_the_log_shows_no_need",
