@@ -3710,8 +3710,10 @@ fn the_probe_goes_by_the_serial_it_is_handed_and_by_no_other_word_of_the_caller(
 /// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value and a serial with a space ahead of it or behind it among them, and an unset variable names no serial. Each driver ends its run on that refusal, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would compare nothing and write the volume at the device's name. A run of a driver needs root, so the place of its read and what it does with a refusal are held by its text.
 #[test]
 fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_form() {
+    use super::tenure_tests::function_text;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
+    use syn::spanned::Spanned;
     let named = |value: Option<OsString>| {
         let asked = Cell::new(0);
         let read = serial_named(&|name: &str| {
@@ -3751,24 +3753,34 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
         assert_eq!(served, read.map(OsString::from), "the one value read");
         assert_eq!(var("KESTRIKE_CELL_RUN"), Some("made-run-1".into()));
     }
-    let ended = "let serial = match serial_named(var) {\n        Ok(serial) => serial,\n        Err(reason) => return usage(&reason),\n    };\n";
-    for (source, opened, stated) in [
-        (include_str!("measure.rs"), "\nfn measured(", ended),
+    let ended = "let serial = match serial_named(var) {\n        Ok(serial) => serial,\n        Err(reason) => return usage(&reason),\n    };";
+    let rebound = "let var = &serial_reader(var, serial.as_deref());";
+    for (source, name, stated) in [
+        (include_str!("measure.rs"), "measured", ended),
         (
             include_str!("characterize.rs"),
-            "\nfn admission(",
-            "let serial = serial_named(var)?;\n",
+            "admission",
+            "let serial = serial_named(var)?;",
         ),
     ] {
-        let (_, driver) = source.split_once(opened).expect(opened);
-        let (driver, _) = driver.split_once("\n}\n").expect("its end");
-        assert_eq!(driver.matches(stated).count(), 1, "{opened}: {stated}");
-        let read = driver.split_once("serial_named(var)").expect(opened);
-        assert!(!read.0.contains("checked(var)"), "{opened}");
-        let (before, _) = read.1.split_once("checked(var)").expect(opened);
-        let rebound = "let var = &serial_reader(var, serial.as_deref());";
-        assert!(before.contains(rebound), "{opened}");
-        assert!(!read.1.contains("serial_named("), "{opened}");
+        let driver = function_text(source, name);
+        let parsed: syn::ItemFn = syn::parse_str(driver).expect(name);
+        let statements: Vec<&str> = (parsed.block.stmts.iter())
+            .map(|statement| &driver[statement.span().byte_range()])
+            .collect();
+        let holding = |text: &str| -> Vec<usize> {
+            let held = (statements.iter().enumerate()).filter(|(_, held)| held.contains(text));
+            held.map(|(at, _)| at).collect()
+        };
+        let read = holding("serial_named(");
+        assert_eq!(read.len(), 1, "{name}");
+        assert_eq!(statements[read[0]], stated, "{name}");
+        assert_eq!(statements[read[0] + 1], rebound, "{name}");
+        let checked = holding("checked(var)");
+        assert!(
+            checked.first() > Some(&(read[0] + 1)),
+            "{name}: {checked:?}"
+        );
     }
 }
 
