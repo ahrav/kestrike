@@ -5463,6 +5463,76 @@ fn two_clients_hold_every_small_place_of_an_hdd_and_of_an_ebs_plan_at_once_and_n
     }
 }
 
+/// LOWERED-FROM-THE-PLAN for the small PUTs. The `hdd` plan of 524,224 keys holds 32 large PUTs and 224 small ones,
+/// with a small buffer for each of the 224. A driver that keeps 24 of the 48 commands leaves 15 write commands and
+/// so 15 large PUTs, and the rule under that queue alone gives the small class the 241 places that 15 leave of 256.
+/// The serving gate holds the small PUTs to the 224 it asked, so a client holds 7 large places and 112 small ones,
+/// 119. Each of two clients offers 120 small PUTs at once, half of 241, while the device answers no write: 224 hold
+/// a write open, each with its buffer, and none waits for one; a client's 120th is refused at its BEGIN for the
+/// client's share and its 113th to 119th at their PREPARE for the class's places, each with `RequestPressure`; and
+/// the 224 are published once the device answers.
+///
+/// A gate that returns the rule's result under the driver's queue as it stands admits all 240 and publishes each:
+/// the owner holds 240 small PUTs open over 224 buffers, and 16 of them wait for a small buffer.
+#[test]
+fn an_hdd_owner_on_a_driver_that_keeps_24_of_48_commands_holds_no_more_small_puts_than_its_arena_has_small_buffers()
+ {
+    const OFFERED: usize = 120;
+    let classed = classed_hdd();
+    let asked = classed.2.shaped();
+    assert_eq!((asked.puts, asked.small_puts), (32, 224));
+    let composed = Composed::over(&classed.1, &mapped(DeviceKind::Hdd));
+    assert_eq!(
+        composed.arena.config().pool(PoolKind::ReceiveSmall).count,
+        224
+    );
+    let kept = composed.kept(DeviceKind::Hdd, 24);
+    let kept = kept.expect("the gate derives a shape").expect("a shape");
+    assert_eq!((kept.puts, kept.small_puts), (15, 224));
+    let object = vec![0x5A_u8; 1_000];
+    let mut uploads = vec![vec![None; OFFERED]; 2];
+    let (mut published, mut failed) = (0_u64, Vec::new());
+    let mut rounds = 0_u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        // The device answers no write for 400 rounds, so every PUT the owner admits stands open at once.
+        let held = rounds < 400;
+        round.pace.set(if held { u64::MAX } else { 1 });
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                if upload.is_none() && (!held || failed.len() + published as usize > 0) {
+                    continue;
+                }
+                let named = (turning_key((peer as u32) << 20 | place as u32), 0);
+                match put(client, upload, named, &object, round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => published += 1,
+                    Some(other) => failed.push(other),
+                }
+            }
+        }
+        if published as usize + failed.len() == 2 * OFFERED {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    QUEUE.set(Some(24));
+    let report = classed_tenure(&classed, script);
+    QUEUE.set(None);
+    assert_eq!((published, failed.len()), (224, 16), "{report:?}");
+    let pressed = UploadOutcome::Failed(crate::net::Status::RequestPressure);
+    assert!(failed.iter().all(|end| *end == pressed), "{failed:?}");
+    assert_eq!(
+        (report.refused_peer_share, report.refused_class),
+        (2, 14),
+        "{report:?}"
+    );
+    assert_eq!(
+        (report.write_commands, report.receive_waits),
+        (224, 0),
+        "{report:?}"
+    );
+}
+
 #[test]
 fn behind_an_open_journal_each_of_224_small_puts_held_at_once_on_hdd_finds_the_journal_s_room_at_its_prepare()
  {

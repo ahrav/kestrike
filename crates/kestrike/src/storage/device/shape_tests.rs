@@ -1,7 +1,8 @@
-use super::shape::{Follows, KindFacts};
+use super::shape::{Follows, KindFacts, ShapeHeld};
 use super::sim::{Mode, SCRIPT, SimConfig, SimDisk, StatusForm, media, sim_attached, sim_over};
 use super::{
-    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DeviceGeometry, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember,
+    ShapeRefusal, Shaped,
 };
 use crate::bind::DeviceKind;
 use crate::storage::seeded::SplitMix64;
@@ -574,6 +575,102 @@ fn a_smaller_queue_lowers_the_counts_and_keeps_the_buffers_and_the_read_ahead() 
         );
     }
     assert!(lowered > 10_000, "{lowered} pairs lowered a count");
+}
+
+/// SHAPE-FOLLOWS-GRANT at the serving gate's comparison ([`AttachShape::admit_derived`]), over each kind's row on a
+/// device that sends no Report, seven counts of free slots and every queue shorter than the row's: the result the
+/// start attaches with holds each count that the plan's storage, index, arena and endpoint were built for at or
+/// under the asked one, with the asked buffers. The counts are the read operations, the read commands, the table,
+/// the write commands, the GETs, the large and the small PUTs, the open writes, the maintenance buffers and the
+/// maintenance work.
+///
+/// One row is worked by hand. A rotating disk whose volume keeps 2,048 slots free asks 32 large PUTs and the 224
+/// small ones that 32 leave of 256. A driver that keeps 24 commands leaves 23 slots beside the metadata command, 8
+/// for the reads and 15 for the writes, a large PUT for each, and the rule under that queue alone gives the small
+/// class the 241 places that 15 leave. The gate's result holds 15 and 224.
+///
+/// A gate that returns the rule's result under the driver's queue as it stands fails the worked row and each of the
+/// pairs this case counts, where that result's small PUTs pass the asked ones.
+#[test]
+fn under_every_shorter_queue_the_gate_s_result_holds_no_count_above_the_one_it_asked() {
+    let gate = |kind: DeviceKind, free_slots: Option<u32>, queue: u32| {
+        let host = HostGrant {
+            operations: (kind == DeviceKind::Ebs).then_some(64_000),
+            clients: 2,
+            free_slots,
+            ..HostGrant::planned(kind)
+        };
+        let row = DriverGrant::expected(kind, None);
+        let asked = AttachShape::derive(Some(kind), &row, CHUNK, &host).expect("the row's shape");
+        let shape = asked.shape;
+        let held = ShapeHeld {
+            read_ops: shape.read_ops,
+            read_commands: shape.read_commands,
+            read_ahead: shape.read_ahead,
+            read_buffer: shape.buffer_bytes,
+            receive_buffer: shape.buffer_bytes,
+            metadata_commands: shape.metadata_commands,
+            write_join: shape.write_join,
+            chunk: CHUNK,
+        };
+        let geometry = DeviceGeometry {
+            capacity: MEDIA,
+            max_transfer: row.transfer,
+            block_size: 4096,
+            queue_depth: queue,
+        };
+        let granted = (geometry, None);
+        let kept = AttachShape::admit_derived(&held, granted, Some(kind), shape.table_depth, &host);
+        let alone =
+            AttachShape::derive(Some(kind), &driver(queue, row.transfer, None), CHUNK, &host);
+        (asked, kept, alone)
+    };
+    let (asked, kept, alone) = gate(DeviceKind::Hdd, Some(2_048), 24);
+    let (kept, alone) = (kept.expect("24 commands"), alone.expect("24 commands"));
+    assert_eq!((asked.puts, asked.small_puts), (32, 224));
+    assert_eq!((alone.puts, alone.small_puts), (15, 241));
+    assert_eq!((kept.puts, kept.small_puts), (15, 224));
+    let (mut lowered, mut refused, mut passed) = (0_u32, 0_u32, 0_u32);
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+        let stated = [64, 66, 100, 512, 2_048, 4_096].map(Some);
+        for free_slots in [None].into_iter().chain(stated) {
+            for queue in 1..AttachShape::facts(kind).queue {
+                let (asked, kept, alone) = gate(kind, free_slots, queue);
+                let Ok(kept) = kept else {
+                    refused += 1;
+                    continue;
+                };
+                lowered += 1;
+                passed += u32::from(alone.is_ok_and(|alone| alone.small_puts > asked.small_puts));
+                let (above, below) = (asked.shape, kept.shape);
+                assert_eq!(
+                    (below.buffer_bytes, kept.read_buffers, kept.write_buffers),
+                    (above.buffer_bytes, asked.read_buffers, asked.write_buffers),
+                    "{kind} {free_slots:?} {queue}"
+                );
+                let counts = [
+                    (below.read_ops, above.read_ops),
+                    (below.read_commands, above.read_commands),
+                    (u32::from(below.table_depth), u32::from(above.table_depth)),
+                    (kept.write_commands, asked.write_commands),
+                    (kept.gets, asked.gets),
+                    (kept.puts, asked.puts),
+                    (kept.small_puts, asked.small_puts),
+                    (kept.open_writes, asked.open_writes),
+                    (kept.maintenance_buffers(), asked.maintenance_buffers()),
+                    (kept.maintain, asked.maintain),
+                ];
+                assert!(
+                    counts.iter().all(|(lower, upper)| lower <= upper),
+                    "{kind} {free_slots:?} {queue}: {kept:?} under {asked:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        lowered > 1_000 && refused > 100 && passed > 100,
+        "{lowered} results, {refused} refusals, {passed} results whose rule alone passes the asked small PUTs"
+    );
 }
 
 /// Over seeded grants of every kind's row, with and without Reports: a result's shares sum to its table, which

@@ -14,8 +14,8 @@
 //! deadline, and from its caller's [`HostGrant`], and requires the storage bounds, both arena buffer lengths and
 //! the table depth to match that shape exactly. It returns the shape the start attaches with. Where the driver
 //! keeps the asked table that is the asked shape. Where the driver keeps fewer commands it is the rule's result
-//! under the driver's own queue: the buffers are the asked ones, and each count is at or under the asked one, so
-//! the storage and the arena that stand hold it.
+//! under the driver's own queue with its small PUTs held to the asked count: the buffers are the asked ones, and
+//! each count is at or under the asked one, so the storage and the arena that stand hold it.
 //!
 //! ONE-RULE: [`AttachShape::derive`] is the one body that turns what the driver grants ([`DriverGrant`]), what
 //! the host grants and what is stated of the volume ([`HostGrant`]) into a [`Shaped`]: the attach shape with the
@@ -1000,7 +1000,8 @@ impl AttachShape {
     /// transfer and reservation limits and under `host`, and asks the driver for that table. Where the driver
     /// keeps the table, the start attaches with the shape it asked. Where the driver keeps fewer commands, the
     /// rule runs again under the driver's own queue, and the start attaches with that result: the same
-    /// buffers, and counts at or under the ones it asked.
+    /// buffers, and counts at or under the ones it asked. The rule gives the small PUTs the places that the
+    /// large ones leave, so its result under fewer large PUTs is held to the asked count of small PUTs.
     ///
     /// # Errors
     ///
@@ -1026,7 +1027,14 @@ impl AttachShape {
         let asked = Self::derive(kind, &row, held.chunk, host)?;
         asked.shape.departs(held, depth)?;
         let kept = match driver.queue < u32::from(depth) {
-            true => Self::derive(kind, &driver, held.chunk, host)?,
+            true => {
+                let kept = Self::derive(kind, &driver, held.chunk, host)?;
+                // The arena holds a small buffer for each small PUT of the asked shape.
+                Shaped {
+                    small_puts: kept.small_puts.min(asked.small_puts),
+                    ..kept
+                }
+            }
             false => asked,
         };
         check_geometry(geometry, kept.shape.table_depth).map_err(ShapeRefusal::Table)?;

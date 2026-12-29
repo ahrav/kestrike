@@ -21,9 +21,9 @@
 //! - LOWERED-FROM-THE-PLAN: the plan asks the driver for its table ([`Plan::spdk`]). Where the driver keeps
 //!   fewer commands, the serving start derives the rule again under the driver's answer and starts the owner
 //!   under [`lowered`], the plan's configuration with the request counts of that lower shape. The plan's
-//!   storage, index and arena stand: every pool follows the byte grants, the buffer length and the reservation
-//!   limits and none follows the queue, and the storage's and the index's counts stand at or above the lower
-//!   ones.
+//!   storage, index and arena stand: every pool follows the byte grants, the buffer length, the reservation
+//!   limits or the small PUTs of the asked shape, which the serving gate holds the lower shape to, and the
+//!   storage's and the index's counts stand at or above the lower ones.
 //! - BUILT-BEFORE-ACCESS: [`Plan::of`] takes a configuration and a CPU set and holds no disk, store or port, so
 //!   each of its refusals returns before any device, store or port access. [`recovery_cpus`] reads the calling
 //!   thread's affinity and its current CPU, and nothing else of the host. The plan keeps the port, the clients'
