@@ -823,7 +823,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   entry. The sixth row's entry is published twice: a bring-up that ends on a setup fault publishes its own final status under that label (`setup_fault_status` in `host/recover.rs`), which a lab build's supervisor alone seals, and the next incarnation carries its
   predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
   `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the faulted
-  incarnation's own entry or the entry of a successor that serves behind it. The row reads no tenure: it fires once on a run of
+  incarnation's own entry or the entry of a successor that serves behind it or behind a death by a signal, to which the supervisor gives the same label at the next start. The row reads no tenure: it fires once on a run of
   consecutive reports of the host whose owner entry for the shard and the volume reads the label, fires again
   behind a report that omits the entry or carries it under another role or with another exit label or none, and
   raises nothing more for a second successor whose entry reads the label on the next report, which continues the

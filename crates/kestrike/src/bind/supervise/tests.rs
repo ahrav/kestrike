@@ -4917,13 +4917,15 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
     );
 }
 
-/// The clean twin of a setup fault's end: a child that a signal ends
-/// hands over no final status and leaves no label. A stub child writes its `Starting` status and idles, the
+/// The twin of a setup fault's end: a child that a signal ends hands over no final status, and its end reads
+/// no label in the record. The shell shows the next start a fault's end all the same, so the successor's
+/// `Starting` status carries the label `fault`. A stub child writes its `Starting` status and idles, the
 /// script ends it with `SIGKILL` once the record holds that status, and the next child writes its `Starting`
-/// status and idles. The reports the script read, from the supervision's first to two behind the
-/// successor's first status, are one boot's with no gap in their sequence, none carries an entry, and
-/// `owner-ended-fault` fires on none. The same reports under the positive case's judge fail it: the row
-/// fired no time, as it does over every end that hands its final status to no one.
+/// status and idles: this successor stays in `Starting` and publishes no entry. So the reports the script
+/// read, from the supervision's first to two behind the successor's first status, one boot's with no gap in
+/// their sequence, carry no entry, `owner-ended-fault` fires on none, and under the positive case's judge
+/// they fail it: the row fired no time. A successor that serves publishes its entry under `fault`, and the
+/// row then fires: step 5 of RB-activation names a death by a signal among the ends whose label it reads.
 #[test]
 fn a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_fault_stays_silent()
 {
