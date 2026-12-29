@@ -50,7 +50,7 @@ fn absolute(name: &str, value: String) -> Result<String, String> {
     }
 }
 
-fn number(name: &str, value: &str) -> Result<u64, String> {
+pub(super) fn number(name: &str, value: &str) -> Result<u64, String> {
     let digits = !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
     let read = match digits {
         true => value.parse::<u64>().ok(),

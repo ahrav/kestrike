@@ -4,7 +4,7 @@
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
 //! - BOUNDED: the table's entries, the set of its occupied entries, its waiting queue and its index of sent pending invalidates are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record, its place in its slot's list and its stops of a turn's offers), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
-//! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
+//! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one. The promise stands for a driver that is turned: [`Driver::close`] runs no turn and writes no terminal, and leaves each operation that has none to its caller.
 //! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The four passes of a turn over every operation, its step, the pass behind an activating READY, the pass behind an unsent INVALIDATE and the read of the operations' wake times, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one run taken from the set for each 64 entries.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on an INVALIDATED that names the request field its own engine call returned, with the key and the interval it sent, and that the engine admitted under the session that sent its INVALIDATE, taken no later than the turn whose poll of the invalidate's endpoint takes the activating READY of that endpoint's next session: that turn ends every invalidate sent to that endpoint before that READY, since EVERY ACTIVATION IS SEEN, below. ACKNOWLEDGED UNDER ITS SESSION: the owner answers an INVALIDATE under the session that carried it and drops an answer whose session ended first, so an INVALIDATED the engine admits under another session answers no INVALIDATE of this one, whatever request field, key and interval it names. The engine hands each INVALIDATED on with the epoch of the session that admitted it, the driver keeps the epoch of the session that sent each INVALIDATE, and the two must agree: an INVALIDATED of another epoch acknowledges nothing and counts as a late result. An epoch names a session inside one owner boot, and the session an owner opens behind its restart can bear an epoch a session of its earlier boot bore. Across owner boots the tie rests on three things: the owner, which answers only an INVALIDATE it took under a session of its own; the engine's admission, which holds each frame to both boot nonces of the active session, so it admits no frame of an earlier boot; and the engine's request fields, which never repeat over the client's life, so no INVALIDATE a later boot took bears the field of an earlier one.
@@ -29,6 +29,7 @@
 //! The driver holds one unchanged engine client for each endpoint. Each statement above on the client, the owner, the peer and the session holds for each endpoint by itself: its session, its generation, its policy record, its count of accepted datagrams, and the request fields its client counts.
 //!
 //! - The hub (`hub`) makes the turn's one receive on the transport and files each datagram for the endpoint the transport attributed it to; a datagram of no configured endpoint reaches no client and is counted in [`Counters::strangers`]. Each client sees its endpoint as its peer 0, and the hub holds no received lease behind a turn.
+//! - During an endpoint’s poll, the driver lends the engine a range from the destination buffer of the pending GET named by the DATA frame.
 //! - The router (`router`) offers a waiting operation to the endpoints of its slot in the configured order: to the next one only behind an endpoint that refused it with nothing sent, for no session, for no route or, where it is an invalidate, for its client's spent request numbers, or that holds its slot's fault. Nothing sent is the transport's word, and the router's module states what that leaves open for an INVALIDATE. Behind the slot's last endpoint the operation ends `OwnerUnavailable`; no frame of it reaches an endpoint of another slot. Only a get or a put that no engine admitted, refused or passed over for a fault at the place where it waited for the engine's room, revisits an earlier endpoint of its slot that now holds the slot's route, by one offer in the turn of that refusal, as the router's module states; no admitted operation is walked again and no INVALIDATE is moved back. An operation the engine admitted stays with its endpoint, so a put a send call was offered a frame of is never sent to a second endpoint: where its endpoint's session ends it, it ends `Unknown`, as possibly published.
 //! - READY is a check: an endpoint whose activating READY names another shard than its slot declares holds the slot's fault until its next activating READY and is offered no request; the slot serves through an endpoint whose READY named the declared shard, and ends its requests `OwnerUnavailable` where none serves. The check runs on every activating READY of an endpoint, the first included. An operation that passes a faulted endpoint over shows its policy an unrouted refusal, so the driver opens a session with it anew one opening time later and the fault ends once an owner of the declared shard answers there. The build holds a place of the shard route table for each declared shard, so the READY of an owner of the declared shard finds its shard's place whatever shards the endpoint announced before.
 //! - A takeover inside a slot is a route change: a standby's READY at a higher tenure raises the shared shard route, the former owner's client then refuses the slot's next request with nothing sent, and the router offers it to the standby. Where the serving endpoint of a slot of several endpoints leaves instead, the slot begins standby recovery, as the router's module states. When the policy record of an endpoint whose generation was seen holding the slot's route, or that still holds it, leaves up with no fault of its own, and no other endpoint of the slot reads up and holds the route, each other endpoint of the slot that reads up is shown an unrouted refusal, which takes it down for one opening time, one under the slot's fault and one with no active session among them, and the records of the slot's other endpoints start their backoff anew, once. Until an endpoint of the slot reads up and holds the route, each endpoint that an activating READY brings up without the route is shown the refusal again, so the driver opens a session with it one opening time later, with no request to trigger it. So a standby that takes no unusable READY, and no CHALLENGE to an earlier opening's last HELLO, meanwhile is opened within one opening time of the serving endpoint's leaving, whether its openings had failed or its record read up, and one opening time behind each READY of its that the slot cannot use, a READY to an earlier opening that it takes ahead of its hastened one among them. A recovery begins at such a leaving alone, whatever took the record from up: a refused offer, a get its session ended or a silence deadline. Idleness begins none, and neither does the leaving of an endpoint whose generation was not seen holding the route and that does not hold it, of a deposed endpoint that answers at a lower tenure or of a faulted one, which resets no one; a slot of one endpoint begins none.
@@ -44,12 +45,17 @@ use crate::records::Records;
 use crate::storage::EngineBudget;
 
 use super::auth::{EntropyError, KeyEntry};
-use super::client::{AdmissionRefusals, Client, ClientConfig, ClientMemory, SessionState};
+use super::client::{
+    AdmissionRefusals, Client, ClientConfig, ClientMemory, Destinations, PollReport, SessionState,
+};
 use super::datagram::{Datagrams, PeerId};
 use super::fetch::{FetchReport, OutcomeCounts};
 
 mod asking;
 mod config;
+mod gets;
+#[cfg(test)]
+mod gets_tests;
 pub(in crate::net) mod hub;
 mod invalidates;
 mod occupied;
@@ -76,6 +82,7 @@ pub use config::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, KeyFunction, PeerMemory, Slot,
     boxes_fit, key_number, routes_needed, slots_stand,
 };
+use gets::Gets;
 use hub::{Hub, Port};
 use invalidates::Invalidates;
 use occupied::{Occupied, Walk};
@@ -151,6 +158,8 @@ pub struct Driver<'m, D> {
     operations: Records<Operation>,
     /// The entries of `operations` that hold an operation: an entry is a member from the submit that takes it to the take or the step that releases it. A turn's passes over every operation walk it.
     occupied: Occupied,
+    /// `gets` holds the entry of each get an engine holds, from the offer that admits the get to the step that retires its request.
+    gets: Gets,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
     /// The entries whose invalidates an engine call sent and that have no terminal yet, by key and interval: an invalidate joins in the offer that sends it and leaves at its ending, by its INVALIDATED, its deadline, a cancel, the next activation the driver sees at its own endpoint or the poll of that endpoint that withholds its session. A waiting invalidate of a key and interval is sent only once `Router::moved_from` reads the route as moved from the endpoint of each one held here; the limit of one for each endpoint of a slot rests on that read.
@@ -170,11 +179,17 @@ pub struct Driver<'m, D> {
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
-    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots and its stops of a turn's offers. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation. A sum of the terms past `usize` reads `usize::MAX`.
-    pub fn charge(clients: &[ClientConfig], entries: u32, slots: usize) -> usize {
+    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, each endpoint's places of its gets over `request_slots` request slots, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots and its stops of a turn's offers. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation. A sum of the terms past `usize` reads `usize::MAX`.
+    pub fn charge(
+        clients: &[ClientConfig],
+        entries: u32,
+        slots: usize,
+        request_slots: u32,
+    ) -> usize {
         let endpoints = clients.len();
         Records::<Operation>::metadata_bytes(entries)
             .saturating_add(Occupied::bytes(entries))
+            .saturating_add(Gets::bytes(endpoints, request_slots))
             .saturating_add((entries as usize).saturating_mul(size_of::<u32>()))
             .saturating_add(Invalidates::bytes(entries))
             .saturating_add(Hub::<D>::bytes(hub_batch(clients)))
@@ -225,10 +240,16 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             return Err(DriverError::Routes);
         }
         let entries = config.entries as usize;
+        let request_slots = memory.endpoint.request_slots();
         let batch = hub_batch(config.clients);
         let mut staged = *budget;
         // The driver's own records are one debit, sized by the function a caller sums them with.
-        let table = Self::charge(config.clients, config.entries, config.slots.len());
+        let table = Self::charge(
+            config.clients,
+            config.entries,
+            config.slots.len(),
+            request_slots,
+        );
         staged.charge(table).map_err(DriverError::Budget)?;
         let hub = Hub::new(transport, memory.receive, batch, endpoints as u16);
         // Each nonce the fill handed out, so a fill that hands two clients one nonce is refused.
@@ -281,6 +302,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             key_function: config.key_function,
             operations: Records::new(config.entries),
             occupied: Occupied::new(config.entries),
+            gets: Gets::new(endpoints, request_slots),
             waiting: VecDeque::with_capacity(entries),
             invalidates: Invalidates::new(config.entries),
             stops: Stops::new(endpoints),
@@ -370,11 +392,20 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let mut any_activated = false;
         let mut any_withheld = false;
         let Self {
-            clients, router, ..
+            clients,
+            router,
+            operations,
+            gets,
+            ..
         } = self;
         for at in 0..clients.len() {
             let began = clients[at].state();
-            let report = clients[at].poll(now_us);
+            let mut entries = Entries {
+                operations,
+                gets,
+                endpoint: at,
+            };
+            let report = clients[at].poll_into(now_us, &mut entries);
             failed = report.failed.or(failed);
             let heard = report.accepted;
             #[cfg(test)]
@@ -452,7 +483,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
                 continue;
             }
-            let (dropped, shown) = operation.advance(&mut self.clients[endpoint], turn);
+            let (dropped, shown) =
+                operation.advance(&mut self.clients[endpoint], turn, &mut self.gets);
             self.late_results += u64::from(dropped);
             if let Some(admitted_us) = operation.unheard(turn) {
                 self.router.waits(endpoint, admitted_us);
@@ -564,6 +596,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                 match operation.offer(client, self.limits, turn, counted) {
                                     Offered::Admitted => {
                                         joined(&mut self.invalidates, at, operation);
+                                        if let Some(request) = operation.get() {
+                                            self.gets.file(endpoint, request, at);
+                                        }
                                         break false;
                                     }
                                     Offered::Waits(room) => {
@@ -623,7 +658,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 };
                 let endpoint = operation.endpoint();
                 let turn = self.router.turn(endpoint, now_us);
-                if let Some(shown) = operation.settle(&mut self.clients[endpoint], turn) {
+                let settled = operation.settle(&mut self.clients[endpoint], turn, &mut self.gets);
+                if let Some(shown) = settled {
                     opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
                 }
             }
@@ -657,6 +693,23 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .min()
     }
 
+    /// Closes the driver at `now_us`, which is at or after the time of every earlier call, and gives its transport back: closes each endpoint's engine client, in endpoint order, by [`Client::close`] as it stands, and takes the transport out of the hub once each client is gone with its port. A client's close ends as cancelled each get it has not decided and hands the transport their CANCELs, and with them each frame of an earlier give-up that the engine still holds due: the CANCEL that a turn queued for a get it ended, at a cancel or at the get's deadline, and that no poll has sent since, under the status it was queued with, and the CANCEL or the PUT CANCEL of a request the engine gave up while its owner may still hold it, where the engine's rule made one due and no poll's send took it. The pass goes on until every CANCEL went out or was dropped, or the transport refuses a send; it makes no receive call, waits for no reply and offers no CANCEL twice: one the transport took or failed is not sent again. A send the transport refuses ends that client's pass alone, so the whole close makes at most one refused send call for each endpoint and waits for nothing.
+    ///
+    /// The close runs no turn and writes no terminal: an operation that has none gets none of the driver's, which its caller ends, and a terminal that was written and not taken goes with the driver. For an invalidate the close sends no frame, and for a put it ends it sends none either, the PUT CANCEL of a put its caller cancelled among them: the one frame of a put that its pass can offer is a PUT CANCEL the engine holds due for an upload it gave up earlier, its resends spent. The close settles nothing: a put that a send call was offered a frame of, and an invalidate that was sent, can have taken effect at the owner or take it yet, and one that still waits in the driver was sent nothing. The gets it cancels count in each client's fetch report, which the close consumes with the client, so a caller reads [`counters`](Self::counters) ahead of the call. A driver that is dropped with no close sends nothing and drops its transport.
+    ///
+    /// Returns the report of the close's sends with the transport, whose device the caller stops. The report is the clients' reports of their closes folded into one, field by field: `received`, `accepted`, `sent`, `dropped`, `unrouted`, `holders` and `decided` are each the sum over the clients, held at the field's last value where the sum would pass it; `blocked` is true where the transport refused a send of any client's close, so that CANCELs stayed unsent; `withheld` is true where any client's report holds it; and `failed` and `other_version` each hold what the last client in endpoint order that reported one named. A close makes no receive call and no poll, so it leaves `received`, `accepted`, `unrouted`, `holders` and `decided` zero, `withheld` false and `other_version` unset. A CANCEL whose send the transport failed counts as gone out and lost: it shows in `failed` and not in `blocked`. A CANCEL whose session ended, or whose session's send sequence ran out, is dropped with no send call and shows in `dropped` alone. A report in which `dropped` is zero, `blocked` false and `failed` unset says that the transport took each CANCEL, and nothing of the owner.
+    #[must_use = "the report's `dropped`, `blocked` and `failed` say whether a CANCEL stayed unsent or was lost"]
+    pub fn close(self, now_us: u64) -> (PollReport, D) {
+        let Self { hub, clients, .. } = self;
+        let mut report = PollReport::default();
+        for client in clients {
+            // The port the client's close returns is dropped here, so behind the last client the hub's one share is the driver's own.
+            let (closed, _) = client.close(now_us);
+            report = folded(report, closed);
+        }
+        (report, Hub::into_transport(hub))
+    }
+
     /// Drops the operation of `entry` from the table and takes the entry out of the occupied set: the one removal, which a take and a turn's step share.
     fn release(&mut self, entry: u32) {
         self.operations.remove(entry);
@@ -683,6 +736,11 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             let generation = self.operations.generation_of(at)?;
             self.operations.get(at, generation)
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn gets_filed(&self) -> usize {
+        self.gets.len()
     }
 
     /// Shows the session policy a lost session of endpoint 0 at `now_us`, as a get ended by its session does, so a case replaces a session through the policy's own opening.
@@ -823,6 +881,23 @@ fn joined(invalidates: &mut Invalidates, at: u32, operation: &Operation) {
     }
 }
 
+/// Two reports of the engine's clients folded into one by the rule [`Driver::close`] states, `later` the report of the later client in endpoint order. Every field is named, so a field the report gains is folded here or fails to build. Visible in `net` for the case that reads the fold over reports no close of a case returns.
+pub(super) fn folded(earlier: PollReport, later: PollReport) -> PollReport {
+    PollReport {
+        received: earlier.received.saturating_add(later.received),
+        accepted: earlier.accepted.saturating_add(later.accepted),
+        sent: earlier.sent.saturating_add(later.sent),
+        dropped: earlier.dropped.saturating_add(later.dropped),
+        unrouted: earlier.unrouted.saturating_add(later.unrouted),
+        blocked: earlier.blocked || later.blocked,
+        failed: later.failed.or(earlier.failed),
+        other_version: later.other_version.or(earlier.other_version),
+        holders: earlier.holders.saturating_add(later.holders),
+        withheld: earlier.withheld || later.withheld,
+        decided: earlier.decided.saturating_add(later.decided),
+    }
+}
+
 /// The sum of two clients' fetch counters, field by field. Every field is named, so a field the report gains is summed here or fails to build.
 fn summed(a: FetchReport, b: FetchReport) -> FetchReport {
     fn each<const N: usize>(a: [u64; N], b: [u64; N]) -> [u64; N] {
@@ -850,5 +925,25 @@ fn summed(a: FetchReport, b: FetchReport) -> FetchReport {
         gets_per_datagram: each(a.gets_per_datagram, b.gets_per_datagram),
         first_send_us: a.first_send_us.saturating_add(b.first_send_us),
         first_sends: each(a.first_sends, b.first_sends),
+    }
+}
+
+struct Entries<'a> {
+    operations: &'a mut Records<Operation>,
+    gets: &'a Gets,
+    endpoint: usize,
+}
+
+impl Destinations for Entries<'_> {
+    #[inline(never)]
+    fn destination(
+        &mut self,
+        request: super::requests::RequestId,
+        offset: u64,
+        len: usize,
+    ) -> Option<&mut [u8]> {
+        let at = self.gets.entry(self.endpoint, request)?;
+        let (_, operation) = self.operations.slot_mut(at)?;
+        operation.destination(self.endpoint, request, offset, len)
     }
 }

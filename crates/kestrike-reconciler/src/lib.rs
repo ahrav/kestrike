@@ -4,8 +4,14 @@
 //! the zone's read sources ([`sources`]) until a stop signal ([`signal`]), publishing each tick's status
 //! ([`status`]). Beside the service, one command makes reads only and writes nothing: [`verdict`] calls the zone's
 //! volume listing once and prints the loop's verdict for each listed volume, and [`process`] runs it over the
-//! process's boot clock and standard streams for the binary. The operator's guide is
-//! `docs/agents/reconciler.md`.
+//! process's boot clock and standard streams for the binary. Three more write no file and send no request: [`check`]
+//! reads a candidate directory file by the checks a tick applies to the directory file and compares it by the
+//! loop's succession rule, `marks` ([`cli::Command::Marks`]) reads one watermark file and prints its format and its
+//! marks, and `format-set` ([`cli::Command::FormatSet`]) reads the regular file at `/proc/self/exe` alone,
+//! which on the kernel's own `/proc` is the file the kernel started, the program's own executable where it is
+//! started by its path,
+//! and prints the format set its build declares, with no configuration and no state directory. The operator's
+//! guide is `docs/agents/reconciler.md`.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
 //! `OperatorRelease`, whose constructors exist only in `kestrike`'s own test builds and, for `StandbyGate`, in a
@@ -26,6 +32,7 @@
 //! ```
 
 pub mod aws;
+pub mod base;
 pub mod change;
 pub mod check;
 pub mod cli;

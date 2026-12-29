@@ -1289,6 +1289,9 @@ fn reserve_other(world: &mut Mixed<'_, '_, '_>, now: u64) -> Claim {
             | FillReserveError::PayloadFull
             | FillReserveError::RetiredPressure,
         ) => Claim::NoSpace,
+        // A storage-level fill is not asked for the suffix log, so neither
+        // history cause reaches this claim.
+        Err(FillReserveError::HistoryUnready | FillReserveError::HistoryFull) => Claim::Other,
         Err(_) => Claim::Other,
     }
 }
@@ -2213,6 +2216,9 @@ fn promise<'s>(world: &Mixed<'_, 's, '_>, decided: usize) -> Promised<'s> {
     match attempt.promise_storage(admitted, metadata, body, &mut budget()) {
         Ok(placing) => Promised::Placing(placing),
         Err(FillReserveError::Closed) => Promised::Closed,
+        // A storage-level fill is not asked for the suffix log, so neither
+        // history cause reaches this promise.
+        Err(FillReserveError::HistoryUnready | FillReserveError::HistoryFull) => Promised::Unformed,
         Err(_) => Promised::Unformed,
     }
 }
@@ -2272,6 +2278,11 @@ fn closed_placement_judged(
             (Some(_), Some(_)) => fail(world, Obligation::History, rule!(ADMITTED_CLOSED)),
             _ => unformed(world, PLACEMENT_REFUSED),
         },
+        // A storage-level fill is not asked for the suffix log, so neither
+        // history cause reaches this placement.
+        Err(FillReserveError::HistoryUnready | FillReserveError::HistoryFull) => {
+            unformed(world, PLACEMENT_REFUSED)
+        }
         Err(_) => unformed(world, PLACEMENT_REFUSED),
     }
 }

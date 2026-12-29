@@ -50,6 +50,7 @@ pub(super) struct Ask {
 pub(super) enum Raw {
     Nvme(u16),
     Kernel(i32),
+    Unsent,
 }
 
 impl From<DeviceStatus> for Raw {
@@ -57,6 +58,7 @@ impl From<DeviceStatus> for Raw {
         match status {
             DeviceStatus::Nvme(raw) => Self::Nvme(raw),
             DeviceStatus::Kernel(result) => Self::Kernel(result),
+            DeviceStatus::Unsent => Self::Unsent,
         }
     }
 }
