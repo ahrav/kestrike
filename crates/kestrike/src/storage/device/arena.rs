@@ -36,10 +36,13 @@
 //! the parent moves a frame, and the advice keeps a child forked behind
 //! step 4 from inheriting the arena's own range of the held file. It reaches
 //! that one range alone: it covers no other mapping of the file and no child
-//! forked ahead of it. The frame defect is the anonymous mapping's: with no
-//! IOMMU a device addresses each page by the frame the registration read
-//! once, and a write of the parent to a page a child shared could be served
-//! from another frame.
+//! forked ahead of it. The arena takes the held file as the owner's alone, as
+//! it takes the held directory, and holds nothing against the owner's user or
+//! root: either can shrink the file, a shrink takes the pages from every
+//! mapping of it, and a later access through a buffer ends with `SIGBUS`. The
+//! frame defect is the anonymous mapping's: with no IOMMU a device addresses
+//! each page by the frame the registration read once, and a write of the
+//! parent to a page a child shared could be served from another frame.
 //! The advice guards that one defect and supports no fork of a process that
 //! holds an arena: what a forked copy does, and how it ends, stays outside
 //! what the arena promises.
@@ -395,7 +398,13 @@ impl<P: Platform> BufferArena<P> {
     ///
     /// The mapping is excluded from a fork ahead of its bind, as [`initialize`](Self::initialize) excludes its
     /// own. A refused advice returns `Os` with phase `ForkExclusion`, behind `MisalignedBase` and ahead of the
-    /// bind's `Os` with phase `Placement`, and releases the mapping once.
+    /// bind's `Os` with phase `Placement`. The arena makes one attempt to release the mapping first, and a
+    /// release the kernel refuses is reported in `retained`.
+    ///
+    /// The arena takes the held file as the owner's alone, as it takes the held directory, and holds nothing
+    /// against the owner's user or root. The file is made with `O_EXCL` at mode 0600 and keeps its name for the
+    /// arena's life, so a process of that user, or root, can shrink it. A shrink takes the pages from every
+    /// mapping of the file, and a later access through a buffer ends with `SIGBUS`.
     pub fn initialize_held(
         config: &ValidatedBufferConfig,
         held: &HeldStart,
@@ -447,7 +456,7 @@ impl<P: Platform> BufferArena<P> {
             }
             return Err(ArenaFailure { error, retained });
         }
-        // SAFETY: the backing is live, populated and so zero-filled, writable, `base` carries its provenance, and nothing else reaches it yet.
+        // SAFETY: the backing is live, populated and so zero-filled, writable, `base` carries its provenance, and nothing else reaches it yet. On a held start this rests on the held file being the owner's alone: a process of the owner's user, or root, that shrinks the file takes the pages from the mapping.
         let whole = unsafe { DmaArea::new(base, 0, arena.mapping.len()) }.unwrap_or_else(|_| {
             unreachable!("the backing is a positive hugepage multiple at an aligned base")
         });

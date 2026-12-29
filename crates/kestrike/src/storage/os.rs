@@ -916,14 +916,17 @@ unsafe fn mbind(
 }
 
 // SAFETY: every method passes its arguments to the kernel unchanged and
-// reports the kernel's own result, but that `map_hugepages` refuses a `len`
-// of no positive multiple of the hugepage size ahead of any call; `mmap`
-// yields a fresh page-aligned private mapping of exactly `len` bytes, and
-// `munmap` releases exactly its range.
+// reports the kernel's own result, but that `map_hugepages` and
+// `map_held_hugepages` refuse a `len` of no positive multiple of the hugepage
+// size ahead of any call; `mmap` yields a fresh page-aligned mapping of
+// exactly `len` bytes, private for `map_inaccessible` and `map_hugepages` and
+// shared with its file for `map_held_hugepages`, and `munmap` releases
+// exactly its range.
 // The dump advice behind `mmap` changes a flag of the mapping's area alone,
 // and a mapping whose advice the kernel refuses is returned to no caller,
 // released or, where the kernel refuses the release as well, still mapped.
-// The kernel zero-fills an anonymous mapping, hugetlb pages included.
+// The kernel zero-fills an anonymous mapping, hugetlb pages included; a
+// shared mapping holds its file's bytes.
 // A hugetlb mapping begins on a boundary of its page size.
 unsafe impl Platform for LinuxPlatform {
     fn page_size(&self) -> Result<usize, OsCode> {

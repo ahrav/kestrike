@@ -57,7 +57,8 @@ pub(crate) struct Mapping {
 
 impl Mapping {
     /// Takes ownership of `len` bytes at `base` as returned by
-    /// [`Platform::map_inaccessible`] or [`Platform::map_hugepages`].
+    /// [`Platform::map_inaccessible`], [`Platform::map_hugepages`] or
+    /// [`Platform::map_held_hugepages`].
     pub(crate) fn owned(region: Region, base: NonNull<u8>, len: usize) -> Self {
         Self {
             region,
