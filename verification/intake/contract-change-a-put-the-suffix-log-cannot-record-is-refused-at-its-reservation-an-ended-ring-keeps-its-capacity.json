@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation-an-ended-ring-keeps-its-capacity",
+  "kind": "contract-change",
+  "changed": "The record said that an ended ring whose reserved end lies past its bound refuses a PUT at that bound, where the journal's room alone admits it, and its LIMITS said that a log whose ring ended with its head past the start plus the region reads HistoryFull at every reservation. The bound of an ended ring is now the greater of the start plus the region and the capacity that its settled floor gave, so its reserved end lies at or below its bound and the blocks up to that capacity stay usable. The record now says that an ended ring keeps that capacity as its bound and refuses there, and that every reservation from the capacity on reads HistoryFull until a new tenure. It drops the clause that a log turns only for a tenure whose record's reach is not shared, since the journal of a shared volume turns as well.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation",
+    "reason": "SuffixLog::exhausted gives an ended ring the greater of its start plus the region and its capacity, and SuffixLog::extend holds the reserved end at or below the capacity, so the state that the two cases built, a reserved end past the bound of an ended ring, cannot come. net::put_tests::suffix_log::a_put_at_the_bound_of_an_ended_ring_is_refused_at_its_prepare and net::put_tests::suffix_log::a_put_on_a_withdrawn_volume_ends_closed_at_the_bound_of_an_ended_ring now end the ring at block 9 and spend the log up to block 15, the capacity that a floor at block 6 gives a region of nine blocks. The first draws ObjectPressure at the PREPARE, counted under the log's full cause, with no payload write; the second draws Closed. Both fail at their premise on a log whose ended ring has its bound at block 9."
+  }
+}
