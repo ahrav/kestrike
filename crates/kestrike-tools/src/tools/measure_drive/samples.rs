@@ -18,7 +18,13 @@
 //! phase's opening line and the close's directly behind its closing line, so no such line
 //! stands between a phase's opening line and its rows. A reading is the three lines of a page
 //! or the one line of a reading that gave none, in the forms the raw volume case writes. The
-//! writer writes each line as given and holds it to no form and no bound. A client that has no
+//! writer writes each line as given and holds it to no form and no bound. The driver holds an
+//! answer to one, two or three lines with no line feed inside one and reads none of them, so
+//! the form of the lines is the client's to keep: a client that answers gives lines that the
+//! reader of a driver's file takes, a whole group in the raw volume case's forms with each
+//! line, ahead of its line feed, inside that reader's bound of 65,536 bytes, and for an answer
+//! it cannot give in that form the one line of a reading that gave none. A file whose group
+//! that reader refuses gives no line and no record for any phase. A client that has no
 //! volume gives no reading, and its file holds no such line; the form's number is the same
 //! with those lines and without.
 //!

@@ -120,9 +120,11 @@ between the two lines of read_back. A file that states counters may hold one gro
 lines directly ahead of the opening line of saturation and one directly behind its closing
 line, each a reading of the volume's statistics page at that bound of the span in the raw
 volume case's forms: the three lines of a page, or the one line of a reading that gave none
-with its state. No line and no note reads a group; a second group at a place, a group at
-another place and one in a file of the earlier form are refused. The owner's port is not read
-in a driven run: an owner reports no counters to a client, and the record says so.
+with its state. No line reads a group, and none of the command's notes on its lines does:
+the record's volume_page alone states the two groups, with a note of its own. A second group
+at a place, a group at another place and one in a file of the earlier form are refused. The
+owner's port is not read in a driven run: an owner reports no counters to a client, and the
+record says so.
 --sustained-bits-per-second gives the client class's sustained rate in bits a second on the
 wire, a whole number above 0, as the run's order states it. It is required beside a driver's
 file, which is refused without it, and taken beside the hit gate's file, where it changes no

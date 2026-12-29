@@ -94,10 +94,16 @@
 //! `page_read_latency` and `page_write_latency`; a side whose reading gave no page holds its
 //! `state` and, as `failed`, its reason; and a side the file does not hold has the state
 //! `missing` and `null` for the reason. `note` is `null` where the two sides are a pair, and
-//! otherwise `the saturation span has no attribution: ` with the first cause that holds: a
-//! side is missing; a side holds no page; a group stands in the other's place, which is out
-//! of order; the close's sequence is not above the open's, which is stale; or the stamps do
-//! not run open asked, open returned, close asked, close returned, which is out of order. The
+//! otherwise `the saturation span has no attribution: ` with the first of six causes that
+//! holds: a side is missing; a side holds no page; a group stands in the other's place, which
+//! is out of order; a side's sequence is 0, which is no publication, since the page's first
+//! publication holds the sequence number 1; the close's sequence is not above the open's,
+//! which is stale; or the stamps do not run open asked, open returned, close asked, close
+//! returned, which is out of order. A `null` note says that the two readings are consistent
+//! as the file states them, and nothing in the file shows that both are of one volume, of one
+//! owner's clock or of one run of the device's driver: a client that answers asks one volume
+//! for both readings, stamps both on one clock, and answers a reading that gave none where it
+//! cannot. The
 //! stamps stand on the clock of the owner that read the page, and the record holds them to
 //! no stamp of a row. `returned_us` is the time of a reading's return, and no time at which
 //! the device refreshed its page. The record states no difference of the two pages and no

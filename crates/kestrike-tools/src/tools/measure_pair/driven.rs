@@ -75,9 +75,12 @@
 //! held to its form alone: either word at either place, any sequence number and any stamps
 //! are taken, and the record states what the two groups give the span. A second group at a
 //! place, a group at another place or in a file of the earlier form, and a line of another
-//! word, state or order are refused as every line outside the form is, and a page's first
-//! line at the line behind it where that is no line of its bins. No `MEASURE` line and no
-//! note reads a group.
+//! word, state or order are refused as every line outside the form is. A page's first line
+//! with no line of its bins behind it is refused at the line that stands there, with the
+//! words of `raw::bins`, and a file that ends inside a group as `the file holds no closing
+//! line`, with no line number. No `MEASURE` line reads a group, and none of the command's
+//! notes on its lines does: the record's `volume_page` alone states the two groups, with a
+//! note of its own.
 //!
 //! A driver's file of the earlier form states no counters: each phase line is
 //! `{"phase":NAME,"begin_us":N}` or `{"phase":NAME,"end_us":N}`, and no line of `read_back`
@@ -440,8 +443,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
 ///
 /// # Errors
 ///
-/// `line N:` with the words of [`raw::bins`] for a page's first line with another line than
-/// its line of bins behind it, a fault of that line's own form, and a file that ends there.
+/// A page's first line with no line of its bins behind it is refused at the line that stands
+/// there: `line N:` with the words of [`raw::bins`], or with that line's own fault where
+/// [`value`] refuses it. A file that ends inside a group, behind a page's first line or
+/// behind its first line of bins, is refused as `the file holds no closing line`, with no
+/// line number.
 fn grouped<'b>(
     first: &Value,
     lines: &mut impl Iterator<Item = (usize, &'b [u8])>,
