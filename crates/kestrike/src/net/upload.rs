@@ -91,6 +91,7 @@ use super::slot_index::{Marks, Timers};
 
 const PARKED: u8 = 1;
 const ARMED: u8 = 2;
+const AHEAD_SLOTS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
@@ -702,7 +703,10 @@ impl<'a> UploadCore<'a> {
             ttl_ms,
         };
         let (epoch, count) = self.takes_ahead;
-        let taken = upload.epoch == epoch && count != 0 && shape.count(FRAGMENT_LEN) == 1;
+        let taken = self.slots.len() >= AHEAD_SLOTS
+            && upload.epoch == epoch
+            && count != 0
+            && shape.count(FRAGMENT_LEN) == 1;
         match (upload.phase, upload.shape) {
             (Phase::Begin, _) if !taken => Err(PrepareRefused::Phase),
             (_, Some(prepared)) if prepared == shape => Ok(()),
