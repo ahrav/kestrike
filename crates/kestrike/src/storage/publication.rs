@@ -69,9 +69,10 @@ pub enum FillPublishError {
     /// The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its
     /// reserved end, not yet open or closed, or the record's entry could not be built, or the suffix's bound on the
     /// set a replay could rebuild after the publication lies past the layout's entry cap
-    /// (`SuffixLog::past_entry_cap`); nothing was recorded or published. The refusal carries how the log stood as
-    /// the reservation's reading names it (`SuffixLog::short`): `Unopened` under a required log that never opened,
-    /// which the log's open clears, and `Room` otherwise.
+    /// (`SuffixLog::past_entry_cap`); nothing was recorded or published. A refusal by the log carries how the log
+    /// stood as `SuffixLog::short` reads it: `Unopened` under a required log that never opened, which the log's open
+    /// clears, and `Room` otherwise. An entry that could not be built for want of memory carries `Room` under every
+    /// state of the log: memory is no state of the log, and opening the log supplies none.
     History(SuffixShort),
 }
 
@@ -569,7 +570,9 @@ fn install<'s, P: Platform>(
         };
         walk.returned();
         access.release();
-        let replaced = replaced.map_err(|_| unrecorded(&capture.suffix))?;
+        // The copy fails for want of memory alone, which is no state of the log, so its refusal reads `Room`
+        // under every state.
+        let replaced = replaced.map_err(|_| FillPublishError::History(SuffixShort::Room))?;
         let change = match replaced {
             Some(replaced) => {
                 let frame = (pool.capture_frame(&mut capture, evicting(&replaced)))
@@ -705,13 +708,15 @@ fn evicting(replaced: &Option<Identity>) -> Option<(&Identity, Cause)> {
     replaced.as_ref().map(|old| (old, Cause::Evict))
 }
 
-/// The refusal of a publication whose record the tenure's suffix did not take, with how `log` stands as the
-/// reservation's reading names it, read under the capture guard the refusal was decided under.
+/// The refusal of a publication whose record the tenure's suffix log refused, with how `log` stands as
+/// `SuffixLog::short` reads it under the capture guard the refusal was decided under. A copy of the candidate's
+/// extents that found no memory is not this refusal: it reads `Room` under every state of the log, since memory is
+/// no state of the log and opening the log supplies none.
 fn unrecorded(log: &SuffixLog) -> FillPublishError {
     FillPublishError::History(log.short())
 }
 
-/// The terminal a refused publication leaves its followers: none, so they report the key missing, for an expiry or a supersession, and otherwise the failure the refusal names. A record the suffix did not take under a required log that never opened names the failure a busy gate names, and under every other state of the log the one a full index names, so a follower reads the status the producer's upload ends with.
+/// The terminal a refused publication leaves its followers: none, so they report the key missing, for an expiry or a supersession, and otherwise the failure the refusal names. A record the suffix log refused while it was required and never opened names the failure a busy gate names, and every other `History` the one a full index names, so a follower reads the status the producer's upload ends with.
 fn failure(error: FillPublishError) -> Option<FillFailure> {
     match error {
         FillPublishError::Expired | FillPublishError::Superseded => None,
