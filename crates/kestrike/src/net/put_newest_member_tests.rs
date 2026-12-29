@@ -109,8 +109,8 @@ fn rounds_lost(read_again: bool, rest: u64, work: Work) -> Vec<u8> {
         [4, 4].map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap());
     let sourcing = arena(4);
     let faults = [Faults::default(); 2];
-    let (reader_end, owner_reader, reader_net) = network(64, 8384, 7, faults);
-    let (writer_end, owner_writer, writer_net) = network(64, 8384, 8, faults);
+    let (reader_end, owner_reader, reader_net) = network(64, 8400, 7, faults);
+    let (writer_end, owner_writer, writer_net) = network(64, 8400, 8, faults);
     let ends = vec![owner_reader, owner_writer];
     let config = OwnerConfig {
         maintain_work: match work {

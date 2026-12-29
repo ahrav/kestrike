@@ -1,0 +1,226 @@
+//! The owner sends the optional session, endpoint, and epoch to the checking thread in a `HitNote`. The thread returns a `HitResult` with the epoch and the command's check values.
+
+use super::auth::{BodyKeys, KeyRing};
+use super::body_check::worker::Source;
+use super::data_hash::DataHash;
+use super::datagram::PeerId;
+use super::frame::DATA_DIGEST_LEN;
+use super::walk::{Session, Walks};
+use crate::storage::{Crc32c, HitChunk, HitFold, HitNote, HitResult, HitTaker, ReadOp};
+
+pub(super) const FRAGMENTS: usize = 32;
+const SESSION: u64 = 1 << 63;
+const CRCS: usize = 2;
+const DIGESTS: usize = CRCS + FRAGMENTS / 2;
+
+const _: () = assert!(DIGESTS + 2 * FRAGMENTS == crate::storage::RESULT_WORDS);
+const _: () = assert!(DATA_DIGEST_LEN == 16 && crate::storage::NOTE_WORDS == 6);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Named {
+    pub(super) session: Option<Session>,
+    pub(super) endpoint: u32,
+    pub(super) epoch: u32,
+}
+
+fn words(bytes: [u8; 16]) -> [u64; 2] {
+    let joined = u128::from_le_bytes(bytes);
+    [joined as u64, (joined >> 64) as u64]
+}
+
+fn bytes(words: [u64; 2]) -> [u8; 16] {
+    (u128::from(words[0]) | u128::from(words[1]) << 64).to_le_bytes()
+}
+
+impl Named {
+    pub(super) fn note(&self) -> HitNote {
+        let (peer, nonces) = self.session.unwrap_or((PeerId(0), ([0; 16], [0; 16])));
+        let flag = if self.session.is_some() { SESSION } else { 0 };
+        let (first, second) = (words(nonces.0), words(nonces.1));
+        [
+            flag | u64::from(peer.0) | u64::from(self.endpoint) << 16,
+            u64::from(self.epoch),
+            first[0],
+            first[1],
+            second[0],
+            second[1],
+        ]
+    }
+
+    pub(super) fn of(note: &HitNote) -> Self {
+        let nonces = (bytes([note[2], note[3]]), bytes([note[4], note[5]]));
+        Self {
+            session: (note[0] & SESSION != 0).then_some((PeerId(note[0] as u16), nonces)),
+            endpoint: (note[0] >> 16) as u32,
+            epoch: note[1] as u32,
+        }
+    }
+}
+
+fn write(result: &mut HitResult, epoch: u32, whole: u64, crcs: &[u32], digests: &[[u8; 16]]) {
+    let count = crcs.len().min(FRAGMENTS);
+    result[0] = count as u64 | u64::from(epoch) << 32;
+    result[1] = whole;
+    for (at, pair) in crcs[..count].chunks(2).enumerate() {
+        let high = pair.get(1).copied().unwrap_or(0);
+        result[CRCS + at] = u64::from(pair[0]) | u64::from(high) << 32;
+    }
+    for (at, digest) in digests.iter().take(count).enumerate() {
+        [result[DIGESTS + 2 * at], result[DIGESTS + 2 * at + 1]] = words(*digest);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Made<'r>(pub(super) &'r HitResult);
+
+impl Made<'_> {
+    pub(super) fn count(&self) -> usize {
+        (self.0[0] as u8 as usize).min(FRAGMENTS)
+    }
+
+    pub(super) fn epoch(&self) -> u32 {
+        (self.0[0] >> 32) as u32
+    }
+
+    pub(super) fn whole(&self) -> u64 {
+        self.0[1]
+    }
+
+    pub(super) fn crc(&self, at: usize) -> u32 {
+        (self.0[CRCS + at / 2] >> (32 * (at % 2))) as u32
+    }
+
+    pub(super) fn digest(&self, at: usize) -> [u8; DATA_DIGEST_LEN] {
+        bytes([self.0[DIGESTS + 2 * at], self.0[DIGESTS + 2 * at + 1]])
+    }
+}
+
+pub(crate) trait DataKeys {
+    fn with_data_hash<R>(
+        &self,
+        keyed: (PeerId, u32),
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R>;
+}
+
+impl DataKeys for KeyRing {
+    fn with_data_hash<R>(
+        &self,
+        (peer, key_epoch): (PeerId, u32),
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        if key_epoch != self.epoch() {
+            return None;
+        }
+        KeyRing::with_data_hash(self, peer, endpoint, nonces, run)
+    }
+}
+
+pub(crate) struct ThreadWalk {
+    crc: Crc32c,
+    walks: Walks,
+    job: u64,
+    start: u64,
+}
+
+impl ThreadWalk {
+    pub(crate) fn new(crc: Crc32c) -> Self {
+        Self {
+            crc,
+            walks: Walks::new(crc, 1, FRAGMENTS),
+            job: 0,
+            start: 0,
+        }
+    }
+}
+
+pub(crate) struct Keyed<'k, K> {
+    pub(crate) walk: &'k mut ThreadWalk,
+    pub(crate) keys: &'k K,
+}
+
+impl<K: DataKeys> HitFold for Keyed<'_, K> {
+    fn fold(&mut self, chunk: HitChunk<'_>, result: &mut HitResult) -> u32 {
+        let Self { walk, keys } = self;
+        let Some(note) = chunk.note else {
+            return walk.crc.checksum(chunk.bytes);
+        };
+        let named = Named::of(note);
+        if chunk.part == 0 {
+            walk.job += 1;
+            walk.start = chunk.at;
+        }
+        let op = ReadOp {
+            slot: 0,
+            generation: walk.job,
+        };
+        let session = named.session;
+        let mut running = walk.crc.start();
+        let keyed = walk.walks.begin(op, chunk.at, true, || session);
+        let folded = keyed.and_then(|(peer, nonces)| {
+            keys.with_data_hash((peer, named.epoch), named.endpoint, nonces, |hash| {
+                walk.walks
+                    .fold(op, chunk.at, chunk.bytes, &mut running, Some(hash))
+            })
+        });
+        if folded.is_none() {
+            walk.walks
+                .fold(op, chunk.at, chunk.bytes, &mut running, None);
+        }
+        if chunk.part + 1 == chunk.parts {
+            let range = walk.start..chunk.at + chunk.bytes.len() as u64;
+            if let Some((peer, nonces)) = session {
+                keys.with_data_hash((peer, named.epoch), named.endpoint, nonces, |hash| {
+                    walk.walks.seal(op, &range, chunk.total, hash)
+                });
+            }
+            let taken = walk.walks.take(op, &range, session);
+            write(
+                result,
+                named.epoch,
+                taken.whole,
+                taken.body_crcs,
+                taken.digests,
+            );
+        }
+        running.finish()
+    }
+}
+
+impl DataKeys for BodyKeys {
+    fn with_data_hash<R>(
+        &self,
+        keyed: (PeerId, u32),
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        BodyKeys::with_data_hash(self, keyed, endpoint, nonces, run)
+    }
+}
+
+/// The checking thread's second source of work: each call folds one chunk of a handed hit under the thread's keys.
+pub(crate) struct Hits {
+    taker: HitTaker,
+    walk: ThreadWalk,
+}
+
+impl Hits {
+    pub(crate) fn new(taker: HitTaker, crc: Crc32c) -> Self {
+        Self {
+            taker,
+            walk: ThreadWalk::new(crc),
+        }
+    }
+}
+
+impl Source for Hits {
+    fn take_one(&mut self, keys: &BodyKeys) -> bool {
+        let walk = &mut self.walk;
+        self.taker.take_one_with(&mut Keyed { walk, keys })
+    }
+}

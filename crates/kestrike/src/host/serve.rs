@@ -97,7 +97,7 @@ use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, DrainStage, Handoff, Keys, Owner, OwnerConfig, PacketPool,
-    Shutdown,
+    PressureRefusals, Shutdown,
 };
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
@@ -124,6 +124,7 @@ pub struct Endpoint<'k, 'm, 'a, T> {
     pub keys: Keys<'k>,
     pub transport: T,
     pub receive: &'m PacketPool<'a>,
+    pub body_check_cpus: Vec<usize>,
 }
 
 /// The custody a failed [`bring_up`] returns. The caller stops a `Driver` directly, a `Volume` after its quiesced
@@ -937,6 +938,7 @@ where
         keys,
         transport,
         receive,
+        body_check_cpus,
     } = endpoint;
     let fault = |text: String, custody| {
         Box::new(Unbrought {
@@ -1024,7 +1026,9 @@ where
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
+        let get_bytes = shaped.and_then(|shaped| shaped.get_bytes);
         let later = Volume::shape_ahead(storage, arena, &disk, counts.depth())
+            .map(|shape| crate::storage::ReadShape { get_bytes, ..shape })
             .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
             .and_then(|charges| charges.total());
         let later = later.unwrap_or(0).saturating_add(budget.later());
@@ -1052,6 +1056,7 @@ where
     // the owner's start below.
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
+        volume.bound_gets(shaped.get_bytes);
     }
     let issued = storage
         .issue_cache()
@@ -1091,6 +1096,14 @@ where
             ));
         }
     };
+    if !body_check_cpus.is_empty()
+        && let Err(error) = owner.check_bodies_on(&body_check_cpus, budget)
+    {
+        return Err(fault(
+            format!("body checks: {error}"),
+            Custody::Owner(Box::new(owner)),
+        ));
+    }
     if owner.install_coverage(fencing).is_err() {
         return Err(fault(
             "coverage: the owner refused the tenure's fencing".to_owned(),
@@ -1181,6 +1194,9 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// attempt is one `write` call that carries the whole line with its line feed. A write
 /// error is neither retried nor reported, and a sink that takes a part of the line is offered the rest no second
 /// time, so the sink may hold a partial line; a tenure that ends before its first safe hit writes no line.
+///
+/// After the last serving turn and before teardown, `serve` makes one attempt to write the tenure's
+/// [`refusal_line`] to `record` if any refusal count is nonzero, in one `write` call.
 pub fn serve<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     mut owner: Owner<'s, 'a, 'm, P, D, T>,
@@ -1208,6 +1224,7 @@ where
         }
     });
     let exit = turns.unwrap_or_else(|_| unwound(&owner, (&mut recorded, &mut *record)));
+    let _ = contain(|| refusals(&owner, &mut *record));
     match teardown(gate, owner, now, patience_us) {
         Ok(shutdown) => Served::Ended {
             exit,
@@ -1568,6 +1585,48 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.failed_reads
     );
     line
+}
+
+/// `refusal_line` formats the tenure's GET refusal counts by cause, or returns `None` while every count is
+/// zero:
+///
+/// ```text
+/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n>
+/// ```
+///
+/// `g` and `a` identify the tenure's generation and epoch. `busy`, `peer`, `table` and `reads` are the fields
+/// of [`PressureRefusals`], and `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport).
+pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Option<String> {
+    let report = owner.serve_report();
+    let PressureRefusals {
+        busy,
+        peer,
+        table,
+        reads,
+    } = report.refused_pressure;
+    let deadline = report.refused_deadline;
+    if [busy, peer, table, reads, deadline] == [0; 5] {
+        return None;
+    }
+    let (generation, epoch) = owner.authority_report().tenure;
+    let (generation, epoch) = (generation.get(), epoch.get());
+    Some(format!(
+        "get-refusals g {generation} a {epoch} busy {busy} peer {peer} table {table} reads {reads} deadline \
+         {deadline}"
+    ))
+}
+
+#[cold]
+fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    record: &mut dyn std::io::Write,
+) {
+    if let Some(mut line) = refusal_line(owner) {
+        line.push('\n');
+        let _ = record.write(line.as_bytes());
+    }
 }
 
 /// `clock_line` formats a held bring-up's clock refusal according to the [`Handover::sink`] record format.

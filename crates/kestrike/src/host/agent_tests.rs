@@ -7635,7 +7635,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         let report = Reader::default()
             .accept(out.report.as_ref().expect(name), reader_key)
             .unwrap();
-        assert_eq!(report.schema, 12, "{name}");
+        assert_eq!(report.schema, 13, "{name}");
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{name}");
         let sealed = VolumeEntry {
@@ -7644,6 +7644,39 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
             ..entry
         };
         assert_eq!(report.entries[1], sealed, "{name}");
+    }
+}
+
+#[test]
+fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_count() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let plain = reporting_status(2).entry.unwrap();
+    for count in [0, 7] {
+        let later = Status {
+            entry: Some(VolumeEntry {
+                holds_refused: Some(count),
+                ..plain
+            }),
+            ..reporting_status(2)
+        };
+        let mut agent = synced(&records, &[reporting_status(1), later]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        assert_eq!(
+            (out.seal_refused, out.entries_refused),
+            (None, 0),
+            "{count}"
+        );
+        let sealed = out.report.as_ref().expect("a report");
+        let report = Reader::default().accept(sealed, reader_key).unwrap();
+        assert_eq!(report.schema, 13);
+        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(shards, [1, 2], "{count}");
+        let carried = VolumeEntry {
+            phase: Some(later.phase),
+            holds_refused: Some(count),
+            ..plain
+        };
+        assert_eq!(report.entries[1], carried, "{count}");
     }
 }
 

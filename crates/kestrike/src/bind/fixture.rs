@@ -574,6 +574,35 @@ pub(crate) fn disk_temp_base() -> PathBuf {
     disk_base(crate::scratch::temp_base(euid()))
 }
 
+/// `owner_dir` creates `path` with each missing parent and leaves `path` at mode 0755 under every umask.
+#[cfg(test)]
+pub(crate) fn owner_dir(path: impl AsRef<Path>) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let path = path.as_ref();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+/// `record_at` writes `bytes` as the whole content of `path` and leaves the file at mode 0600 under every umask.
+#[cfg(test)]
+pub(crate) fn record_at(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(bytes.as_ref())
+}
+
 /// `disk_base` returns `base` when its filesystem type is known and differs from both tmpfs and ramfs. Otherwise,
 /// `disk_base` prepares `$HOME/.tmp/kestrike-disk-scratch` and returns that directory's canonical path.
 ///
@@ -760,11 +789,11 @@ impl Fixture {
             "sys/bus/pci/drivers/vfio-pci",
             "dev/vfio",
             "proc/self",
-            "run",
             "proc/sys/kernel/random",
         ] {
             fs::create_dir_all(fixture.root.join(dir)).unwrap();
         }
+        owner_dir(fixture.state_dir()).unwrap();
         fixture.file(
             "sys/module/vfio/parameters/enable_unsafe_noiommu_mode",
             "Y\n",
@@ -1365,6 +1394,18 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
     fs::write(table.join("anon_inode:[io_uring]"), "").unwrap();
     symlink("anon_inode:[io_uring]", table.join(fd.to_string())).unwrap();
     fixture.file(&format!("proc/{task}/fdinfo/{fd}"), info);
+}
+
+/// What `path` names against `held`, a descriptor a case opened on the file it laid there and keeps open across
+/// the act it tests: whether the name links that file, by device and inode, and the file's link count. A file
+/// system can give a freed inode number to the next file made, so a case that compares a number it read
+/// earlier takes a file laid in the removed one's place for the one it laid; while the descriptor is open the
+/// laid file's number is given to no other file. `None` where the name links no entry or a look fails.
+#[cfg(test)]
+pub(crate) fn laid(path: &Path, held: &File) -> Option<(bool, u64)> {
+    let (named, held) = (fs::symlink_metadata(path).ok()?, held.metadata().ok()?);
+    let same = (named.dev(), named.ino()) == (held.dev(), held.ino());
+    Some((same, held.nlink()))
 }
 
 /// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel

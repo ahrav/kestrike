@@ -139,7 +139,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
 fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_its_trace() {
     assert_eq!(
         CASES.len(),
-        120,
+        119,
         "recorded case count differs from the reviewed count"
     );
     let pairs = paired();
@@ -157,7 +157,7 @@ fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_i
     let twins: Vec<_> = RUNS
         .iter()
         .map(|row| format!("suffix-run-{}-reached", row.0))
-        .filter(|twin| !names_tests::added(twin))
+        .filter(|name| !names_tests::added(name))
         .collect();
     assert_eq!(departed, twins);
     assert_eq!(departed.len(), 26);
@@ -172,7 +172,8 @@ type Further = (&'static str, &'static str, usize, &'static [&'static str]);
 
 const CLOSED_CASES: &[Further] = &[
     ("typecheck", "", 0, &[]),
-    ("safety", "closedSafety", 13, &[]),
+    ("first-entry-on-unit-one-safety", "closedSafety", 13, &[]),
+    ("first-entry-on-unit-two-safety", "closedSafety", 13, &[]),
     (
         "reach-neverClosedReleaseRecovered",
         "neverClosedReleaseRecovered",
@@ -183,6 +184,12 @@ const CLOSED_CASES: &[Further] = &[
         "reach-neverDrainedReleaseRecovered",
         "neverDrainedReleaseRecovered",
         0,
+        &[],
+    ),
+    (
+        "proved-cut-reach-neverDrainedEntryInCheckpoint",
+        "neverDrainedEntryInCheckpoint",
+        11,
         &[],
     ),
     (
@@ -202,6 +209,12 @@ const CLOSED_CASES: &[Further] = &[
         "ClosedReleaseUnclaimed",
         11,
         &["val closedAtGrant = false", "val closedAtReceive = false"],
+    ),
+    (
+        "mutant-capture-starts-behind-the-drain",
+        "DrainedEntryRetained",
+        9,
+        &["action publish = { val barred = false all { not(barred), S::publish, keep } }"],
     ),
     (
         "gate-unread-writes-nothing",
@@ -243,10 +256,16 @@ const ATTEMPT_CASES: &[Further] = &[
         &[],
     ),
     (
-        "mutant-return-asks-no-right",
-        "FreeHoldsNoCommand",
+        "mutant-visit-asks-no-right",
+        "ReturnMeetsNoRight",
         4,
         &["val counted = false"],
+    ),
+    (
+        "mutant-visit-and-return-ask-no-right",
+        "FreeHoldsNoCommand",
+        4,
+        &["val counted = false", "val countedAtReturn = false"],
     ),
     (
         "mutant-right-ends-at-the-first-terminal",
@@ -255,10 +274,10 @@ const ATTEMPT_CASES: &[Further] = &[
         &["val last = true"],
     ),
     (
-        "mutant-return-asks-no-right-and-loses-the-entry",
+        "mutant-right-ends-at-the-first-terminal-and-loses-the-entry",
         "KeptContractKeepsEntry",
-        10,
-        &["val counted = false"],
+        12,
+        &["val last = true"],
     ),
     (
         "mutant-read-asks-no-checksum",
@@ -282,7 +301,7 @@ const ATTEMPT_CASES: &[Further] = &[
         "early-return-serves-no-hit",
         "StaleAttemptServesNoHit",
         13,
-        &["val counted = false"],
+        &["val counted = false", "val countedAtReturn = false"],
     ),
 ];
 
@@ -957,7 +976,7 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         RING_RUNS.len(),
         COMMAND_RUNS.len(),
     );
-    assert_eq!(runs, (33, 5, 11, 1));
+    assert_eq!(runs, (33, 7, 13, 1));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
@@ -1084,16 +1103,14 @@ fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
     );
 }
 
-/// The declaration names one committed trace for each run in the runs' order, with the run's recipe and its count of
-/// steps. `uncertifiedCap` records the uncertified limit 2, and every other run records 4.
 #[test]
 fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_model() {
     let declared = DISPATCH.replay_traces(&replay()).unwrap().unwrap();
     let key = (declared.directory(), declared.key());
     assert_eq!(key, (FIXTURES, "suffix"));
     let runs = RUNS.iter().chain(HANDOFF_RUNS);
-    assert_eq!(declared.traces().len(), 38);
-    assert_eq!(runs.clone().count(), 38);
+    assert_eq!(declared.traces().len(), 40);
+    assert_eq!(runs.clone().count(), 40);
     let mut steps = 0;
     for (trace, (name, recipe, _)) in declared.traces().iter().zip(runs) {
         let recipe = recipe.concat();
@@ -1107,7 +1124,7 @@ fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_mode
         assert_eq!((trace.name(), trace.model()), (*name, "suffix.qnt"));
         assert_eq!(trace.metadata(), &metadata, "{name}");
     }
-    assert_eq!(steps, 463);
+    assert_eq!(steps, 495);
 }
 
 /// The replay's result and its receipt state what each trace ran under and the steps driven of it, in the place of
@@ -1117,7 +1134,7 @@ fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_mode
 fn the_replay_states_what_each_trace_ran_under_and_its_driven_steps() {
     let (member, stated) = DISPATCH.stated(&replay()).unwrap();
     assert_eq!(member, "trace_bounds");
-    assert_eq!(stated.iter().count(), 38);
+    assert_eq!(stated.iter().count(), 40);
     for (trace, own) in [
         (
             "uncertifiedCap",
@@ -1189,7 +1206,6 @@ fn leading(name: &str, own: &[&str]) -> usize {
     states.windows(2).take_while(driven).count()
 }
 
-/// The 463 steps count complete recipes; `leading` counts each trace's driven prefix.
 #[test]
 fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
  {
@@ -1213,18 +1229,21 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
     let manifest = ["lose", "recover", "stopFills", "stopMutations", "transfer"];
     for (trace, driven) in declared.traces().iter().zip(&steps) {
         let taken = match trace.name() {
-            "handoffSealed" | "appenderWrap" => [&own[..], &manifest].concat(),
+            "handoffSealed"
+            | "handoffOnEarlierPublish"
+            | "handoffPassUnderWay"
+            | "appenderWrap" => [&own[..], &manifest].concat(),
             _ => own.to_vec(),
         };
         let leading = leading(trace.name(), &taken);
         assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
     }
-    assert_eq!(Integer::sum(&steps), Some(Integer::from(276usize)));
+    assert_eq!(Integer::sum(&steps), Some(Integer::from(308usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
-    for (actions, held) in [(276, true), (277, false), (463, false), (194, false)] {
+    for (actions, held) in [(308, true), (309, false), (495, false), (228, false)] {
         let log = format!(
-            "core replay: traces=38 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
+            "core replay: traces=40 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
         );
         let judged = judge(&DISPATCH, &replay, &log, &zero, &session);
         let refused = "suffix-replay: core replay failed or reported no agreement";

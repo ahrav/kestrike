@@ -346,9 +346,6 @@ pub(super) struct Command<'a> {
     pub(super) buffer: Option<Buffer<'a>>,
     /// `Failed` terminals after which this command's write was staged again, at most `metadata_retries`.
     pub(super) failures: u32,
-    /// While the bootstrap runs, an accepted `submit` clears the stamp, and the first deadline check in a tick whose
-    /// `pick_drained` holds, with a sample at or above the highest the bootstrap observed (`sample_floor`), fills it
-    /// once.
     stamp: Sample,
     /// The turn whose pattern fills this read's range: 0 until [`Command::reread`] stages the read again.
     turn: u8,
@@ -2202,7 +2199,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             )
         });
         let read = (&read[..to], self.metadata.copies.root_read);
-        match elsewhere(self.crc, &self.metadata.area, read, from, framed, committed) {
+        match elsewhere(self.crc, &self.metadata.area, read, from, framed, label) {
             Elsewhere::Clear => None,
             Elsewhere::Found(_, Ok(format)) if Some(format) == own => {
                 Some(MetadataOutcome::FormatMismatch)

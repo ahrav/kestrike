@@ -216,7 +216,9 @@ use super::dataplane::{
     start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
-use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified, unmarked, unreset};
+use super::ena::{
+    EnaPort, PortError, PortReading, Unclosed, identified, unkept, unmarked, unreset,
+};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo};
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
@@ -992,7 +994,7 @@ pub(crate) trait Stages<P: Platform> {
     fn pin(&mut self, arena: &BufferArena<P>) -> Result<bool, PinError>;
     /// Ends the ring with every pin when `ring`; otherwise ends the arena's pin alone.
     fn unpin(&mut self, arena: &BufferArena<P>, ring: bool);
-    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The claim is of the network function alone: it refuses an inventory that records a storage controller beside it. A caller that claims over the network function's record alone and starts over an inventory that records a controller leaves that controller to its caller's stage: under the claim the release makes no stop of it. The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
+    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The claim is of the network function alone: it refuses an inventory that records a storage controller beside it. A caller that claims over the network function's record alone and starts over an inventory that records a controller leaves that controller to its caller's stage: under the claim the release makes no stop of it. The hardware runner alone claims the network function beside a recorded controller (`stopped_or_held` of `net/ena_hardware_tests.rs`): its cases hold the pages until the network function's stop has answered, and the controller's stop is its stage's own, which a start refused ahead of that stage's attach does not ask. The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
     ///
     /// # Errors
     ///
@@ -1261,6 +1263,7 @@ impl<P: Platform> Stages<P> for Native {
         let lacks = [
             unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK),
             unreset(sys::ENA_PROBE_MARKED, sys::ENA_PROBE_MARK),
+            unkept(sys::ENA_START_MARKED, sys::ENA_START_MARK),
         ];
         for line in lacks.iter().flatten() {
             self.note(line, echo);
