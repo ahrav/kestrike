@@ -6,8 +6,9 @@
 //!   serves over its in-memory link alone.
 //! - ONE-ARMING: [`arming`] installs one [`Armed`] on a thread, and the guard it returns removes that value on
 //!   drop.
-//! - HELD-BEFORE-PREEMPT: [`Hold::park`] sends `held` only after it created `cell-cut-went.<ordinal>`, and
-//!   waits for the former owner's word only after the send succeeds.
+//! - HELD-BEFORE-REGISTER: the driver's wrapper calls [`Hold::park`] ahead of the submit of the successor's Register,
+//!   so the volume lists no registration of the successor while the hold stands. `park` sends `held` only after it
+//!   created `cell-cut-went.<ordinal>`, and waits for the former owner's word only after the send succeeds.
 //! - OWN-RUN-WORD: a datagram releases a hold or starts a client's burst only where its bytes are [`word`] for
 //!   the receiver's own run and cycle.
 //! - ONE-READ: a thread that holds an arming takes the shape, the PUT cap and the fills from it, so one start
@@ -266,7 +267,7 @@ fn hold_of(
     Ok(Some(Rc::new(Hold {
         socket,
         tell: parked.tell,
-        wait: Duration::from_millis(parked.wait_ms.clamp(1, 900)),
+        wait: Duration::from_millis(parked.wait_ms.clamp(1, 2_000)),
         dir: dir.to_owned(),
         ordinal,
         named: named.clone(),

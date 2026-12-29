@@ -9,11 +9,14 @@ use super::super::super::cell::ops::{Class, Op, Outcome, Request, content};
 use super::super::super::cell::shape::{Record, Values};
 use super::super::super::cell::tools::sha256_of;
 use super::super::ops::{Stage, limits};
+use super::super::relay::Sampled;
 use super::super::sizing::CUT_BOUNDS;
 use super::judge::{Cut, Evidence, Judged, Verdict, judge, most_lost};
 use super::load::{Ended, FORM, Line, Profile, Sent, read_as};
 use super::ring::{At, ENTRIES, Held, Kind, LEN, Named, Ring, Stated, UNSET};
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
+use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
 use crate::host::plan::SUFFIX;
 use crate::net::owner_tests::packet_arena;
 use crate::net::{
@@ -21,7 +24,11 @@ use crate::net::{
     Received, Status,
 };
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
-use crate::storage::{CommandToken, Completion, DeviceStatus, PoolKind, ReservationLimits};
+use crate::storage::device::sim::{Mode, SCRIPT, SimConfig, StatusForm, sim};
+use crate::storage::{
+    CommandToken, Completion, DeviceStatus, Disk, LineagePreempt, PoolKind, ReservationCommand,
+    ReservationLimits, gate_fixture,
+};
 
 const DONE: DeviceStatus = DeviceStatus::Nvme(0);
 const PREEMPTED: DeviceStatus = DeviceStatus::Nvme(0x4000 | (0x1b << 1));
@@ -916,6 +923,65 @@ fn a_hold_writes_the_went_record_that_the_judge_reads() {
     let went = std::fs::read_to_string(setup.state.join("cell-cut-went.1")).unwrap();
     let read = super::commands::stated_by(&went, "by");
     assert_eq!(read, Ok((named(), "signal".to_owned())));
+}
+
+/// A successor held behind its Register stands in the former owner's next Report, which retires that owner ahead of
+/// its full table. The Report that a takeover takes first is held by nothing.
+#[test]
+fn a_hold_parks_at_the_register_and_a_preempt_behind_it_parks_no_second_time() {
+    let setup = owner_setup();
+    let teller = UdpSocket::bind("127.0.0.1:0").unwrap();
+    teller.set_nonblocking(true).unwrap();
+    let tell = teller.local_addr().unwrap();
+    let text = format!(
+        r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{RATED},"hold":{{"bind":"127.0.0.1:0","tell":"{tell}","wait_ms":1}}}}"#
+    );
+    std::fs::write(setup.state.join(super::ARMING), text).unwrap();
+    let _armed = super::armed_in(&setup.state, 1, &named()).unwrap();
+    let arena = gate_fixture::arena();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = buffer.range(4096).unwrap();
+    let config = SimConfig {
+        seed: 7,
+        capacity: 1 << 18,
+        queue_depth: 4,
+        max_transfer: 4096,
+        form: StatusForm::Kernel,
+        mode: Mode::Direct,
+        script: SCRIPT,
+    };
+    let mut disk = Sampled::new(sim(config).0);
+    let mut held = |command| {
+        // SAFETY: The simulated driver takes no reservation command, so it keeps neither `memory` nor the token.
+        let submitted =
+            unsafe { disk.submit_reservation(CommandToken::from_raw(1), command, memory) };
+        assert!(submitted.is_err(), "{submitted:?}");
+        let mut taken = [0; 16];
+        let heard = teller.recv_from(&mut taken).ok();
+        heard.map(|(len, _)| taken[..len].to_vec())
+    };
+    let own = gate_fixture::own();
+    let former = Pair {
+        exhid: Exhid::new([2; 16]).unwrap(),
+        key: Key::new(Epoch::new(1).unwrap(), Incarnation::new(2).unwrap()),
+    };
+    let entries = [(1, true, former), (2, false, own)].map(|(cntlid, holder, pair)| Registrant {
+        cntlid,
+        holder,
+        pair,
+    });
+    let report = Report {
+        submitted_at: 0,
+        rtype: ReservationType::ExclusiveAccess,
+        regctl: 2,
+        entries: &entries,
+    };
+    let bounds = gate_fixture::bounds_of(gate_fixture::limits());
+    let preempt = LineagePreempt::resolve(&report, &[former], &[former], own, &bounds).unwrap();
+    assert_eq!(held(ReservationCommand::Report { not_before: 0 }), None);
+    let register = ReservationCommand::Register { new: own.key };
+    assert_eq!(held(register), Some(b"held r 3".to_vec()));
+    assert_eq!(held(ReservationCommand::PreemptLineage(preempt)), None);
 }
 
 /// `cut_check` over the files of one kill: 0 for a pass, 1 for a failure, 3 for a void record and 2 for an
