@@ -397,16 +397,25 @@ fn thp(case: &str) {
 /// behind the `EINVAL` and accept the refusal, and the census requires that answer unconsumed.
 /// The range is a whole number of base pages and one base page longer than a 2 MiB hugepage, so a
 /// binding that cuts the length at a hugepage, or rounds it, gives the script another length.
+///
+/// # Panics
+///
+/// Where `case` names no scripted case of the advice, ahead of any mapping: a name that matched no
+/// row would otherwise return with no call made and count as witnessed.
 fn dont_fork(case: &str) {
+    let codes: &[i32] = match case {
+        "dont-fork-success" => &[0],
+        "dont-fork-refused" => &[libc::EINVAL],
+        other => panic!("{other} names no scripted case of the fork advice"),
+    };
     let len = (2 << 20) + LinuxPlatform.page_size().unwrap();
     let base = LinuxPlatform.map_inaccessible(len).unwrap();
-    for (name, errno, expected) in [
-        ("success", 0, Ok(())),
-        ("refused", libc::EINVAL, Err(OsCode(libc::EINVAL))),
-    ] {
-        if format!("dont-fork-{name}") != case {
-            continue;
-        }
+    for &errno in codes {
+        let expected = if errno == 0 {
+            Ok(())
+        } else {
+            Err(OsCode(errno))
+        };
         let begun = Instant::now();
         let advice = Call::Advice(base.as_ptr() as usize, len, libc::MADV_DONTFORK);
         let _installed = install(vec![
@@ -421,7 +430,10 @@ fn dont_fork(case: &str) {
         ]);
         // SAFETY: base names the live mapping's original base and extent.
         let observed = unsafe { LinuxPlatform.advise_dont_fork(base, len) };
-        assert_eq!(observed, expected, "{name}: the kernel's own answer");
+        assert_eq!(
+            observed, expected,
+            "{case}, errno {errno}: the kernel's own answer"
+        );
         census(&[advice], &[], 1);
         assert!(begun.elapsed() < DEADLINE);
     }
@@ -565,6 +577,11 @@ fn dont_fork_success_gives_one_advice_over_the_callers_range() {
 #[test]
 fn dont_fork_refusal_returns_the_kernels_code_and_asks_no_control_path() {
     dont_fork("dont-fork-refused");
+}
+#[test]
+#[should_panic(expected = "names no scripted case of the fork advice")]
+fn dont_fork_fails_a_name_that_no_scripted_case_bears() {
+    dont_fork("dont-fork-refusal");
 }
 
 #[test]
