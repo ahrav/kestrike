@@ -1678,6 +1678,8 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         None,
         Frozen,
         Revived,
+        /// The invalidation's timeout is recorded behind the activation.
+        Late,
         Surfaced,
         /// The one invalidation of the key is recovery evidence and no live
         /// request, so the fact row is left to the rules that hold without it.
@@ -1707,6 +1709,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         (Edit::None, Ok((0, 0, 0))),
         (Edit::Frozen, Ok((0, 0, 0))),
         (Edit::Revived, Err(Some(revived))),
+        (Edit::Late, Err(Some(revived))),
         (Edit::Surfaced, Err(Some(revived))),
         (Edit::Uninvalidated, Ok((1, 1, 0))),
         (Edit::Bound, Err(Some(unserved))),
@@ -1750,14 +1753,19 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         if edit == Edit::Uninvalidated {
             open.set_evidence(RECOVERED);
         }
-        s.close(open, Some(timed_out));
+        let late = if edit == Edit::Late {
+            Some(open)
+        } else {
+            s.close(open, Some(timed_out));
+            None
+        };
         s.by_client(None);
         if edit == Edit::Replaced {
             let open = s.begin_publish(K, B, BODY, None);
             s.close(open, Some(timed_out));
         }
         match edit {
-            Edit::None | Edit::Revived | Edit::Surfaced | Edit::Uninvalidated => {
+            Edit::None | Edit::Revived | Edit::Late | Edit::Surfaced | Edit::Uninvalidated => {
                 s.fact(RECOVERED, K, A, excluded);
             }
             Edit::Frozen => s.exclusion(RECOVERED, K, A, 1),
@@ -1781,6 +1789,9 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             s.damaged(RECOVERED, Some(1));
         }
         s.activate(RECOVERED, Some(t1), Some(cut));
+        if let Some(open) = late {
+            s.close(open, Some(timed_out));
+        }
         if edit == Edit::Behind {
             s.fact(RECOVERED, K, A, excluded);
         }
@@ -1788,7 +1799,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         let mut broke = captured;
         match edit {
             Edit::Surfaced => broke = hit(&mut s, K, A),
-            Edit::Revived | Edit::BothRestored => {
+            Edit::Revived | Edit::Late | Edit::BothRestored => {
                 broke = s.restore(K, A, cut);
                 hit(&mut s, K, A);
             }
