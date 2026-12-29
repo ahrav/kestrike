@@ -969,7 +969,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let receive = pooled.pool(PoolKind::ReceiveWrite);
         let small = pooled.pool(PoolKind::ReceiveSmall);
         let (buffers, needed) = (
-            (receive.count - receive.retired) + (small.count - small.retired),
+            (receive.count - receive.retired).saturating_add(small.count - small.retired),
             composed.fill_records.saturating_add(1),
         );
         if (buffers as usize) < needed {
@@ -2235,12 +2235,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &self.clock.report.absent
     }
 
-    /// Buffers of the arena's read-response and receive-write pools that are not free: held by reads, fills,
-    /// leases or the device, quarantined, or retired.
     pub fn held_buffers(&self) -> u32 {
         let pools = self.arena.pools();
         pools.pool(PoolKind::ReadResponse).not_free()
             + pools.pool(PoolKind::ReceiveWrite).not_free()
+            + pools.pool(PoolKind::ReceiveSmall).not_free()
     }
 
     /// The read path's shape: the record chunk, the read-response buffers, the device's largest transfer, the largest admissible local header and the operation records.
