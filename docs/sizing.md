@@ -944,15 +944,18 @@ bytes reads it in two commands of 131,072 bytes. A volume of 16,000
 operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
 bytes and reads it in one command, as an owner with no stated rate does. The
 table's shares, the gets and the puts are those of whole buffers at each
-count, so a read's further commands take read commands that stand free and
-wait where none does.
+count, so a read's commands take read commands that stand free. A read that
+finds fewer free than it has commands waits until it finds them all, the reads
+that come later wait behind it, and its commands leave one behind another.
 
 A put writes by the same cut: a record of more than 131,072 bytes leaves in
-write commands of 65,536 bytes on this volume, each once its own fragments are
-in and checked, and the one with the record's header leaves last. A body of
-253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
-with fragment 16 and its last with fragment 32, where its one write would
-leave. So each command of a get lies inside one write command. The writes
+write commands of 65,536 bytes on this volume. They wait in the owner until
+the record's last fragment is in and checked, and then leave one behind
+another, the one with the record's header last. A body of 253,888 bytes
+arrives in 32 fragments, 8 to a command, and its four writes leave with
+fragment 32, where its one write would leave. A put that finds no free write
+buffer for its next part sends the parts it holds at once. So each command of
+a get lies inside one write command. The writes
 take no read slot, and a turn of the owner submits at most 16 of them where
 one command carries a whole record and a turn submits 8.
 
@@ -1564,9 +1567,9 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 95,123,372 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 95,125,292 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,720,108;
+stages and the capture's side list, where one on `ebs` charges 58,720,684;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

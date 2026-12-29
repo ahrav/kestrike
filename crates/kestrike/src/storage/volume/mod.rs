@@ -387,4 +387,4 @@ pub use report::{
 };
 pub use touches::ReadCount;
 pub use write::WriteProgress;
-pub(crate) use write::WriteSet;
+pub(crate) use write::{GATHERED, WriteSet};

@@ -112,6 +112,7 @@ pub(super) struct Plan {
     read_windows: u32,
     write_max: u32,
     write_part: u32,
+    gathers: bool,
     max_chunks: u32,
     max_units: u32,
     write_sets: u32,
@@ -135,8 +136,8 @@ pub(super) struct Plan {
     lends_large: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
-    /// `Lending::bytes` and `Lending::new` use the same pair: total fill records across all index shards, then piece count.
-    lending: (usize, usize),
+    /// `Lending::bytes` and `Lending::new` use the same words: total fill records across all index shards, the piece count of a run, then whether the volume gathers a record's parts.
+    lending: (usize, usize, bool),
 }
 
 impl Plan {
@@ -399,6 +400,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) write_max: u32,
     /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists).
     pub(super) write_part: u32,
+    /// Whether a record that leaves in parts keeps them in its fill until its last byte is in: the row's `side_by_side`, where a part is shorter than the largest write command and a record has at most [`GATHERED`](super::write::GATHERED) of them.
+    pub(super) gathers: bool,
     /// `pass_run` caps each checkpoint-unit command at
     /// `max(1, min(maintenance buffer length, geometry.max_transfer(), io.bulk_room()) / UNIT_LEN)` units.
     pub(super) pass_run: u32,
@@ -647,6 +650,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 read_windows,
                 write_max,
                 write_part,
+                gathers,
                 max_chunks,
                 max_units,
                 write_sets,
@@ -774,6 +778,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_windows,
             write_max,
             write_part,
+            gathers,
             pass_run,
             journal_run,
             max_chunks,
@@ -821,7 +826,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ]
             .into_boxed_slice(),
             writes: Records::new(write_sets),
-            lending: super::write::Lending::new(write_sets, lending.0, lending.1),
+            lending: super::write::Lending::new(write_sets, lending),
             write_join: storage.write_join,
             segment_end: 0,
             sent_end: 0,
@@ -1097,13 +1102,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             asked => asked.min(most),
         });
         let listed = write_join == 0 || lends_large || pages_out.is_some();
+        let parts = write_max.div_ceil(write_part) as usize;
+        let gathers = row.side_by_side && (2..=super::write::GATHERED).contains(&parts);
+        let longest = if gathers { write_part } else { write_max };
         let lending = (
             composed.fill_records,
-            super::write::Lending::pieces(write_max, chunk_len, listed),
+            super::write::Lending::pieces(longest, chunk_len, listed),
+            gathers,
         );
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
-            super::write::Lending::bytes(write_sets, lending.0, lending.1),
+            super::write::Lending::bytes(write_sets, lending),
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
             (places_of(read_ops, composed.read_ahead, composed.tail_slots > 0) as usize)
                 .saturating_mul(size_of::<Places<'a>>() + size_of::<Box<Places<'a>>>()),
@@ -1202,6 +1211,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_windows,
             write_max,
             write_part,
+            gathers,
             max_chunks,
             max_units,
             write_sets,

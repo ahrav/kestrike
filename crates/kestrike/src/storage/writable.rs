@@ -22,6 +22,7 @@
 //! An object of several extents streams each extent's record in order, each extent's locator read from its sequence's block under a quiet pool gate try, a later extent's once the previous extent's header segment was accepted; a busy gate refuses `TableFull`.
 //! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of `S` bytes, the length of the volume's write command, or the length its read commands meet (READ-EDGES in the volume's `read` module) where a record of one extent leaves as lists: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
 //! The first segment's buffer holds the header's bytes and the extent's first payload bytes and stays staged until the extent's last payload byte arrives; each later segment's buffer submits once it is full or the record is complete, so the fill holds at most two buffers outside the table.
+//! SIDE-BY-SIDE: on a volume that gathers a record's parts (`WriteCut::gathers`), a full later segment waits in the fill for that last byte, and the segments then submit one behind another in the order of their places, the first one last. The fill holds at most `GATHERED` buffers outside the table there. A later segment that finds no receive-write buffer sends the full ones ahead of its wait, so their buffers return at their terminals.
 //! [`Owner::start`](crate::net::Owner::start) refuses a receive-write pool that the first segments of its fills can occupy whole, because a later segment takes its buffer from that pool.
 //! Copying folds each chunk's crc32c, over its record-aligned window, with the volume's mechanism, and stores it in the first buffer's chunk table.
 //! For an input of at least `DERIVE_MIN` bytes that [`WritableFill::receive_verified`] takes with its verified crc32c, the fill copies each run of the input within one chunk that is at least as long as the input after it and derives that run's register from the crc32c; the chunk checksums it stores are the ones the fold stores.
@@ -123,7 +124,7 @@ use super::record::{
 use super::reserve::ReserveError;
 use super::row::FillFailure;
 use super::tables::Naming;
-use super::volume::{Volume, WriteProgress, WriteSet};
+use super::volume::{GATHERED, Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
 /// Refusals of a FILL's reservation. Every variant that [`FillAttempt::reserve_storage`], [`FillAttempt::promise_storage`] or [`PlacingFill::reserve_storage`] returns consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed. The two history causes are the answers of [`Storage::admits_fill_record`], which a placement of several extents asks ahead of its shard hold, and `HistoryFull` is the answer of [`Storage::admits_prepare`] as well, which a PUT's first PREPARE asks ahead of its claim, alone: those calls hold no attempt and claim nothing, so their caller ends the attempt or the placement it holds, and no storage-level fill returns either.
@@ -362,6 +363,8 @@ struct Staging<'a> {
     first: First<'a>,
     /// The later segment being filled, or full and waiting for its submit.
     current: Option<Buffer<'a>>,
+    /// SIDE-BY-SIDE: the full later segments ahead of `current` that wait for the extent's last payload byte, segment `n` at `n - 1`.
+    gathered: [Option<Buffer<'a>>; GATHERED - 2],
     /// The segment holding the last payload byte received; 0 before the first.
     /// A staged `current` buffer is this segment's.
     index: u64,
@@ -370,7 +373,8 @@ struct Staging<'a> {
     /// The payload byte where `chunk` ends; unchanged once every chunk is folded.
     chunk_end: u64,
     running: RunningCrc,
-    lent: [Run; 2],
+    /// The lent run of each segment by [`Cut::run`].
+    lent: [Run; GATHERED],
     /// The chunk checksum words of a header segment that left with pieces owed.
     sums: [u32; SUMS],
 }
@@ -396,11 +400,12 @@ impl<'a> Staging<'a> {
             locator,
             first: First::Filling(first),
             current: None,
+            gathered: [const { None }; GATHERED - 2],
             index: 0,
             chunk: 0,
             chunk_end: layout.chunk(0).map_or(0, |range| range.end),
             running: crc.start(),
-            lent: [Run::default(); 2],
+            lent: [Run::default(); GATHERED],
             sums: [0; SUMS],
         }
     }
@@ -1307,7 +1312,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let start = self.received - self.extent.offset;
         let header = layout.header_bytes() as u64;
         let (index, end) = (staging.index, cut.end(&layout, staging.index));
-        let kind = usize::from(index > 0);
+        let kind = cut.run(index);
         let run = staging.lent[kind];
         let at = header + start - cut.start(index);
         let reaches = run.len > 0 && u64::from(run.at + run.len) == at;
@@ -1409,7 +1414,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             unreachable!("the first fragment staged the fill")
         };
         let within = (at - cut.start(index)) as u32;
-        let kind = usize::from(index > 0);
+        let kind = cut.run(index);
         let (set, run) = (staging.set, staging.lent[kind]);
         if run.len > 0 && run.at + run.len != within {
             return self.copy_lent(volume, piece, checksum, budget);
@@ -1417,7 +1422,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if index > 0 && staging.current.is_none() {
             match volume.acquire_write_buffer() {
                 Ok(buffer) => staging.current = Some(buffer),
-                Err(_) => return Err((piece, ReceiveError::PoolExhausted)),
+                Err(_) => return Err((piece, self.without_buffer(volume, budget))),
             }
         }
         staging.index = index;
@@ -1709,8 +1714,13 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             if index > 0 && staging.current.is_none() {
                 match volume.acquire_write_buffer() {
                     Ok(buffer) => staging.current = Some(buffer),
-                    Err(_) if taken == 0 => return Err(ReceiveError::PoolExhausted),
-                    Err(_) => break,
+                    Err(_) => {
+                        let refusal = self.without_buffer(volume, budget);
+                        if taken == 0 {
+                            return Err(refusal);
+                        }
+                        break;
+                    }
                 }
             }
             staging.index = index;
@@ -1764,6 +1774,27 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
         }
         Ok(taken)
+    }
+
+    /// The refusal of a later segment that finds no receive-write buffer. The gathered segments leave ahead of it, so their buffers return at their terminals: fills that kept them while each waits for another's would hold the pool for ever.
+    #[cold]
+    #[inline(never)]
+    fn without_buffer<D: Disk>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        budget: &mut WorkBudget,
+    ) -> ReceiveError {
+        let checked = self.stated == self.checked || self.ahead == Some(true);
+        if checked
+            && let Some(staging) = self.staging.as_mut()
+            && staging.gathered.iter().any(Option::is_some)
+        {
+            let layout = &self.extent.layout;
+            // A refused segment stays gathered, and the next call tries it again.
+            let _ = submit_gathered(staging, &mut self.reservation, volume, layout, budget);
+            let _ = volume.ring();
+        }
+        ReceiveError::PoolExhausted
     }
 
     /// The locator of extent `index`: the reservation's own for an object of
@@ -1887,6 +1918,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 #[derive(Clone, Copy)]
 struct Cut {
     segment: u64,
+    gathers: bool,
 }
 
 impl Cut {
@@ -1896,6 +1928,15 @@ impl Cut {
         let units = layout.record_units() as u32;
         Cut {
             segment: u64::from(volume.cut().command_len(units, whole)),
+            gathers: volume.cut().gathers(units, whole),
+        }
+    }
+
+    /// The lent run of segment `index`: its own where the fill gathers segments, else the header's or the one that every later segment takes in turn.
+    fn run(&self, index: u64) -> usize {
+        match self.gathers {
+            true => index as usize,
+            false => usize::from(index > 0),
         }
     }
 
@@ -1963,6 +2004,39 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     lent.len = 0;
     reservation.mark_written();
     Ok(())
+}
+
+/// Submits the gathered segments in the order of their places and returns whether it submitted one. At the first refusal that segment and the ones behind it stay gathered.
+fn submit_gathered<'s, 'a, P: Platform, D: Disk>(
+    staging: &mut Staging<'a>,
+    reservation: &mut ExtentReservation<'s, P>,
+    volume: &mut Volume<'s, 'a, P, D>,
+    layout: &RecordLayout,
+    budget: &mut WorkBudget,
+) -> Result<bool, ReceiveError> {
+    let place = (staging.set, staging.locator);
+    let mut sent = false;
+    for (at, gathered) in staging.gathered.iter_mut().enumerate() {
+        let Some(buffer) = gathered.take() else {
+            continue;
+        };
+        let run = at + 1;
+        let segment = (buffer, &mut staging.lent[run], run);
+        if let Err((buffer, refusal)) = submit_segment(
+            place,
+            reservation,
+            volume,
+            layout,
+            segment,
+            run as u64,
+            budget,
+        ) {
+            *gathered = Some(buffer);
+            return Err(refusal);
+        }
+        sent = true;
+    }
+    Ok(sent)
 }
 
 fn unlisted(refusal: super::device::Refusal) -> bool {
@@ -2118,17 +2192,31 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     let complete = received == layout.payload_len() && (!owed || (ahead && carries));
     // At `staging.index == 0`, `flush` preserves `staging.current` because the boundary belongs to the first segment.
     let later = staging.index > 0 && at == cut.end(layout, staging.index);
+    // SIDE-BY-SIDE: a full segment waits for the payload's last byte, when the header's segment leaves too, and holds no command of the volume meanwhile.
+    if later && cut.gathers && received < layout.payload_len() {
+        if let Some(full) = staging.current.take() {
+            staging.gathered[staging.index as usize - 1] = Some(full);
+        }
+        return Ok(());
+    }
     if later && staging.current.is_some() && owed && !ahead {
         return Err(ReceiveError::Owed);
     }
     let mut sent = false;
+    if later {
+        sent = submit_gathered(staging, reservation, volume, layout, budget)?;
+    }
     if later && let Some(current) = staging.current.take() {
         if let Err((current, refusal)) = submit_segment(
             (staging.set, staging.locator),
             reservation,
             volume,
             layout,
-            (current, &mut staging.lent[1], 1),
+            (
+                current,
+                &mut staging.lent[cut.run(staging.index)],
+                cut.run(staging.index),
+            ),
             staging.index,
             budget,
         ) {

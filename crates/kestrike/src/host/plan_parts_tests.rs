@@ -10,6 +10,7 @@ use super::{
 use crate::host::Exit;
 use crate::net::RequestId;
 use crate::net::owner_tests::OWNER;
+use crate::storage::device::sim::Captured;
 use crate::storage::{Operation, PoolKind};
 
 fn stated(operations: u64, bytes: u64) -> Config {
@@ -262,6 +263,68 @@ fn uploads_at_once(config: &Config, each: usize) -> (Vec<(u32, usize)>, usize) {
     let ended = lanes.iter().flatten().map(|(_, end)| *end);
     let published = ended.filter(|end| *end == Some(UploadOutcome::Published));
     (writes, published.count())
+}
+
+/// Sixteen uploads of the `LARGE` object, eight of each client, over a device that ends every command of a round: for each record, the parts of other records that stand between its first and its last in the order of the queue.
+fn parts_between_uploads() -> Vec<usize> {
+    let config = stated(256_000, 4_000_000_000);
+    let plan = planned(&config).expect("the configuration plans");
+    SLOTS.set(Some(17));
+    LIMITS.set(Some(config.limits));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0xC3_u8; LARGE];
+    type Lane = (Upload, Option<UploadOutcome>);
+    let mut lanes: [Vec<Lane>; 2] = std::array::from_fn(|_| (0..8).map(|_| (None, None)).collect());
+    let mut queue: Vec<u64> = Vec::new();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (lane, (upload, end)) in lanes[peer].iter_mut().enumerate() {
+                if end.is_none() {
+                    let key = object_key((peer * 8 + lane) as u8 + 1);
+                    *end = put(client, upload, (key, 0), &object, round.now).0;
+                }
+            }
+        }
+        let capture = round.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        queue = (capture.events.iter())
+            .filter_map(|event| match event {
+                Captured::Submitted {
+                    operation: Operation::Write,
+                    device,
+                    ..
+                } if [65_536, 61_440].contains(&device.byte_len()) => Some(device.start()),
+                _ => None,
+            })
+            .collect();
+        if lanes.iter().flatten().all(|(_, end)| end.is_some()) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    let ended = lanes.iter().flatten().map(|(_, end)| *end);
+    assert!(ended.eq([Some(UploadOutcome::Published); 16]));
+    // A record's four parts adjoin, and no two records share a byte: the parts in the order of their places are the records.
+    let mut places: Vec<(u64, usize)> = (queue.iter().copied()).zip(0..).collect();
+    places.sort_unstable();
+    assert_eq!(places.len(), 64, "premise: four parts a record");
+    (places.chunks(4))
+        .map(|parts| {
+            assert_eq!(parts[3].0 - parts[0].0, 3 * 65_536, "one record's parts");
+            let order = parts.iter().map(|(_, at)| *at);
+            order.clone().max().unwrap() - order.min().unwrap() - 3
+        })
+        .collect()
+}
+
+/// The volume joins a record's parts where no command of 16,384 bytes or more stands between them.
+#[test]
+fn sixteen_uploads_at_once_each_write_their_four_parts_one_behind_another() {
+    assert_eq!(parts_between_uploads(), vec![0; 16]);
 }
 
 /// A record of 63 units is three commands of 65,536 bytes and one of 61,440 where the stated rates afford four, and one of 258,048 where they afford one. The 61 write slots and the one metadata slot hold every part, so 62 of the 64 parts of 16 uploads stand at the device and the 128 read slots stay with the hits.

@@ -80,8 +80,16 @@ pub(crate) struct WriteSet {
     pub(crate) generation: u64,
 }
 
+/// The commands of the longest record whose parts a fill gathers.
+pub(crate) const GATHERED: usize = 4;
+
+/// The runs of a gathered record's third and fourth parts, beside the two of its [`Pair`].
+type Further<'a> = [ListRun<'a>; GATHERED - 2];
+
 pub(super) struct Lending<'a> {
     pairs: Box<[Pair<'a>]>,
+    /// One entry for each pair on a volume that gathers, and none on another.
+    further: Box<[Further<'a>]>,
     of: Box<[u16]>,
     live: u32,
     /// The storage's count of fills that ended without their volume, as the last walk read it: while it stands, no pair's fill has ended.
@@ -119,16 +127,21 @@ impl Lending<'_> {
         }
     }
 
-    pub(super) fn bytes(write_sets: u32, fills: usize, pieces: usize) -> usize {
+    pub(super) fn bytes(write_sets: u32, (fills, pieces, gathers): (usize, usize, bool)) -> usize {
         let pairs = Self::pairs(fills, pieces);
         let run = ListRun::heap_bytes(pieces);
         let slots = Self::slots(write_sets, pairs);
+        let further = match gathers {
+            true => size_of::<Further<'_>>().saturating_add(run.saturating_mul(GATHERED - 2)),
+            false => 0,
+        };
+        let pair = size_of::<Pair<'_>>().saturating_add(run.saturating_mul(2));
         pairs
-            .saturating_mul(size_of::<Pair<'_>>().saturating_add(run.saturating_mul(2)))
+            .saturating_mul(pair.saturating_add(further))
             .saturating_add(slots.saturating_mul(size_of::<u16>()))
     }
 
-    pub(super) fn new(write_sets: u32, fills: usize, pieces: usize) -> Self {
+    pub(super) fn new(write_sets: u32, (fills, pieces, gathers): (usize, usize, bool)) -> Self {
         let pair = || Pair {
             runs: [
                 ListRun::with_capacity(pieces),
@@ -137,8 +150,11 @@ impl Lending<'_> {
             set: None,
         };
         let pairs: Box<[Pair<'_>]> = (0..Self::pairs(fills, pieces)).map(|_| pair()).collect();
+        let further = pairs.iter().filter(|_| gathers);
+        let further = further.map(|_| std::array::from_fn(|_| ListRun::with_capacity(pieces)));
         let slots = Self::slots(write_sets, pairs.len());
         Lending {
+            further: further.collect(),
             pairs,
             of: vec![NO_PAIR; slots].into_boxed_slice(),
             live: 0,
@@ -153,10 +169,19 @@ impl<'a> Lending<'a> {
         (self.pairs.get(pair)?.set == Some(set)).then_some(pair)
     }
 
+    /// Run `run` of `pair`: a gathered record's part by its index, and of another record the header's run and the later one.
+    fn run(&mut self, pair: usize, run: usize) -> &mut ListRun<'a> {
+        match run.checked_sub(2) {
+            None => &mut self.pairs[pair].runs[run],
+            Some(further) => &mut self.further[pair][further],
+        }
+    }
+
     fn release(&mut self, pair: usize) {
+        let further = self.further.get_mut(pair).into_iter().flatten();
         let held = &mut self.pairs[pair];
         if let Some(set) = held.set.take() {
-            held.runs.iter_mut().for_each(ListRun::clear);
+            held.runs.iter_mut().chain(further).for_each(ListRun::clear);
             self.of[set.slot as usize] = NO_PAIR;
             self.live -= 1;
         }
@@ -304,6 +329,7 @@ pub(crate) struct WriteCut {
     join: u32,
     pages_out: Option<u32>,
     lends_large: bool,
+    gathers: bool,
     part: u32,
     max: u32,
 }
@@ -320,6 +346,11 @@ impl WriteCut {
             true => self.part,
             false => self.max,
         }
+    }
+
+    /// SIDE-BY-SIDE: whether the parts of an extent of `units` units wait in the fill for the record's last byte and then leave one behind another. `whole` states whether the extent is its object's only one.
+    pub(crate) fn gathers(self, units: u32, whole: bool) -> bool {
+        self.gathers && whole && self.lists(units)
     }
 
     fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
@@ -648,6 +679,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             join: self.write_join,
             pages_out: self.pages_out,
             lends_large: self.lends_large,
+            gathers: self.gathers,
             part: self.write_part,
             max: self.write_max,
         }
@@ -788,7 +820,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
         };
-        let run = &mut self.lending.pairs[pair].runs[run];
+        let run = self.lending.run(pair, run);
         let listed = match pad {
             true => self.table.list_padded(run, piece),
             false => self.table.list(run, piece),
@@ -800,7 +832,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<Listing<'_, 'a>> {
         self.writes.get(set.slot, set.generation)?;
         let pair = self.lending.pair(set)?;
-        Some(self.table.listing(&mut self.lending.pairs[pair].runs[run]))
+        Some(self.table.listing(self.lending.run(pair, run)))
     }
 
     /// `front` returns `true` when the first piece of `set`'s first run accepts `header` into its front pad and extends to cover it. A missing pair or empty first run yields `false`.
@@ -822,7 +854,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unreachable!("a segment with a lent run belongs to a write set that holds a pair")
         };
         let mut at = at;
-        let run = &mut self.lending.pairs[pair].runs[run];
+        let run = self.lending.run(pair, run);
         self.report.write_lists_copied += u64::from(!run.is_empty());
         for hold in run.drain() {
             let bytes = hold.bytes();
@@ -1025,7 +1057,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (result, listed) = match listed {
             None => (self.table.submit_write(buffer, range), false),
             Some((pair, run, head, tail)) => {
-                let holds = &mut self.lending.pairs[pair].runs[run];
+                let holds = self.lending.run(pair, run);
                 let result = (self.table).submit_write_list(buffer, head, holds, tail, range);
                 (result, true)
             }

@@ -921,8 +921,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         None,
     );
     page.states(&format!(
-        "a record of more than {} bytes leaves in write commands of {} bytes on this volume, each once its \
-         own fragments are in and checked, and the one with the record's header leaves last.",
+        "a record of more than {} bytes leaves in write commands of {} bytes on this volume. They wait \
+         in the owner until the record's last fragment is in and checked, and then leave one behind another, \
+         the one with the record's header last.",
         grouped(u64::from(shape.write_join / 2)),
         grouped(shaped.read_buffer_bytes.into())
     ));
@@ -930,11 +931,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let fragments = record.record_len().div_ceil(u64::from(record.chunk_len()));
     let each = shaped.read_buffer_bytes / record.chunk_len();
     page.states(&format!(
-        "A body of {} bytes arrives in {fragments} fragments, {each} to a command: its first write leaves with \
-         fragment {} and its last with fragment {fragments}, where its one write would leave.",
-        grouped(record.payload_len()),
-        2 * each
+        "A body of {} bytes arrives in {fragments} fragments, {each} to a command, and its four writes leave \
+         with fragment {fragments}, where its one write would leave.",
+        grouped(record.payload_len())
     ));
+    assert_eq!(fragments.div_ceil(u64::from(each)), 4);
     page.states(&format!(
         "a turn of the owner submits at most {} of them where one command carries a whole record and a turn \
          submits {}.",
