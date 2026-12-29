@@ -7,6 +7,12 @@
 //! The driver's thread calls its turn, which takes each open ticket once, without waiting, then
 //! submits again each held request whose time has come, and returns.
 //!
+//! In a run whose settings file names a `page_command` the adapter holds the program's two
+//! children and answers the driver's ask of the volume's statistics page through the child of
+//! the asked bound, on the seam's clock; `page.rs` states the children, the wait of an ask
+//! and the form an answer is held to. With no children it answers none, as the interface's
+//! provided body does.
+//!
 //! Invariants owned by this module:
 //!
 //! - DECIDED ONCE: every request the adapter admitted is handed to the driver once. A slot's

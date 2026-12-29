@@ -2,7 +2,8 @@
 //! further words or none, the two digests of the owner's patch set as the run's order states
 //! them. `load` is the same run, for the exercise of an owner's loss under a client's load.
 //!
-//! A run sets its core limit, reads its settings file, its plan and its tape, starts the hosted
+//! A run sets its core limit, reads its settings file, its plan and its tape, starts the two
+//! children of `page_command` where the settings file names one, starts the hosted
 //! client, waits for the first active session, creates the samples file and drives the tape
 //! through the adapter.
 //! Behind the driver's return it prints one line for each measured phase the driver began,
@@ -14,11 +15,30 @@
 //! Behind a file that closed it then prints `samples_sha256`, a space and the SHA-256 of the
 //! bytes the driver wrote into the file, as the driver's dry run prints it.
 //!
+//! With `page_command` the adapter answers the driver's two asks of the volume's statistics
+//! page, each through the child of its bound. The child runs `COMMAND open RUN` ahead of the
+//! saturation's span or `COMMAND close RUN` behind it, `RUN` the plan's run, and the command
+//! writes one reading on its standard output, in the raw volume case's forms with the edge's
+//! own word, and ends at status 0 inside 20 seconds; `page.rs` states the children, the wait
+//! and the form. The samples file then holds the two readings around the span's two lines.
+//! The program holds an answer to its form and to nothing more: a command that reaches an
+//! owner asks one volume for both readings, stamps both on one clock, and answers the one
+//! line of a reading that gave none where it cannot. An open with no answer stops the run
+//! ahead of the span, since a request that a slow command places later would be served
+//! inside it. A close with no answer is written as the one line
+//! `{"page":"close","state":"unanswered","failed":REASON}`, and the run goes on. `REASON` is
+//! one of four: `page_command took no ask`, `page_command passed its wait`,
+//! `page_command ended with another status than 0` and
+//! `page_command answered outside the form`.
+//!
 //! The exit status is 0 where the samples file closed, and under `load` also where the driver
-//! stopped at a read-back that was no hit; 1 for every other stop of the driver, for a line
+//! stopped at a read-back that was no hit; 1 for every other stop of the driver, among them an
+//! open of the saturation's span that got no answer, under `load` as well, whose sentence is
+//! `the run stopped ahead of saturation: ` and the reason, for a line
 //! that is not written whole and for a run's sentence that the error stream does not take
-//! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input
-//! or of a start that was refused and not contained. A fault of the plan, of the tape or of the
+//! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input,
+//! of a child that was not made or of a start that was refused and not contained. A fault of
+//! the plan, of the tape, of the command or of the
 //! samples file is named by its setting and the system's word, and never by its path: a path is
 //! a value of the settings file, which holds the credential.
 //!
@@ -38,8 +58,13 @@
 //! panics unwind, as the workspace's profiles build; a build whose panics abort unwinds no
 //! frame and runs no stop.
 //!
-//! Three limits of the program:
+//! Four limits of the program:
 //!
+//! - THE COMMAND'S OWN PROCESSES: the program ends its two children and no other process. A
+//!   process that the command started is the command's to end: the program knows none, kills
+//!   none and waits for none, so one that outlives the command's own end can still reach the
+//!   owner inside the span. The program gives the command its two words and no way to an
+//!   owner's host: the run's order names a command that reaches it.
 //! - NO SIGNAL HANDLER: the program installs none, and the runtime installs none of its own. A
 //!   signal whose action ends the process ends it with no stop: the release does not run, the
 //!   port's stop is not proven and the host is left as a death by signal leaves it. A thread
@@ -58,6 +83,11 @@
 //!
 //! Invariants owned by this module:
 //!
+//! - CHILDREN FIRST, AND NONE LEFT: the program makes its two children in [`started`], ahead
+//!   of its call of the client's start, and makes no process from that call on: an ask turns
+//!   a waiting shell into the command. Both children end as [`ran`] returns, at every end of
+//!   a run, and inside [`started`] where the start is refused or unwinds, so they end ahead
+//!   of the client's stop and of each park of the program.
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
 //!   only behind a read of the handle's counters in which a peer row shows an active session
 //!   and behind which the clock still reads less than `start_wait_us` past the wait's begin.
@@ -103,7 +133,12 @@ const USAGE: &str = "usage: kestrike-end-to-end measure SETTINGS [OWNER_INSTALL 
 Runs the measuring driver over a hosted client and creates the driver's samples file. SETTINGS
 is a file of lines, each a name, a space and a value, with no default: the paths plan, tape and
 samples, every value of the hosted client's configuration, the adapter's settings and the
-owner's composition as the run's order states it. OWNER_INSTALL and OWNER_COMMIT are the two
+owner's composition as the run's order states it. One name may be absent, page_command: the
+absolute path of a command that the program runs as COMMAND open RUN ahead of the saturation
+span and as COMMAND close RUN behind it, RUN the plan's run. The command writes one reading of
+the volume's statistics page on its standard output, in the raw volume case's forms, and ends
+at status 0 inside 20 seconds; an open with no answer ends the run at status 1, ahead of the
+span. OWNER_INSTALL and OWNER_COMMIT are the two
 digests of the owner's patch set as the order states them, each 64 lowercase hexadecimal
 digits; without them the samples header states no pair for the owner. load is the same run
 and ends at status 0 also where the driver stops at a read-back that is no hit.";
