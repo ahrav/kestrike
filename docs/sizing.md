@@ -1020,6 +1020,20 @@ earlier build refuses a configuration that holds either key, so take both
 out before one starts
 ([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
 
+An owner's file may state the key `owners`, a count of the owners that share
+its drive. A file without the key names one owner, and the plan admits at
+most 4 on `nvme` and 1 on `ebs` and `hdd`. With n owners above one, one
+process runs them (`crates/kestrike/src/host/owners.rs`): one thread holds
+the drive's controller, and owner k serves range k of n of the drive on a
+thread of its own, under the state directory `owner.<k>` and at the
+endpoint number plus k. `volume_bytes`, `keys_max` and `engine_bytes` are
+one owner's, so n owners take n times the arena, the engine's budget and the
+two processors of one owner, and each owner's `volume_bytes` lies inside its
+range. The recovery share is n times the kind's over the n owners. The
+plan's 4 is a bound: the count that a drive carries is read on a drive, pair
+by pair. A program that plans one owner over the whole drive refuses a file
+that states more.
+
 A local drive reads a stretch of its bytes more slowly once its reads have
 touched the stretch often enough since the bytes were written. The count
 that fits the falls read so far is one of 64 KiB blocks touched, whatever

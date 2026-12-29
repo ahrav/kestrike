@@ -160,6 +160,7 @@ fn configured(attachment: &str) -> Config {
         engine_bytes: 1 << 28,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
     }
 }

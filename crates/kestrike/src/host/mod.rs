@@ -137,6 +137,7 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod owners;
 pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
