@@ -1817,6 +1817,9 @@ fn encoded(kind: Kind, index: u32, body: &[u8]) -> [u8; HEADER_LEN] {
     let total = u64::from(FRAGMENTS) * u64::from(FRAGMENT_LEN);
     let data = kind == Kind::Data;
     let header = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind,
         principal: 0,
         key_epoch: 0,
@@ -1849,7 +1852,7 @@ fn encoded(kind: Kind, index: u32, body: &[u8]) -> [u8; HEADER_LEN] {
     out
 }
 
-/// With eight ports, DATA uses source slot `(request_slot + index / STRIPE_FRAGMENTS) % 8`, so retransmissions use the same port. ACKs use `request_slot` regardless of fragment index.
+/// Consecutive stripes of one reply use consecutive source ports, wrapping within the owner's source-port range.
 #[test]
 fn encoded_data_fragments_leave_one_port_further_at_each_stripe() {
     let local = Station { ports: 8, ..LOCAL };
@@ -1901,7 +1904,104 @@ fn encoded_data_fragments_leave_one_port_further_at_each_stripe() {
     );
 }
 
-/// A frame's source port depends on its own header alone, so a burst shortened by prepare rejection or ring capacity sends the frame that leaves from the same port every time.
+#[test]
+fn the_31_fragments_of_one_request_leave_one_send_over_the_eight_source_ports() {
+    const FRAGMENTS: u32 = 31;
+    let local = Station { ports: 8, ..LOCAL };
+    let mut f = fixture_built(
+        mock::arena_sized([COUNT, COUNT, 40]),
+        Wire::new(local, &PEERS, &mut EngineBudget::unlimited()).unwrap(),
+        Box::new(iova),
+        Box::new(|| true),
+        mock::watch(),
+        40,
+        32,
+    );
+    f.burst.port_mut().ring = 64;
+    let retained = source(f.arena, 0x5A);
+    let fragment = 0..FRAGMENT_LEN as usize;
+    let body = &retained.bytes()[fragment.clone()];
+    let headers: Vec<[u8; HEADER_LEN]> = (0..FRAGMENTS)
+        .map(|index| encoded(Kind::Data, index, body))
+        .collect();
+    let data = |index: u32| Outgoing {
+        peer: PeerId(0),
+        header: &headers[index as usize],
+        payload: [
+            Payload::Retained(retained.source(fragment.clone()).unwrap()),
+            Payload::EMPTY,
+        ],
+    };
+    let object: Vec<Outgoing<'_, '_>> = (0..FRAGMENTS).map(data).collect();
+    let bursts = f.burst.port_mut().bursts;
+    assert_eq!(f.burst.send(&object), Ok(FRAGMENTS as usize));
+    let port = f.burst.port_mut();
+    assert_eq!(
+        (port.bursts - bursts, port.burst_len),
+        (1, FRAGMENTS as usize),
+        "the device's bursts for the send, and the chains of the one burst"
+    );
+    let left = |f: &mut Fixture| -> Vec<u16> {
+        let held = f.burst.port_mut().held.clone();
+        let offset = |head: &*mut sys::rte_mbuf| {
+            let frame = bytes(*head);
+            u16::from_be_bytes([frame[34], frame[35]]) - LOCAL.port
+        };
+        held.iter().map(offset).collect()
+    };
+    let first = left(&mut f);
+    let by_index: Vec<u16> = (0..FRAGMENTS)
+        .map(|index| ((6 + index) % 8) as u16)
+        .collect();
+    assert_eq!(
+        first, by_index,
+        "fragment `i` leaves from port `(6 + i) % 8`"
+    );
+    f.burst.port_mut().complete();
+    assert_eq!(
+        f.burst.report().sources,
+        [4, 4, 4, 4, 4, 3, 4, 4],
+        "the 31 fragments per source port"
+    );
+    let resent = [3, 13, 30];
+    assert_eq!(f.burst.send(&resent.map(data)), Ok(3));
+    assert_eq!(
+        left(&mut f),
+        resent.map(|index| first[index as usize]),
+        "a fragment sent again with no count leaves from the port of its first send"
+    );
+    f.burst.port_mut().complete();
+    for round in [1u8, 2] {
+        let sent = f.burst.send_counted(&resent.map(data), &[round, round]);
+        assert_eq!(sent, Ok(3));
+        let moved = [round, round, 0].map(u16::from);
+        assert_eq!(
+            left(&mut f),
+            [0, 1, 2].map(|at| (first[resent[at] as usize] + moved[at]) % 8),
+            "resend {round} of a fragment leaves {round} ports past its first send, and a datagram past the counts leaves as a first send"
+        );
+        f.burst.port_mut().complete();
+    }
+    let ack = encoded(Kind::Ack, FRAGMENTS, body);
+    let ack = Outgoing {
+        peer: PeerId(0),
+        header: &ack,
+        payload: [Payload::EMPTY; 2],
+    };
+    assert_eq!(f.burst.send(&[ack]), Ok(1));
+    assert_eq!(
+        left(&mut f),
+        [6],
+        "the ACK leaves from the request's own port"
+    );
+    f.burst.port_mut().complete();
+    assert_eq!(
+        f.burst.report().sources,
+        [4, 5, 5, 6, 8, 4, 5, 4],
+        "datagrams per source port"
+    );
+}
+
 #[test]
 fn source_ports_do_not_depend_on_what_leaves() {
     let local = Station { ports: 4, ..LOCAL };
@@ -4161,7 +4261,9 @@ impl Driver {
         let (link, poisoned) = (self.f.burst.link(), self.f.burst.poisoned());
         let limit = plans.len().min(self.sizing.batch);
         let (free, top) = self.model_free();
-        let room = crate::storage::PacketLayout::of(4096).unwrap().data_room;
+        let room = crate::storage::PacketLayout::of(4096, crate::storage::device::PRIVATE)
+            .unwrap()
+            .data_room;
         let unregistered: Vec<bool> = (0..self.sources.len())
             .map(|slot| {
                 self.sources[slot]
@@ -5986,7 +6088,9 @@ fn a_header_of_eight_frames_builds_over_the_smallest_header_pool() {
         }),
         "no header pool has buffers below 4,096 bytes"
     );
-    let room = crate::storage::PacketLayout::of(4096).unwrap().data_room;
+    let room = crate::storage::PacketLayout::of(4096, crate::storage::device::PRIVATE)
+        .unwrap()
+        .data_room;
     let mut f = fixture();
     let frames: Vec<u8> = (0..MAX_PACKED_GETS * HEADER_LEN)
         .map(|at| (at / HEADER_LEN) as u8 + 1)

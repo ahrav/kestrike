@@ -80,6 +80,7 @@ struct Left {
     record: ShardRecord,
     covers: Vec<u8>,
     covers_acked: Vec<u8>,
+    paged: Vec<u8>,
     queued: usize,
     table: (Vec<Registrant>, u8),
     refused: u64,
@@ -115,6 +116,7 @@ enum Planted {
     Reached,
     Unread,
     Incomplete,
+    Hasty,
     Impatient,
     Unheld,
     Stopped,
@@ -211,6 +213,7 @@ fn damage(left: &Left) {
             | Planted::Reached
             | Planted::Unread
             | Planted::Incomplete
+            | Planted::Hasty
             | Planted::Impatient
             | Planted::Unheld
             | Planted::Stopped
@@ -452,6 +455,26 @@ fn covered_by(acknowledged: &[crate::storage::page_coverage::Entry]) -> Vec<u8> 
     acknowledged.iter().filter_map(object).collect()
 }
 
+/// `paged_in` returns the objects with an entry in `store`'s coverage pages and every object of a saturated page.
+fn paged_in(store: &Shared) -> Vec<u8> {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::page_coverage::{decode_entries, page_of};
+    let pages = stored_record(store).pages;
+    let store = store.0.borrow();
+    let page_at = |at: u16| {
+        let item = store.current(&Key::Page(shard(), at))?;
+        Some(CoveragePage::decode(&item.value).expect("a stored coverage page decodes"))
+    };
+    let mut paged = Vec::new();
+    for (at, page) in (0..pages.get()).filter_map(|at| page_at(at).map(|page| (at, page))) {
+        let entries = decode_entries(&page.entries).expect("a stored page's entries decode");
+        paged.extend(covered_by(&entries));
+        let on_page = |n: &u8| page.saturated && page_of(&object_key(*n), pages) == at;
+        paged.extend(KEYS.filter(on_page));
+    }
+    paged
+}
+
 struct Faulty {
     inner: Shared,
     arms: Option<Choices>,
@@ -607,6 +630,7 @@ fn tenure_or_cut(
         cut,
         taken,
     };
+    let _reserve = super::plan_reserve_in_small();
     let ran = crate::sim::unwind::caught(|| {
         fn served<D: crate::storage::Disk>(
             mut stage: Stage<'_, D>,
@@ -642,7 +666,8 @@ fn tenure_or_cut(
                 duties.records.instance = &crate::host::serve::record_tests::no_instance;
             }
             if let Some(flush_ns) = shape.flush_ns {
-                duties.bounds.limits.flush_ns = flush_ns;
+                duties.bounds.limits.flush_ns =
+                    u32::try_from(flush_ns).expect("the interval fits 32 bits");
             }
             (duties.period_only, duties.margin_only) = (shape.periodic, !shape.ahead);
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
@@ -717,6 +742,7 @@ fn tenure_or_cut(
                             _ => 0,
                         };
                         let recorded = stored_record(&kept);
+                        let paged = paged_in(&kept);
                         *taken.borrow_mut() = Some(Left {
                             store: kept,
                             media: copied_media(&media),
@@ -735,6 +761,7 @@ fn tenure_or_cut(
                             record: recorded,
                             covers: covers.borrow().clone(),
                             covers_acked: covers_acked.borrow().clone(),
+                            paged,
                             queued: queued.get(),
                             table: table_of(&table),
                             refused: histories.get(),
@@ -788,6 +815,7 @@ fn tenure_or_cut(
                             "the tenure stalled past {CYCLE_TURNS} turns at {mutations} mutations: {}",
                             last.borrow()
                         )));
+                        return exit;
                     }
                     let ledger = storage.pool_report().and_then(|report| report.ledger);
                     let now_retired = ledger.map_or(retired, |ledger| ledger.slots.retired);
@@ -977,6 +1005,7 @@ fn tenure_or_cut(
                 record: stored_record(&stage.store),
                 covers: covers.take(),
                 covers_acked: covers_acked.take(),
+                paged: paged_in(&stage.store),
                 queued: queued.get(),
                 table: table_of(&stage.registry),
                 refused: histories.get(),
@@ -1621,6 +1650,7 @@ struct Ledger<'l> {
     pending: Option<&'l (u8, Vec<u8>)>,
     durable: usize,
     covers: &'l [u8],
+    paged: &'l [u8],
     acknowledged: &'l [u8],
 }
 
@@ -1631,6 +1661,7 @@ impl Left {
             pending: self.pending.as_ref(),
             durable: self.durable,
             covers: &self.covers,
+            paged: &self.paged,
             acknowledged: &self.covers_acked,
         }
     }
@@ -1665,13 +1696,13 @@ fn prefix_and_marks(
             ));
         }
     }
-    let uncovered = |held: Held| -> Held {
-        (held.into_iter())
-            .filter(|(n, _)| !left.covers.contains(n))
-            .collect()
-    };
+    // For an object in both `left.covers` and `left.paged`, the stored coverage justifies its absence at every log
+    // prefix. The served prefix must account for every other removal.
+    let excused = |n: &u8| left.covers.contains(n) && left.paged.contains(n);
+    let uncovered =
+        |held: Held| -> Held { (held.into_iter()).filter(|(n, _)| !excused(n)).collect() };
     let unacknowledged: Held = (shown.iter())
-        .filter(|(n, _)| left.covers.contains(n) && !left.acknowledged.contains(n))
+        .filter(|(n, _)| excused(n) && !left.acknowledged.contains(n))
         .map(|(n, bytes)| (*n, bytes.clone()))
         .collect();
     let shown = uncovered(shown);
@@ -1702,10 +1733,7 @@ fn prefix_and_marks(
                 );
             } else {
                 let differs: Vec<u8> = (KEYS.clone())
-                    .filter(|n| {
-                        let covered = left.covers.contains(n);
-                        disagrees(&last, n) || (!covered && last.get(n) != shown.get(n))
-                    })
+                    .filter(|n| disagrees(&last, n) || (!excused(n) && last.get(n) != shown.get(n)))
                     .collect();
                 marks.push(format!(
                     "PREFIX: the served set equals no prefix; objects {differs:?} differ from the whole ledger"
@@ -2278,6 +2306,7 @@ fn writes_to_live(base: &(Shared, Media)) -> Result<usize, String> {
             })?;
             if PLANTED.get() == Some(Planted::Write) {
                 let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
+                owner.replaced();
                 let mut filling: Filling<'_> = None;
                 let _ = fill_sized(owner, stage.storage, &mut filling, (12, &sized(12, 0, 40)));
                 owner.poll(stage.rounds.round());
@@ -3958,15 +3987,15 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 32 short of the ledger and 33 over a durable floor;",
-        " 52 that changed payload bytes under a waiting two-unit write;",
+        " 28 short of the ledger and 42 over a durable floor;",
+        " 12 that changed payload bytes under a waiting two-unit write;",
         " 73 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity a19a37a3bb2846c9",
+        " chain 8 cuts, 4 over a ledger; identity 9adb7088af5c56e8",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round that each line of its sweep names and with it the identity, and a suffix step that the appender needs goes ahead of the page job: 73 cuts behind an acknowledged cover, where 70 stood; the other counts stand"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job; the identity folds each line's round"
         );
     }
 }
@@ -3983,15 +4012,15 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 16 short of the ledger and 27 over a durable floor;",
-        " 13 that changed payload bytes under a waiting two-unit write;",
+        " 14 short of the ledger and 31 over a durable floor;",
+        " 3 that changed payload bytes under a waiting two-unit write;",
         " 47 behind an acknowledged cover;",
         " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity eb3a73afbb179558",
+        " chain 8 cuts, 4 over a ledger; identity df5fd925a4631f67",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round of every later command of its sweep: 46 cuts ahead of the first named checkpoint and 42 behind it, where 47 and 40 stood. A suffix step that the appender needs goes ahead of the page job: 47 cuts behind an acknowledged cover, where 46 stood. The identity folds each line's round"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job; the identity folds each line's round"
         );
     }
 }
@@ -4082,24 +4111,23 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
     let (kept, filled) = (sized(n, 0, 40), sized(m, 1, 40));
     let start: Held = [(n, kept.clone())].into();
     let acked = [Mutation::Invalidate(n), Mutation::Fill(m, filled.clone())];
+    let served = |shown: &[(u8, &Vec<u8>)]| -> BTreeMap<u8, Got> {
+        let got = |key| {
+            let bytes = shown.iter().find(|(of, _)| *of == key);
+            bytes.map_or(Got::Missing, |(_, bytes)| Got::Bytes((*bytes).clone()))
+        };
+        KEYS.map(|key| (key, got(key))).collect()
+    };
     let judged = |acknowledged: &[u8], shown: &[(u8, &Vec<u8>)]| {
-        let served: BTreeMap<u8, Got> = KEYS
-            .map(|key| {
-                let bytes = shown.iter().find(|(of, _)| *of == key);
-                (
-                    key,
-                    bytes.map_or(Got::Missing, |(_, bytes)| Got::Bytes((*bytes).clone())),
-                )
-            })
-            .collect();
         let ledger = Ledger {
             acked: &acked,
             pending: None,
             durable: 0,
             covers: &[n],
+            paged: acknowledged,
             acknowledged,
         };
-        prefix_and_marks(&ledger, &start, &served)
+        prefix_and_marks(&ledger, &start, &served(shown))
     };
     assert_eq!(judged(&[], &[(m, &filled)]), (Some(2), Vec::new()));
     assert_eq!(judged(&[], &[]), (Some(1), Vec::new()));
@@ -4129,23 +4157,15 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
         Mutation::Fill(m, filled.clone()),
     ];
     let beside = |durable: usize, shown: &[(u8, &Vec<u8>)]| {
-        let served: BTreeMap<u8, Got> = KEYS
-            .map(|key| {
-                let bytes = shown.iter().find(|(of, _)| *of == key);
-                (
-                    key,
-                    bytes.map_or(Got::Missing, |(_, bytes)| Got::Bytes((*bytes).clone())),
-                )
-            })
-            .collect();
         let ledger = Ledger {
             acked: &acked,
             pending: None,
             durable,
             covers: &[n, k],
+            paged: &[n],
             acknowledged: &[n],
         };
-        prefix_and_marks(&ledger, &start, &served)
+        prefix_and_marks(&ledger, &start, &served(shown))
     };
     assert_eq!(
         beside(0, &[(n, &kept), (k, &other)]),
@@ -4161,6 +4181,26 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
             vec!["DURABLE: the served prefix 1 is below the durable prefix 2".to_owned()]
         )
     );
+    let acked = [
+        Mutation::Fill(n, kept.clone()),
+        Mutation::Fill(m, filled.clone()),
+        Mutation::Invalidate(n),
+    ];
+    let behind = |paged: &[u8], shown: &[(u8, &Vec<u8>)]| {
+        let ledger = Ledger {
+            acked: &acked,
+            pending: None,
+            durable: 1,
+            covers: &[n],
+            paged,
+            acknowledged: &[],
+        };
+        prefix_and_marks(&ledger, &Held::new(), &served(shown))
+    };
+    assert_eq!(behind(&[n], &[]), (Some(1), Vec::new()));
+    assert_eq!(behind(&[], &[(m, &filled)]), (Some(3), Vec::new()));
+    let lost = "DURABLE: the served prefix 0 is below the durable prefix 1";
+    assert_eq!(behind(&[], &[]), (Some(0), vec![lost.to_owned()]));
 }
 
 #[test]
@@ -4746,7 +4786,12 @@ fn older_images_planted(least: usize, journal: bool) {
             panic!("{what}: the takeover is not Live");
         };
         let (prefix, marks) = prefix_and_marks(&whole.ledger(), &warm_objects(), &served);
-        let wrong = |mark: &&String| !mark.starts_with("PREFIX:") && !mark.starts_with("DURABLE:");
+        let wrong = |mark: &&String| {
+            !mark.starts_with("PREFIX:")
+                && !mark.starts_with("DURABLE:")
+                && !(what.starts_with("payload unit")
+                    && mark.ends_with("ended Failed(IntegrityError)"))
+        };
         assert_eq!(
             marks.iter().find(wrong),
             None,
@@ -4803,8 +4848,11 @@ fn older_images_planted(least: usize, journal: bool) {
             .filter(|n| served.get(n) != clean.get(n))
             .collect();
         assert!(
-            lost.iter().all(|n| served.get(n) == Some(&Got::Missing)),
-            "payload unit {at}: an object over the planted place reads missing: {lost:?}"
+            lost.iter()
+                .all(|n| !matches!(served.get(n), None | Some(Got::Bytes(_)))),
+            "payload unit {at}: an object over the planted place hands out no byte. It reads missing where the \
+             older record names another key, and ends IntegrityError where the record names an earlier version of \
+             the object's own key: {lost:?}"
         );
         missed += lost.len();
     }
@@ -4850,7 +4898,7 @@ fn unit_0_of_an_earlier_publication_planted_in_the_named_slot_changes_nothing_th
         crate::host::serve::tests::inline(|| {
             let _facts = over.facts();
             let write = over.kind().map_or(BlockWrite::Atomic, |kind| kind.1);
-            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (mut choices, mut fills) = (Choices::of(12), 0);
             let (base, held, acquire) = match over {
                 Base::Warm => (warm_volume_certified(0), warm_objects(), Start::Owner),
                 _ => sealed_base(over, 1, shape, &mut choices, &mut fills)

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -64,7 +64,7 @@ unsettled requests end as stands in the same guide under
 The revocation removes no object. Where the principal is on the configuration's `put` line, the holder of the
 leaked key could put objects, and each one stays served until it expires, is evicted, is replaced or is purged.
 The same grant takes invalidates: an interval that the holder had acknowledged stays, and each fill at a version
-inside it ends `Failed` with status 3 ([Versions](../../agents/hosted-client.md#versions)).
+inside it ends `Failed` with status 30 ([Versions](../../agents/hosted-client.md#versions)).
 
 A key alone opens no owner. On the device path a received frame reaches the owner only where its source address
 and port belong to a configured peer (`crates/kestrike/src/native/wire.rs`), and the owner drops a datagram that

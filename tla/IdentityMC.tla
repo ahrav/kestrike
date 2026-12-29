@@ -17,6 +17,11 @@ IdNoStaleRelease == counts.stalerel = 0
 IdNoUnbound == \A h \in Live : ~(table[h].unbound /\ table[h].op = "GET")
 IdNoUnboundPut == \A h \in Live : ~(table[h].unbound /\ table[h].op = "PUT")
 IdNoReuseBesideUnbound == ~(\E p \in Peers, s \in Slots : wire[p][s].active # 0 /\ \E h \in Held(p) : table[h].unbound /\ table[h].slot = s)
+\* A GET record marked unbound whose free slot holds its generation as the
+\* watermark with no row: Unbind needs a row, so Supersede freed the slot.
+IdNoSuperseded ==
+    \A h \in Live : ~(table[h].unbound /\ table[h].op = "GET" /\ LET w == wire[table[h].peer][table[h].slot] IN
+                        w.active = 0 /\ w.row = NoRow /\ w.mark = table[h].gen)
 IdNoSharedPressure == counts.pressure = 0
 IdNoReplacementDrain == ~(\E p \in Peers : epoch[p] > 1 /\ \E s \in Slots : wire[p][s].active # 0 /\ wire[p][s].mark = 0)
 IdNoStaleData == counts.dropped = 0

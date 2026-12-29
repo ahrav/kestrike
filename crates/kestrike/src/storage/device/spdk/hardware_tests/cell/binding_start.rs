@@ -1114,6 +1114,10 @@ pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
     name.strip_suffix(b".tmp")
 }
 
+pub(crate) fn swept(_name: &[u8]) -> bool {
+    false
+}
+
 pub(crate) fn install_refused(_error: &io::Error) -> bool {
     false
 }
@@ -2283,6 +2287,10 @@ pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32
 
 pub(crate) fn puts(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
     Ok(None)
+}
+
+pub(crate) fn keeps(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {
+    Ok(false)
 }
 
 pub(crate) fn events<D: crate::storage::Disk>(
