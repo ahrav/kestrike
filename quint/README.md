@@ -4847,8 +4847,14 @@ In the code a transfer takes the standing road where the view's record names a
 checkpoint of the tenure's own session, the duties' read agrees with that view
 and owes no Confirm, no pass is under way, and the head lies at most half the
 region above the cut (`publication_stands` in
-`crates/kestrike/src/host/duties_roll.rs`). With a pass under way it takes that
-pass's Publish, and otherwise it runs a pass of its own. Each road ends in THE
+`crates/kestrike/src/host/duties_roll.rs`). With a pass under way that the exit
+does not drop, one whose Publish is sent or over which no checkpoint of the
+tenure stands apart, it takes that pass's Publish; a pass whose Publish is unsent
+it drops where such a checkpoint stands, and takes the standing road where the
+checkpoint is still in the exit's reach on the turn behind the drop; and
+otherwise it runs a pass of its own
+(`planned-handoff-drain-crash-with-one-harmed-journal-block-serves-one-membership-or-refuses`).
+Each road ends in THE
 CUT RULE of `crates/kestrike/src/failover/planned/machine.rs`: the open block is
 sealed, the certify reaches the head, and the record that the certify
 acknowledged names the checkpoint and the cut that the exit took. The model's
