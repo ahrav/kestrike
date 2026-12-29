@@ -2147,32 +2147,42 @@ fn a_loss_the_pick_behind_the_overdue_reading_reads_ends_the_bootstrap_lost() {
 
 #[test]
 fn a_loss_behind_the_overdue_reading_of_an_atomic_scan_leaves_slot_b_unreadable() {
-    let (storage, arena) = (plain(2), arena());
-    let (disk, control) = over(&media(MEDIA));
-    at(&storage, Some(T0));
-    let authority = ServingAuthority::fixture().labeled(Labeled::Unlabeled);
-    let mut volume = attach_with(&storage, &arena, disk, authority);
-    let _held = hold_first(&mut volume, &control, |volume, _, submitted| {
-        submitted.reads && matches!(volume.metadata.phase, Phase::Scan { .. })
+    let [held, lost] = [false, true].map(|loss| {
+        let (storage, arena) = (plain(2), arena());
+        let (disk, control) = over(&media(MEDIA));
+        at(&storage, Some(T0));
+        let authority = ServingAuthority::fixture().labeled(Labeled::Unlabeled);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        let _held = hold_first(&mut volume, &control, |volume, _, submitted| {
+            submitted.reads && matches!(volume.metadata.phase, Phase::Scan { .. })
+        });
+        assert_eq!(
+            volume.metadata.area.block_write(),
+            BlockWrite::Atomic,
+            "premise: the held read stands in the scan of an area admitted atomic"
+        );
+        first_check(&mut volume, &control);
+        at(&storage, Some(T0 + BOUND + 1));
+        let fired = Rc::new(Cell::new(false));
+        let (gone, hook) = (control.clone(), Rc::clone(&fired));
+        IN_SAMPLE.with(|slot| {
+            slot.set(Some(Box::new(move || {
+                if loss {
+                    gone.set_gone();
+                }
+                hook.set(true);
+            })))
+        });
+        tick(&mut volume, &control);
+        (end(ended(&storage, &volume)), volume.lost, fired.get())
     });
     assert_eq!(
-        volume.metadata.area.block_write(),
-        BlockWrite::Atomic,
-        "premise: the held read stands in the scan of an area admitted atomic"
+        held,
+        (HELD, false, true),
+        "premise: with no loss the pick behind the overdue reading has room, returns nothing and reads the device drained, so the same tick ends the open held"
     );
-    first_check(&mut volume, &control);
-    at(&storage, Some(T0 + BOUND + 1));
-    let fired = Rc::new(Cell::new(false));
-    let (gone, hook) = (control.clone(), Rc::clone(&fired));
-    IN_SAMPLE.with(|slot| {
-        slot.set(Some(Box::new(move || {
-            gone.set_gone();
-            hook.set(true);
-        })))
-    });
-    tick(&mut volume, &control);
     assert_eq!(
-        (end(ended(&storage, &volume)), volume.lost, fired.get()),
+        lost,
         (
             (
                 MetadataOutcome::SlotUnreadable { slot: Slot::B },
