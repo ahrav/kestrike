@@ -44,10 +44,10 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, ByteBound, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant,
-    HitTaker, Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError,
-    LookupError, Platform, Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus,
-    Refusal, Registration, ValidatedChunk, Volume, WorkBudget,
+    AHEAD, ByteBound, Cache, ChecksApartRefusal, ControlRefusal, Disk, EngineBudget,
+    EngineBudgetExceeded, Grant, Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead,
+    KeyReadError, LookupError, Platform, Preparation, PreparedLookup, ReadEvent, ReadOp,
+    ReadRefusal, ReadStatus, Refusal, Registration, ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
     Advance, CoverageError, ExtentLease, FillFailure, FillPublishError, HeaderMismatch,
@@ -59,10 +59,9 @@ use crate::storage::{
 };
 
 use super::auth::{
-    AuthError, Authenticated, BodyKeys, EntropyError, HeaderAuthenticated, KeyEntry, KeyError,
-    KeyRing, TAG_LEN, nonce_from, os_entropy,
+    AuthError, Authenticated, EntropyError, HeaderAuthenticated, KeyEntry, KeyError, KeyRing,
+    TAG_LEN, nonce_from, os_entropy,
 };
-use super::body_check::worker::Source;
 use super::body_check::{BodyCheckers, Checker, Job, Verdict};
 use super::datagram::{
     DatagramError, Datagrams, HEADER_LEN, MAX_PACKED_GETS, Outgoing, Payload, PeerId, Received,
@@ -73,6 +72,7 @@ use super::frame::{
     put_body_at, raw_sequence, seal,
 };
 use super::geometry::{FragmentGeometry, GeometryError, GeometryInputs, read_backed};
+use super::hit_walk::Hits;
 use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
@@ -337,6 +337,7 @@ pub struct OwnerCharges {
     pub(crate) wire_slots: usize,
     pub(crate) serve: usize,
     pub(crate) put: usize,
+    pub(crate) hit_checks: usize,
 }
 
 impl OwnerCharges {
@@ -351,6 +352,10 @@ impl OwnerCharges {
         ]
         .into_iter()
         .try_fold(self.keys, usize::checked_add)
+    }
+
+    pub fn total_checking_hits(&self) -> Option<usize> {
+        self.total()?.checked_add(self.hit_checks)
     }
 }
 
@@ -1985,6 +1990,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?.checked_add(
                 Checker::<NicHold<'a>, Place>::charge(checks_capacity(&config.put), peer_count)?,
             )?,
+            hit_checks: shape.hit_checks().unwrap_or(0),
         })
     }
 
@@ -5403,7 +5409,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn start_bytes(&self) -> Option<usize> {
         let peers = u16::try_from(self.ownership.len()).ok()?;
-        Self::charges(&self.config, &self.volume, peers)?.total()
+        let charges = Self::charges(&self.config, &self.volume, peers)?;
+        match self.checks.threads() {
+            0 => charges.total(),
+            _ => charges.total_checking_hits(),
+        }
     }
 
     pub(crate) fn admit_reserving(
@@ -6171,7 +6181,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.hits_apart
     }
 
-    /// If `cpus` is nonempty and [`Volume::check_hits_apart`] succeeds, the checker for `cpus[0]` receives the hit taker. If the call fails, `check_bodies_on` still starts the body checkers.
     pub fn check_bodies_on(
         &mut self,
         cpus: &[usize],
@@ -6181,13 +6190,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy));
         }
         let capacity = checks_capacity(&self.config.put);
-        let taker = match cpus {
+        let hits = match cpus {
             [] => None,
-            _ => self.volume.check_hits_apart(budget).ok(),
+            _ => match self.volume.check_hits_apart(budget) {
+                Ok(taker) => Some(Hits::new(taker, self.crc)),
+                Err(ChecksApartRefusal::Given) => None,
+                Err(refusal) => {
+                    let refused = format!("a hit's checks on the checking thread: {refusal:?}");
+                    return Err(std::io::Error::other(refused));
+                }
+            },
         };
-        self.hits_apart = taker.is_some();
-        let started = match taker {
-            Some(taker) => BodyCheckers::start_with(capacity, cpus, &self.ring, Hits(taker))?,
+        self.hits_apart = hits.is_some();
+        let started = match hits {
+            Some(hits) => BodyCheckers::start_with(capacity, cpus, &self.ring, hits)?,
             None => BodyCheckers::start(capacity, cpus, &self.ring)?,
         };
         drop(std::mem::replace(&mut self.checks, started).end());
@@ -6947,15 +6963,6 @@ fn parse_reason(error: super::frame::FrameError) -> DropReason {
 }
 
 type AdmittedData = (Admitted, Header);
-
-struct Hits(HitTaker);
-
-impl Source for Hits {
-    #[inline]
-    fn take_one(&mut self, _keys: &BodyKeys) -> bool {
-        self.0.take_one()
-    }
-}
 
 /// When the volume is available, a refusal with `ends == true` ends the upload with `IntegrityError`; a refusal with `ends == false` affects only the frame.
 #[derive(Debug, Clone, Copy)]

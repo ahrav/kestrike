@@ -550,12 +550,9 @@ impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume
         if self.hits.is_some() {
             return Err(ChecksApartRefusal::Given);
         }
-        let buffers = self
-            .arena
-            .report(super::super::device::PoolKind::ReadResponse)
-            .count;
-        let (reads, parts) = (self.reads.len(), self.read_windows);
-        let bytes = HitChecks::charge(buffers, reads, parts).ok_or(ChecksApartRefusal::Shape)?;
+        let shape = self.read_shape();
+        let (buffers, reads, parts) = (shape.response_buffers, shape.read_ops, shape.read_windows);
+        let bytes = shape.hit_checks().ok_or(ChecksApartRefusal::Shape)?;
         budget.charge(bytes).map_err(ChecksApartRefusal::Budget)?;
         let (checks, taker) =
             HitChecks::start(buffers, reads, parts, self.crc).ok_or(ChecksApartRefusal::Shape)?;
@@ -565,5 +562,12 @@ impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume
 
     pub fn hit_jobs_out(&self) -> u32 {
         self.hits.as_ref().map_or(0, HitChecks::out)
+    }
+}
+
+impl super::attach::ReadShape {
+    /// The bytes [`Volume::check_hits_apart`](super::Volume::check_hits_apart) charges for a volume of this shape, or `None` for a shape it refuses.
+    pub(crate) fn hit_checks(&self) -> Option<usize> {
+        HitChecks::charge(self.response_buffers, self.read_ops, self.read_windows)
     }
 }

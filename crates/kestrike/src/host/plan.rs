@@ -177,7 +177,7 @@ use super::incarnation::Serving;
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::planned::Deadline;
 use crate::failover::poll::Holder;
@@ -978,7 +978,8 @@ impl Plan {
         );
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
-        let (recovery, checks) = checking(recovery, mapped.map_or(0, |entry| checkers(entry.kind)));
+        let asked = mapped.map_or(0, |entry| AttachShape::body_checkers(entry.kind));
+        let (recovery, checks) = checking(recovery, asked);
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
         // bounds the table; a shard of single reach issues none.
         let report = match reach {
@@ -1494,17 +1495,6 @@ impl Plan {
             .checked_sub(u64::from(SPARE))
             .filter(|keys| *keys > 0)?;
         (layout(keys, largest, SPARE).ok()? == *recorded).then_some(keys)
-    }
-}
-
-/// An NVMe owner requests this many body-check threads.
-const NVME_CHECKERS: usize = 1;
-
-/// The device kind sets the requested thread count; available recovery CPUs limit the assignment.
-fn checkers(kind: DeviceKind) -> usize {
-    match kind {
-        DeviceKind::Nvme => NVME_CHECKERS,
-        DeviceKind::Ebs | DeviceKind::Hdd => 0,
     }
 }
 

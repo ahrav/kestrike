@@ -10,7 +10,7 @@ use crate::storage::NicHold;
 use super::checker::Checker;
 use super::job::{Held, Job, Refused, Verdict};
 use super::runtime::{Runtime, Std};
-use super::worker::Source;
+use super::worker::{Empty, Source};
 
 pub struct Checkers<H, P, R: Runtime = Std> {
     set: Vec<Checker<H, P, R>>,
@@ -21,32 +21,25 @@ pub type BodyCheckers<'a, P> = Checkers<NicHold<'a>, P, Std>;
 
 impl<H: Held, P: Copy + Send + 'static> Checkers<H, P, Std> {
     pub fn start(capacity: u32, cpus: &[usize], ring: &KeyRing) -> std::io::Result<Self> {
-        let set = match cpus {
-            [] => vec![Checker::start(capacity, None, ring)?],
-            cpus => (cpus.iter())
-                .map(|cpu| Checker::start(capacity, Some(*cpu), ring))
-                .collect::<std::io::Result<_>>()?,
-        };
-        Ok(Self::over(set))
+        Self::start_with(capacity, cpus, ring, Empty)
     }
 
-    /// Only the checker for `cpus[0]` receives `source`. If `cpus` is empty, `start_with` delegates to [`start`](Self::start) and drops `source`.
     pub(crate) fn start_with(
         capacity: u32,
         cpus: &[usize],
         ring: &KeyRing,
         source: impl Source + Send + 'static,
     ) -> std::io::Result<Self> {
-        if cpus.is_empty() {
-            return Self::start(capacity, cpus, ring);
-        }
-        let mut source = Some(source);
-        let set = (cpus.iter())
-            .map(|cpu| match source.take() {
-                Some(source) => Checker::start_with(capacity, *cpu, ring, source),
-                None => Checker::start(capacity, Some(*cpu), ring),
-            })
-            .collect::<std::io::Result<_>>()?;
+        let set = match cpus {
+            [] => vec![Checker::start(capacity, None, ring)?],
+            [first, rest @ ..] => {
+                let mut set = vec![Checker::start_with(capacity, *first, ring, source)?];
+                for cpu in rest {
+                    set.push(Checker::start(capacity, Some(*cpu), ring)?);
+                }
+                set
+            }
+        };
         Ok(Self::over(set))
     }
 }
