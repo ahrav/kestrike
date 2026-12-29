@@ -4904,14 +4904,23 @@ fn classed_hdd() -> (Config, Plan, Volume, AttachFacts) {
 }
 
 fn classed_tenure(
+    classed: &(Config, Plan, Volume, AttachFacts),
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> crate::net::PutReport {
+    classed_serving(classed, None, script)
+}
+
+fn classed_serving(
     (config, plan, volume, facts): &(Config, Plan, Volume, AttachFacts),
+    stepping: Option<Stepping>,
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> crate::net::PutReport {
     let each = plan.owner.put.peer_puts;
     SLOTS.set(Some(each));
     SOURCES.set(Some(each));
     let device = (DeviceKind::Hdd, facts.clone());
-    let exit = single_reach_tenure_on(device, plan, config.volume_bytes, volume, script);
+    let held = (config.volume_bytes, volume);
+    let exit = single_reach_serving(device, plan, held, (2, stepping), script);
     SLOTS.set(None);
     SOURCES.set(None);
     assert_eq!(exit, Exit::Stopped);
@@ -4946,7 +4955,7 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1
     let marks = plan.storage.volume().maintenance;
     let marks = marks.expect("the plan's watermarks");
     assert_eq!(plan.storage.largest_geometry().total_units(), 63);
-    assert_eq!(marks.min_free_slots, 512);
+    assert_eq!(marks.min_free_slots, 524_288 / 256);
     let promised = 32 * 63 + 224 * 4;
     assert_eq!(
         (marks.retired_units, marks.low_units),
@@ -4962,11 +4971,11 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1
     };
     let rows = [
         (DeviceKind::Hdd, 1_024, (32, 0)),
-        (DeviceKind::Hdd, 65_536, (32, 0)),
-        (DeviceKind::Hdd, 67_520, (32, 1)),
-        (DeviceKind::Hdd, 409_536, (32, 168)),
-        (DeviceKind::Hdd, 475_072, (32, 200)),
-        (DeviceKind::Hdd, 524_223, (32, 223)),
+        (DeviceKind::Hdd, 16_831, (32, 0)),
+        (DeviceKind::Hdd, 16_832, (32, 1)),
+        (DeviceKind::Hdd, 65_536, (32, 96)),
+        (DeviceKind::Hdd, 131_007, (32, 223)),
+        (DeviceKind::Hdd, 131_008, (32, 224)),
         (DeviceKind::Hdd, 1_000_000, (32, 224)),
         (DeviceKind::Nvme, CLASSED_KEYS, (23, 0)),
     ];
@@ -5026,6 +5035,197 @@ fn two_clients_hold_224_puts_of_1_000_bytes_at_once_on_hdd_and_none_is_published
     );
     assert_eq!((published, report.live_peak), (224, 224), "{report:?}");
     assert_eq!((report.refused_class, report.refused_live), (0, 0));
+}
+
+#[test]
+fn behind_an_open_journal_each_of_224_small_puts_held_at_once_on_hdd_finds_the_journal_s_room_at_its_prepare()
+ {
+    let classed = classed_hdd();
+    let volume = &classed.2;
+    let each = classed.1.owner.put.peer_small_puts as usize;
+    assert_eq!(each, 112);
+    let object = vec![0x5A_u8; 1_000];
+    let mut uploads = vec![vec![None; each]; 2];
+    let (mut published, mut failed) = (0_u64, Vec::new());
+    let (mut rounds, mut open) = (0_u64, false);
+    let (mut held, mut waited, mut early) = (0_u64, 0_u64, None::<u64>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            let log = round.storage.with_suffix(|log| log.is_open());
+            open = opened(volume) && log.unwrap_or(false);
+            assert!(rounds < 20 * CEILING_ROUNDS, "the suffix never opened");
+            return;
+        }
+        let supplied = uploads.iter().flatten();
+        let supplied = supplied.filter(|upload| matches!(upload, Some((_, true, 1))));
+        let supplied = supplied.count();
+        if early.is_none() {
+            round.pace.set(u64::MAX);
+            waited += 1;
+            assert!(
+                waited < 2_000,
+                "{supplied} of {} PUTs sent their body in 200 ms: the others wait for the journal's room",
+                2 * each
+            );
+            held += u64::from(supplied == 2 * each);
+            if held == 200 {
+                early = Some(published);
+                round.pace.set(1);
+            }
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                if upload.is_none() && early.is_some() {
+                    continue;
+                }
+                let named = (turning_key((peer as u32) << 20 | place as u32), 0);
+                match put(client, upload, named, &object, round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => published += 1,
+                    Some(other) => failed.push((peer, place, other)),
+                }
+            }
+        }
+        if published as usize + failed.len() == 2 * each {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let report = classed_serving(&classed, Some(LAB), script);
+    assert_eq!(failed, [], "{report:?}");
+    assert_eq!(
+        early,
+        Some(0),
+        "premise: 200 rounds behind the last body no PUT is published, so the 224 hold their places at once"
+    );
+    assert_eq!((published, report.live_peak), (224, 224), "{report:?}");
+    let (widest, step) = (5, 2_048);
+    assert!(
+        225 * widest < step,
+        "a step of the row holds the records of 224 grants and of one PUT that asks"
+    );
+    assert_eq!(
+        report.journal_waits, 0,
+        "no PREPARE finds the journal short of the room for its grant: {report:?}"
+    );
+}
+
+#[test]
+fn a_power_cut_on_hdd_behind_more_than_256_blocks_above_the_certified_end_loses_no_fill_published_217_ms_ahead_of_it()
+ {
+    const WAIT_ROUNDS: u64 = 215_000 / ROUND_US;
+    const COMMANDS_ROUNDS: u64 = 20;
+    let classed = classed_hdd();
+    let (config, plan, volume, facts) = &classed;
+    let each = plan.owner.put.peer_small_puts as usize;
+    let object = |n: u64| {
+        let mut bytes = vec![0x5A_u8; 1_000];
+        bytes[..8].copy_from_slice(&n.to_le_bytes());
+        bytes
+    };
+    let mut uploads: Vec<Vec<(Upload, u64)>> = vec![vec![(None, 0); each]; 2];
+    let mut published = Vec::<(u64, u64)>::new();
+    let (mut rounds, mut open, mut next) = (0_u64, false, 0_u64);
+    let mut cut = None::<(Volume, u64, u64)>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if cut.is_some() {
+            return;
+        }
+        if !open {
+            let log = round.storage.with_suffix(|log| log.is_open());
+            open = opened(volume) && log.unwrap_or(false);
+            assert!(rounds < 20 * CEILING_ROUNDS, "the suffix never opened");
+            STORE_STOPPED.set(open);
+            return;
+        }
+        let head = round.storage.with_suffix(|log| log.head()).unwrap_or(0);
+        let certified = (volume.shard().ancestry.as_slice().last()).map_or(0, |own| own.certified);
+        if head.saturating_sub(certified) > 300 {
+            round.control.cut(7);
+            cut = Some((volume.copied(), rounds, head - certified));
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (upload, n) in uploads[peer].iter_mut() {
+                if upload.is_none() {
+                    (*n, next) = (next, next + 1);
+                }
+                let named = (turning_key(*n as u32), 0);
+                match put(client, upload, named, &object(*n), round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => published.push((*n, rounds)),
+                    Some(other) => panic!("PUT {n} ends {other:?}"),
+                }
+            }
+        }
+    };
+    let each = plan.owner.put.peer_puts;
+    SLOTS.set(Some(each));
+    SOURCES.set(Some(each));
+    let device = || (DeviceKind::Hdd, facts.clone());
+    let stepping = Stepping {
+        store_us: 5_000,
+        ..LAB
+    };
+    let (bytes, serving) = (config.volume_bytes, (2, Some(stepping)));
+    let fresh = (Role::Fresh, volume);
+    single_reach_served(device(), plan, bytes, fresh, serving, script);
+    STORE_STOPPED.set(false);
+    let (cut, at, above) = cut.expect("the power was cut");
+    assert!(
+        above > 256,
+        "premise: the cut finds {above} blocks above the certified end, more than a volume's row holds"
+    );
+    let old: Vec<u64> = (published.iter())
+        .filter(|&&(_, round)| round + WAIT_ROUNDS + COMMANDS_ROUNDS <= at)
+        .map(|&(n, _)| n)
+        .collect();
+    assert!(
+        old.len() >= 1_000 && old.len() < published.len(),
+        "premise: of {} published fills {} are older than the wait of a sealed block",
+        published.len(),
+        old.len()
+    );
+    type Fetch = Option<(RequestId, Vec<u8>)>;
+    let mut fetches: [(Fetch, usize); 2] = [(None, 0), (None, 1)];
+    let (mut served, mut wrong, mut installed) = (0_usize, Vec::new(), 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        installed = round.installed;
+        let mut left = false;
+        for (client, (fetch, at)) in round.clients.iter_mut().zip(fetches.iter_mut()) {
+            let Some(&n) = old.get(*at) else {
+                continue;
+            };
+            left = true;
+            let Some((outcome, bytes)) = get(client, fetch, turning_key(n as u32), round.now)
+            else {
+                continue;
+            };
+            if (outcome, &bytes) == (Fetched::Complete, &object(n)) {
+                served += 1;
+            } else {
+                wrong.push((n, outcome, bytes.len()));
+            }
+            *at += 2;
+        }
+        if !left {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let restart = (Role::Restart, &cut);
+    let exit = single_reach_served(device(), plan, bytes, restart, serving, script);
+    SLOTS.set(None);
+    SOURCES.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    assert!(installed > 0, "the restart opens warm");
+    assert_eq!(
+        (served, wrong),
+        (old.len(), Vec::new()),
+        "the restart serves each fill published {} rounds or more ahead of the cut",
+        WAIT_ROUNDS + COMMANDS_ROUNDS
+    );
 }
 
 #[test]

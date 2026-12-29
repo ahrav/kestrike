@@ -1295,8 +1295,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let queue = SUFFIX.limits.queue_blocks;
     let waiting = bounds(Some(Hdd)).limits.queue_blocks;
     page.states(&format!(
-        "An EBS volume holds {above} and {queue} and a rotating disk {above} and {waiting}: they reserve {step} \
-         blocks at a step, and their roll is due {ahead} blocks ahead of the last."
+        "An EBS volume holds {above} and {queue}: it reserves {step} blocks at a step, and its roll is due \
+         {ahead} blocks ahead of the last."
     ));
     // The row of an NVMe device, where the region holds it: a sizing of 2,048 keys is the least.
     let row = bounds_at(Some(Nvme), 4096);
@@ -1321,14 +1321,29 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(row.margin)
     ));
     page.states(&format!(
-        "A region that does not hold its kind's row keeps {above}, {step} and {ahead} with a queue of {queue} \
-         from {} blocks (`SUFFIX`), and {}, {} and {} below, a sizing of fewer than 256 keys (`SUFFIX_SMALL`)",
+        "A region that does not hold its kind's row keeps {above}, {step} and {ahead} from {} blocks \
+         (`SUFFIX`), with a queue of {queue} and on a rotating disk of {waiting}, and {}, {} and {} below, a \
+         sizing of fewer than 256 keys (`SUFFIX_SMALL`)",
         grouped(threshold),
         small.limits.uncertified,
         small.step,
         small.margin
     ));
     let hdd = bounds(Some(Hdd));
+    let turning = bounds_at(Some(Hdd), 4096);
+    assert_eq!(bounds_at(Some(Hdd), 2048), turning);
+    assert_eq!(bounds_at(Some(Hdd), 2047), hdd);
+    assert_eq!(
+        (turning.limits.uncertified, turning.step, turning.margin),
+        (row.limits.uncertified, row.step, row.margin)
+    );
+    page.states(&format!(
+        "A rotating disk holds {} and {} over such a region, with the step and the margin of an NVMe device, \
+         and {above} and {waiting} over a smaller one of {} blocks or more.",
+        grouped(turning.limits.uncertified),
+        turning.limits.queue_blocks,
+        grouped(threshold)
+    ));
     assert_eq!(
         (hdd.limits.uncertified, hdd.step, hdd.margin),
         (above, step, ahead)
@@ -1362,28 +1377,35 @@ fn the_sizing_page_states_the_plan_s_figures() {
          block more. The last {span} blocks ahead of each end of a tenure's journal therefore record removals \
          alone. A PUT that finds that room short waits for it up to {} ms and then ends failed with none of its \
          bytes sent; where one step of the store can record the room, the wait makes that step due. A step of \
-         {} blocks holds {} grants at once and a step of {step} blocks {}",
+         {} blocks holds {} grants at once, a step of {step} blocks {} and a step of {} blocks {}",
         put.run_wait_us / 1_000,
         small.step,
         (small.step - 1) / span,
-        (step - 1) / span
+        (step - 1) / span,
+        grouped(row.step),
+        (row.step - 1) / span
     ));
     page.states(&format!(
-        "so a plan can lose the records of {} blocks that way on an NVMe device, of {above} on the other kinds \
-         and of {} in the smallest region",
+        "so a plan can lose the records of {} blocks that way on an NVMe device and a rotating disk, of \
+         {above} on an EBS volume and of {} in the smallest region",
         grouped(row.limits.uncertified),
         small.limits.uncertified
     ));
     let share = crate::storage::AttachShape::free_slot_share(Nvme);
     let cap = super::super::SLOT_SHARE * super::super::FREE_SLOTS_MOST / share;
     let fills = 22 * row.limits.queue_blocks as u64;
+    let gathered = 22 * turning.limits.queue_blocks as u64;
+    assert_eq!(crate::storage::AttachShape::free_slot_share(Hdd), share);
     page.states(&format!(
-        "On an NVMe device the floor is one slot in {share}, up to {}: {} at 1,000,000 keys, where the removals \
-         of a full journal queue of {} blocks hold {} slots at 22 fills a block",
+        "On an NVMe device and a rotating disk the floor is one slot in {share}, up to {}: {} at 1,000,000 \
+         keys, where the removals of a full journal queue of {} blocks hold {} slots at 22 fills a block \
+         and those of {} blocks {}",
         grouped(cap as u64),
         grouped((1_000_000 + u64::from(super::super::SPARE)) / share as u64),
         row.limits.queue_blocks,
-        grouped(fills)
+        grouped(fills),
+        turning.limits.queue_blocks,
+        grouped(gathered)
     ));
     page.states(&format!(
         "A start reads those blocks beside its replay: {} blocks are {} bytes, 42 ms of an NVMe device's \
@@ -1391,10 +1413,20 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(row.limits.uncertified),
         grouped(row.limits.uncertified * 4096)
     ));
+    let (unit, _) = crate::storage::AttachShape::pass_share(Hdd);
     page.states(&format!(
-        "at most {} on an NVMe device, {} fills where a block holds 22, and {queue} blocks on the other kinds",
+        "On a rotating disk the same {} blocks are {} ms of its recovery share of {} MiB a second.",
+        grouped(turning.limits.uncertified),
+        turning.limits.uncertified * 4096 * 1_000 / unit,
+        unit >> 20
+    ));
+    page.states(&format!(
+        "at most {} on an NVMe device, {} fills where a block holds 22, {} on a rotating disk, {} fills, and \
+         {queue} blocks on an EBS volume",
         row.limits.queue_blocks,
-        grouped(fills)
+        grouped(fills),
+        turning.limits.queue_blocks,
+        grouped(gathered)
     ));
     // The figures of the runs behind the row of an NVMe device stand as those runs read them.
     page.states(

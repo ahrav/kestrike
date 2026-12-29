@@ -389,9 +389,12 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
 /// The device kind supplies the row's `uncertified` and `queue` limits through `AttachShape::suffix_uncertified` and
 /// `AttachShape::suffix_queue`. With `step = uncertified` and `margin = uncertified / 2`, `suffix_bounds` returns
 /// the row when `held <= region`, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
-/// arithmetic. A smaller region takes [`SUFFIX`] from [`SUFFIX_REGION`] blocks and [`SUFFIX_SMALL`] below it. Every
-/// result carries `flush_ns`.
-fn suffix_bounds(flush_ns: u64, (uncertified, queue): (u64, usize), region: u64) -> SuffixBounds {
+/// arithmetic. Every result carries `flush_ns`.
+fn suffix_bounds(
+    flush_ns: u64,
+    (uncertified, queue, run): (u64, usize, u64),
+    region: u64,
+) -> SuffixBounds {
     let (step, margin) = (uncertified, uncertified / 2);
     let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
     let bounds = match (held <= region, SUFFIX_REGION <= region) {
@@ -403,6 +406,13 @@ fn suffix_bounds(flush_ns: u64, (uncertified, queue): (u64, usize), region: u64)
             },
             step,
             margin,
+        },
+        (false, true) if run > 1 => SuffixBounds {
+            limits: SuffixLimits {
+                queue_blocks: queue,
+                ..SUFFIX.limits
+            },
+            ..SUFFIX
         },
         (false, true) => SUFFIX,
         (false, false) => SUFFIX_SMALL,
@@ -1002,6 +1012,7 @@ impl Plan {
         let kept = (
             AttachShape::suffix_uncertified(kind),
             AttachShape::suffix_queue(kind),
+            AttachShape::suffix_run(kind),
         );
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));

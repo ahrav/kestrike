@@ -656,8 +656,8 @@ impl AttachShape {
     /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
     pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Nvme => 2_048,
-            DeviceKind::Ebs | DeviceKind::Hdd => 256,
+            DeviceKind::Nvme | DeviceKind::Hdd => 2_048,
+            DeviceKind::Ebs => 256,
         }
     }
 
@@ -681,8 +681,8 @@ impl AttachShape {
     /// Maintenance keeps one object slot free for each `free_slot_share` slots on a device of `kind`.
     pub(crate) const fn free_slot_share(kind: DeviceKind) -> usize {
         match kind {
-            DeviceKind::Nvme => 256,
-            DeviceKind::Ebs | DeviceKind::Hdd => 1_024,
+            DeviceKind::Nvme | DeviceKind::Hdd => 256,
+            DeviceKind::Ebs => 1_024,
         }
     }
 

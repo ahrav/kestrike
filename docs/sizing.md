@@ -48,9 +48,11 @@ slots the free-slot floor leaves and the objects that the volume's units
 hold. The layout's `entries` are `keys_max` and 64 more. On a full cache the
 floor's slots stay free: those 64, or one slot in 1,024 of the entries where
 that is more, up to 1,024, so an owner of 1,048,576 entries or more rests at
-most `keys_max` less 960 objects. On an NVMe device the floor is one slot in
+most `keys_max` less 960 objects. On an NVMe device and a rotating disk the
+floor is one slot in
 256, up to 4,096: 3,906 at 1,000,000 keys, where the removals of a full
-journal queue of 128 blocks hold 2,816 slots at 22 fills a block
+journal queue of 128 blocks hold 2,816 slots at 22 fills a block and those
+of 144 blocks 3,168
 (`free_slot_share` in `crates/kestrike/src/storage/device/shape.rs`). A
 PUT takes a free slot while the slot of
 the object it evicts waits for the journal's block.
@@ -208,8 +210,9 @@ from the layout's entries, `keys_max` and 64 more:
   policy's side list, the arena's backing, the pool's lists of slots by
   place, 4,096 bytes for each block of the journal's queue, a fifth of
   1,073,741,824 bytes for the shard's coverage, and a thirty-second of that
-  sum. The queue is 8 blocks on an EBS volume, and 144 on a rotating disk and 128 on
-  an NVMe device where the delta region holds the kind's row
+  sum. The queue is 8 blocks on an EBS volume, 144 on a rotating disk whose
+  delta region holds 1,024 blocks or more, and 128 on an NVMe device whose
+  delta region holds its row
   (`suffix_queue` in `crates/kestrike/src/storage/device/shape.rs`). The
   lists take 8 bytes an entry
   and 4 bytes for each 256 payload units, and the volume's attach allocates
@@ -633,9 +636,9 @@ the charge grows with `keys_max`.
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
 a fill record.
 
-From 67,520 keys on an owner on `hdd` also holds small puts, each of a
+From 16,832 keys on an owner on `hdd` also holds small puts, each of a
 record of at most 16,384 bytes: one for each two object slots that its
-maintenance keeps free past 64, and 224 of them from 524,224 keys on, 112
+maintenance keeps free past 64, and 224 of them from 131,008 keys on, 112
 for each of two clients. Its arena then holds a small buffer of 16,384
 bytes for each small put and 1,560 receive buffers in all, and its low-unit
 mark is 8,738 units.
@@ -715,29 +718,38 @@ the device posted with a success status:
   `crates/kestrike/src/host/plan.rs`): the blocks a tenure stands above its
   certified end, and the blocks that wait for their write at once. A step
   reserves as many blocks as the first, and the store steps and the roll
-  are asked half as many ahead of each bound. An EBS volume holds 256 and 8 and a rotating
-  disk 256 and 144: they reserve 256 blocks at a step, and their roll is
+  are asked half as many ahead of each bound. An EBS volume holds 256 and 8:
+  it reserves 256 blocks at a step, and its roll is
   due 128 blocks ahead of the last. An NVMe device holds 2,048 and 128
   where its delta region holds 8,192 blocks or more, a sizing of 2,048 keys
   or more: it reserves 2,048 blocks at a step, asks its store steps 1,024
   blocks ahead of each bound, and its roll is due 1,024 blocks ahead of the
-  last. A region that does not hold its kind's row keeps 256, 256 and 128
-  with a queue of 8 from 1,024 blocks (`SUFFIX`), and 64, 64 and 32 below,
+  last. A rotating disk holds 2,048 and 144 over such a region, with the
+  step and the margin of an NVMe device, and 256 and 144 over a smaller one
+  of 1,024 blocks or more. A region that does not hold its kind's row keeps
+  256, 256 and 128 from 1,024 blocks (`SUFFIX`), with a queue of 8 and on a
+  rotating disk of 144, and 64, 64 and 32 below,
   a sizing of fewer than 256 keys (`SUFFIX_SMALL`), so
   the layout of a volume in service stands as it is. The blocks above the
   certified end are those a
   restart may read as the unflushed tail: a block there that the device
   lost, with no whole block of a later write command behind it, costs the tenure's
   records from that block on and holds no load, so a plan can lose the
-  records of 2,048 blocks that way on an NVMe device, of 256 on the other
-  kinds and of 64 in the smallest region. A start reads those blocks beside
+  records of 2,048 blocks that way on an NVMe device and a rotating disk,
+  of 256 on an EBS volume
+  and of 64 in the smallest region. A start reads those blocks beside
   its replay: 2,048 blocks are 8,388,608 bytes, 42 ms of an NVMe device's
-  recovery share of 200 MB a second.
+  recovery share of 200 MB a second. On a rotating disk the same 2,048
+  blocks are 125 ms of its recovery share of 64 MiB a second. On a rotating disk the wider bound
+  changes nothing of what a cut takes: a sealed block's command is due 215
+  milliseconds behind the block's first record at the latest, and the next
+  start reads each written block above the certified end.
   The queue is what a cut finds unwritten. While one block's write is
   stalled the log goes on taking records until the queue is full, and a
   power cut or a killed process then loses the queue's blocks: at most 128
-  on an NVMe device, 2,816 fills where a block holds 22, and 8 blocks on
-  the other kinds. Each lost fill is a cached object that the next start
+  on an NVMe device, 2,816 fills where a block holds 22, 144 on a rotating
+  disk, 3,168 fills, and 8 blocks on
+  an EBS volume. Each lost fill is a cached object that the next start
   reads missing. An acknowledged INVALIDATE is not among them: its coverage
   write commits in the store ahead of its acknowledgment, and the
   successor's fenced coverage leaves the version out. A PUT that finds the
@@ -1103,7 +1115,7 @@ ahead of each end of a tenure's journal therefore record removals alone.
 A PUT that finds that room short waits for it up to 60 ms and then ends
 failed with none of its bytes sent; where one step of the store can record
 the room, the wait makes that step due. A step of 64 blocks holds 12 grants
-at once and a step of 256 blocks 51, so an owner whose plan has more PUTs
+at once, a step of 256 blocks 51 and a step of 2,048 blocks 409, so an owner whose plan has more PUTs
 than its step holds grants keeps the others waiting for a publication ahead
 of them.
 

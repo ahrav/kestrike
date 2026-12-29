@@ -126,7 +126,7 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
 /// and its margin half of it, so the region it needs is `2 * (2,048 + 1,024) + 2,048` blocks. A layout holds four
 /// delta blocks a key and three more, so 2,048 keys are the fewest whose region holds the row.
 #[test]
-fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_8192_blocks_or_more_and_a_volume_keeps_256_and_8_and_a_rotating_disk_256_and_144()
+fn an_nvme_plan_and_an_hdd_plan_hold_2048_uncertified_blocks_over_a_region_of_8192_blocks_or_more_and_queue_128_and_144_and_a_volume_keeps_256_and_8()
  {
     assert_eq!(2 * (2_048 + 1_024) + 2_048, 8_192);
     let nvme = Some(DeviceKind::Nvme);
@@ -134,13 +134,14 @@ fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_81
     assert_eq!(sized(4_096, nvme), (16_387, row, 250_000));
     assert_eq!(sized(2_048, nvme), (8_195, row, 250_000));
     assert_eq!(sized(2_047, nvme), (8_191, WIDE, 250_000));
-    for (kind, wide) in [
-        (None, WIDE),
-        (Some(DeviceKind::Ebs), WIDE),
-        (Some(DeviceKind::Hdd), WIDE_HDD),
-    ] {
-        assert_eq!(sized(4_096, kind), (16_387, wide, 1), "{kind:?}");
-        assert_eq!(sized(2_048, kind), (8_195, wide, 1), "{kind:?}");
+    let hdd = Some(DeviceKind::Hdd);
+    let row = (2_048, 144, 2_048, 1_024);
+    assert_eq!(sized(4_096, hdd), (16_387, row, 1));
+    assert_eq!(sized(2_048, hdd), (8_195, row, 1));
+    assert_eq!(sized(2_047, hdd), (8_191, WIDE_HDD, 1));
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");
     }
 }
 
@@ -927,10 +928,11 @@ fn an_nvme_owner_s_journal_turns_twice_past_its_region_at_a_drive_s_rate_inside_
 
 /// The free-slot floor of the kind's row. A plan of 1,000,000 keys holds 1,000,064 object slots. On `nvme`
 /// maintenance keeps one in 256 of them free, 3,906, which is more than the 2,816 removals that a full queue of
-/// 128 blocks holds at 22 fills a block; on a volume and a rotating disk it keeps one in 1,024, 976. A plan of
+/// 128 blocks holds at 22 fills a block; on a volume it keeps one in 1,024, 976. A plan of
 /// 1,024 keys keeps its 64 spare slots on every kind.
 #[test]
-fn an_nvme_plan_of_a_million_keys_keeps_3906_object_slots_free_and_the_other_kinds_keep_976() {
+fn an_nvme_plan_and_an_hdd_plan_of_a_million_keys_keep_3906_object_slots_free_and_a_volume_keeps_976()
+ {
     let floor = |keys_max, kind: Option<DeviceKind>| {
         let config = Config {
             keys_max,
@@ -950,11 +952,13 @@ fn an_nvme_plan_of_a_million_keys_keeps_3906_object_slots_free_and_the_other_kin
         )
     };
     assert_eq!(
-        (1_000_064 / 256, 1_000_064 / 1_024, 128 * 22),
-        (3_906, 976, 2_816)
+        (1_000_064 / 256, 1_000_064 / 1_024, 128 * 22, 144 * 22),
+        (3_906, 976, 2_816, 3_168)
     );
-    assert_eq!(floor(1_000_000, Some(DeviceKind::Nvme)), (1_000_064, 3_906));
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+    for kind in [Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)] {
+        assert_eq!(floor(1_000_000, kind), (1_000_064, 3_906), "{kind:?}");
+    }
+    for kind in [None, Some(DeviceKind::Ebs)] {
         assert_eq!(floor(1_000_000, kind), (1_000_064, 976), "{kind:?}");
     }
     for kind in [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)] {
