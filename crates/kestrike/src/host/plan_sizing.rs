@@ -7,7 +7,7 @@ use super::{Plan, Refused};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
-use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
+use crate::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
 use crate::storage::{CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
 
@@ -102,6 +102,7 @@ fn configured(
         keys_max,
         object_bytes,
         engine_bytes,
+        clock: ClockSource::Fixture,
         volume_iops: None,
         volume_bytes_per_sec: None,
         attachment,

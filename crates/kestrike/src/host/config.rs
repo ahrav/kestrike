@@ -70,6 +70,16 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 /// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes.
 pub const ENGINE_BYTES: u64 = 1 << 28;
 
+/// The clock provider that the key `clock` names for a lab owner. The loader reads the word and opens
+/// nothing: the owner binary's start builds its providers from this value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockSource {
+    /// `clock=segment`: the bounded-clock daemon's segment, read through the production reader.
+    Segment,
+    /// `clock=fixture`, and a file with no `clock` line: the fixture's fixed trusted reading.
+    Fixture,
+}
+
 /// Why a file was refused before its lines were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileError {
@@ -327,6 +337,10 @@ pub struct Config {
     /// The storage's engine memory limit in bytes, from the key `engine_bytes`. The loader uses [`ENGINE_BYTES`]
     /// when the file omits the key and accepts any `u64`.
     pub engine_bytes: u64,
+    /// The clock provider a lab owner reads, from the key `clock`, whose value is one of the two words
+    /// `segment` and `fixture`, matched byte for byte. The loader uses [`ClockSource::Fixture`] when the
+    /// file omits the key.
+    pub clock: ClockSource,
     /// The operations the volume is stated to complete in a second, from the optional key `volume_iops`: the
     /// rate the volume is provisioned for, as the control plane states it where it creates the volume. The plan
     /// derives the owner's command table from it, and takes it as a lower bound on what the volume completes.
@@ -369,7 +383,7 @@ const FIELDS: [&str; 23] = [
 ];
 
 /// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
-const DEFAULTED: [&str; 1] = ["engine_bytes"];
+const DEFAULTED: [&str; 2] = ["engine_bytes", "clock"];
 
 /// The keys a file may leave out, in the order [`Config::parse`] reads them: the two rates stated of the volume.
 /// A file holds both or neither. One that holds neither plans the owner as one of this format planned it
@@ -585,7 +599,9 @@ impl Config {
     /// `Line`, `Unknown`, `Clients` for a client at or past [`CLIENTS_MAX`] whose number fits 32 bits (a wider
     /// number names no client, and its line is `Unknown`), `Value` for a value that is no text, or `Repeated`;
     /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
-    /// clients behind `port`; `Value` for a rate of the volume that is present and no count above zero, then
+    /// clients behind `port`; `Value` for a key of [`DEFAULTED`] that is present and outside its type,
+    /// `engine_bytes` ahead of `clock`; `Value` for a rate of the volume that is present and no count above
+    /// zero, then
     /// `Rates` for one rate without the other; then `Limits`, `Bounds` and `Periods` from the constructors,
     /// each with the keys it was handed. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
@@ -593,7 +609,7 @@ impl Config {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, [engine_bytes], optional, clients) = lines(bytes)?;
+        let (fields, [engine_bytes, clock], optional, clients) = lines(bytes)?;
         let [
             _,
             state,
@@ -651,6 +667,14 @@ impl Config {
             None => ENGINE_BYTES,
             given => number((DEFAULTED[0], given))?,
         };
+        let clock = match clock {
+            None => ClockSource::Fixture,
+            given => typed((DEFAULTED[1], given), |word| match word {
+                "segment" => Some(ClockSource::Segment),
+                "fixture" => Some(ClockSource::Fixture),
+                _ => None,
+            })?,
+        };
         let [volume_iops, volume_bytes_per_sec] =
             std::array::from_fn(|index| (OPTIONAL[index], optional[index]));
         let volume_iops = rate(volume_iops)?;
@@ -702,6 +726,7 @@ impl Config {
             keys_max,
             object_bytes,
             engine_bytes,
+            clock,
             volume_iops,
             volume_bytes_per_sec,
             attachment,
