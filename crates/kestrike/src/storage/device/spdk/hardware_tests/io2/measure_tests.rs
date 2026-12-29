@@ -29,8 +29,8 @@ use super::measure::{
     IDENTITY_ELSEWHERE, Judging, Metered, TARGETS_BYTES, Unsynced, admitted_held, class_admitted,
     colliding_input, counted, entered, finished_sealed, gate, identified, phased, probing,
     published_as, published_capture, published_sealed, relayed, reread, resealed, resealed_by,
-    reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of,
-    stepped, targets_read,
+    reserved, reserved_input, retired_earlier, saturated, sealed, serial_named, shed_capture,
+    stale, standing_of, stepped, targets_read,
 };
 use super::relay::{CAPTURED, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
@@ -3622,9 +3622,10 @@ fn the_measure_entry_refuses_a_volume_of_another_serial_than_its_caller_admitted
             (serial.filter(|_| name == "KESTRIKE_CELL_ADMITTED_SERIAL")).map(Into::into)
         };
         let (user, held) = (owner(state.path()), Cell::new(None));
+        let admitted = serial_named(&var).unwrap();
         let entry = || {
             let read = unmarked(Reads::host(&steps), |lock| {
-                super::cell_form::device(&var, &inputs, &steps, lock)
+                super::cell_form::device(admitted.as_deref(), &inputs, &steps, lock)
             });
             let probe = probing(&var, &inputs, &held, read);
             entered_with(&var, &inputs, user, probe).map(drop)
@@ -3636,6 +3637,68 @@ fn the_measure_entry_refuses_a_volume_of_another_serial_than_its_caller_admitted
         let locks = |name: &Path| name.extension().is_some_and(|end| end == "lock");
         let others = left.iter().filter(|(name, ..)| !locks(name)).count();
         assert_eq!(others, usize::from(admits.is_ok()), "{serial:?}: {left:?}");
+    }
+}
+
+/// The admitted serial has one source over either cell, the entry's one read of the variable: the probe of a run whose inputs were read with another word of the caller goes by the serial it is handed. This tree's cell keeps the variable in the inputs as well, and the start commit's cell keeps it nowhere, so a form that read the inputs or the variable again would answer otherwise here than the other form.
+#[test]
+fn the_probe_goes_by_the_serial_it_is_handed_and_by_no_other_word_of_the_caller() {
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    node_shown(&host);
+    let steps = Io2::over(Binder::new(host, state.path().to_owned()));
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let refusal = UNADMITTED.strip_prefix("KESTRIKE_CELL_DEVICE: ").unwrap();
+    for (read, handed, admits) in [
+        (Some(ANOTHER), Some(SHOWN), true),
+        (Some(ANOTHER), None, true),
+        (Some(SHOWN), Some(ANOTHER), false),
+        (None, Some(ANOTHER), false),
+    ] {
+        let inputs = inputs_admitting(state.path(), false, read);
+        let device = super::cell_form::device(handed, &inputs, &steps, &lock);
+        let answer = device.map(|device| device.serial);
+        let expected = admits.then(|| SHOWN.to_owned()).ok_or(refusal.to_owned());
+        assert_eq!(answer, expected, "inputs {read:?}, handed {handed:?}");
+    }
+}
+
+/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value among them, and an unset variable names no serial. A run of a driver needs root, so the place of its read is held by its text.
+#[test]
+fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_form() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let named = |value: Option<OsString>| {
+        let asked = Cell::new(0);
+        let read = serial_named(&|name: &str| {
+            assert_eq!(name, "KESTRIKE_CELL_ADMITTED_SERIAL");
+            asked.set(asked.get() + 1);
+            value.clone()
+        });
+        assert_eq!(asked.get(), 1, "{value:?}");
+        read
+    };
+    assert_eq!(named(None), Ok(None));
+    let longest = "v".repeat(20);
+    assert_eq!(named(Some((&longest).into())), Ok(Some(longest.clone())));
+    for value in ["", &format!("{longest}v"), "vol 0", "vol=0", "vol\u{e9}"] {
+        let rule = "1 to 20 printable ASCII characters with no space and no =";
+        let refusal = format!("KESTRIKE_CELL_ADMITTED_SERIAL: {value}: {rule}");
+        assert_eq!(named(Some(value.into())), Err(refusal));
+    }
+    let unread = "KESTRIKE_CELL_ADMITTED_SERIAL: vol\u{fffd}: a value in UTF-8";
+    let bytes = OsString::from_vec(b"vol\xff".to_vec());
+    assert_eq!(named(Some(bytes)), Err(unread.to_owned()));
+    for (source, opened) in [
+        (include_str!("measure.rs"), "\nfn measured("),
+        (include_str!("characterize.rs"), "\nfn admission("),
+    ] {
+        let (_, driver) = source.split_once(opened).expect(opened);
+        let (driver, _) = driver.split_once("\n}\n").expect("its end");
+        let read = driver.split_once("serial_named(var)").expect(opened);
+        assert!(!read.0.contains("checked(var)"), "{opened}");
+        assert!(read.1.contains("checked(var)"), "{opened}");
+        assert!(!read.1.contains("serial_named("), "{opened}");
     }
 }
 
@@ -4039,7 +4102,7 @@ fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retiremen
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
-    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(var, &inputs, &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered_with(var, &inputs, 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
+    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(serial.as_deref(), &inputs, &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered_with(var, &inputs, 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
     let admission = "let (admitted, Admission { device, lock, left }) = match entry {";
     let check = "if let Some(name) = retired_input(var, &inputs, &lock, &left) {\n        return usage(name);\n    }";
     let retirement = "= retired_earlier(&held, ";

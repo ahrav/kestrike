@@ -27,7 +27,7 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
-use super::cell_form::{device, guarded, removed_as_read, tenures};
+use super::cell_form::{self, device, guarded, removed_as_read, tenures};
 use super::relay::{
     CAPTURED, Copied, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copy_of, owed_of,
     renamed,
@@ -1697,6 +1697,24 @@ pub(crate) fn stepped(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Optio
     var("KESTRIKE_CELL_STEP").map(|_| "KESTRIKE_CELL_STEP: this entry takes no step gate")
 }
 
+/// The serial that the run's caller admitted for the volume, as `KESTRIKE_CELL_ADMITTED_SERIAL` names it: `None` where the variable is unset, and the refusal of a value of another form by the variable's name, in the words of this tree's cell. Both entries read it here once, ahead of the cell's input check and so of the state directory, and hand it to `cell_form::device`. The start commit's cell knows no such variable, so over it nothing else reads or refuses one.
+pub(super) fn serial_named(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<String>, String> {
+    let Some(value) = var("KESTRIKE_CELL_ADMITTED_SERIAL") else {
+        return Ok(None);
+    };
+    let refused = |value: &str, rule: &str| Err(cell_form::refused("ADMITTED_SERIAL", value, rule));
+    match value.into_string() {
+        Ok(serial) if crate::bind::is_serial(&serial) => Ok(Some(serial)),
+        Ok(serial) => {
+            let rule = "1 to 20 printable ASCII characters with no space and no =";
+            refused(&serial, rule)
+        }
+        Err(value) => refused(&value.to_string_lossy(), "a value in UTF-8"),
+    }
+}
+
 fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
@@ -1704,6 +1722,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Some(refusal) = stepped(var) {
         return usage(refusal);
     }
+    let serial = match serial_named(var) {
+        Ok(serial) => serial,
+        Err(reason) => return usage(&reason),
+    };
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let checked = match checked(var) {
         Ok(checked) => checked,
@@ -1758,7 +1780,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     // The run's guard is taken ahead of the admission, so a run that it refuses takes no owner lock, and the admission is held to the guarded directory and to that directory's identity record, ahead of the retirement that acts through the lock's descriptor. The guarded directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it. The inputs are held against the directory the admission's lock holds inside its probe, ahead of every change the admission makes there, and the stop mark is read through the lock's descriptor behind them, ahead of the device's discovery.
     let held_refused = std::cell::Cell::new(None);
     let read = unmarked(Reads::host(&binder), |lock| {
-        device(var, &inputs, &binder, lock)
+        device(serial.as_deref(), &inputs, &binder, lock)
     });
     let probe = probing(var, &inputs, &held_refused, read);
     let entry = entered_with(var, &inputs, 0, probe);

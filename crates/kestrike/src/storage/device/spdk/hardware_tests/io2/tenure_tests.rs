@@ -2828,7 +2828,7 @@ fn the_run_s_limit_cuts_the_capture_tenure_and_a_plan_with_no_slot_starts_none()
 ///
 /// # Errors
 ///
-/// `form_functions` returns `Err` on a Rust parse error, a `cfg` or `cfg_attr` attribute or `cfg!` invocation anywhere in the parsed syntax tree, or a violation of the `pub(super)` visibility requirement for top-level functions.
+/// `form_functions` returns `Err` on a Rust parse error, a `cfg` or `cfg_attr` attribute or `cfg!` invocation anywhere in the parsed syntax tree, or a violation of the visibility requirement for top-level functions: `pub(crate)` for a function of the name `device`, which a run outside the module probes its volume by, and `pub(super)` for every other.
 pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, String)>, String> {
     use syn::spanned::Spanned;
     use syn::visit::Visit;
@@ -2890,10 +2890,11 @@ pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, Stri
             continue;
         };
         let name = function.sig.ident.to_string();
+        let reach = if name == "device" { "crate" } else { "super" };
         let own = matches!(&function.vis, syn::Visibility::Restricted(to)
-            if to.in_token.is_none() && to.path.is_ident("super"));
+            if to.in_token.is_none() && to.path.is_ident(reach));
         if !own {
-            return Err(format!("{name}: a function other than `pub(super)`"));
+            return Err(format!("{name}: a function other than `pub({reach})`"));
         }
         let text = (source.get(function.sig.span().byte_range()))
             .ok_or_else(|| format!("{name}: the signature's span lies outside the form"))?;

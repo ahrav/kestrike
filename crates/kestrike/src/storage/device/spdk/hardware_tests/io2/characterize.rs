@@ -27,7 +27,7 @@ use super::admission::admitted;
 use super::cell_form::{device, fitted, path_of, refused, unresolved};
 use super::measure::{
     AdmittedDir, GUARDED_ELSEWHERE, aliased_input, colliding_input, load, locked_input, reread,
-    reserved, reserved_input, stepped, unmarked,
+    reserved, reserved_input, serial_named, stepped, unmarked,
 };
 use super::relay::{CAPTURED, SUFFIX, clipped, renamed};
 use super::tenure::identity;
@@ -1340,6 +1340,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     if let Some(refusal) = stepped(var) {
         return Err(refusal.to_owned());
     }
+    let serial = serial_named(var)?;
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let Checked {
         inputs,
@@ -1398,7 +1399,9 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     // After the checks by path, `aliased` compares the shared inputs and fio's program by device and inode under the owner lock, which catches a hard link of a reserved entry in the held directory.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding. The stop mark is read through the lock's descriptor ahead of it, as the case `measure` reads it: over the start commit's cell the probe takes the mark at the path the lock resolved, which can lead to another directory by then.
-    let read = unmarked(binder.host(), |lock| device(var, &inputs, &binder, lock));
+    let read = unmarked(binder.host(), |lock| {
+        device(serial.as_deref(), &inputs, &binder, lock)
+    });
     let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
     // The node that `fio-run` is handed by its name is held to the probed volume ahead of every tool, and its number is kept for the receipt's device and for the check behind `fio-run`.

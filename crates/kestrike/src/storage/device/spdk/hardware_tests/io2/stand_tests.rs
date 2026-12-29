@@ -385,7 +385,7 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
     );
 }
 
-/// `cell_form.rs` and `cell_form.start.rs` must expose identical sequences of unconditional `pub(super)` function signatures. Each parsed top-level function contributes one entry, preserving duplicates.
+/// `cell_form.rs` and `cell_form.start.rs` must expose identical sequences of unconditional function signatures, each `pub(super)` but for `device`, which is `pub(crate)` in both. Each parsed top-level function contributes one entry, preserving duplicates.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [
@@ -444,6 +444,10 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
         (
             "pub(crate) fn guarded() {}\n",
             "guarded: a function other than `pub(super)`",
+        ),
+        (
+            "pub(super) fn device() {}\n",
+            "device: a function other than `pub(crate)`",
         ),
         ("pub(super) fn guarded( {}\n", "the form does not parse"),
         (
