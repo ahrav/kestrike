@@ -1005,6 +1005,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if live != Some(binding.pci) {
             return Err(SpdkAttachError::Identity(IdentityPart::Pci { read: live }));
         }
+        if recorded.is_some_and(|recorded| host.instance_mark(&binding.bdf) != Some(recorded)) {
+            return Err(SpdkAttachError::Identity(IdentityPart::Instance));
+        }
         if let Some(within) = &mut within {
             let share = device.share().map_err(SpdkAttachError::of_device_lock)?;
             *within.claim = Some(share);
@@ -1137,7 +1140,15 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             nvme,
         };
         let claimed = (Some(limits), Some(claim.0), None);
-        let mut disk = Self::connect_locked(host, lock, registration, config, read, claimed)?;
+        if !config.is_valid() {
+            return Err(SpdkAttachError::Config);
+        }
+        let (binding, recorded) = &Self::current_entry(host, lock, read)?;
+        if recorded.is_none() {
+            return Err(SpdkAttachError::Identity(IdentityPart::Unmarked));
+        }
+        let entry = (read, binding, *recorded);
+        let mut disk = Self::connect_entry(host, lock, registration, config, entry, claimed)?;
         disk.medium_withheld = true;
         Ok(disk)
     }
