@@ -938,8 +938,11 @@ Compare both lines with the key entered: a reading whose `pk:` line or
 `key:` line names another key is a reading of that other key, and the record
 of the key entered stays unread. Behind the `pk:` line the commands print
 `table:` and `region:`, the table's name and the Region that the request
-names: record both lines with the decode, since the lines under them are a
-reading of that store and of no other. A key
+names: record both lines with the decode. They state what the request
+asked and name no account, which the profile selects. A line of the two
+that names nothing ends the commands there with `read failed` and no
+request: an AWS CLI that is given an empty Region can ask its profile's
+own. A key
 that the store client writes holds no newline (`fn text` above), so a listed
 key that spans lines, like any key the decoder refuses, is no record the
 reconciler reads: record it as listed and escalate it to the runbook's
@@ -962,6 +965,7 @@ escalation owner.
   echo "pk: $pk"
   region='{region}' table='{store_table}'
   echo "table: $table"; echo "region: $region"
+  [ -n "$region" ] && [ -n "$table" ] || { echo 'read failed'; exit 2; }
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
       get-item --profile {store_read_profile} --region "$region" --table-name "$table" \
       --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
@@ -1007,7 +1011,7 @@ line for each recorded pair and one `event:` line for each attachment event
 the generation, owner and attempt counter it was reserved for and its host. A
 replacement receipt prints `attempt:`, `phase:` (`open`, `issued` or `created`
 with its volume), `held:` and `released:` among its fields. A session's
-number, on a `checkpoint:` or a `suffix:` line, and a `fence:` above 0 of a
+number above 0, on a `checkpoint:` or a `suffix:` line, and a `fence:` above 0 of a
 volume record or a coverage page print the words `generation` and `epoch`
 behind the number with its two parts, the quotient and the remainder by
 4,294,967,296, as `12884901898 generation 3 epoch 10`: a step that splits

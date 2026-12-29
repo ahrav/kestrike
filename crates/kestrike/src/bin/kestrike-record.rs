@@ -219,9 +219,9 @@ fn or_none<T>(value: Option<T>, shown: impl FnOnce(T) -> String) -> String {
     value.map_or_else(|| "none".to_owned(), shown)
 }
 
-/// A session `g * 2^32 + a`, or a fence that holds one, as its number and, behind it, the generation `g` and the
-/// epoch `a`: the quotient and the remainder of the number by 2^32. Zero, which is no session and no fence yet,
-/// prints alone.
+/// A stored session or fence, as its number and, behind it, the words `generation` and `epoch` with the quotient
+/// and the remainder of the number by 2^32: the `g` and the `a` of a session `g * 2^32 + a`, and the same two parts
+/// of a page's fence that is no session. Zero, which is no session and no fence yet, prints alone.
 fn parts(number: u64) -> String {
     match number {
         0 => "0".to_owned(),
