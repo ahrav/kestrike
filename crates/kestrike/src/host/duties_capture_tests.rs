@@ -6029,6 +6029,134 @@ fn a_walk_takes_the_storage_s_slots_over_its_batch_in_turns_and_copies_the_same_
 }
 
 #[test]
+fn a_walk_s_turn_takes_batches_until_their_time_reaches_the_time_lent_or_its_policy_s_slots() {
+    use super::capture::{Walked, walk_shared};
+    use crate::storage::owner_fixture::samples_taken;
+    staged_over(warm_volume_certified(0), |stage| {
+        let storage = stage.storage;
+        let slots = storage.most_members(usize::MAX);
+        assert_eq!(slots, 64);
+        let walk = |(most, batch): (usize, usize), lent_ns: Option<u64>, clock: &[Option<u64>]| {
+            let mut policy = policy();
+            let counter = storage
+                .try_start_capture(&mut policy, 1_000_000_000, false, false, true)
+                .unwrap()
+                .unwrap()
+                .counter;
+            let (mut cut, mut turns, mut owns) = (Cut::new(), 0_usize, Vec::new());
+            let sampled = samples_taken(storage);
+            let copied = loop {
+                set_clock(storage, clock);
+                let asked = (counter, most, batch);
+                let budget = EngineBudget::unlimited();
+                let (walked, own_ns) = walk_shared(storage, budget, asked, cut, lent_ns);
+                owns.push(own_ns);
+                match walked {
+                    Walked::More(more) => (cut, turns) = (more, turns + 1),
+                    Walked::Done(done, input) => break (done.len(), input),
+                    Walked::Abandoned { .. } => panic!("a walk under no budget ends"),
+                }
+            };
+            let taken = samples_taken(storage) - sampled;
+            storage.finish_capture(&mut policy, counter).unwrap();
+            (turns, copied, owns, taken)
+        };
+        let ticking = [0, 1_500, 3_000, 4_500, 6_000].map(Some);
+        let (turns, copied, owns, samples) = walk((41, 8), None, &ticking);
+        assert_eq!(
+            (turns, owns, samples),
+            (2, vec![None; 3], 0),
+            "a hurried walk takes its policy's 41 slots a turn, 64 in two turns, and no sample"
+        );
+        assert!(copied.0 > 0, "{copied:?}");
+        assert_eq!(
+            walk((41, 8), Some(0), &ticking),
+            (8, copied, vec![Some(1_500); 9], 18),
+            "with nothing lent a turn is one batch of 8 slots between two samples"
+        );
+        assert_eq!(
+            walk((41, 8), Some(4_000), &ticking),
+            (2, copied, [4_500, 4_500, 4_500].map(Some).to_vec(), 12),
+            "4 us lent are spent behind the third batch of 1.5 us: 24 slots a turn, and the turn that visits \
+             the last 16 in two batches goes on to the walk's end"
+        );
+        assert_eq!(
+            walk((41, 8), Some(4_000), &[Some(7)]),
+            (1, copied, vec![Some(0); 2], 12),
+            "batches that show no time go on to the policy's 41 slots: six batches, then three and the end"
+        );
+        assert_eq!(
+            walk((41, 64), Some(u64::MAX), &ticking),
+            (2, copied, vec![Some(1_500); 3], 6),
+            "a policy of 41 slots a turn takes one batch of 41, whatever is lent"
+        );
+        assert_eq!(
+            walk((41, 8), Some(0), &[None]),
+            (2, copied, vec![None; 3], 3),
+            "a clock that gives no sample leaves the walk its policy's slots a turn"
+        );
+    });
+}
+
+#[test]
+fn a_walk_whose_batch_takes_20_us_walks_one_turn_in_four_of_100_us_and_every_turn_once_the_journal_presses()
+ {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = capture_duties(&stage);
+        let storage = stage.storage;
+        let batches = storage.most_members(usize::MAX).div_ceil(41) as u32;
+        let mut walking = [0_u32; 3];
+        let mut lefts = Vec::new();
+        let mut changed = 0;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let pass = duties.capture.as_ref().unwrap().published as usize;
+                if pass > 0 {
+                    set_clock(storage, &[Some(now * 1_000), Some(now * 1_000 + 20_000)]);
+                }
+                let left = storage.with_suffix(|log| log.headroom());
+                let left = left.ok().flatten().map(|(left, _)| left);
+                duties.capture.as_mut().unwrap().lets = match (pass, left) {
+                    (1, Some(left)) => left,
+                    (2, _) => u64::MAX,
+                    _ => 0,
+                };
+                let exit = duties.turn(owner, now);
+                change_behind(&duties, owner, &mut changed);
+                let capture = duties.capture.as_ref().unwrap();
+                if matches!(capture.pass, Pass::Walking { .. }) && pass < 3 {
+                    walking[pass] += 1;
+                    lefts.push((pass, left.is_some_and(|left| left > 2 * bounds().margin)));
+                }
+                ended.set(capture.published == 3 && matches!(capture.pass, Pass::Idle));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!((2..=90).contains(&batches), "{batches} batches");
+        assert_eq!(
+            walking,
+            [1 + batches, 1 + 4 * batches, 1 + batches],
+            "the pass's start turn and a turn for each batch of 41 slots; a batch of 20 us of a turn of 100 us \
+             rests three turns, 20 us of 400, also where the blocks left are what the pass lets in; a walk with \
+             half of that left rests none"
+        );
+        lefts.dedup();
+        assert_eq!(
+            lefts,
+            [(0, true), (1, true), (2, true)],
+            "each walk ran over an open log with more than twice the margin left"
+        );
+    });
+}
+
+#[test]
 fn a_pass_that_ends_ahead_of_its_encode_leaves_its_memory_with_the_tenure() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Way {
