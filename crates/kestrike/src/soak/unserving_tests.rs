@@ -50,7 +50,7 @@ fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32) {
     let storage = storage_indexed(&validated, &SMOKE_BOUND, TestPlatform::heap(4096)).unwrap();
     set_clock(&storage, &[Some(1)]);
     let arena =
-        arena_with(TestPlatform::heap(4096), Some(limits), &SHAPE).expect("the soak's arena");
+        arena_with(TestPlatform::heap(4096), Some(limits), &SHAPE, None).expect("the soak's arena");
     let capacity = SMOKE_BOUND.raw_bytes as u64;
     let (disk, control) = sim_attached(
         SimConfig {

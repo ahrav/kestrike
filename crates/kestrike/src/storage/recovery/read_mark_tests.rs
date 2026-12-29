@@ -3,6 +3,7 @@
 use super::capture::CaptureEntry;
 use super::checkpoint::{
     Checkpoint, Cut, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode_counted, layout, run,
+    stated_version,
 };
 use super::checkpoint_tests::{Fed, SESSION, checkpoint, entries, limits};
 use super::delta::{Cause, Record, identity_of};
@@ -221,6 +222,50 @@ fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mar
         (identity_of(&new), false)
     );
     assert_eq!(UNIT_LEN, 4096);
+}
+
+#[test]
+fn a_slot_s_version_is_the_one_its_unit_0_states_and_a_later_or_unread_unit_0_gives_none() {
+    let (entries, pair) = (entries(50), Some(writer()));
+    for write in BOTH {
+        let rows = |stated| encoded(write, checkpoint(5), &entries, stated);
+        let least = if write == BlockWrite::Atomic { 48 } else { 46 };
+        let plan = [(0, least), (0, least), (0, 99 - 2 * least)];
+        let compact =
+            super::compact_unit_tests::compact_slot(write, checkpoint(5), &entries, &plan);
+        for (units, version) in [
+            (rows((None, false)), 0),
+            (compact, 1),
+            (rows((pair, false)), 2),
+            (rows((None, true)), 3),
+            (rows((pair, true)), 3),
+        ] {
+            let load = landed(write, &units);
+            let read = (load.verdict, load.version, stated_version(&units[0]));
+            let expected = (Ok(()), Some(version), Some(version));
+            assert_eq!(read, expected, "{write:?}");
+        }
+        let units = rows((pair, true));
+        let mut fed = Fed::reading_under(
+            write,
+            units.len(),
+            (limits(), units.len() as u32),
+            4,
+            (SESSION, 5),
+        );
+        for (at, unit) in units.iter().enumerate().skip(1) {
+            fed.land(at, &unit[..]);
+        }
+        assert_eq!(fed.finish().version, None, "{write:?}: unit 0 went unread");
+    }
+    let start = layout().1.header_bytes();
+    for (at, byte) in [(20, 2), (24, 7)] {
+        let mut units = encoded(BlockWrite::Atomic, checkpoint(5), &entries, (pair, true));
+        units[0][start + at] = byte;
+        super::checkpoint_tests::reseal(&mut units[0], 0);
+        let load = landed(BlockWrite::Atomic, &units);
+        assert_eq!((load.version, stated_version(&units[0])), (None, None));
+    }
 }
 
 #[test]

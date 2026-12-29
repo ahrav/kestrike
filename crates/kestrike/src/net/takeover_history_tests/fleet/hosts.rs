@@ -7283,8 +7283,8 @@ impl<'c> Fleet<'c> {
                     }
                 }
             }
-            let (short, cell) = (self.swept < eligible, &mut self.cells[at]);
-            cut |= short && cell.fenced_tenure(tenure, &cell.record_read());
+            let cell = &mut self.cells[at];
+            cut |= cell.fenced_tenure(tenure, &cell.record_read());
             if cut {
                 cell.unserved.retain(|(of, _)| *of != tenure);
             }

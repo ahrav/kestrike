@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
-    Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, Point,
-    Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting, begin,
-    dutied, incarnate, settle, unserved, written,
+    Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, PassShape,
+    Point, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting,
+    begin, dutied, incarnate, settle, unserved, written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
@@ -3254,7 +3254,12 @@ fn builder(mask: [bool; 4]) -> Serving {
 
 /// The inputs of the capture builder alone.
 /// A pass of one unit a command and one unit's entries a walk turn.
-const ONE_UNIT: (u32, u32, u64) = (1, crate::failover::records::UNIT_ENTRIES as u32, 0);
+const ONE_UNIT: PassShape = PassShape {
+    run_units: 1,
+    walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
+    defer_blocks: 0,
+    stated_blocks: 0,
+};
 
 fn capturing() -> Serving {
     builder([true, false, false, false])

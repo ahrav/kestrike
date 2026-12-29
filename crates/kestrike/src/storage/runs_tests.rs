@@ -21,6 +21,7 @@ impl Rounds {
             kept: 63,
             taken: 0,
             free: 0,
+            loose: 0,
             waiting: 0,
             most: 100,
             now_us: 1_000_000,

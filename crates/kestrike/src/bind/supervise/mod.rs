@@ -43,8 +43,8 @@ mod tests;
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran};
 pub use reader::{
-    EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read, recorded,
-    runs,
+    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
+    recorded, runs,
 };
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};
