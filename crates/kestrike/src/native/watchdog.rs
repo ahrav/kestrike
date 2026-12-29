@@ -46,6 +46,9 @@ use std::time::{Duration, Instant};
 /// still inside a stalled call, so `contain` works only with state shared
 /// across threads. Dropping the watchdog waits for `contain` to return, so the
 /// owner thread stays parked until the supervisor has acted on the request.
+/// A `contain` that panics has contained nothing: the watchdog's worker ends
+/// with the panic, a port's stop passes it to the stop's caller, and a port
+/// dropped on a thread that already unwinds ends it in its drop.
 pub trait Supervisor: Send + Sync {
     fn contain(&self);
 

@@ -1442,6 +1442,8 @@ impl EnaPort<'_> {
 
 impl Drop for EnaPort<'_> {
     /// Stops a port dropped while it may reach memory; the lease, never returned, keeps the registration held. A port `start` never gave a receive pool posted no receive buffer, and its drop stops nothing: the function keeps the bus mastering the environment's probe turned on and the queues that probe programmed, and, where the driver's configure ran and its enable took effect, the event groups that configure enabled. A port dropped so inside a refused attach holds no lease for the registration's undo to wait on.
+    ///
+    /// On a thread that already unwinds, the stop runs caught, so a panic of the stop ends in the drop: one that left a destructor there would abort the process ahead of the caller the first unwind is bound for, the caller left to read the function's stop. The catch ends a panic of the supervisor where the stop asks it to contain, and one whose payload panics in its own drop. The drop makes this one attempt at the stop and ends a caught panic there: the stop stays unproven, the lease stays unreturned and keeps the registration held, and the first unwind goes on with its own payload. On a thread that does not unwind, a panic of the stop leaves the drop, so its caller sees a request to contain that failed.
     fn drop(&mut self) {
         if matches!(
             self.state,
@@ -1452,7 +1454,11 @@ impl Drop for EnaPort<'_> {
                 | State::Reinitialized
         ) && self.receive.is_some()
         {
-            let _ = Port::stop(self);
+            if std::thread::panicking() {
+                let _ = crate::storage::contain(|| Port::stop(self));
+            } else {
+                let _ = Port::stop(self);
+            }
         }
     }
 }
