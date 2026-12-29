@@ -199,10 +199,6 @@ impl Drop for Lent {
 /// Polls once each of `pairs` that has a command out and certifies the terminals of each healthy poll.
 /// A terminal that was staged before the call and is still uncertified sets the cell's `failed_write`.
 ///
-/// # Errors
-///
-/// The code of the first unhealthy poll, or `None` when the controller's failure flag read set.
-///
 /// # Safety
 ///
 /// `ctrlr` is attached. The calling thread alone uses `pairs` and the cell of `slots`, whose records are
