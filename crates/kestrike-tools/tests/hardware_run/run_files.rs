@@ -1146,16 +1146,24 @@ fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its
 
 /// The interrupter signals a process only where it carries this fixture's state. With the id of a
 /// process that does not, a `sleep` this case starts, in the file the stand-in writes, the helper
-/// ends with a panic and the process lives on. A helper that signals the id it reads ends that
-/// process.
+/// ends with the panic of its refusal of that process, and the process lives on. The `sleep`
+/// starts with SIGTERM at its default action and unblocked, whatever this process inherited, and
+/// the case then sends it one through the child's own pidfd and reads the status of a process
+/// that the signal ended: the process that lived on is one that a SIGTERM ends. A helper that
+/// signals the id it reads ends the process ahead of that, also where this process ignores or
+/// blocks SIGTERM, and its later panic, at the receipt it finds no FIFO for, is not the
+/// refusal's.
 #[test]
 fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
+    use std::os::unix::process::ExitStatusExt as _;
     let state = State::new();
     let root = &state.path;
     let log = root.join("log.jsonl");
     fs::write(&log, "{\"kind\": \"exit\"}\n").expect("the log is written");
     let mut stray = Command::new("/usr/bin/sleep");
-    let mut stray = stray.arg("60").spawn().expect("the stray process starts");
+    stray.arg("60");
+    crate::chaos_receipt_replay::defaulted(&mut stray, &[libc::SIGTERM]);
+    let mut stray = stray.spawn().expect("the stray process starts");
     let lane = format!("{}\n{}\n", stray.id(), root.display());
     fs::write(root.join("lane"), lane).expect("the stray process is named");
     let (_held, returned) = mpsc::channel::<()>();
@@ -1164,16 +1172,37 @@ fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
         let helper = scope.spawn(move || interrupt_behind_the_case(root, log, &returned));
         helper.join()
     });
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let mut ended = None;
-    while ended.is_none() && Instant::now() < deadline {
-        ended = stray.try_wait().expect("the stray process's status reads");
-        thread::sleep(Duration::from_millis(2));
+    let waited = |stray: &mut std::process::Child, bound: Duration| {
+        let deadline = Instant::now() + bound;
+        let mut ended = None;
+        while ended.is_none() && Instant::now() < deadline {
+            ended = stray.try_wait().expect("the stray process's status reads");
+            thread::sleep(Duration::from_millis(2));
+        }
+        ended
+    };
+    let ended = waited(&mut stray, Duration::from_millis(500));
+    let mut taken = None;
+    if ended.is_none() {
+        let held = Pinned::child(&stray);
+        if held.signal(libc::SIGTERM).is_ok_and(|sent| sent) {
+            taken = waited(&mut stray, Duration::from_secs(10));
+        }
     }
     let _ = stray.kill();
     let _ = stray.wait();
-    assert!(helped.is_err(), "the helper refuses the process");
+    let refusal = helped.expect_err("the helper refuses the process");
+    let said = panic_text(&*refusal);
+    assert!(
+        said.starts_with("the process the stand-in named carries the lane's state"),
+        "the helper's panic is its refusal of the process: {said}"
+    );
     assert_eq!(ended, None, "the stray process took no signal");
+    assert_eq!(
+        taken.and_then(|status| status.signal()),
+        Some(libc::SIGTERM),
+        "a SIGTERM sent to the stray process ends it"
+    );
 }
 
 /// The words of a panic's payload, and none for a payload that is no text.
