@@ -24,6 +24,7 @@ use super::super::hosted_tests::{
     LIVE, QUIET, WRITE_SIGNALS, private_scratch, write_signals_masked,
 };
 use super::super::mempool::{MempoolError, PacketMempool, mbuf_room};
+use super::super::pin_tests::Made;
 use super::super::watchdog::Supervisor;
 use super::UNBLOCKED;
 use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
@@ -557,6 +558,8 @@ struct Scripted {
     unwritable: bool,
     /// The supervisor each start's rig gives the start, where a case sets one; else the bring-up's recording supervisor.
     supervisor: Option<Arc<dyn Supervisor>>,
+    /// The made kernel and library each start's pin runs over, where a case sets them: the scripted host then stands in the physical-address posture, with no guest IOMMU.
+    made: Option<Made>,
 }
 
 impl Scripted {
@@ -573,6 +576,7 @@ impl Scripted {
             staged: None,
             unwritable: false,
             supervisor: None,
+            made: None,
         }
     }
 
@@ -623,7 +627,7 @@ impl Scripted {
         let function = self.function;
         let (driver, unopenable) = (self.driver, self.unopenable);
         let (staged, unwritable) = (self.staged, self.unwritable);
-        let supervisor = self.supervisor.clone();
+        let (supervisor, made) = (self.supervisor.clone(), self.made.clone());
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
@@ -639,6 +643,8 @@ impl Scripted {
             script.unwritable.set(unwritable);
             script.sized.set(Some(sized));
             script.supervisor.replace(supervisor);
+            script.physical.set(made.is_some());
+            script.made.replace(made);
             PLANT.set(plant);
             on_polling_thread();
             Box::new(move |_| gate.pass())
