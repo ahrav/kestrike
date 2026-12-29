@@ -44,8 +44,11 @@ struct Entry {
     copied: UnsafeCell<[u8; MAX_DATAGRAM]>,
 }
 
+/// A posted buffer's number, address and room.
+type Post = UnsafeCell<(u32, *mut u8, u32)>;
+
 struct Lane {
-    posts: Box<[UnsafeCell<(u32, *mut u8, u32)>]>,
+    posts: Box<[Post]>,
     posted: Index,
     fills: Box<[UnsafeCell<(u32, u32)>]>,
     filled: Index,
@@ -79,7 +82,7 @@ impl Lane {
         }
     }
 
-    fn post(&self, at: u64) -> &UnsafeCell<(u32, *mut u8, u32)> {
+    fn post(&self, at: u64) -> &Post {
         &self.posts[at as usize & (self.posts.len() - 1)]
     }
 

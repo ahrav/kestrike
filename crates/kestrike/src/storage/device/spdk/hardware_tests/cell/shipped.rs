@@ -74,6 +74,7 @@ const LINES: usize = 64;
 const TIMES: usize = 1 << 16;
 const TAKEN: Duration = Duration::from_secs(1);
 const LOOK_US: u64 = 1_000;
+pub(super) const KILLED: &str = "the cell ends this life with a fault";
 
 #[derive(Clone)]
 pub(super) struct Behind {
@@ -357,6 +358,7 @@ impl Plan {
 pub(super) struct Control {
     pub live: AtomicBool,
     pub stop: AtomicBool,
+    /// While set, the stop ends the life with a fault.
     pub kill: AtomicBool,
     pub phase: AtomicU32,
     pub taken: AtomicU32,
@@ -990,10 +992,8 @@ where
                     *dutied.borrow_mut() = logged.to_string();
                     heavy.set(heavy.get() + monotonic_ns().saturating_sub(done));
                 }
-                let exit = control
-                    .kill
-                    .load(Ordering::Relaxed)
-                    .then(|| Exit::Fault("the cell ends this life with no clean stop".to_owned()));
+                let killed = stopping && control.kill.load(Ordering::Relaxed);
+                let exit = killed.then(|| Exit::Fault(KILLED.to_owned()));
                 counted.wall_ns = done.saturating_sub(began);
                 work.set(counted);
                 mark = done;

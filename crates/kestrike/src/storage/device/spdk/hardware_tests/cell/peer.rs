@@ -166,7 +166,7 @@ impl<'m> Datagrams<'m> for Link {
             }
             inside.hand(posted, len);
             let mut at = None;
-            for frame in datagram.header.chunks_exact(HEADER_LEN) {
+            for frame in datagram.header.as_chunks::<HEADER_LEN>().0 {
                 if let Some((kind, key)) = tapped(frame, &TAPPED_OUT) {
                     let at = *at.get_or_insert_with(|| (self.clock)().unwrap_or(0));
                     self.events.get_mut().push(Event { kind, key, at });

@@ -26,9 +26,9 @@ mod clocked_tests;
 pub(super) mod commands;
 #[cfg(test)]
 binding::head_form! {
-    pub(super) mod counted;
-    pub(super) mod shipped;
-    mod shipped_tests;
+pub(super) mod counted;
+pub(super) mod shipped;
+mod shipped_tests;
 }
 #[cfg(test)]
 mod commands_tests;

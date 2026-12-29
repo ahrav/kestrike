@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
 use super::counted::{beside, logged, seated, unattended};
@@ -7,7 +8,7 @@ use super::loads::{Ask, Load, Pace, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
 use super::shipped::{
-    Behind, Card, Control, Device, Marks, Parts, Plan, Report, Seats, Sizes, life,
+    Behind, Card, Control, Device, KILLED, Marks, Parts, Plan, Report, Seats, Sizes, life,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -168,7 +169,7 @@ fn lived(
     ground: &mut Ground,
     incarnation: u64,
     load: &mut Load,
-    asks: &[Ask<'_>],
+    (asks, kill): (&[Ask<'_>], bool),
 ) -> Tenure<Report> {
     let storage = ground
         .plan
@@ -195,6 +196,7 @@ fn lived(
     });
     let (card, far, wires) = Card::laid(&ground.plan);
     let control = Control::default();
+    control.kill.store(kill, Ordering::Relaxed);
     let moved = || card.moved();
     let mut clocks = || Ok(ScriptedClock::trusted());
     let tenure = beside(
@@ -262,9 +264,9 @@ fn load() -> Load {
 }
 
 /// The load compares each body with the bytes it drew, so the warm life's hits show that the first life's stop left
-/// every object readable.
+/// every object readable, and the third life's hits show the same of a life that ended with a fault.
 #[test]
-fn a_life_on_a_simulated_drive_stores_fills_serves_them_stops_clean_and_serves_them_warm() {
+fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_stop_and_a_fault() {
     let kind = DeviceKind::Nvme;
     let _supplied = crate::storage::device::assume_supplies(kind);
     let (mut ground, mut load) = (ground(kind, 0), load());
@@ -272,9 +274,13 @@ fn a_life_on_a_simulated_drive_stores_fills_serves_them_stops_clean_and_serves_t
         pace: Pace::Closed,
         sends: KEYS,
     };
-    let lives = [("fresh", &[Ask::Standing, hits][..]), ("warm", &[hits][..])];
-    for (incarnation, (start, asks)) in (1..).zip(lives) {
-        let mut tenure = lived(&mut ground, incarnation, &mut load, asks);
+    let lives = [
+        ("fresh", &[Ask::Standing, hits][..], false),
+        ("warm", &[hits][..], true),
+        ("warm", &[hits][..], false),
+    ];
+    for (incarnation, (start, asks, kill)) in (1..).zip(lives) {
+        let mut tenure = lived(&mut ground, incarnation, &mut load, (asks, kill));
         assert_eq!(
             (tenure.cut.as_ref(), tenure.phases.len()),
             (None, asks.len()),
@@ -302,7 +308,12 @@ fn a_life_on_a_simulated_drive_stores_fills_serves_them_stops_clean_and_serves_t
         );
         assert_eq!(
             (report.start, report.closed_cleanly, report.selected),
-            (start, true, true),
+            (start, !kill, true),
+            "{report:?}"
+        );
+        assert_eq!(
+            (report.ended_by.contains(KILLED), report.stopped.is_ok()),
+            (kill, true),
             "{report:?}"
         );
         let phased = [
