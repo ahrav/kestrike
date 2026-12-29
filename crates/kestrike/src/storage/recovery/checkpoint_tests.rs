@@ -3773,7 +3773,8 @@ fn a_slot_of_form_2_laid_out_by_hand_loads_an_entry_whose_row_states_a_place() {
 
 #[test]
 fn a_row_of_form_2_whose_tail_and_place_disagree_fails_its_unit() {
-    let cases: [(&str, fn(&mut [u8])); 9] = [
+    type Restate = fn(&mut [u8]);
+    let cases: [(&str, Restate); 9] = [
         ("a tail inside one unit", |row| {
             row[68..70].copy_from_slice(&88u16.to_le_bytes())
         }),

@@ -799,10 +799,16 @@ fn an_insert_and_a_replace_with_a_place_decode_from_bodies_laid_out_by_hand() {
         Record::decode(4, &body),
         Some(Record::Insert(entry.clone()))
     );
+    assert_eq!(place_of(4, &body), Some(TAIL_UNIT));
     let old = wide(5, 40, 1);
     let (_, mut replace) = remove(&old, Cause::Invalidate).body().unwrap();
     replace.extend_from_slice(&body);
     assert_eq!(replace.len(), 145);
+    assert_eq!(place_of(5, &replace), Some(TAIL_UNIT));
+    assert_eq!(
+        (place_of(1, &body[..80]), place_of(3, &replace[..137])),
+        (None, None)
+    );
     assert_eq!(
         Record::decode(5, &replace),
         Some(Record::Replace {

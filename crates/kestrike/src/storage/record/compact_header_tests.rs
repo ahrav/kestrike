@@ -1,11 +1,11 @@
 //! These tests check version 4 headers against records built from the format offsets using bitwise CRC32C.
 
 use super::fuzz_tests::crc32c as bitwise;
-use super::header::claim_header;
+use super::header::{claim_header, header_crc};
 use super::vector_tests::IDENTITY;
 use super::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordLayout,
-    ValidRecordConfig, verify_header,
+    ValidRecordConfig, check_header, verify_header,
 };
 
 const UNIT: usize = 4096;
@@ -171,6 +171,49 @@ fn a_body_of_3990_bytes_fills_one_unit_under_version_4() {
             metadata_len: 0,
             body_len: 3990
         })
+    );
+}
+
+#[test]
+fn a_record_of_4096_bytes_ends_88_bytes_behind_its_one_unit() {
+    let (crc, config) = (Crc32c::detect(), config_of(CHUNK));
+    let (record, header) = laid(0, 4096, CHUNK);
+    assert_eq!(
+        hex(&record[..header]),
+        "494d47435245433104000200d4419a87090000000000000000000000000000000000000000000000000000000000003f0100000004000000565e000001000000070000000000000000000000001000006b99172bbf5b1b7c",
+        "the reference bytes"
+    );
+    let lengths = Err(HeaderMismatch::Lengths {
+        metadata_len: 0,
+        body_len: 4096,
+    });
+    let layout = config
+        .claimed_apart(&record, 1, 88)
+        .expect("one unit and 88 bytes");
+    assert_eq!(
+        (layout.header_bytes(), layout.record_len()),
+        (88, 4096 + 88)
+    );
+    for (units, tail) in [(1, 87), (1, 89), (2, 88), (0, 88), (1, 0), (1, 129)] {
+        assert_eq!(
+            config.claimed_apart(&record, units, tail),
+            lengths,
+            "{units} {tail}"
+        );
+    }
+    assert_eq!(config.claimed_layout(&record, 0, 1, None), lengths);
+    assert_eq!(config.claimed_layout(&record, 0, 2, None), Ok(layout));
+    let first = &record[..UNIT];
+    let computed = header_crc(crc, &first[..header]);
+    let verified = check_header(crc, first, &layout, &expected(1), computed).expect("verifies");
+    assert_eq!(verified.chunk_crc(0), 0x7C1B_5BBF);
+    let span = layout.chunk(0).expect("one chunk");
+    let payload = &record[header + span.start as usize..header + span.end as usize];
+    assert_eq!(verified.verify_chunk(crc, 0, payload), Ok(()));
+    let wide = super::vector_tests::VECTORS[2].bytes;
+    assert_eq!(
+        config_of(4096).claimed_apart(wide, 1, 88),
+        Err(HeaderMismatch::Version { found: 3 })
     );
 }
 

@@ -5367,6 +5367,22 @@ fn a_removal_in_a_block_beside_an_insert_with_a_place_excludes_its_entry() {
 }
 
 #[test]
+fn negative_control_a_reader_of_kinds_1_to_3_misses_the_removal_and_names_the_block_as_damage() {
+    let (x, member) = (wide(0, 0, 1), placed(3, 24));
+    let medium = placed_beside_a_removal(&x, &member, TAIL_UNIT);
+    KINDS_TO_REPLACE.with(|planted| planted.set(true));
+    let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
+    KINDS_TO_REPLACE.with(|planted| planted.set(false));
+    assert_eq!(load.entries, vec![x]);
+    assert!(load.report.excluded.is_empty());
+    assert_eq!(
+        (load.report.tails.len(), lsns(&load.report.damage)),
+        (0, vec![10])
+    );
+    assert!(!load.installable(), "a load with damage installs nothing");
+}
+
+#[test]
 fn an_insert_whose_place_lies_outside_the_payload_is_no_live_entry_and_its_block_s_removal_applies()
 {
     let (x, member) = (wide(0, 0, 1), placed(3, 24));
