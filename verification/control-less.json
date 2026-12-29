@@ -127,7 +127,6 @@
   "policy-queue-fails-closed",
   "port-start-requires-a-ready-registration",
   "portable-deadline-never-follows-the-live-deadline-verified",
-  "prefix-floor-formula-verified",
   "put-cancel-and-invalidation-keep-custody",
   "q1-connect-replay-agrees",
   "read-predicate-verified",

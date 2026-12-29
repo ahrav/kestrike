@@ -22033,7 +22033,20 @@
       "tests": [
         "failover::records::verification::prefix_floor_formula"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "failover_records_kani::verification::each_planted_prefix_floor_differs_from_the_formula",
+          "violation": "ceiling * UNIT_ENTRIES < entries"
+        },
+        {
+          "test": "failover_records_kani::verification::each_planted_prefix_floor_differs_from_the_formula",
+          "violation": "u128::from(floor) != exact"
+        },
+        {
+          "test": "failover_records_kani::verification::each_planted_prefix_floor_differs_from_the_formula",
+          "violation": "one_short.is_some() && exact > u128::from(u64::MAX)"
+        }
+      ],
       "reference": "the arithmetic of Layout::check_floor and prefix_floor through the private slotted helper; two covers reach an overflowing and a fitting nonzero slot count"
     },
     {
