@@ -985,7 +985,7 @@ on as an old tenure, and its
 steps behind that write are `OldFormat`, its next root, and `OldSave`, a
 save on its own device under its own generation. Both stand for commands
 the old tenure issued that land late, and they end at the attach of its
-device, which is the controller reset of the connect, or with a superseded
+device, by the disable in the connect, or with a superseded
 enrollment's second root. `PredecessorEnded` is the
 provider's statement behind a successor write, that the predecessor's
 processes have ended. The model reads it as a premise on serving, a constant

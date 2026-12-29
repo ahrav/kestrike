@@ -211,8 +211,9 @@ cases of `witnessReboot` and `witnessRekey`. A
 reach case's credit therefore rests on the log being the checker's own for
 the case's inputs, which the judge holds by their digests.
 
-The runner stops a case at 1100 seconds. `safety` alone declares its own
-deadline, 5400 seconds: its search generates 193,695,322 states, 25,309,954
+The runner stops a case at 1100 seconds. Two cases declare a deadline of their
+own, 5400 seconds: `displaced-cleared-no-end`
+([Displaced writer model](#displaced-writer-model)) and `safety`, whose search generates 193,695,322 states, 25,309,954
 of them distinct, and took 2,611 seconds with eight workers on a 96-vCPU
 Graviton4 (Neoverse V2) host with other runs beside it, under Quint 0.33.0
 and Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and
@@ -473,8 +474,8 @@ QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
 wait
 ```
 
-The join refuses a shard whose runner starts more than 415 minutes behind the
-second the name states: the lane's 410-minute runner deadline and 5 minutes of
+The join refuses a shard whose runner starts more than 605 minutes behind the
+second the name states: the lane's 600-minute runner deadline and 5 minutes of
 clock slack. A shard started only after the other has ended can start past
 that minute while the first ran inside its own deadline, and the join then
 refuses it. The tools come first because two shards that both find the tool
@@ -629,7 +630,7 @@ identity record and in each results record, so a host shard and a GitHub
 shard join under neither run. It holds each host shard to the revision and
 the registry digest of the joining checkout, and its runner's recorded start
 to the window the name opens: no earlier than 5 minutes ahead of the second
-the name states, and no later than the lane's 410-minute runner deadline and
+the name states, and no later than the lane's 600-minute runner deadline and
 those 5 minutes behind it. A run started again takes a new name, with both
 shards; a shard run again under a kept name past that window, and a second
 shard a day behind the first, are refused. The workflow's aggregate credits a
@@ -13097,7 +13098,7 @@ and the device lock. It can issue one command and send one naming read.
   releases the lock. `SpdkDisk::quiesce`, `stop_proof`, and `detach` supply
   those steps. A crash releases the lock and ends the process's window. It
   leaves an issued command pending. It can still land after the reopener takes
-  the lock and before a quiet proof or the connect reset ends it.
+  the lock and before a quiet proof or the disable in the connect ends it.
 - A reopener takes the free lock and connects. `connect_entry` acquires the
   device lock and checks the PCI pair before the connect resets the controller.
   The former process uses its own stop proof during cleanup. At a same-device
@@ -13124,7 +13125,7 @@ and the device lock. It can issue one command and send one naming read.
 
 `mediumAfterCustody` and `afterCustody` read whether the old command was still
 pending at submission and serving admission. Two controls leave the old
-command pending across the reset. One reaches serving admission and violates
+command pending across that disable. One reaches serving admission and violates
 `afterCustody`; the other reaches a medium submission and violates
 `mediumAfterCustody`. `ownWindow` checks the acknowledged bump, the naming
 reply, the current record and the deadline at each effect. A control lets the
@@ -13132,7 +13133,7 @@ new process cross with an unknown bump outcome. When that bump committed, a
 naming read can open a window and permit an effect without an acknowledgment.
 The clean-stop, quiet-proof and reset witnesses each submit and admit after
 pending work ends. The reset witness starts from a crash and takes neither
-certificate. The connect reset alone carries `safety` here: it ends whatever a
+certificate. The disable in the connect alone carries `safety` here: it ends whatever a
 stop or quiet proof would have left pending, so the first two witnesses show
 those routes and do not show what a proof ends. The other witnesses reach an
 old landing between lock acquisition and connect, a delayed former reply
@@ -13142,7 +13143,7 @@ unacknowledged bump.
 The search uses one pending old command, one crash, one delayed old reply and
 one unknown bump outcome, with a 30-step cap. The shared clock covers ticks
 0 through 4 and a three-tick half-open window. Kernel lock exclusion, the
-landing cutoff at the connect reset, the cutoff established by a valid stop or
+landing cutoff at the disable in the connect, the cutoff established by a valid stop or
 quiet proof, and linearizable store results are inputs. The verdict covers the
 order of the abstract restart on one controller with no other shard writer.
 Hardware behavior and correspondence to Rust stay outside the verdict.
@@ -13578,7 +13579,7 @@ undrained for the rest of the process.
   serves: the process is kept, its owner never gives up, and a kill alone
   ends it.
 - `kill` ends the process at any step, with its writes still able to land.
-  `connect` starts the next process: its reset ends each write and every
+  `connect` starts the next process: its disable ends each write and every
   tenure, both ranges are down, and the process has accepted nothing.
 
 The model rests on two premises about the drive, which no case of the lane
@@ -13589,7 +13590,7 @@ checks:
   leaving its range's table.
 - STOPPED-ENDS-LANDING of
   [the storage assumptions](../docs/storage-assumptions.md): a proven
-  disable and the reset in a connect end each write that can still land.
+  disable and the disable in a connect end each write that can still land.
   The model holds it as the emptying of both tables.
 
 Abstractions:
@@ -14332,7 +14333,7 @@ unit or payload fails its check as a stale one does. The serving window's time,
 damage by a fault, the wait of a planned transfer, a third host and an entry's
 expiry are absent. No case says that an assumption of the roads' table is true.
 No write goes to a wrong slot unit, so no history breaks the check of a unit's
-index. The bound on resends binds in no search, since a root has one bad end at
+index. The bound on resends binds in no search that sends a block again, since a root has one bad end at
 most, and the end of a tenure past that bound is absent. The end of a suffix is
 the exact head here and the reserved end in the code, so the code's load can
 read an older session's block past the head, behind a clear among others, and
