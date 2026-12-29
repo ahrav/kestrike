@@ -109,7 +109,7 @@ const REPORT: (Call, u32, u32, [u8; 16]) = (Call::Report, 0, 0, [0; 16]);
 
 fn ran(case: Case) -> Ran {
     let pool = limits(20_000_000, 20_000_000);
-    let arena = arena_with(TestPlatform::heap(4096), Some(pool), &EBS).unwrap();
+    let arena = arena_with(TestPlatform::heap(4096), Some(pool), &EBS, None).unwrap();
     let arena: &'static BufferArena<TestPlatform> = Box::leak(Box::new(arena));
     let env = Environment::detached();
     let mut registration = registration_tests::registered(&env, arena);
@@ -709,7 +709,7 @@ struct Ended {
 fn soaked(soak: &Soaked) -> Ended {
     let bounds = limits(REPORT_US, 20_000_000);
     let env = Environment::detached();
-    let arena = arena_with(TestPlatform::heap(4096), Some(bounds), &EBS).unwrap();
+    let arena = arena_with(TestPlatform::heap(4096), Some(bounds), &EBS, None).unwrap();
     let mut storage = super::bound_tests::smoke_storage();
     let mut registration = registration_tests::registered(&env, &arena);
     let grant = (SPDK.queue_depth, 256, EBS.buffer_bytes);
