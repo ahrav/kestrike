@@ -2427,6 +2427,9 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
+  the 12 cases of `quint/overtaken.qnt` that the loss family lists, which
+  took 47 case-seconds at eight workers one case at a time on a host of that
+  kind under the same versions,
   the 234 TLC and typecheck cases of the suffix family over the model that holds a
   closed end to what each load took, a refused load to the record it read and a
   journal command to two blocks, which took 8,681 case-seconds at eight
