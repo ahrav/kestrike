@@ -1141,7 +1141,10 @@ fn a_tool_that_ended_ahead_of_its_deadline_gives_the_run_its_output_behind_a_wai
 /// tool as reaped, behind its signal, the held wait and one wait that
 /// found the exit, and the tool is no child of this process any more. A
 /// wait that returned at the passed bound with no further wait records
-/// the reap as incomplete and leaves the ended tool unreaped. A stall of
+/// the reap as incomplete and leaves the ended tool unreaped. The case
+/// reads as its premise that the run took the cleanup bound at the least:
+/// behind a held wait that returned at once, the wait in `poll` finds the
+/// exit inside the bound, whatever follows the bound's passing. A stall of
 /// this thread at any place only lengthens the hold, so the case rests on
 /// no schedule.
 #[test]
@@ -1159,8 +1162,14 @@ fn a_tool_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_wait_in_poll_
             tool::hold_behind_signal(1);
             tool::lengthen_last_held_wait(Some(LIMITS.cleanup + Duration::from_millis(200)));
             let mut running = running.ending_by(Instant::now());
+            let started = Instant::now();
             let error = running.run().expect_err("the run past its deadline");
+            let took = started.elapsed();
             tool::lengthen_last_held_wait(None);
+            assert!(
+                took >= LIMITS.cleanup,
+                "premise: the held wait returns behind the cleanup bound; the run took {took:?}"
+            );
             assert_eq!(
                 stop_record(&error),
                 Some(Stopped {
@@ -1198,10 +1207,13 @@ fn a_tool_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_wait_in_poll_
 /// records the tool as reaped by one more wait by PID, and the tool is no
 /// child of this process any more. Waits that ended at the passed bound
 /// with no further wait record the reap as incomplete, also where the
-/// wait in `poll` makes its further wait. A stall of this thread at any
-/// place only lengthens the hold, so the case rests on no schedule of it:
-/// it rests on the kernel's end of a killed tool inside the hold, as each
-/// case here that requires a reap behind a kill does.
+/// wait in `poll` makes its further wait. The case reads as its premise
+/// that the run took the cleanup bound at the least: behind a held wait
+/// that returned at once, a wait inside the bound finds the exit. A stall
+/// of this thread at any place only lengthens the hold, so the case rests
+/// on no schedule of it: it rests on the kernel's end of a killed tool
+/// inside the hold, as each case here that requires a reap behind a kill
+/// does.
 #[test]
 fn a_tool_killed_by_pid_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a_held_wait() {
     exact_child::run(
@@ -1216,8 +1228,14 @@ fn a_tool_killed_by_pid_that_ended_ahead_of_the_cleanup_bound_is_reaped_behind_a
             tool::hold_behind_signal(2);
             tool::lengthen_last_held_wait(Some(LIMITS.cleanup + Duration::from_millis(200)));
             let mut running = running.ending_by(Instant::now());
+            let started = Instant::now();
             let error = running.run().expect_err("the run past its deadline");
+            let took = started.elapsed();
             tool::lengthen_last_held_wait(None);
+            assert!(
+                took >= LIMITS.cleanup,
+                "premise: the held wait returns behind the cleanup bound; the run took {took:?}"
+            );
             assert_eq!(
                 stop_record(&error),
                 Some(Stopped {
@@ -1298,9 +1316,63 @@ fn a_tool_that_the_wait_behind_the_cleanup_bound_finds_running_is_left_with_its_
     );
 }
 
-/// A call that sleeps or yields stands between each two waits that do not
-/// block, but for the one wait behind a bound that has passed, which
-/// follows at once and is the last. Where the `poll` of the pause between two of
+/// The run's wait for a tool's exit returns the error of the wait it makes
+/// behind a deadline that has passed, as it returns each other wait's: the
+/// run answers that error in the deadline's place, and the tool gets no
+/// signal. The tool, the held wait, the second runner and the deadline are
+/// those of the case of the run's own wait above. Behind the second
+/// runner's drop a filter answers each wait through a descriptor on this
+/// thread with `EINVAL`, so the one wait behind the passed deadline fails.
+/// The run returns `EINVAL` behind the held wait and the wait that failed,
+/// with no signal, and the tool is still a child of this process. A wait
+/// that answered a failed further wait as a tool that still runs refuses
+/// this run as past its deadline, with an error that carries no OS code.
+#[test]
+fn a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no_signal() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_behind_a_passed_deadline_that_fails_ends_the_run_with_its_error_and_no_signal",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("read line");
+            let pid = child.id();
+            let _unread = (child.stdout.take(), child.stderr.take());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("go\n");
+            await_state(pid, None, 'Z');
+            tool::hold_behind_signal(1);
+            drop(Running::new(spawn_sh("exec sleep 60")));
+            assert_eq!(
+                tool::acts(),
+                [
+                    OPENED,
+                    RUNNING,
+                    BY_DESCRIPTOR,
+                    blocked(By::Descriptor, Found::Exited)
+                ],
+                "premise: the second runner's drop sends the signal and holds no wait"
+            );
+            refuse_first(libc::SYS_waitid, libc::P_PIDFD, libc::EINVAL);
+            let mut running = running.ending_by(Instant::now());
+            let error = running.run().expect_err("the run whose last wait fails");
+            assert_eq!(error.raw_os_error(), Some(libc::EINVAL), "{error}");
+            assert_eq!(
+                tool::acts(),
+                [
+                    polled(By::Descriptor, Found::Running),
+                    polled(By::Descriptor, EINVAL)
+                ],
+                "the run's waits: the held one, and the one behind the passed deadline, which failed"
+            );
+            assert!(is_child(pid), "a wait reaped {pid}");
+        },
+    );
+}
+
+/// A call that sleeps or yields stands between each two of the waits that
+/// a run makes a millisecond apart once `poll` on the tool's descriptor
+/// has failed or none opens, but for the one wait behind a bound that has
+/// passed, which follows at once and is the last. Where the `poll` of the pause between two of
 /// them fails, the pause sleeps its millisecond in `nanosleep` in its
 /// place, so a run that waits on for a killed tool behind a `poll` that
 /// keeps failing does not spin through its cleanup bound. The case's

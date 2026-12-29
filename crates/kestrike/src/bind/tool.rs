@@ -81,7 +81,7 @@
 //! behind a reading of the clock that found the bound reached, found the
 //! tool still running: the runner's thread can be held between a wait and
 //! that reading until the bound has passed, and a tool that ended in the
-//! hold ended inside its bound. Each wait for a tool with a confirmed descriptor goes through it
+//! hold can have ended inside its bound. Each wait for a tool with a confirmed descriptor goes through it
 //! (`waitid` with `P_PIDFD`, which needs Linux 5.4), and only an exit or a
 //! death report settles the tool. The drop's
 //! reap of a killed tool blocks in `waitid` until the exit, for a caller
@@ -200,8 +200,9 @@ pub(crate) enum Bound {
 }
 
 /// A tool killed for passing `bound`: its PID, and whether its reap
-/// completed, by a wait no later than the one that follows the cleanup
-/// bound's passing. Its effect on the host is unknown.
+/// completed, by a wait no later than the one behind a reading of the
+/// clock that found the cleanup bound reached. Its effect on the host is
+/// unknown.
 /// A tool the kernel released before the stop's signal reached it also
 /// reads as killed with its reap incomplete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -762,7 +763,7 @@ impl Tool {
     /// tool's status, the wait's error, or `None` for a tool it found
     /// running. This thread can be held between a wait and that reading
     /// until the deadline has passed, and a tool that ended in the hold
-    /// ended inside its bound.
+    /// can have ended inside its bound.
     /// A settled tool gets no wait and returns what settled it.
     /// For a [`Process::Refused`] tool, `exit` retries confirmation.
     /// The runner confirms the new descriptor when the retry succeeds and
