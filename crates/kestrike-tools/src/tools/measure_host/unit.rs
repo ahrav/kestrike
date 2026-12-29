@@ -18,7 +18,7 @@ use crate::verify_receipts::open_at;
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-const ALIKE: &str = "phases class seed tools_sha256 shape clock compare journal";
+const ALIKE: &str = "phases class seed tools_sha256 volume_rates shape clock compare journal";
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const PATTERN_BYTES: u128 = 1 << 26;
 pub(super) const TEXT_MAX_BYTES: u64 = 1 << 20;
@@ -183,6 +183,19 @@ impl Members {
         Ok(())
     }
 
+    fn rated(&self) -> Result<(), String> {
+        if self.member("volume_rates").is_err() {
+            return Ok(());
+        }
+        let rates = self.object("volume_rates")?;
+        let pair = rates.number("operations")? > 0 && rates.number("bytes_per_s")? > 0;
+        self.known(
+            "volume_rates",
+            "pair of rates above 0",
+            pair && rates.1.len() == 2,
+        )
+    }
+
     fn generator(&self, bound: u64) -> Result<(u128, [u128; 2]), Refusal> {
         let refused = |why: String| refusal("generator", format!("{} {why}", self.0));
         self.member("generator")?;
@@ -319,6 +332,7 @@ impl Unit {
         if record.member("clock").is_ok() {
             record.text("clock", "text of a clock", |word| word != "unstated")?;
         }
+        record.rated()?;
         let selected = record.member("shape_selected").unwrap_or(&Value::Null);
         let selected = matches!(selected, Value::Null | Value::Bool(_));
         record.known("shape_selected", "boolean", selected)?;

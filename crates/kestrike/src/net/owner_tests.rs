@@ -275,6 +275,8 @@ pub(crate) struct Mux<'a> {
     pub(super) due_behind: Option<usize>,
     /// `Some(n)` limits the multiplexer to `n` more datagrams across all links. A `send` that starts with `Some(0)` returns `Ok(0)`, modeling a full device ring.
     pub(super) room: Option<usize>,
+    /// The count `egress_exceeded` answers with.
+    pub(super) exceeded: Option<u64>,
     /// The send calls each link was offered while [`SEND_BUDGET`] stood set, by endpoint.
     budgeted: Vec<u32>,
     reclaimed: bool,
@@ -299,6 +301,7 @@ impl<'a> Mux<'a> {
             calls: None,
             due_behind: None,
             room: None,
+            exceeded: None,
             reclaimed: false,
             recovered: false,
             swallow: Swallow::Unset,
@@ -419,7 +422,7 @@ impl<'a> Datagrams<'a> for Mux<'a> {
 
     fn egress_exceeded(&mut self) -> Option<u64> {
         self.egress_reads += 1;
-        None
+        self.exceeded
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {

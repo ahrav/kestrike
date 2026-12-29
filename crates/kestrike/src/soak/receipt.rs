@@ -915,7 +915,7 @@ fn placed(
     let holds = |record: &str| match directory.link_metadata(OsStr::new(record)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!("receipt: {error}")),
-        Ok(_) => Ok(true),
+        Ok(found) => Ok(!found.is_dir()),
     };
     let state = state.directory();
     if (state.is(&own).map_err(state_lookup)? || holds(LOCK_NAME)?) && reserved(name.as_bytes()) {
