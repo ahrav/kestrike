@@ -125,19 +125,6 @@ pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
 
 /// [`inputs`] of a run whose caller admitted the volume by `serial`, or named no serial.
 pub(super) fn inputs_admitting(state: &Path, targets: bool, serial: Option<&str>) -> Inputs {
-    input_words(state, targets, serial, |var| {
-        Inputs::read(var).unwrap_or_else(|refused| {
-            panic!("premise: the cell's reader takes the case's words: {refused}")
-        })
-    })
-}
-
-fn input_words<T>(
-    state: &Path,
-    targets: bool,
-    serial: Option<&str>,
-    run: impl FnOnce(&dyn Fn(&str) -> Option<std::ffi::OsString>) -> T,
-) -> T {
     let under = |name: &str| state.join(name).into_os_string();
     let class = if targets { "candidate" } else { "baseline" };
     let words = [
@@ -157,10 +144,13 @@ fn input_words<T>(
         ("TARGETS", targets.then(|| under("targets.json"))),
         ("ADMITTED_SERIAL", serial.map(Into::into)),
     ];
-    run(&|name: &str| -> Option<std::ffi::OsString> {
+    let read = Inputs::read(&|name: &str| -> Option<std::ffi::OsString> {
         let short = name.strip_prefix("KESTRIKE_CELL_")?;
         let (_, word) = words.iter().find(|(word, _)| *word == short)?;
         word.clone()
+    });
+    read.unwrap_or_else(|refused| {
+        panic!("premise: the cell's reader takes the case's words: {refused}")
     })
 }
 
@@ -3751,21 +3741,15 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
     let unread = "KESTRIKE_CELL_ADMITTED_SERIAL: vol\u{fffd}: a value in UTF-8";
     let bytes = OsString::from_vec(b"vol\xff".to_vec());
     assert_eq!(named(Some(bytes)), Err(unread.to_owned()));
-    for first in [Some(SHOWN), None] {
-        input_words(Path::new("/made/cell"), false, first, |words| {
-            let asked = Cell::new(0);
-            let var = |name: &str| {
-                if name == "KESTRIKE_CELL_ADMITTED_SERIAL" && asked.replace(asked.get() + 1) != 0 {
-                    return Some("not a serial".into());
-                }
-                words(name)
-            };
-            let serial = serial_named(&var).unwrap();
-            let var = &super::measure::serial_reader(&var, serial.as_deref());
-            Inputs::read(var).expect("the same serial at shared input admission");
-            assert_eq!(serial.as_deref(), first);
-            assert_eq!(asked.get(), 1);
-        });
+    let caller = |name: &str| {
+        assert_eq!(name, "KESTRIKE_CELL_RUN", "the caller is not asked again");
+        Some(OsString::from("made-run-1"))
+    };
+    for read in [Some(SHOWN), None] {
+        let var = super::measure::serial_reader(&caller, read);
+        let served = var("KESTRIKE_CELL_ADMITTED_SERIAL");
+        assert_eq!(served, read.map(OsString::from), "the one value read");
+        assert_eq!(var("KESTRIKE_CELL_RUN"), Some("made-run-1".into()));
     }
     let ended = "let serial = match serial_named(var) {\n        Ok(serial) => serial,\n        Err(reason) => return usage(&reason),\n    };\n";
     for (source, opened, stated) in [
