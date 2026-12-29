@@ -17,6 +17,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kestrike::bind::{Census, Kernel, Started, SysfsKernel};
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+
+#[path = "../src/bind/local_fs.rs"]
+mod local_fs;
+
 /// The PIDs of this thread's children the kernel still lists, running or unreaped.
 fn children() -> Vec<u32> {
     fs::read_to_string("/proc/thread-self/children")
@@ -404,7 +410,9 @@ fn a_settled_listing_run_ends_at_its_first_run_that_fails_and_starts_no_further_
 /// A settled listing run of the tool runner takes the readings of its
 /// census itself: none for an input of zero bytes, one in its feed for any
 /// other input, and one behind each run. The tool here, `sh`, notes each
-/// of its runs in a file, reads its input and prints nothing, so an empty
+/// of its runs in a file of a directory that this case alone made
+/// (`scratch::own_dir`), so no note of another process or of an earlier
+/// run stands in its counts, reads its input and prints nothing, so an empty
 /// output stands beside an input that is not empty. The census is a
 /// closure that counts its calls and answers each by its place.
 ///
@@ -429,8 +437,9 @@ fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
     // What a read showed: the readings taken by the feed's return, the answer, the readings taken
     // in all and the tool's runs.
     type Shown = (usize, Result<String, io::ErrorKind>, usize, usize);
-    let scratch = std::env::temp_dir().join(format!("settled-census-{}", std::process::id()));
-    fs::create_dir_all(&scratch).expect("premise: the scratch directory is made");
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    let scratch = scratch::own_dir(&scratch::temp_base(owner), "settled-census", 0o700);
     let before = children();
     let failed = || io::Error::from(io::ErrorKind::ConnectionReset);
     let read = |name: &str, input: &str, reading: &dyn Fn(usize) -> io::Result<[u32; 7]>| {
