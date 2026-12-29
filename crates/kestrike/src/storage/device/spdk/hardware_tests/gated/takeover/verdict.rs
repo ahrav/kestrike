@@ -3,7 +3,8 @@
 //!
 //! In the arm `event` no verdict that holds is given unless the judged start's fence record shows an own
 //! Preempt-and-Abort that succeeded between two Reports of the own hold, that start stands behind an interrupted one,
-//! and that interrupted one left a pending record. The failures `check:1` and `check:2` are told without them: each is a
+//! and that interrupted one left a pending record of four writes that were out together. The failures `check:1` and
+//! `check:2` are told without them: each is a
 //! finding of wrong bytes. Behind the three, a record of any start of the cycle with a named extent that is not equal to
 //! its verified block, by a failed command or by another byte, fails a verdict that holds, as `check:overwrite` or
 //! `check:readback`. The arm `control` runs no takeover: the check states the records and adds no rule.
@@ -182,7 +183,9 @@ impl Taken {
         (report, Ok((result, clock)))
     }
 
-    /// Whether the records show the takeover that the exercise is about.
+    /// Whether the records show the takeover that the exercise is about. A pending record of the former counts only where
+    /// its stream had an accepted write out on each named extent together at one pick: the disk leaves a closing record
+    /// for a stream that never had as well.
     ///
     /// # Errors
     ///
@@ -204,10 +207,16 @@ impl Taken {
             return Err(why.clone());
         }
         let mut pending = self.pending.iter().flatten().flatten();
-        match pending.any(|record| record.of.ordinal == former) {
+        let Some(record) = pending.find(|record| record.of.ordinal == former) else {
+            return Err(format!(
+                "start {former}, which start {ordinal} took over, left no pending record"
+            ));
+        };
+        match record.together {
             true => Ok(()),
             false => Err(format!(
-                "start {former}, which start {ordinal} took over, left no pending record"
+                "{} states no pick with a write out on each of the four named extents together",
+                record_name(Pending::KIND, former)
             )),
         }
     }

@@ -26,10 +26,11 @@ use super::super::instants::{Given, LISTED, line};
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor::{Report, Row};
 use super::commands::{overwrite, pending, readback, successor};
+use super::desk::Armed;
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, digest, passed, picked,
-    roomy, turn,
+    CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, asks_as, digest,
+    lacking, passed, picked, roomy, served, stepped, turn, turned,
 };
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
@@ -634,18 +635,52 @@ fn without<T>(
     done
 }
 
+/// `apart` has a disk of the start 1 write the closing record of a stream whose fourth write its driver refused, over
+/// `cycle`'s own directory, and returns it. The disk had three writes out at most, so no `pending` prints a line for that
+/// stream. The ask and the record that stood there stand again behind it.
+fn apart(cycle: &Cycle) -> String {
+    let (dir, session) = (cycle.dir(), cycle.ledger().lines[0].session);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let inner = Handle::default();
+    inner.0.borrow_mut().takes = Some(3);
+    let desk = served(Armed {
+        dir: dir.to_owned(),
+        base: cycle.base().clone(),
+        ordinal: 1,
+        ends: FIRST,
+        clock: stepped,
+        patience_us: 0,
+    });
+    let mut disk = Recorder::new(inner.clone(), own(), desk, &arena, Kept::default());
+    let gone = |_: &str| None;
+    without(dir, (ASK, 1), &gone, || {
+        without(dir, ("pending", 1), &gone, || {
+            asks_as(dir, 1, session, Act::Pending);
+            passed(&mut disk);
+            turned(&mut disk, 8);
+            assert_eq!((inner.own(0).len(), standing(dir, "pending", 1)), (3, None));
+            drop(disk.returned());
+            let closing = state::read(dir, &record_name("pending", 1)).unwrap();
+            closing.expect("the closing record")
+        })
+    })
+}
+
 /// A cycle of the form `self`: the former fills, keeps its writes out and is killed, and the same host starts again.
 /// The first tenure preempted nothing, so its `successor` prints no line. The restart's prints its fence, and the
 /// check is a result whose one report holds the records. In the tenure of the restart each record is then taken
 /// away or changed in turn: the arm `event` withholds the result or fails it by the record's own rule, and the arm
 /// `control` keeps the standing verdict beside each. A pending record of the restart itself stands all along and
-/// takes the former's place in none of them. A failed record of an earlier start, of either kind, fails the later
-/// start's check, and a verdict that a standing rule failed keeps that rule beside one. A record
-/// that is no evidence, of another session, short of an extent, unreadable or gone behind its listing, withholds the
-/// result by its name, and leaves a failure that another record proves as it is.
+/// takes the former's place in none of them. A closing record that the disk left for a stream of three writes takes it
+/// no more. A failed record of an earlier start, of either kind, fails the later start's check, and a verdict that a
+/// standing rule failed keeps that rule beside one. A record that is no evidence, of another session, short of an extent
+/// or of a member, unreadable or gone behind its listing, withholds the result by its name, and leaves a failure that
+/// another record proves as it is.
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
+    // The rows below that the arm `event` withholds. It judges the last three.
+    const WITHHELD: usize = 16;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -687,6 +722,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let rigs = (&mut rig, &mut doubled);
     let (former, lines, _) = tenure_over(&cycle, rigs, (1, &OWN), untouched(), commands);
     assert_eq!(lines, ((1, String::new()), 0), "{former:?}");
+    let apart = apart(&cycle);
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     rig.grant = Some(12);
@@ -774,7 +810,9 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         type Change<'c> = &'c dyn Fn(&str) -> Option<String>;
         let unread = |_: &str| Some("{}\n".to_owned());
         let displaced = |text: &str| Some(text.replacen(&format!("[{FIRST},"), "[0,", 1));
-        let rows: [((&str, u64), Change<'_>); 17] = [
+        let apart = |_: &str| Some(apart.clone());
+        let untold = |text: &str| Some(lacking(text, "together"));
+        let rows: [((&str, u64), Change<'_>); WITHHELD + 3] = [
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
             (("pending", 1), &gone),
@@ -789,6 +827,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             (("pending", 1), &displaced),
             (("overwrite", 2), &displaced),
             (("readback", 2), &displaced),
+            (("pending", 1), &apart),
+            (("pending", 1), &untold),
             (("overwrite", 2), &unequal),
             (("readback", 2), &unequal),
             (("readback", 2), &gone),
@@ -887,7 +927,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         }
     };
     let event: Vec<_> = judged.iter().map(|[event, _]| read(event)).collect();
-    let mut expected = vec![(1, "withheld"); 14];
+    let mut expected = vec![(1, "withheld"); WITHHELD];
     expected.extend([(0, "check:overwrite"), (0, "check:readback"), (0, "holds")]);
     let expected: Vec<_> = expected
         .into_iter()
@@ -912,10 +952,10 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     }
     assert_eq!(read(&vanished), (1, withheld.clone()));
     let reasons =
-        std::array::from_fn::<_, 14, _>(|at| judged[at][0].2["no_result"].as_str().unwrap());
+        std::array::from_fn::<_, WITHHELD, _>(|at| judged[at][0].2["no_result"].as_str().unwrap());
     let gone = vanished.2["no_result"].as_str().unwrap();
     assert!(gone.starts_with("cell-readback.2 was listed"), "{gone}");
-    let named = [
+    let named: [&str; WITHHELD] = [
         "cell-fence.2 does not stand",
         "PreemptAndAbort",
         "pending record",
@@ -930,6 +970,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         "cell-pending.1 does not state the four named extents",
         "cell-overwrite.2 does not state the four named extents",
         "cell-readback.2 does not state the four named extents",
+        "cell-pending.1 states no pick with a write out on each of the four",
+        "cell-pending.1 holds other members",
     ];
     for (reason, name) in reasons.into_iter().zip(named) {
         assert!(reason.contains(name), "{name}: {reason}");

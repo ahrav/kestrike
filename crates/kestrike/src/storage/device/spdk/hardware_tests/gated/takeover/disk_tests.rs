@@ -253,11 +253,16 @@ fn arms(setup: &Setup, patience_us: u64) -> Armed {
     }
 }
 
-/// The desk of a disk that [`arms`] arms. Its worker runs until the desk is gone.
-pub(super) fn armed(setup: &Setup, patience_us: u64) -> Shared {
-    let (desk, worker) = laid(arms(setup, patience_us));
+/// The desk of a disk that `arms` arms. Its worker runs until the desk is gone.
+pub(super) fn served(arms: Armed) -> Shared {
+    let (desk, worker) = laid(arms);
     std::thread::spawn(|| worker.serve());
     desk
+}
+
+/// The desk of a disk that [`arms`] arms.
+pub(super) fn armed(setup: &Setup, patience_us: u64) -> Shared {
+    served(arms(setup, patience_us))
 }
 
 /// A turn of the owner that returns once the worker is done with each piece, so a case reads what stands behind it.
