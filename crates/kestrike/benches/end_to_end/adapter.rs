@@ -18,7 +18,8 @@
 //! - NO REPLAY: a request is submitted again only where it is known unsent: the table refused
 //!   the submit for want of an entry, or the request ended `OwnerUnavailable`, or as a put
 //!   `NotStarted`. A put that ended `Unknown` or `Expired` is handed over as failed and never
-//!   submitted again, and so is every request a submit of which was refused `Stopped`.
+//!   submitted again, and so is every request a submit of which was refused `Stopped` or
+//!   `Contained`.
 //! - TIMELY HIT: a hit is the bytes of a completion taken ahead of the request's first
 //!   deadline, by a reading of the clock behind the take. A completion taken at or behind that
 //!   deadline is no hit, whatever its own instants read. The adapter keeps no stamp and no
@@ -284,9 +285,10 @@ impl<H: Hosted> Adapter<H> {
                 true => Left::Ended(Decision::Refused, None, None),
                 false => Left::Ended(Decision::Failed, None, None),
             },
-            // Admission is closed for good, so no later submit can serve the request. A put
-            // that ends so is counted as a failed put with no status.
-            Err(Refusal::Stopped) => {
+            // Admission is closed for good, by a stop or by a containment, so no later submit
+            // can serve the request. A put that ends so is counted as a failed put with no
+            // status.
+            Err(Refusal::Stopped | Refusal::Contained) => {
                 if slot.put.is_some() {
                     self.count(None);
                 }
@@ -332,9 +334,14 @@ impl<H: Hosted> Adapter<H> {
                 }
             }
             (Outcome::Failed, false)
-            | (Outcome::Unknown | Outcome::Expired | Outcome::Cancelled | Outcome::Stopped, _) => {
-                ended(Decision::Failed)
-            }
+            | (
+                Outcome::Unknown
+                | Outcome::Expired
+                | Outcome::Cancelled
+                | Outcome::Stopped
+                | Outcome::Contained,
+                _,
+            ) => ended(Decision::Failed),
             // An outcome of another operation than the request's.
             (Outcome::Complete | Outcome::Missing | Outcome::Pressure, true)
             | (Outcome::Published | Outcome::NotStarted, false)

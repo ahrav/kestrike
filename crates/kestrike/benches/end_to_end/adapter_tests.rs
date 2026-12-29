@@ -314,13 +314,14 @@ fn a_request_known_unsent_waits_its_pause_and_is_refused_at_its_first_deadline()
 #[test]
 fn each_outcome_ends_its_request_as_its_row_states_and_is_never_submitted_again() {
     use Decision::{Failed, Miss, Published, Refused};
-    let rows: [(bool, Outcome, Option<u16>, Decision); 19] = [
+    let rows: [(bool, Outcome, Option<u16>, Decision); 21] = [
         (false, Outcome::Missing, None, Miss),
         (false, Outcome::Pressure, Some(7), Refused),
         (false, Outcome::Failed, Some(19), Failed),
         (false, Outcome::Expired, None, Failed),
         (false, Outcome::Cancelled, None, Failed),
         (false, Outcome::Stopped, None, Failed),
+        (false, Outcome::Contained, None, Failed),
         (false, Outcome::Unknown, None, Failed),
         (false, Outcome::Published, None, Failed),
         (false, Outcome::NotStarted, None, Failed),
@@ -330,6 +331,7 @@ fn each_outcome_ends_its_request_as_its_row_states_and_is_never_submitted_again(
         (true, Outcome::Expired, None, Failed),
         (true, Outcome::Cancelled, None, Failed),
         (true, Outcome::Stopped, None, Failed),
+        (true, Outcome::Contained, None, Failed),
         (true, Outcome::Complete, None, Failed),
         (true, Outcome::Missing, None, Failed),
         (true, Outcome::Pressure, Some(7), Failed),

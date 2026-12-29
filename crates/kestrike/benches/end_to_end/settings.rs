@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kestrike::native::DmaPolicy;
-use kestrike::native::hosted::{Config, Dataplane, KeyFunction, PrincipalKey, Slot};
+use kestrike::native::hosted::{Config, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision};
 use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
 
@@ -234,6 +234,9 @@ impl Settings {
             idle_sleep_us: lines.number("idle_sleep_us")?,
             backoff_ceiling_us: lines.number("backoff_ceiling_us")?,
             silence_floor_us: lines.number("silence_floor_us")?,
+            // The file states no controller's channel, so no setting for it: the runtime asks
+            // the parking supervisor, the value of a service that names no controller.
+            supervisor: Supervision::Parking,
         };
         for name in OWNER {
             lines.number::<u64>(name)?;
