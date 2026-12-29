@@ -555,6 +555,32 @@ impl DomainReport {
     }
 }
 
+/// The runs as one reading and the window stand, all under one hold on the pool gate.
+struct Runs {
+    kept: u64,
+    free: u64,
+    out: u64,
+    wanted: u64,
+    credit: u64,
+}
+
+impl Runs {
+    fn stand(window: &Window, at: Reading) -> Self {
+        let (out, wanted) = window.ahead.stand(&at);
+        let wanted = match window.begun() {
+            true => wanted.max(at.free + out + 1),
+            false => wanted,
+        };
+        Self {
+            kept: at.kept,
+            free: at.free,
+            out,
+            wanted,
+            credit: window.ahead.credit(&at),
+        }
+    }
+}
+
 /// Exact identity removed by one maintenance stage. The allocation names
 /// its slot and incarnation; the fingerprint names its index routing key.
 /// A call's removals reach the sink of [`Storage::maintain_into`] in commit
@@ -1454,8 +1480,8 @@ impl<P: Platform> Storage<P> {
                 budget
                     .debit(WorkKind::Comparison)
                     .expect("the stage minimum covered the predicate read");
-                self.turn_runs(tables, marks);
-                let mut read = self.read_domain(tables, marks);
+                let runs = self.turn_runs(tables, marks);
+                let mut read = self.domain_over(tables, marks, runs);
                 let step = self.inserted();
                 let due =
                     step.wrapping_sub(self.maintain.probe.load(Ordering::Relaxed)) >= PROBE_EVERY;
@@ -1771,19 +1797,22 @@ impl<P: Platform> Storage<P> {
         self.pool.insert_step.load(Ordering::Relaxed)
     }
 
-    pub(super) fn turn_runs(
-        &self,
-        tables: &mut super::tables::Tables<'_>,
-        marks: VolumeWatermarks,
-    ) {
+    /// Moves the window's goal by one reading of the runs and returns the runs as that reading leaves them, both
+    /// under one hold of the window's lock.
+    fn turn_runs(&self, tables: &mut super::tables::Tables<'_>, marks: VolumeWatermarks) -> Runs {
         let refused = self.maintain.runs.refused_run.swap(0, Ordering::Relaxed);
         let (_, charge_units) = tables.payload_and_charge();
         (self.pool.telemetry()).keep_run(tables, refused.min(charge_units));
         let mut at = self.read_runs(tables, marks);
         at.waiting = at.waiting.max(u64::from(refused != 0));
-        let (_, wanted) = self.maintain.window().ahead.read(&at);
+        let (wanted, runs) = {
+            let mut window = self.maintain.window();
+            let (_, wanted) = window.ahead.read(&at);
+            (wanted, Runs::stand(&window, at))
+        };
         let pressed = wanted > 1 && 2 * at.free < wanted;
         (self.maintain.runs.pressed).store(pressed, Ordering::Relaxed);
+        runs
     }
 
     fn read_runs(
@@ -1823,11 +1852,23 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The domain's exact state under the caller's hold on the pool gate.
-    #[inline(always)]
     pub(super) fn read_domain(
         &self,
         tables: &mut super::tables::Tables<'_>,
         marks: VolumeWatermarks,
+    ) -> DomainReport {
+        let at = self.read_runs(tables, marks);
+        let runs = Runs::stand(&self.maintain.window(), at);
+        self.domain_over(tables, marks, runs)
+    }
+
+    /// [`read_domain`](Self::read_domain) with the `runs` that the caller read under the same hold.
+    #[inline(always)]
+    fn domain_over(
+        &self,
+        tables: &mut super::tables::Tables<'_>,
+        marks: VolumeWatermarks,
+        runs: Runs,
     ) -> DomainReport {
         let domain = *tables.domain;
         let free_units = tables.free_units();
@@ -1840,18 +1881,7 @@ impl<P: Platform> Storage<P> {
         let sweep = self.sweep();
         let ordered = tables.places() != 0;
         let late_units = tables.late_units();
-        let at = self.read_runs(tables, marks);
-        let (kept_run, runs_free) = (at.kept, at.free);
         let longest_run = tables.longest_part_run();
-        let (runs_out, runs_wanted, credit_units) = {
-            let window = self.maintain.window();
-            let (out, wanted) = window.ahead.stand(&at);
-            let credit = window.ahead.credit(&at);
-            match window.begun() {
-                true => (out, wanted.max(runs_free + out + 1), credit),
-                false => (out, wanted, credit),
-            }
-        };
         let unfit_units = match !ordered && self.maintain.fits() {
             true => tables.short_units(late_units),
             false => 0,
@@ -1880,15 +1910,15 @@ impl<P: Platform> Storage<P> {
             apart_limit: marks.apart_units,
             read_limit: marks.read_units,
             longest_run,
-            kept_run,
+            kept_run: runs.kept,
             unfit_units,
             late_units,
             sweep_step: sweep.start,
             sweep_taken: sweep.victims,
-            runs_free,
-            runs_out,
-            runs_wanted,
-            credit_units,
+            runs_free: runs.free,
+            runs_out: runs.out,
+            runs_wanted: runs.wanted,
+            credit_units: runs.credit,
         }
     }
 }
