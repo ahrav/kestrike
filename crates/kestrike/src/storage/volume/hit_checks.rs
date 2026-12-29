@@ -180,9 +180,18 @@ pub(super) struct Back<'h> {
     pub(super) note: Option<&'h HitNote>,
     result: &'h [AtomicU64],
     rest: Option<&'h [AtomicU64]>,
+    job: &'h Job,
+    len: u64,
 }
 
 impl Back<'_> {
+    pub(super) fn covers(&self, range: &Range<u64>, first: u64, whole: u64) -> bool {
+        let laid_first = u64::from(self.job.first.load(Ordering::Relaxed));
+        let walked = [&self.job.at, &self.job.whole].map(|word| word.load(Ordering::Relaxed));
+        [self.len, laid_first] == [range.end - range.start, first]
+            && (self.note.is_none() || walked == [range.start, whole])
+    }
+
     pub(super) fn result(&self) -> HitResult {
         read_result(self.result)
     }
@@ -417,6 +426,8 @@ impl HitChecks {
     fn read(&self, ticket: &Ticket) -> Back<'_> {
         let Lane { ring, notes, .. } = &self.lanes[ticket.lane as usize];
         let (slot, mut parts) = (ticket.slot as usize, ticket.parts as usize);
+        let length = |job: &Job| u64::from(job.total.load(Ordering::Relaxed));
+        let mut len = length(&ring.jobs[slot]);
         let row = &ring.sums[slot * ring.parts..][..ring.parts];
         let rest = self.rest(ticket).map(|rest| {
             let from = &self.lanes[rest.ticket.lane as usize].ring;
@@ -434,6 +445,7 @@ impl HitChecks {
                 to.store(sum.load(Ordering::Relaxed), Ordering::Relaxed);
             }
             parts += later.len();
+            len += length(&from.jobs[at]);
             &from.results[at * RESULT_WORDS..][..RESULT_WORDS]
         });
         Back {
@@ -441,6 +453,8 @@ impl HitChecks {
             note: notes[slot].as_ref(),
             result: &ring.results[slot * RESULT_WORDS..][..RESULT_WORDS],
             rest,
+            job: &ring.jobs[slot],
+            len,
         }
     }
 }

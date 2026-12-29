@@ -5,7 +5,8 @@
 //! A command ahead of a first command whose header is unverified starts at the previous command's end window, planned from its extent's end; the header's verification fixes the chunks each command ahead carries, in order.
 //! [`Volume::read`](super::Volume::read) submits the first command; each later command needs one [`Volume::grant_read`](super::Volume::grant_read), which submits it, submits it ahead on a volume that reads ahead, or keeps the grant while a command is outstanding or while the pool, the read share, the table or the device queue is full, so the caller decides when the operation may hold another response buffer.
 //! The first command starts at the record's first byte and holds every window of the largest admissible local header, so it carries the header and the chunks of the windows it covers; every later command starts at a window boundary.
-//! The layout is fixed when the header, read from those bytes with its lengths checked against the locator's units and the read's end, verifies; the locator's tail only bounds the read, and nothing from RAM supplies a length or a checksum.
+//! The layout is fixed when the header, read from those bytes with its lengths checked against the locator's units and the read's end, verifies; the locator's tail only bounds the read, and the header alone supplies the lengths and checksums that verification uses.
+//! [`ReadRecord::hand_unverified`] gives a direct extent's arrived later commands to the checking threads before the header verifies. `verify` uses their sums only after the header verifies and `Back::covers` returns `true`.
 //! The header is verified before any chunk, chunks verify in order within the tick's byte budget, and a buffer hands off its verified chunks only once all of them verified or the first failing chunk ended the operation.
 //! An object of several extents reads its extents in order under the read's one right, each extent's record read as above with its own local header: the header must name the object's identity, the extent's index and payload offset, and the whole lengths, which size the extent's coverage and match every earlier extent's; the first header's lengths name exactly the read's extent count. A sequence's locators come from its block, read under one quiet pool gate try as the read reaches each extent; a busy or poisoned gate, or a storage past its live phase, keeps that read waiting with its grant while other reads go on submitting. Commands ahead cross into the following extents, each once the commands of the extent before it are all submitted, within the same `read_ahead` bound, so an object whose extents each fill one command reads `1 + read_ahead` extents at a time; each extent's own header fixes the chunks of its commands. Chunk ranges are payload offsets in the object, and a later extent's header mismatch ends the read with none of that extent's bytes exposed.
 //! Header bytes are never exposed, and a failed or quiesced read command's buffer returns uninspected.
@@ -896,6 +897,37 @@ impl ReadRecord<'_> {
             _ => false,
         };
         verifying || self.lends()
+    }
+
+    pub(super) fn awaits_header(&self) -> bool {
+        self.layout.is_none()
+            && self.sequence.is_none()
+            && (self.ahead.iter())
+                .any(|ahead| matches!(&ahead.arrived, Some(Ok(lent)) if !lent.is_out()))
+    }
+
+    pub(super) fn hand_unverified(
+        &self,
+        layout: &RecordLayout,
+        note: Option<HitNote>,
+        hits: &mut HitChecks,
+    ) {
+        let carried = Carried {
+            note,
+            offset: self.expected.position.offset,
+            total: layout.payload_len(),
+        };
+        for ahead in self.ahead.iter() {
+            if let Some(Ok(lent)) = &ahead.arrived {
+                let window = ahead.command.offset / u64::from(layout.chunk_len());
+                let command = Command {
+                    first: (window - layout.first_window()) as u32,
+                    end: ahead.command.chunks_end(layout),
+                    ..ahead.command
+                };
+                command.hand(layout, command.first, lent, hits, &carried);
+            }
+        }
     }
 
     pub(super) fn checked(&self, hits: Option<&HitChecks>) -> bool {

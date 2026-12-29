@@ -2,11 +2,15 @@
 
 use std::ops::Range;
 
+use super::super::allocation::AllocationId;
 use super::super::device::sim::SimControl;
-use super::super::device::{PoolKind, RefusalReason, SubmitRefusal};
+use super::super::device::{CommandToken, PoolKind, RefusalReason, SubmitRefusal};
+use super::super::lease::ExtentLease;
 use super::super::owner::Storage;
 use super::super::publish_tests::key;
-use super::super::record::{Crc32c, RecordConfig, RunningCrc};
+use super::super::record::{
+    Crc32c, ExtentPosition, RecordConfig, RecordIdentity, RunningCrc, encode_header,
+};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::Device;
 use super::hit_checks::{Arrived, HitChecks, Lent, Noted, Settled, cut};
@@ -1467,28 +1471,6 @@ fn a_cut_hit_ends_with_its_own_bytes_behind_an_invalidation_and_no_eviction_take
     }
 }
 #[test]
-fn a_thread_whose_last_job_ended_owes_no_byte_of_a_job_the_owner_has_yet_to_take_back() {
-    let started = HitChecks::start(2, 4, 1, 1, Crc32c::detect());
-    let (mut hits, mut takers) = started.expect("two rings of two places");
-    let mut lents = Vec::new();
-    let mut hand = |hits: &mut HitChecks, len: usize| {
-        let lent = Lent::<_>::new(Bytes(vec![3; len]));
-        assert!(lent.hand(hits, 0..len, len as u32, 1, None));
-        lents.push(lent);
-        hits.owed().collect::<Vec<_>>()
-    };
-    assert_eq!(hand(&mut hits, 20), [20, 0]);
-    assert_eq!(hand(&mut hits, 4), [20, 4]);
-    assert_eq!(take_all(&mut takers[0]), 1);
-    assert_eq!(hits.owed().collect::<Vec<_>>(), [0, 4], "the first ended");
-    assert_eq!(hand(&mut hits, 1), [21, 4], "and takes the next job");
-    assert_eq!(hits.out(), 3, "premise: the owner took no result");
-    assert!(takers.iter_mut().all(|taker| take_all(taker) == 1));
-    assert_eq!(hits.owed().sum::<u64>(), 0);
-    assert!(lents.iter().all(|lent| settled(lent, &mut hits).is_some()));
-}
-
-#[test]
 fn a_cancelled_hit_keeps_the_bytes_of_both_commands_until_each_job_is_back() {
     let storage = storage_reading_ahead(2);
     let arena = arena();
@@ -1650,6 +1632,484 @@ fn a_command_that_lands_ahead_of_the_current_one_is_handed_over_at_its_terminal_
         (pool(&arena), volume.hit_jobs_out(), volume.read_drained(op)),
         ((BUFFERS, 0), 0, true)
     );
+}
+
+#[test]
+fn a_thread_whose_last_job_ended_owes_no_byte_of_a_job_the_owner_has_yet_to_take_back() {
+    let started = HitChecks::start(2, 4, 1, 1, Crc32c::detect());
+    let (mut hits, mut takers) = started.expect("two rings of two places");
+    let mut lents = Vec::new();
+    let mut hand = |hits: &mut HitChecks, len: usize| {
+        let lent = Lent::<_>::new(Bytes(vec![3; len]));
+        assert!(lent.hand(hits, 0..len, len as u32, 1, None));
+        lents.push(lent);
+        hits.owed().collect::<Vec<_>>()
+    };
+    assert_eq!(hand(&mut hits, 20), [20, 0]);
+    assert_eq!(hand(&mut hits, 4), [20, 4]);
+    assert_eq!(take_all(&mut takers[0]), 1);
+    assert_eq!(hits.owed().collect::<Vec<_>>(), [0, 4], "the first ended");
+    assert_eq!(hand(&mut hits, 1), [21, 4], "and takes the next job");
+    assert_eq!(hits.out(), 3, "premise: the owner took no result");
+    assert!(takers.iter_mut().all(|taker| take_all(taker) == 1));
+    assert_eq!(hits.owed().sum::<u64>(), 0);
+    assert!(lents.iter().all(|lent| settled(lent, &mut hits).is_some()));
+}
+
+#[test]
+fn a_job_covers_a_command_of_its_own_length_first_chunk_offset_and_whole_length_alone() {
+    let started = HitChecks::one(1, 1, 3, Crc32c::detect());
+    let (mut hits, mut taker) = started.expect("a ring");
+    let noted = Noted {
+        note: [1; 6],
+        at: 100,
+        total: 500,
+    };
+    for note in [Some(noted), None] {
+        let lent = Lent::<_>::new(Bytes(vec![5; 20]));
+        assert!(lent.hand(&mut hits, 0..20, 8, 8, note));
+        assert_eq!(take_all(&mut taker), 3);
+        let Settled::Back(back) = lent.settle(&mut hits) else {
+            panic!("the job is back");
+        };
+        assert!(back.covers(&(100..120), 8, 500));
+        assert!(!back.covers(&(100..119), 8, 500), "another length");
+        assert!(!back.covers(&(100..120), 7, 500), "another first chunk");
+        let bare = note.is_none();
+        assert_eq!(back.covers(&(104..124), 8, 500), bare, "another offset");
+        assert_eq!(
+            back.covers(&(100..120), 8, 501),
+            bare,
+            "another whole length"
+        );
+    }
+}
+
+const THREE_READS: usize = 5 * 8192 + 4;
+
+fn published_hit<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    len: usize,
+) -> (ExtentLease<'s, TestPlatform>, Vec<u8>) {
+    let payload = crate::storage::writable_tests::bytes(len, 9);
+    let lease = crate::storage::hit_tests::published(storage, dev, &key(1), 0, &payload);
+    (lease, payload)
+}
+
+/// Starts a hit of three reads with the terminal of read `late` held at the drive.
+fn read_with_one_late<'s>(
+    dev: &mut Device<'s, '_>,
+    lease: ExtentLease<'s, TestPlatform>,
+    (late, deadline): (usize, u64),
+) -> (ReadOp, CommandToken) {
+    let op = dev.volume.read(lease, deadline).expect("admitted");
+    let mut tokens = vec![last_submitted(&dev.control)];
+    for _ in 0..2 {
+        assert_eq!(dev.volume.grant_read(op), Ok(Grant::Added));
+        tokens.push(last_submitted(&dev.control));
+    }
+    assert!(tokens[0] != tokens[1] && tokens[1] != tokens[2], "premise");
+    dev.control.hold(tokens[late]);
+    (op, tokens[late])
+}
+
+fn steps<'a>(dev: &mut Device<'_, 'a>, out: &mut Vec<ReadEvent<'a>>) {
+    for _ in 0..4 {
+        step(&mut dev.volume, &dev.control, 0, out);
+    }
+}
+
+fn record_start(storage: &Storage<TestPlatform>, id: AllocationId) -> usize {
+    let pool = storage.live_pool().expect("a live pool");
+    crate::storage::volume_fixture::device_byte(storage, pool.records()[id.slot().0].locator())
+}
+
+fn header_of(len: usize) -> usize {
+    let config = RecordConfig { chunk_len: CHUNK }.validate().expect("valid");
+    config.layout(0, len as u32).header_bytes()
+}
+
+#[test]
+fn each_read_of_a_hit_is_checked_when_it_ends_whichever_of_the_three_ends_last() {
+    for late in 0..3 {
+        let storage = crate::storage::owner_fixture::storage_reading_ahead_by(4, 2);
+        let buffers = crate::storage::owner_fixture::arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let mut taker = taker_of(&mut dev.volume);
+        let (lease, payload) = published_hit(&storage, &mut dev, THREE_READS);
+        let before = dev.volume.report().validated_bytes;
+        let (op, token) = read_with_one_late(&mut dev, lease, (late, NEVER));
+        let mut out = Vec::with_capacity(8);
+        steps(&mut dev, &mut out);
+        assert!(out.is_empty(), "read {late} late: no command is checked");
+        assert_eq!(dev.volume.hit_jobs_out(), 2, "read {late} late");
+        assert_eq!(
+            take_all(&mut taker),
+            4,
+            "read {late} late: two chunks a read"
+        );
+        steps(&mut dev, &mut out);
+        assert_eq!(
+            out.len(),
+            late,
+            "read {late} late: the reads ahead of it left"
+        );
+        let kept = dev.volume.hit_jobs_out() as usize;
+        assert_eq!(kept, 2 - late, "read {late} late: the ones behind it stay");
+        dev.control.release(token);
+        for _ in 0..2 {
+            step(&mut dev.volume, &dev.control, 0, &mut out);
+        }
+        assert_eq!(out.len(), late, "read {late} late: its own check is out");
+        assert_eq!(
+            take_all(&mut taker),
+            2,
+            "read {late} late: its chunks alone"
+        );
+        let mut bytes: Vec<u8> = Vec::new();
+        for event in &out {
+            if let ReadEvent::Chunk { chunk, .. } = event {
+                bytes.extend_from_slice(chunk.bytes());
+            }
+        }
+        out.clear();
+        let ended = finish(&mut dev.volume, &dev.control, op, 0, &mut out, None);
+        assert_eq!(ended.status, Some(ReadStatus::Complete), "read {late} late");
+        bytes.extend(ended.bytes);
+        assert!(bytes == payload, "read {late} late: the hit's own bytes");
+        let folded = dev.volume.report().validated_bytes - before;
+        assert_eq!(folded, header_of(THREE_READS) as u64, "read {late} late");
+        assert_eq!((free(&buffers), dev.volume.hit_jobs_out()), (8, 0));
+    }
+}
+
+#[test]
+fn a_wrong_chunk_or_header_ends_a_hit_whose_later_reads_were_checked_ahead_of_the_header() {
+    for (wrong, back) in [
+        (None, true),
+        (None, false),
+        (Some(2), true),
+        (Some(3), true),
+        (Some(4), true),
+        (Some(5), true),
+    ] {
+        let case = format!("chunk {wrong:?} or else the header, its jobs back first: {back}");
+        let storage = crate::storage::owner_fixture::storage_reading_ahead_by(4, 2);
+        let buffers = crate::storage::owner_fixture::arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let mut taker = taker_of(&mut dev.volume);
+        let (lease, payload) = published_hit(&storage, &mut dev, THREE_READS);
+        let start = record_start(&storage, lease.id());
+        let at = wrong.map_or(40, |index| index * CHUNK as usize + 20);
+        let header = header_of(THREE_READS);
+        let old = if at < header { 0 } else { payload[at - header] };
+        dev.control.write_device(start + at, &[old ^ 0x40]);
+        let (op, token) = read_with_one_late(&mut dev, lease, (0, NEVER));
+        let mut out = Vec::with_capacity(8);
+        steps(&mut dev, &mut out);
+        assert_eq!(dev.volume.hit_jobs_out(), 2, "{case}");
+        if back {
+            assert_eq!(take_all(&mut taker), 4, "{case}");
+        }
+        steps(&mut dev, &mut out);
+        assert!(out.is_empty(), "{case}: no event ahead of the header");
+        dev.control.release(token);
+        let ended = finish(
+            &mut dev.volume,
+            &dev.control,
+            op,
+            0,
+            &mut out,
+            back.then_some(&mut taker),
+        );
+        match (ended.status, wrong) {
+            (Some(ReadStatus::HeaderMismatch(_)), None) => assert!(ended.bytes.is_empty()),
+            (Some(ReadStatus::ChunkMismatch { index }), Some(wrong)) => {
+                assert_eq!(index as usize, wrong, "{case}");
+                let upto = wrong * CHUNK as usize - header;
+                assert!(ended.bytes == payload[..upto], "{case}");
+            }
+            (status, _) => panic!("{case}: {status:?}"),
+        }
+        steps(&mut dev, &mut out);
+        assert!(out.is_empty(), "{case}: one end");
+        if !back {
+            let held = (free(&buffers), dev.volume.hit_jobs_out());
+            assert_eq!(held, (6, 2), "{case}: the thread reads both buffers");
+            assert_eq!(take_all(&mut taker), 4, "{case}");
+            steps(&mut dev, &mut out);
+        }
+        let held = (free(&buffers), dev.volume.hit_jobs_out());
+        assert_eq!(
+            (dev.volume.read_drained(op), held),
+            (true, (8, 0)),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_header_that_names_another_length_than_the_table_s_leaves_each_read_checked_ahead_to_the_owner()
+{
+    for named in [THREE_READS - 8, THREE_READS + 8] {
+        let case = format!("{named} bytes named");
+        let storage = crate::storage::owner_fixture::storage_reading_ahead_by(4, 2);
+        let buffers = crate::storage::owner_fixture::arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let mut taker = taker_of(&mut dev.volume);
+        let (lease, mut payload) = published_hit(&storage, &mut dev, THREE_READS);
+        payload.resize(named, 0x3c);
+        let config = RecordConfig { chunk_len: CHUNK }.validate().expect("valid");
+        let layout = config.layout(0, named as u32);
+        let request = TestVolume::request(storage.live_pool().unwrap(), lease.id(), &key(1));
+        let units = u64::from(request.locator.len_units());
+        assert_eq!(layout.record_units(), units, "premise: the extent's units");
+        let identity = RecordIdentity {
+            key: request.key,
+            allocation: request.allocation,
+            session: request.session,
+            version: request.version,
+        };
+        let mut record = vec![0; units as usize * crate::storage::IO_UNIT];
+        record[layout.header_bytes()..][..named].copy_from_slice(&payload);
+        let crc = Crc32c::detect();
+        encode_header(crc, &layout, &identity, ExtentPosition::FIRST, &mut record).expect("fits");
+        let start = record_start(&storage, lease.id());
+        dev.control.write_device(start, &record);
+        let before = dev.volume.report().validated_bytes;
+        let (_, token) = read_with_one_late(&mut dev, lease, (0, NEVER));
+        let (mut out, mut fold) = (Vec::with_capacity(8), Noting::default());
+        for _ in 0..4 {
+            noting_step(&mut dev.volume, &dev.control, &mut out, &mut fold);
+        }
+        assert_eq!(dev.volume.hit_jobs_out(), 2, "{case}");
+        let mut echo = Echo::default();
+        while taker.take_one_with(&mut echo) {}
+        let told = THREE_READS as u64;
+        assert!(echo.seen.iter().all(|seen| seen.2 == told), "{case}");
+        dev.control.release(token);
+        let mut bytes = Vec::new();
+        let mut status = None;
+        while status.is_none() {
+            noting_step(&mut dev.volume, &dev.control, &mut out, &mut fold);
+            while taker.take_one_with(&mut echo) {}
+            for event in out.drain(..) {
+                match event {
+                    ReadEvent::Chunk { chunk, .. } => bytes.extend_from_slice(chunk.bytes()),
+                    ReadEvent::Done { status: end, .. } => status = Some(end),
+                }
+            }
+        }
+        assert_eq!(status, Some(ReadStatus::Complete), "{case}");
+        assert!(bytes == payload, "{case}: the header's length counts");
+        let first = 2 * u64::from(CHUNK) - layout.header_bytes() as u64;
+        let handed: Vec<_> = (fold.handed.iter())
+            .map(|(_, range, ..)| (range.start, range.end))
+            .collect();
+        assert_eq!(
+            handed,
+            [(0, first)],
+            "{case}: the first read's result alone"
+        );
+        let folded = dev.volume.report().validated_bytes - before;
+        let own = layout.header_bytes() as u64 + named as u64 - first;
+        assert_eq!(folded, own, "{case}: the owner checks the other two");
+        assert_eq!((free(&buffers), dev.volume.hit_jobs_out()), (8, 0));
+    }
+}
+
+#[test]
+fn a_read_checked_ahead_of_the_header_carries_the_caller_s_note_its_place_and_the_whole_length() {
+    let storage = crate::storage::owner_fixture::storage_reading_ahead_by(4, 2);
+    let buffers = crate::storage::owner_fixture::arena(8);
+    let mut dev = Device::new(&storage, &buffers);
+    let mut taker = taker_of(&mut dev.volume);
+    let (lease, _) = published_hit(&storage, &mut dev, THREE_READS);
+    let (op, token) = read_with_one_late(&mut dev, lease, (0, NEVER));
+    let (mut out, mut fold) = (Vec::with_capacity(8), Noting::default());
+    for _ in 0..4 {
+        noting_step(&mut dev.volume, &dev.control, &mut out, &mut fold);
+    }
+    let mut echo = Echo::default();
+    while taker.take_one_with(&mut echo) {}
+    let (header, whole) = (header_of(THREE_READS) as u64, THREE_READS as u64);
+    let starts = [2, 3, 4, 5].map(|window| window * u64::from(CHUNK) - header);
+    let seen: Vec<_> = (echo.seen.iter())
+        .map(|seen| (seen.0, seen.1, seen.2))
+        .collect();
+    assert_eq!(seen, starts.map(|at| (Some(note_of(op)), at, whole)));
+    dev.control.release(token);
+    for _ in 0..4 {
+        noting_step(&mut dev.volume, &dev.control, &mut out, &mut fold);
+        while taker.take_one_with(&mut echo) {}
+    }
+    let ranges = [0..starts[0], starts[0]..starts[2], starts[2]..whole];
+    let handed: Vec<_> = (fold.handed.into_iter())
+        .map(|(of, range, note, result)| (of, note, range.start == result[0], range))
+        .collect();
+    assert_eq!(handed, ranges.map(|range| (op, note_of(op), true, range)));
+}
+
+#[test]
+fn a_hit_with_reads_checked_ahead_of_the_header_keeps_each_buffer_until_its_thread_lets_go() {
+    for end in [End::Cancel, End::Deadline, End::Lost] {
+        let storage = crate::storage::owner_fixture::storage_reading_ahead_by(4, 2);
+        let buffers = crate::storage::owner_fixture::arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let mut taker = taker_of(&mut dev.volume);
+        let (lease, _) = published_hit(&storage, &mut dev, THREE_READS);
+        let other = lease.duplicate();
+        let (deadline, now, status) = match end {
+            End::Cancel => (NEVER, 0, ReadStatus::Cancelled),
+            End::Deadline => (10, 10, ReadStatus::TimedOut),
+            End::Lost => (NEVER, 0, ReadStatus::Lost),
+        };
+        let (op, token) = read_with_one_late(&mut dev, lease, (0, deadline));
+        let mut out = Vec::with_capacity(8);
+        steps(&mut dev, &mut out);
+        assert_eq!(dev.volume.hit_jobs_out(), 2, "{end:?}");
+        assert!(taker.take_one(), "{end:?}: the thread is inside a job");
+        match end {
+            End::Cancel => assert_eq!(dev.volume.cancel_read(op), Ok(())),
+            End::Deadline => {}
+            End::Lost => {
+                let gone = SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: None,
+                };
+                assert!(dev.control.try_refuse_next(gone).is_ok());
+                assert!(dev.volume.read(other, NEVER).is_err());
+            }
+        }
+        if !matches!(end, End::Lost) {
+            step(&mut dev.volume, &dev.control, now, &mut out);
+            assert_eq!(dones(&mut out), [(op, status)], "{end:?}");
+        }
+        dev.control.release(token);
+        for _ in 0..4 {
+            step(&mut dev.volume, &dev.control, now, &mut out);
+        }
+        if matches!(end, End::Lost) {
+            assert_eq!(dones(&mut out), [(op, status)], "{end:?}");
+        }
+        assert!(out.is_empty(), "{end:?}");
+        let held = |dev: &Device<'_, '_>| {
+            let jobs = dev.volume.hit_jobs_out();
+            (dev.volume.read_drained(op), free(&buffers), jobs)
+        };
+        assert_eq!(held(&dev), (false, 6, 2), "{end:?}: both jobs are out");
+        assert!(taker.take_one());
+        step(&mut dev.volume, &dev.control, now, &mut out);
+        assert_eq!(held(&dev), (false, 7, 1), "{end:?}: one job is back");
+        assert_eq!(take_all(&mut taker), 2);
+        step(&mut dev.volume, &dev.control, now, &mut out);
+        assert!(out.is_empty(), "{end:?}");
+        assert_eq!(held(&dev), (true, 8, 0), "{end:?}");
+    }
+}
+
+#[test]
+fn a_hit_with_reads_checked_ahead_of_the_header_outlives_an_invalidation_an_eviction_and_a_stop() {
+    for (evicts, stops) in [(false, false), (true, false), (false, true)] {
+        let case = format!("evicts {evicts}, stops {stops}");
+        let storage = crate::storage::owner_fixture::storage_reading_ahead_by(4, 2);
+        let buffers = crate::storage::owner_fixture::arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let mut taker = taker_of(&mut dev.volume);
+        let (lease, payload) = published_hit(&storage, &mut dev, THREE_READS);
+        let id = lease.id();
+        let units = crate::storage::owner_fixture::held_units(&storage, id);
+        let (op, token) = read_with_one_late(&mut dev, lease, (0, NEVER));
+        let mut out = Vec::with_capacity(8);
+        steps(&mut dev, &mut out);
+        assert_eq!(dev.volume.hit_jobs_out(), 2, "{case}");
+        if stops {
+            let _ = dev.volume.close();
+            dev.control.release(token);
+            steps(&mut dev, &mut out);
+            assert!(!dev.volume.read_drained(op), "{case}: its jobs are out");
+            let Device { volume, control: _ } = dev;
+            assert!(volume.release().is_ok(), "{case}");
+            assert_eq!(free(&buffers), 5, "{case}: the thread reads three buffers");
+            assert_eq!(take_all(&mut taker), 6, "{case}: behind the release");
+            continue;
+        }
+        if evicts {
+            let mut budget = crate::storage::WorkBudget::new(1 << 16);
+            let step = storage.evict_step(&mut budget, |_, _| true).unwrap();
+            let passed = step.commit.is_none() && step.blocked_by_readers_or_io;
+            assert!(passed, "{case}: {step:?}");
+        } else {
+            crate::storage::owner_fixture::invalidate(&storage, &key(1)).unwrap();
+        }
+        for _ in 0..3 {
+            crate::storage::attempt_tests::service(&storage);
+        }
+        steps(&mut dev, &mut out);
+        assert!(out.is_empty(), "{case}");
+        let held = crate::storage::owner_fixture::held_units(&storage, id);
+        assert_eq!(
+            (held, free(&buffers)),
+            (units, 5),
+            "{case}: its place stays"
+        );
+        assert_eq!(take_all(&mut taker), 4, "{case}");
+        dev.control.release(token);
+        let ended = finish(
+            &mut dev.volume,
+            &dev.control,
+            op,
+            0,
+            &mut out,
+            Some(&mut taker),
+        );
+        assert_eq!(ended.status, Some(ReadStatus::Complete), "{case}");
+        assert!(ended.bytes == payload, "{case}: the hit's own bytes");
+        assert_eq!(
+            (free(&buffers), dev.volume.hit_jobs_out()),
+            (8, 0),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_hit_of_one_read_and_a_later_read_behind_a_busy_table_take_their_job_behind_the_header() {
+    let storage = crate::storage::owner_fixture::storage_reading_ahead_by(4, 2);
+    let buffers = crate::storage::owner_fixture::arena(8);
+    let mut dev = Device::new(&storage, &buffers);
+    let mut taker = taker_of(&mut dev.volume);
+    let (lease, payload) = published_hit(&storage, &mut dev, 15_000);
+    let op = dev.volume.read(lease, NEVER).expect("admitted");
+    let token = last_submitted(&dev.control);
+    dev.control.hold(token);
+    let mut out = Vec::with_capacity(8);
+    steps(&mut dev, &mut out);
+    assert_eq!(dev.volume.hit_jobs_out(), 0, "no job without its bytes");
+    dev.control.release(token);
+    step(&mut dev.volume, &dev.control, 0, &mut out);
+    assert_eq!(dev.volume.hit_jobs_out(), 1, "one job");
+    assert_eq!(take_all(&mut taker), 2);
+    let ended = finish(&mut dev.volume, &dev.control, op, 0, &mut out, None);
+    assert_eq!(ended.status, Some(ReadStatus::Complete));
+    assert!(ended.bytes == payload);
+    assert!(!taker.take_one(), "no second job");
+    assert!(crate::storage::owner_fixture::invalidate(&storage, &key(1)).is_ok());
+
+    let (lease, payload) = published_hit(&storage, &mut dev, THREE_READS);
+    let (op, token) = read_with_one_late(&mut dev, lease, (0, NEVER));
+    let gate = storage.pool().try_lock_quiet().expect("a free gate");
+    steps(&mut dev, &mut out);
+    gate.release();
+    assert_eq!(dev.volume.hit_jobs_out(), 0, "the gate was busy");
+    dev.control.release(token);
+    steps(&mut dev, &mut out);
+    assert_eq!(dev.volume.hit_jobs_out(), 3, "each read behind the header");
+    assert_eq!(take_all(&mut taker), 6);
+    let ended = finish(&mut dev.volume, &dev.control, op, 0, &mut out, None);
+    assert_eq!(ended.status, Some(ReadStatus::Complete));
+    assert!(ended.bytes == payload);
 }
 
 #[derive(Default)]

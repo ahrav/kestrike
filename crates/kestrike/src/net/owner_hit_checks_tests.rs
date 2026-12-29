@@ -1,3 +1,5 @@
+use crate::storage::device::sim::{Event, SimControl};
+use crate::storage::device::{CommandToken, Operation};
 use crate::storage::owner_fixture::{
     Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
     storage_reading_ahead,
@@ -14,8 +16,8 @@ use super::hit_walk::{Keyed, ThreadWalk};
 use super::link::{Faults, network};
 use super::owner::DropReason;
 use super::owner_tests::{
-    Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, client, collect, drive, entries, key, open, payload,
-    pool, start_on,
+    Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, client, collect, drive, entries, hold_next_read, key,
+    open, payload, pool, start_on,
 };
 use super::put_tests::{Scene, request, scene_roomy_over};
 use super::put_turn_tests::{THREE, Upload, free, piece, ready};
@@ -196,6 +198,89 @@ fn a_key_change_between_the_two_threads_of_one_hit_leaves_the_later_epoch_s_dige
             );
         }
     }
+}
+
+fn reads(control: &SimControl) -> Vec<CommandToken> {
+    let events = control.events();
+    let read = |event: &Event| match event {
+        Event::Submitted(token, Operation::Read) => Some(*token),
+        _ => None,
+    };
+    events.iter().filter_map(read).collect()
+}
+
+#[test]
+fn a_get_whose_second_read_ends_first_has_its_digests_from_the_thread_and_sends_none_ahead() {
+    let (metadata, body) = (10, 3 * FRAGMENT + 5);
+    let storage = storage_reading_ahead(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut taker = (device.volume)
+        .check_hits_apart(1, &mut budget)
+        .expect("the volume's one taker")
+        .remove(0);
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    owner.hold_results(&mut budget).expect("a row of results");
+    let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, &mut budget)
+        .expect("the thread's copy of the owner's keys");
+    let mut walk = ThreadWalk::new(Crc32c::detect());
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let turn = open(
+        &mut client,
+        &mut owner,
+        &control,
+        std::slice::from_ref(&net),
+        0,
+    );
+    let earlier = reads(&control).len();
+    let (now, wait) = (turn * 100, 30_000_000);
+    let id = client
+        .get(key(1), metadata as u32, body as u32, now, wait)
+        .unwrap();
+    let (held, turn) = hold_next_read(&mut client, &mut owner, &control, &net, turn);
+    control.release(held);
+    let first = reads(&control)[earlier];
+    control.hold(first);
+    let (mut bytes, mut turns, mut taken) = (Vec::new(), 0, 0);
+    let mut turned = |clients: &mut [&mut _]| {
+        turns += 1;
+        while taker.take_one_with(&mut Keyed {
+            walk: &mut walk,
+            keys: &keys,
+        }) {
+            taken += 1;
+        }
+        collect(clients[0], id, &mut bytes);
+        if turns == 60 {
+            assert_eq!(
+                (taken, bytes.len()),
+                (2, 0),
+                "the second read alone is checked"
+            );
+            control.release(first);
+        }
+        clients[0].outcome(id).is_some()
+    };
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &[net],
+        turn,
+        20_000,
+        &mut turned,
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!((bytes, taken), (object, 4), "each chunk was checked once");
+    assert_eq!(owner.staged_digests(), (0b1101, 0b0010));
 }
 
 #[test]

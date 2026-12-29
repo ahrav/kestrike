@@ -471,6 +471,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 continue;
             };
             unvisited -= 1;
+            let op = ReadOp { slot, generation };
             let deadline = record.deadline;
             if matches!(record.stage, Stage::Reading) && deadline > now {
                 debug_assert!(
@@ -478,9 +479,19 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     "a reading record holds its command's mapped token"
                 );
                 bound = bound.min(deadline);
+                if let Some(hits) = self.hits.as_mut()
+                    && record.awaits_header()
+                    && let Some(id) = record.right
+                    && let Some(pool) = self.storage.live_pool()
+                    && let Some(payload) = pool.payload_hint(id)
+                    && let Ok(payload) = u32::try_from(payload)
+                {
+                    let layout = self.record.layout(0, payload);
+                    record.hand_unverified(&layout, fold.note(op), hits);
+                }
+                self.ready.set(slot, false);
                 continue;
             }
-            let op = ReadOp { slot, generation };
             record.unmapped &= !stopped;
             if matches!(record.stage, Stage::Ended) {
                 record.settle(self.hits.as_mut());
@@ -989,6 +1000,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         };
                         record.ahead.hand(&layout, position.index, hits, &carried);
                     }
+                    if self.hits.is_some() && record.awaits_header() {
+                        self.ready.set(slot, true);
+                    }
                     if own {
                         self.seconds.note(slot, Failed::of(&command, None), false);
                     }
@@ -1355,15 +1369,15 @@ fn verify<'a>(
         if let Some(hits) = hits {
             let begins = begins && *cursor == command.first && *cursor < command.end;
             let current = begins && command.wants(&verified, *cursor, done);
+            let total = (expected.lengths)
+                .map_or(0, |(metadata, body)| u64::from(metadata) + u64::from(body));
             let handed = (current || ahead.wants(&verified, command.extent)) && {
                 let note = folds.note(op);
                 hits.keep(op.slot, op.generation, note);
                 let carried = Carried {
                     note,
                     offset: expected.position.offset,
-                    total: expected
-                        .lengths
-                        .map_or(0, |(metadata, body)| u64::from(metadata) + u64::from(body)),
+                    total,
                 };
                 let handed = current && command.hand(&verified, *cursor, done, hits, &carried);
                 ahead.hand(&verified, command.extent, hits, &carried);
@@ -1372,15 +1386,18 @@ fn verify<'a>(
             if handed {
                 break 'verdict Verdict::Suspended;
             }
-            match done.settle(hits) {
-                Settled::Free | Settled::Ended => {}
+            let back = match done.settle(hits) {
+                Settled::Free | Settled::Ended => None,
                 Settled::Out => break 'verdict Verdict::Suspended,
-                Settled::Back(back) => {
-                    debug_assert_eq!(back.sums.len(), (command.end - *cursor) as usize);
+                Settled::Back(back) => Some(back),
+            };
+            if let Some(back) = back {
+                let at = expected.position.offset;
+                let span = verified.chunks(*cursor, command.end);
+                let first = verified.chunks(*cursor, *cursor + 1);
+                let range = at + span.start..at + span.end;
+                if back.covers(&range, first.end - first.start, total) {
                     if let Some(note) = back.note {
-                        let span = verified.chunks(*cursor, command.end);
-                        let at = expected.position.offset;
-                        let range = at + span.start..at + span.end;
                         folds.handed(op, range, note, &back.result(), back.rest().as_ref());
                     }
                     for sum in back.sums {
