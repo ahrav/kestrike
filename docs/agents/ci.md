@@ -898,12 +898,9 @@ Pull requests and pushes to `main` run, in dependency order:
    of the deadline tool each fail the step, and a status 124 leaves 124
    in `exit.txt`, as in every stopped step. The binary is built first,
    since a refused build leaves the kernel library to build again. The
-   lab step's target directory is shared by the lanes of every checkout
-   of a host: a lane of another checkout that puts its binary at the
-   owner binary's name between Cargo's link of this lane's binary and
-   Cargo's start of it is started in its place, and one that holds
-   Cargo's lock of the directory past the minute fails `lab-line` at its
-   deadline, which is no defect of the head.
+   lab step's directory is the run's own: the lane makes it under the
+   checkout's `target` and removes it at its end, so no lane of another
+   checkout builds a binary there or holds its build lock.
 
    The step's limits. Under the cfg clippy lints the targets of that
    one package and the library of each workspace crate it depends on,
