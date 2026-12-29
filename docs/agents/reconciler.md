@@ -410,10 +410,14 @@ configuration, and no command ends by that signal.
   that the directory lists for the number:
   ``host 12 is retired with no drain under `--lost 12`, the word for a host whose instance i-0123456789abcdef0 reads terminated; this command reads no instance``.
   Hold that instance to the one whose end was read. Both commands refuse a
-  `--lost` that names any other host, a host that the compared directory
-  lists `draining` among them, and each `--lost` under a first file or
-  `--uncompared`, where no earlier directory lists a state:
-  ``refused by the retirement rule: `--lost 12` names a host that it does not set to `retired` over a compared directory that does not list it `draining`; every later directory keeps a retired host retired``.
+  `--lost` that names any other host, and the refusal names the cause. For
+  a host that the candidate does not set to `retired` it reads
+  ``refused by the retirement rule: `--lost 12` names a host that it does not set to `retired`; every later directory keeps a retired host retired``.
+  For a host that the compared directory lists `draining` its middle part
+  reads
+  `` `--lost 12` names a host that the compared directory lists `draining`, which `--retire 12` alone retires ``,
+  and for each `--lost` under a first file or `--uncompared`
+  `` `--lost 12` names a host where the candidate is compared with no earlier directory, which lists no state for it ``.
   One refusal holds every part of both rules that the command line fails.
   The directory file lists hosts and shards and no owner, and neither
   command reads the store, so neither knows which shards a host owns:
