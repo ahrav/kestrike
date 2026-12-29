@@ -606,6 +606,14 @@ impl AttachShape {
         }
     }
 
+    /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
+    pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 2_048,
+            DeviceKind::Ebs | DeviceKind::Hdd => 256,
+        }
+    }
+
     /// The slots one walk turn of a capture pass visits on a device of `kind`: the entries of ten checkpoint units
     /// on an instance NVMe drive and of one unit on a volume and on a rotating disk.
     pub(crate) const fn walk_slots(kind: DeviceKind) -> u32 {
@@ -620,6 +628,23 @@ impl AttachShape {
         match kind {
             DeviceKind::Hdd => 64,
             DeviceKind::Nvme | DeviceKind::Ebs => 1,
+        }
+    }
+
+    /// The most blocks of a tenure's suffix log that are not yet durable on a device of `kind`, the open block
+    /// included.
+    pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
+        match kind {
+            DeviceKind::Nvme => 128,
+            DeviceKind::Ebs | DeviceKind::Hdd => 8,
+        }
+    }
+
+    /// Maintenance keeps one object slot free for each `free_slot_share` slots on a device of `kind`.
+    pub(crate) const fn free_slot_share(kind: DeviceKind) -> usize {
+        match kind {
+            DeviceKind::Nvme => 256,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1_024,
         }
     }
 

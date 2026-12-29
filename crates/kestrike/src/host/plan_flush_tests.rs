@@ -4,11 +4,12 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    CEILING_ROUNDS, LAB, Round, Stepping, Volume, configured, get, hosted, journal_at_rest, opened,
-    planned, planned_on, put, tenure_under,
+    CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage, Status, Stepping, Volume,
+    VolumeRecord, configured, created, first_generation, fresh_tests, get, hosted, journal_at_rest,
+    media, nvme_facts, opened, planned, planned_on, put, shared_table, single,
+    single_reach_serving, tenure_under, volume_record,
 };
 use crate::bind::DeviceKind;
-use crate::failover::fresh::tests as fresh_tests;
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::host::lane::Plane;
@@ -43,25 +44,41 @@ fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond
     }
 }
 
+/// The region of a plan of `keys_max` keys on `kind` and its bounds: the blocks above the certified end, the queue,
+/// the step and the margin, then the flush age.
+fn sized(keys_max: u64, kind: Option<DeviceKind>) -> (u64, (u64, usize, u64, u64), u64) {
+    let config = Config {
+        keys_max,
+        ..configured()
+    };
+    let plan = match kind {
+        Some(kind) => planned_on(&config, kind),
+        None => planned(&config),
+    };
+    let plan = plan.expect("the configuration plans");
+    let region = crate::failover::records::delta_blocks(&plan.layout());
+    let bounds = bounds_of(&config, kind);
+    let limits = bounds.limits;
+    let blocks = (
+        limits.uncertified,
+        limits.queue_blocks,
+        bounds.step,
+        bounds.margin,
+    );
+    assert_eq!(
+        bounds.admitted_over(region),
+        Ok(()),
+        "{keys_max} keys on {kind:?}"
+    );
+    (region, blocks, limits.flush_ns)
+}
+
+const WIDE: (u64, usize, u64, u64) = (256, 8, 256, 128);
+const SMALL_ROW: (u64, usize, u64, u64) = (64, 8, 64, 32);
+
 #[test]
 fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_of_128_over_a_region_of_1024_blocks_or_more()
  {
-    let sized = |keys_max, kind: Option<DeviceKind>| {
-        let config = Config {
-            keys_max,
-            ..configured()
-        };
-        let plan = match kind {
-            Some(kind) => planned_on(&config, kind),
-            None => planned(&config),
-        };
-        let plan = plan.expect("the configuration plans");
-        let region = crate::failover::records::delta_blocks(&plan.layout());
-        let bounds = bounds_of(&config, kind);
-        let blocks = (bounds.limits.uncertified, bounds.step, bounds.margin);
-        assert_eq!(bounds.admitted(), Ok(()), "{keys_max} keys on {kind:?}");
-        (region, blocks, bounds.limits.flush_ns)
-    };
     assert_eq!(2 * (256 + 128) + 256, 1_024);
     let kinds = [
         (None, 1),
@@ -70,10 +87,28 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
         (Some(DeviceKind::Nvme), 250_000),
     ];
     for (kind, flush_ns) in kinds {
-        let (wide, small) = ((256, 256, 128), (64, 64, 32));
-        assert_eq!(sized(256, kind), (1_027, wide, flush_ns), "{kind:?}");
-        assert_eq!(sized(255, kind), (1_023, small, flush_ns), "{kind:?}");
-        assert_eq!(sized(64, kind), (259, small, flush_ns), "{kind:?}");
+        assert_eq!(sized(256, kind), (1_027, WIDE, flush_ns), "{kind:?}");
+        assert_eq!(sized(255, kind), (1_023, SMALL_ROW, flush_ns), "{kind:?}");
+        assert_eq!(sized(64, kind), (259, SMALL_ROW, flush_ns), "{kind:?}");
+    }
+}
+
+/// The row of `nvme` is 2,048 blocks above the certified end and 128 blocks not yet durable; its step is the first
+/// and its margin half of it, so the region it needs is `2 * (2,048 + 1,024) + 2,048` blocks. A layout holds four
+/// delta blocks a key and three more, so 2,048 keys are the fewest whose region holds the row. A volume and a
+/// rotating disk keep 256 and 8 over every region of 1,024 blocks or more.
+#[test]
+fn an_nvme_plan_holds_2048_uncertified_blocks_and_queues_128_over_a_region_of_8192_blocks_or_more_and_the_other_kinds_keep_256_and_8()
+ {
+    assert_eq!(2 * (2_048 + 1_024) + 2_048, 8_192);
+    let nvme = Some(DeviceKind::Nvme);
+    let row = (2_048, 128, 2_048, 1_024);
+    assert_eq!(sized(4_096, nvme), (16_387, row, 250_000));
+    assert_eq!(sized(2_048, nvme), (8_195, row, 250_000));
+    assert_eq!(sized(2_047, nvme), (8_191, WIDE, 250_000));
+    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+        assert_eq!(sized(4_096, kind), (16_387, WIDE, 1), "{kind:?}");
+        assert_eq!(sized(2_048, kind), (8_195, WIDE, 1), "{kind:?}");
     }
 }
 
@@ -361,5 +396,439 @@ fn a_restart_just_above_and_just_below_1024_delta_blocks_serves_what_a_tenure_un
             Some(UploadOutcome::Published),
             "{row}: the restart's tenure takes a PUT under its own bounds"
         );
+    }
+}
+
+/// The fills a second the cases of a drive's rate offer. Each is a REMOVE of 73 bytes and an INSERT of 96, and a
+/// block of 3,980 payload bytes holds 22 or 23 of them with their part headers, so the journal seals 4,264 blocks
+/// a second: the rate at which the owner of a local drive was read, 4,250 blocks a second.
+const DRIVE_FILLS: u64 = 97_000;
+
+/// What the journal of an `nvme` owner answered the fills it was offered, and the most blocks it held past its
+/// durable end.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Answered {
+    offered: u64,
+    taken: u64,
+    queue: u64,
+    ends: u64,
+    queued: u64,
+    /// The blocks the head passed, whether the log turned, the rounds that read the reserved end past the
+    /// capacity, and the fewest blocks read between the head and the capacity.
+    blocks: u64,
+    turned: bool,
+    past: u64,
+    least_room: u64,
+}
+
+/// The `nvme` plan for 4,096 keys, whose delta region of 16,387 blocks holds the kind's row, over a fresh drive of
+/// one host.
+fn drive_plan() -> (Config, Plan, Volume) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4_096,
+        ..configured()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    (config, plan, volume)
+}
+
+/// A tenure of [`drive_plan`] under [`DRIVE_FILLS`] fills a second for `span_us` microseconds, from the round that
+/// finds the journal open and at rest. `bounds` replaces the plan's bounds. A store answer takes `store_us`
+/// microseconds, and a job of the lane ends two answers behind its submission. With `stall`, each command in
+/// flight `stall.0` microseconds into the fills is answered `stall.1` microseconds late; the journal's one block
+/// write is among them.
+fn fills_at_a_drive_s_rate(
+    bounds: Option<SuffixBounds>,
+    store_us: u64,
+    stall: Option<(u64, u64)>,
+    span_us: u64,
+) -> Answered {
+    let (config, plan, volume) = drive_plan();
+    let (mut rounds, mut open, mut from, mut stalled) = (0_u64, false, None::<u64>, false);
+    let mut answered = Answered {
+        least_room: u64::MAX,
+        ..Answered::default()
+    };
+    let mut first = None::<u64>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if round.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        rounds += 1;
+        if stall.is_some() {
+            round.control.advance_to(round.now);
+        }
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            assert!(rounds < 20 * CEILING_ROUNDS, "the suffix never opened");
+            return;
+        }
+        let log = round
+            .storage
+            .with_suffix(|log| (log.idle(), log.head(), log.durable()));
+        let (idle, head, durable) = log.expect("the capture mutex is free ahead of the poll");
+        let began = match from {
+            Some(began) => began,
+            None if idle && head == durable => *from.insert(round.now),
+            None => return,
+        };
+        let elapsed = round.now - began;
+        if let Some((at_us, late_us)) = stall
+            && !stalled
+            && elapsed >= at_us
+        {
+            for token in round.control.ready(Stage::Post) {
+                stalled |= (round.control)
+                    .try_delay(token, round.now + late_us)
+                    .is_ok();
+            }
+        }
+        answered.queued = answered.queued.max(head - durable);
+        let ends = round.storage.with_suffix(|log| {
+            let (reserved, capacity) = (log.recorded().end, log.capacity());
+            (
+                reserved > capacity,
+                capacity - head,
+                log.turning().is_some(),
+            )
+        });
+        let (past, room, turned) = ends.expect("the capture mutex is free ahead of the poll");
+        answered.past += u64::from(past);
+        answered.least_room = answered.least_room.min(room);
+        answered.turned |= turned;
+        answered.blocks = head - *first.get_or_insert(head);
+        while answered.offered < elapsed * DRIVE_FILLS / 1_000_000 {
+            answered.offered += 1;
+            match round.storage.probe_fill(round.now * 1_000) {
+                Some(Ok(_)) => answered.taken += 1,
+                Some(Err(SuffixRefusal::Queue)) => answered.queue += 1,
+                Some(Err(SuffixRefusal::Reserved | SuffixRefusal::Uncertified)) => {
+                    answered.ends += 1;
+                }
+                other => panic!("{answered:?}: {other:?}"),
+            }
+        }
+        if elapsed >= span_us {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        bounds,
+        store_us,
+        ..LAB
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held = (config.volume_bytes, &volume);
+    let exit = single_reach_serving(device, &plan, held, (1, Some(stepping)), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        stalled,
+        stall.is_some(),
+        "a command was in flight at the stall"
+    );
+    answered
+}
+
+/// One slow block write beside fills at a drive's rate. At 4,264 blocks a second a write of 5 ms lets 21 blocks
+/// seal behind it and one of 20 ms lets 85, so the journal holds 22 and 86 blocks past its durable end, inside the
+/// 128 of the `nvme` row, and refuses no fill. The row of a volume queues 8 blocks, which are 1.9 ms at that rate:
+/// under it the write of 5 ms refuses fills `Queue`. The case fails on a plan that gives `nvme` that queue.
+#[test]
+fn one_block_write_of_5_or_of_20_milliseconds_at_a_drive_s_rate_refuses_no_fill_of_an_nvme_plan() {
+    const SPAN_US: u64 = 1_000_000;
+    let planned = bounds_of(&drive_plan().0, Some(DeviceKind::Nvme));
+    assert_eq!(planned.limits.queue_blocks, 128);
+    for (late_us, queued) in [(5_000, 21..=23), (20_000, 85..=87)] {
+        let answered = fills_at_a_drive_s_rate(None, 0, Some((500_000, late_us)), SPAN_US);
+        assert_eq!(
+            (answered.taken, answered.queue, answered.ends),
+            (answered.offered, 0, 0),
+            "a block write of {late_us} microseconds: {answered:?}"
+        );
+        assert!(
+            queued.contains(&answered.queued),
+            "a block write of {late_us} microseconds: {answered:?}"
+        );
+    }
+    let narrow = SuffixBounds {
+        limits: SuffixLimits {
+            queue_blocks: 8,
+            ..planned.limits
+        },
+        ..planned
+    };
+    let answered = fills_at_a_drive_s_rate(Some(narrow), 0, Some((500_000, 5_000)), SPAN_US);
+    assert!(
+        answered.queue > 0 && answered.ends == 0 && answered.queued <= 8,
+        "premise: a queue of 8 blocks refuses fills behind a block write of 5 ms: {answered:?}"
+    );
+}
+
+/// A slow store beside fills at a drive's rate. The fixture's lane ends a job two answers of `store_us` behind its
+/// submission, and a job of the product's lane is one answer of its store, so `store_us` of 10 and of 25 ms stand
+/// for a store that answers in 20 and in 50 ms. A step goes out a margin under the reserved end: the `nvme` row's
+/// margin of 1,024 blocks is 240 ms of the drive's rate, which holds the job that is out and the step behind it
+/// at both, and the plan refuses no fill in three seconds. The row of 256 blocks, with its margin of 128, is 30
+/// ms: under it a store of 20 ms refuses fills at the reserved end. The case fails on a plan that gives `nvme`
+/// that row.
+#[test]
+fn under_a_store_that_answers_in_20_and_in_50_milliseconds_at_a_drive_s_rate_an_nvme_plan_refuses_no_fill()
+ {
+    const SPAN_US: u64 = 3_000_000;
+    let planned = bounds_of(&drive_plan().0, Some(DeviceKind::Nvme));
+    assert_eq!((planned.step, planned.margin), (2_048, 1_024));
+    for store_us in [10_000, 25_000] {
+        let answered = fills_at_a_drive_s_rate(None, store_us, None, SPAN_US);
+        assert_eq!(
+            (answered.taken, answered.queue, answered.ends),
+            (answered.offered, 0, 0),
+            "a job of {} microseconds: {answered:?}",
+            2 * store_us
+        );
+    }
+    let row = SuffixBounds {
+        limits: SuffixLimits {
+            uncertified: SUFFIX.limits.uncertified,
+            ..planned.limits
+        },
+        ..SUFFIX
+    };
+    let answered = fills_at_a_drive_s_rate(Some(row), 10_000, None, SPAN_US);
+    assert!(
+        answered.ends > 0 && answered.queue == 0,
+        "premise: the row of 256 blocks refuses fills at its ends under a store of 20 ms: {answered:?}"
+    );
+}
+
+/// What two clients' PUTs met beside fills at a drive's rate while the store or a block write stood.
+#[derive(Debug)]
+struct Beside {
+    published: u64,
+    /// The PUTs that ended `ObjectPressure`.
+    refused: u64,
+    /// The PUTs published while the store or the write stood, and the time of the last of them.
+    standing: (u64, u64),
+    /// The time from the return to the first PUT published behind it.
+    first_after: Option<u64>,
+    report: crate::net::PutReport,
+}
+
+/// A tenure of [`drive_plan`] in which two clients keep a PUT of 4,096 bytes each in flight while the script
+/// offers the journal [`DRIVE_FILLS`] fills a second. A store answer takes 5 ms, so a job of the lane ends 10 ms
+/// behind its submission. From `stands.0` to `stands.1` microseconds into the fills the store answers no job,
+/// or with `write` the commands in flight at `stands.0` are answered at `stands.1`, the journal's block write
+/// among them. The script stops its own fills 13 records of the widest body under the log's nearer end and 8
+/// blocks under its queue bound, so the clients' PUTs alone meet either. The tenure ends 300 ms behind the return.
+fn puts_beside_fills_at_a_drive_s_rate(stands: (u64, u64), write: bool) -> Beside {
+    let (config, plan, volume) = drive_plan();
+    let object = vec![0x5A_u8; 4_096];
+    let (mut uploads, mut sent) = ([None, None], [0_u64; 2]);
+    let (mut rounds, mut open, mut from, mut stalled) = (0_u64, false, None::<u64>, false);
+    let (mut offered, mut published, mut refused) = (0_u64, 0_u64, 0_u64);
+    let (mut standing, mut first_after) = ((0_u64, 0_u64), None::<u64>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if round.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        rounds += 1;
+        if write {
+            round.control.advance_to(round.now);
+        }
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            assert!(rounds < 20 * CEILING_ROUNDS, "the suffix never opened");
+            return;
+        }
+        let log = round.storage.with_suffix(|log| {
+            let queue = log
+                .backlog(|| None)
+                .map_or(0, |queue| queue.limit - queue.blocks);
+            let room = log.widest_left() > 13 && queue > 8;
+            (log.idle() && log.head() == log.durable(), room)
+        });
+        let (rests, room) = log.expect("the capture mutex is free ahead of the poll");
+        let began = match from {
+            Some(began) => began,
+            None if rests => *from.insert(round.now),
+            None => return,
+        };
+        let elapsed = round.now - began;
+        let stands_now = (stands.0..stands.1).contains(&elapsed);
+        if write && stands_now && !stalled {
+            for token in round.control.ready(Stage::Post) {
+                stalled |= (round.control).try_delay(token, began + stands.1).is_ok();
+            }
+        }
+        STORE_STOPPED.set(!write && stands_now);
+        while offered < elapsed * DRIVE_FILLS / 1_000_000 {
+            offered += 1;
+            if room {
+                let taken = round.storage.probe_fill(round.now * 1_000);
+                assert!(matches!(taken, Some(Ok(_))), "{elapsed}: {taken:?}");
+            }
+        }
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            let named = (start_key(peer as u64), sent[peer]);
+            match put(client, &mut uploads[peer], named, &object, round.now).0 {
+                None => continue,
+                Some(UploadOutcome::Published) => {
+                    published += 1;
+                    if stands_now {
+                        standing = (standing.0 + 1, elapsed);
+                    } else if elapsed >= stands.1 {
+                        first_after.get_or_insert(elapsed - stands.1);
+                    }
+                }
+                Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
+                Some(other) => panic!("client {peer}'s PUT ended {other:?} at {elapsed}"),
+            }
+            sent[peer] += 1;
+        }
+        if elapsed >= stands.1 + 300_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        store_us: 5_000,
+        ..LAB
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held = (config.volume_bytes, &volume);
+    let exit = single_reach_serving(device, &plan, held, (2, Some(stepping)), script);
+    STORE_STOPPED.set(false);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(stalled, write, "a command was in flight at the stall");
+    Beside {
+        published,
+        refused,
+        standing,
+        first_after,
+        report: PUTS.take().expect("the tenure's owner reported its PUTs"),
+    }
+}
+
+/// A store that stops for two seconds, 300 ms into the fills. The reserved end stands, the head reaches it inside
+/// 1,024 to 2,048 blocks, half a second at the most, and from then each PUT waits its run wait ahead of its grant
+/// and ends `ObjectPressure` with no byte sent. None is refused behind its bytes. The store returns, and a PUT is
+/// published within four jobs of the lane, 40 ms: the job that was out, the view and the step that came due
+/// through the stop, and the PUT's own upload.
+#[test]
+fn a_store_that_stops_for_two_seconds_refuses_puts_ahead_of_their_bytes_and_admits_them_again_within_a_step_of_its_return()
+ {
+    let beside = puts_beside_fills_at_a_drive_s_rate((300_000, 2_300_000), false);
+    let (puts, refused) = (&beside.report, beside.refused);
+    assert_eq!(
+        (puts.failed_publish, refused),
+        (0, puts.refused_journal),
+        "each refused PUT ended ahead of its grant: {beside:?}"
+    );
+    let (in_stop, last) = beside.standing;
+    assert!(
+        in_stop > 0 && last < 900_000,
+        "the head met the standing end inside 2,048 blocks of the stop, 480 ms of the drive's rate, and the \
+         clients' own 65 blocks: {beside:?}"
+    );
+    assert!(
+        (48..=56).contains(&refused) && puts.journal_waits >= refused,
+        "two clients each wait 60 ms a PUT through the 1.56 s that the end stands: {beside:?}"
+    );
+    assert!(
+        beside
+            .first_after
+            .is_some_and(|after_us| after_us <= 40_000),
+        "a PUT is published within four jobs of the lane behind the return: {beside:?}"
+    );
+    assert!(beside.published >= 2_000, "{beside:?}");
+}
+
+/// One block write that stands for 300 ms, 300 ms into the fills. The queue fills to its 128 blocks, and from the
+/// block that leaves no room for a record of the widest body each PUT waits ahead of its grant: those whose wait
+/// of 60 ms ends inside the stall end `ObjectPressure` with no byte sent, and none is refused behind its bytes.
+/// The write's end returns the room and a PUT is published within 10 ms. A count that reads the ends alone grants
+/// each PUT, and the log refuses its record `Queue` behind its bytes.
+#[test]
+fn a_block_write_that_stands_for_300_milliseconds_holds_puts_ahead_of_their_bytes_and_admits_them_at_its_end()
+ {
+    let beside = puts_beside_fills_at_a_drive_s_rate((300_000, 600_000), true);
+    let (puts, refused) = (&beside.report, beside.refused);
+    assert_eq!(
+        (puts.failed_publish, refused),
+        (0, puts.refused_journal),
+        "each refused PUT ended ahead of its grant: {beside:?}"
+    );
+    assert!(refused > 0 && puts.journal_waits >= refused, "{beside:?}");
+    assert!(
+        beside
+            .first_after
+            .is_some_and(|after_us| after_us <= 10_000),
+        "{beside:?}"
+    );
+}
+
+/// The `nvme` row in a region that turns. In eight seconds at a drive's rate the journal seals 34,000 blocks,
+/// twice its region of 16,387, beside a store whose answer takes 5 ms. A step reserves 2,048 blocks and ends at the
+/// capacity where that is nearer; the tenure's passes publish while the fills go on, each asked the margin of 1,024
+/// blocks and the blocks it lets in ahead of the capacity, so the head reaches no end and the log refuses no fill.
+/// The case fails where a reservation passes the capacity and where a pass starts too late for its blocks.
+#[test]
+fn an_nvme_owner_s_journal_turns_twice_past_its_region_at_a_drive_s_rate_inside_its_capacity_and_refuses_no_fill()
+ {
+    let answered = fills_at_a_drive_s_rate(None, 5_000, None, 8_000_000);
+    assert_eq!(
+        (answered.taken, answered.queue, answered.ends, answered.past),
+        (answered.offered, 0, 0, 0),
+        "{answered:?}"
+    );
+    assert!(
+        answered.turned && answered.blocks >= 2 * 16_387 && answered.least_room > 0,
+        "{answered:?}"
+    );
+}
+
+/// The free-slot floor of the kind's row. A plan of 1,000,000 keys holds 1,000,064 object slots. On `nvme`
+/// maintenance keeps one in 256 of them free, 3,906, which is more than the 2,816 removals that a full queue of
+/// 128 blocks holds at 22 fills a block; on a volume and a rotating disk it keeps one in 1,024, 976. A plan of
+/// 1,024 keys keeps its 64 spare slots on every kind.
+#[test]
+fn an_nvme_plan_of_a_million_keys_keeps_3906_object_slots_free_and_the_other_kinds_keep_976() {
+    let floor = |keys_max, kind: Option<DeviceKind>| {
+        let config = Config {
+            keys_max,
+            volume_bytes: 64 << 30,
+            object_bytes: 1_024,
+            ..configured()
+        };
+        let plan = match kind {
+            Some(kind) => planned_on(&config, kind),
+            None => planned(&config),
+        };
+        let plan = plan.expect("the sizing plans");
+        let marks = plan.storage.volume().maintenance;
+        (
+            plan.storage.volume().slot_count,
+            marks.expect("the plan's watermarks").min_free_slots,
+        )
+    };
+    assert_eq!(
+        (1_000_064 / 256, 1_000_064 / 1_024, 128 * 22),
+        (3_906, 976, 2_816)
+    );
+    assert_eq!(floor(1_000_000, Some(DeviceKind::Nvme)), (1_000_064, 3_906));
+    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+        assert_eq!(floor(1_000_000, kind), (1_000_064, 976), "{kind:?}");
+    }
+    for kind in [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)] {
+        assert_eq!(floor(1_024, kind), (1_088, 64), "{kind:?}");
     }
 }

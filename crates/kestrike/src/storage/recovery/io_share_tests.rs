@@ -316,3 +316,105 @@ fn bulk_bytes_above_the_bulk_room_wait_for_the_drain_that_other_charges_leave() 
     assert_eq!(share.span_beside(room + 2 * RUN, blocks(85)), 16_236);
     assert_eq!(share.span_beside(room + RUN, blocks(164)), u64::MAX);
 }
+
+const GROUP: u64 = 2 * 64 * RESERVE;
+const VIEW: u64 = 50_000;
+
+/// Drives one pass of `groups` unit writes with their read-backs, each 64 units, through the pace of an `nvme`
+/// owner's share. A hand-over precedes every write and repeats one view period after the latest hand-over while the
+/// pace holds the next write. `leaves` gives the ticks the log leaves at a tick. Returns the tick of each write.
+fn paced_writes(groups: u64, leaves: impl Fn(u64) -> u64) -> Vec<u64> {
+    let mut share = IoShare::of(host(200_000_000, 1_000_000, 1), GROUP / 2).unwrap();
+    let (mut starts, mut handed) = (Vec::new(), 0);
+    for now in 0..=6_000_000 {
+        let left = (groups - starts.len() as u64) * GROUP;
+        if left == 0 {
+            break;
+        }
+        if share.paced(now) || now - handed >= VIEW {
+            share.pace(now, Some((left, leaves(now))));
+            handed = now;
+        }
+        if share.paced(now) {
+            assert!(share.admit(now, GROUP / 2, IoClass::Bulk));
+            assert!(share.admit(now, GROUP / 2, IoClass::Bulk));
+            starts.push(now);
+        }
+    }
+    starts
+}
+
+/// A log leaves 1,000,000 ticks at the first hand-over, so the pacing deadline is tick 600,000. Ten groups start
+/// 60,000 ticks apart, the tenth at 540,000. A pace that spreads to the log's end starts them 100,000 apart, and
+/// one that counts each wait from the latest hand-over starts the second group at 110,000.
+#[test]
+fn a_pass_s_unit_writes_start_at_equal_steps_of_three_fifths_of_the_ticks_its_log_leaves() {
+    let starts = paced_writes(10, |now| 1_000_000 - now);
+    let steps: Vec<u64> = (0..10).map(|group| group * 60_000).collect();
+    assert_eq!(starts, steps);
+}
+
+/// The head's pace doubles at tick 250,000, inside the fifth group's wait: the 750,000 ticks the log left become
+/// 375,000, so the log ends at 625,000 and the pacing deadline moves from 600,000 to 375,000. The hand-over one
+/// view period after the fifth write, at 290,000, admits the sixth write at once, and the last five writes start
+/// 17,000 ticks apart, a fifth of the 85,000 ticks to the deadline. A pace that fixes each wait at its group's
+/// charge starts the sixth write at 300,000.
+#[test]
+fn a_hand_over_with_half_the_ticks_admits_the_waiting_write_and_shortens_the_later_steps() {
+    let starts = paced_writes(10, |now| match now < 250_000 {
+        true => 1_000_000 - now,
+        false => 625_000 - now,
+    });
+    assert_eq!(
+        starts,
+        [
+            0, 60_000, 120_000, 180_000, 240_000, 290_000, 307_000, 324_000, 341_000, 358_000
+        ]
+    );
+}
+
+/// A log whose head stands leaves `u64::MAX` ticks. The ten groups then start 500,000 ticks apart and the last one
+/// starts at 4,500,000, inside five intervals of 1,000,000 ticks from the first hand-over. A pace with no cap of
+/// its own admits no second write.
+#[test]
+fn a_pass_whose_log_leaves_no_end_spreads_its_unit_writes_over_five_intervals() {
+    let starts = paced_writes(10, |_| u64::MAX);
+    let steps: Vec<u64> = (0..10).map(|group| group * 500_000).collect();
+    assert_eq!(starts, steps);
+}
+
+/// A share with no hand-over admits a unit write at every tick, and a `None` hand-over ends a spread.
+#[test]
+fn a_pass_that_hands_over_nothing_is_held_at_no_tick() {
+    let mut share = IoShare::of(host(200_000_000, 1_000_000, 1), GROUP / 2).unwrap();
+    assert!(share.admit(7, GROUP / 2, IoClass::Bulk));
+    assert!(share.paced(7));
+    share.pace(10, Some((10 * GROUP, 1_000_000)));
+    assert!(share.admit(10, GROUP / 2, IoClass::Bulk));
+    assert!(share.admit(10, GROUP / 2, IoClass::Bulk));
+    assert!(
+        !share.paced(10 + 59_999) && share.paced(10 + 60_000),
+        "the first group waits a tenth of 600,000 ticks"
+    );
+    share.pace(11, None);
+    assert!(share.paced(11));
+    share.pace(20, Some((10 * GROUP, u64::MAX)));
+    assert!(share.admit(20, GROUP / 2, IoClass::Bulk));
+    assert!(share.admit(20, GROUP / 2, IoClass::Bulk));
+    assert!(
+        !share.paced(20 + 499_999) && share.paced(20 + 500_000),
+        "the next pass counts its five intervals from its own first hand-over"
+    );
+}
+
+/// A charge at a tick below the pass's first hand-over, with the widest interval, bytes and ticks: the ticks left
+/// at the group's first charge pass `u64::MAX`, and their product with the group's bytes passes `u128::MAX`. The
+/// wait saturates and the pace holds the next write. A product that wraps or unwinds fails here.
+#[test]
+fn a_charge_below_the_first_hand_over_with_the_widest_values_holds_the_next_write() {
+    let largest = u64::MAX - RESERVE;
+    let mut share = IoShare::of(host(u64::MAX, u64::MAX, 1), largest).unwrap();
+    share.pace(u64::MAX, Some((u64::MAX, u64::MAX)));
+    assert!(share.admit(0, largest, IoClass::Bulk));
+    assert!(!share.paced(1) && !share.paced(u64::MAX / 2));
+}

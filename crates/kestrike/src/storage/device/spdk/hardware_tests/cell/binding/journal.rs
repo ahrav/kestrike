@@ -422,8 +422,13 @@ impl Journal {
                 )
             },
         );
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        let kept = (
+            AttachShape::suffix_uncertified(kind),
+            AttachShape::suffix_queue(kind),
+        );
         let capture = capture(storage.pool().records().len(), pass);
-        Some((layout, suffix_bounds(flush_ns, region), capture))
+        Some((layout, suffix_bounds(flush_ns, kept, region), capture))
     }
 
     pub(crate) fn members(storage: &Storage<TestPlatform>) -> usize {
