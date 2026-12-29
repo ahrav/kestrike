@@ -579,7 +579,7 @@ toolchain files from the checkout's top and the directories above it, as
 every Cargo call made there does, and none from the directories above the
 merge base's tree; Cargo reads a `config.toml` at a tree's top as its home's
 configuration. The launcher builds the tools crate
-on a checkout's first call, which took 36 s on a host of 32 processors, and
+on a checkout's first call, which took 104 s on a host of 64 processors, and
 each later call starts the built tool. The plant's line says
 `Cargo names no root file for the test target`, with the target as JSON text,
 only where no changed path names the plant: where the change holds a file

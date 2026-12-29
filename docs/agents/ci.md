@@ -4971,9 +4971,10 @@ credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` w
 pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
 of its judgment step, each under `always()`; without it the step's launcher exits 127 before the
 verifier starts and the step writes no credit report. The launcher's first start in a checkout builds
-the tools binary into `target/tools`: from an empty `target/tools` on an aarch64 worker of 32
-processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 s, 36.7 s and 36.7 s
-at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
+the tools binary into `target/tools`: from an empty `target/tools` on an aarch64 host of 64
+processors, one run each on 2026-12-28, that build took 328 s at two Cargo jobs and 193 s at four, with
+largest processes of 4,664 and 5,306 MiB; a hosted runner's own time is read once the workflow is
+enabled. A built tool's `check` over
 the committed census takes about 5 s.
 
 ## Cases that read the host sources
