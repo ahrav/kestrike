@@ -37,11 +37,6 @@
 //!   `kestrike-inspect format-set` prints its own, on standard output.
 //!   It loads no configuration, takes no lock and writes no file.
 //!
-//! Every other invocation is left to the binary's entry, which hands the word `run` and the words `supervise`
-//! and `status` to their own modules and
-//! answers the rest with the lab build's own refusal and the status [`REFUSED`]: no serving word stands in
-//! this module.
-//!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
 //! `init` or `reset` that is not one of the two forms above and for a configuration that the loader refuses or
 //! whose places are not

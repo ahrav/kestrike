@@ -35,8 +35,9 @@
 //! SHA-256 of the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel
 //! started, the program's executable where the program is started by that executable's path, on standard
 //! output and reads nothing else.
-//! The fourth word, `run` of the module `run`, runs one incarnation of an owner. It judges its command line,
-//! the configuration that line names, that configuration's key file and the values its start is planned from,
+//! `retire` and `abandon` use `kestrike::failover::acts` to operate on the state directory's store.
+//! `run` executes one owner incarnation. It first validates its command line, the named configuration, its key file
+//! and the startup planning inputs. It then
 //! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
 //! the incarnation function, behind the bound claim of the mapped device entry. The bound claim requires the
