@@ -470,6 +470,10 @@ unsafe impl Disk for Ordered {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }
+
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
 }
 
 #[test]

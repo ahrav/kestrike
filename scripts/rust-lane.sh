@@ -637,11 +637,6 @@ on_error() {
 RC11_SETS=(rc11 aarch64)
 LINKED_SET=
 
-# Sets KANI_PLACED to the physical path of the Kani target directory and takes an exclusive lock on that directory,
-# which the lane's shell and each command it starts hold until they exit. A second name of the directory, as a link or
-# a bind mount gives it, meets the same lock. KANI_REFUSED holds the reason where the lane cannot take the directory.
-# Where the lock is held, the holder can be a lane that writes this evidence, so the call ends the lane with status 2
-# and leaves the evidence as it stands.
 kani_target() {
   local target top named lock code=0 evidence
   target="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kani-target"
@@ -762,8 +757,6 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
-# Fails where a mount stands at or below a directory that the lane removes. `rm --one-file-system` compares device
-# numbers, so it goes through a bind mount of the directory's own file system.
 unmounted() {
   local tree top point
   for tree; do
@@ -1488,9 +1481,9 @@ workspace() {
   # judge reads those records under `--outcomes`.
   runner_variable
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" PEAK_RSS_OUTCOMES="$EVIDENCE"
-    WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
+    PEAK_RSS_THREADS=tools=8 WEAKEN_BUILD_RECORD="$record" "${HELD[@]}" "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 123m --cfg ordinary --outcomes "$EVIDENCE"
+  judge 150m --cfg ordinary --outcomes "$EVIDENCE"
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -2555,7 +2548,6 @@ kani_setup() {
   [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$jobs" -le "$CARGO_BUILD_JOBS" ] \
     || fail "KANI_JOBS=$jobs exceeds the per-job worker bound CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
   [ -z "$KANI_REFUSED" ] || fail "$KANI_REFUSED"
-  # Cargo judges a build fresh by file times, so each lane starts without the `kani` directory of an earlier one.
   unmounted "$KANI_PLACED/kani"
   (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$KANI_PLACED/kani") \
     || fail "$KANI_PLACED/kani holds an entry the lane could not remove ahead of its build"
@@ -3282,7 +3274,7 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  deadline 410m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  deadline 600m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"

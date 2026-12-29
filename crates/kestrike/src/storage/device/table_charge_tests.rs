@@ -124,6 +124,10 @@ unsafe impl Disk for Reserving {
     fn quiesce(&mut self) -> QuiesceStatus {
         QuiesceStatus::Pending
     }
+
+    fn ring(&mut self) -> u32 {
+        0
+    }
 }
 
 /// What one construction showed.
@@ -348,6 +352,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
     fn service(&mut self) {
         self.live("service");
         self.0.service();
+    }
+    fn ring(&mut self) -> u32 {
+        self.live("ring");
+        self.0.ring()
     }
     fn lost(&self) -> bool {
         self.live("lost");

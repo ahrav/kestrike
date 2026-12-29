@@ -1294,10 +1294,11 @@ pub(crate) const SETTLE_FLOOR_US: u64 = 20 * ROUND_US;
 
 pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
     let held = bounds();
+    let window = held.report_period().max(held.report_deadline()) + held.report_deadline() + 1;
     let owner = OwnerBounds {
         registrant_max: held.registrant_max(),
         retry_max: held.retry_max(),
-        window: held.window(),
+        window,
         report_deadline: held.report_deadline(),
         report_period: held.report_period(),
         clock_error: 0,

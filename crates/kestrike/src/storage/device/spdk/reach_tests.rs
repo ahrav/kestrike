@@ -3495,6 +3495,10 @@ unsafe impl Disk for Recording<'_> {
     fn attach_facts(&self) -> Option<&crate::storage::AttachFacts> {
         self.0.attach_facts()
     }
+
+    fn ring(&mut self) -> u32 {
+        self.0.ring()
+    }
 }
 
 #[test]

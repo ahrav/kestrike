@@ -78,7 +78,7 @@ fn a_get_of_an_object_that_expired_inside_the_rest_is_refused_without_a_maintena
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("a release board");
-    let (client_end, owner_end, net) = network(64, 8384, 30, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 30, [Faults::default(); 2]);
     set_clock(&storage, &[Some(NANOS)]);
     let mut device = Device::new(&storage, &buffers);
     publish_until(&storage, &mut device, &key(1), 0, &object, deadline);
