@@ -949,12 +949,14 @@ finds fewer free than it has commands waits until it finds them all, the reads
 that come later wait behind it, and its commands leave one behind another.
 
 A put writes by the same cut: a record of more than 131,072 bytes leaves in
-write commands of 65,536 bytes on this volume. They wait in the owner until
-the record's last fragment is in and checked, and then leave one behind
-another, the one with the record's header last. A body of 253,888 bytes
-arrives in 32 fragments, 8 to a command, and its four writes leave with
-fragment 32, where its one write would leave. A put that finds no free write
-buffer for its next part sends the parts it holds at once. So each command of
+write commands of 65,536 bytes on this volume, each once its own fragments are
+in and checked, and the one with the record's header leaves last. A body of
+253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
+with fragment 16 and its last with fragment 32, where its one write would
+leave. While a get waits for a read command, or fewer write commands stand
+free than such a record has parts, its parts wait in the owner and leave one
+behind another with its last fragment. A put that finds no free write buffer
+for its next part sends the parts it holds at once. So each command of
 a get lies inside one write command. The writes
 take no read slot, and a turn of the owner submits at most 16 of them where
 one command carries a whole record and a turn submits 8.

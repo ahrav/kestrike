@@ -22,7 +22,7 @@
 //! An object of several extents streams each extent's record in order, each extent's locator read from its sequence's block under a quiet pool gate try, a later extent's once the previous extent's header segment was accepted; a busy gate refuses `TableFull`.
 //! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of `S` bytes, the length of the volume's write command, or the length its read commands meet (READ-EDGES in the volume's `read` module) where a record of one extent leaves as lists: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
 //! The first segment's buffer holds the header's bytes and the extent's first payload bytes and stays staged until the extent's last payload byte arrives; each later segment's buffer submits once it is full or the record is complete, so the fill holds at most two buffers outside the table.
-//! SIDE-BY-SIDE: on a volume that gathers a record's parts (`WriteCut::gathers`), a full later segment waits in the fill for that last byte, and the segments then submit one behind another in the order of their places, the first one last. The fill holds at most `GATHERED` buffers outside the table there. A later segment that finds no receive-write buffer sends the full ones ahead of its wait, so their buffers return at their terminals.
+//! SIDE-BY-SIDE: on a volume that gathers a record's parts (`WriteCut::gathers`), a segment that fills while commands wait for the volume ([`Volume::presses_parts`]) waits in the fill for that last byte or for a segment that fills while none does, and the segments then submit one behind another in the order of their places, the first one last. The fill holds at most `GATHERED` buffers outside the table there. A later segment that finds no receive-write buffer sends the full ones ahead of its wait, so their buffers return at their terminals.
 //! [`Owner::start`](crate::net::Owner::start) refuses a receive-write pool that the first segments of its fills can occupy whole, because a later segment takes its buffer from that pool.
 //! Copying folds each chunk's crc32c, over its record-aligned window, with the volume's mechanism, and stores it in the first buffer's chunk table.
 //! For an input of at least `DERIVE_MIN` bytes that [`WritableFill::receive_verified`] takes with its verified crc32c, the fill copies each run of the input within one chunk that is at least as long as the input after it and derives that run's register from the crc32c; the chunk checksums it stores are the ones the fold stores.
@@ -2192,8 +2192,8 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     let complete = received == layout.payload_len() && (!owed || (ahead && carries));
     // At `staging.index == 0`, `flush` preserves `staging.current` because the boundary belongs to the first segment.
     let later = staging.index > 0 && at == cut.end(layout, staging.index);
-    // SIDE-BY-SIDE: a full segment waits for the payload's last byte, when the header's segment leaves too, and holds no command of the volume meanwhile.
-    if later && cut.gathers && received < layout.payload_len() {
+    // SIDE-BY-SIDE: while commands wait for the volume a full segment waits for the payload's last byte, when the header's segment leaves too, and holds no command meanwhile.
+    if later && cut.gathers && received < layout.payload_len() && volume.presses_parts() {
         if let Some(full) = staging.current.take() {
             staging.gathered[staging.index as usize - 1] = Some(full);
         }

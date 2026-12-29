@@ -20,21 +20,59 @@ fn parted(
         ..wide_config(8, 512)
     };
     config.volume.write_join = JOIN;
-    (wide_from(3, &config), pools(72, part, 6))
+    (wide_from(4, &config), pools(72, part, 6))
 }
 
 /// An arena of `packets` buffers for the bodies' fragments and `writes` receive-write buffers of the join's length.
-fn pools(
-    packets: u32,
-    part: u32,
-    writes: u32,
-) -> super::super::device::BufferArena<TestPlatform> {
+fn pools(packets: u32, part: u32, writes: u32) -> super::super::device::BufferArena<TestPlatform> {
     super::super::volume_fixture::pools_on(
         TestPlatform::heap(4096),
         (packets, part),
         (writes, JOIN),
         super::super::volume_fixture::maintenance_len(),
     )
+}
+
+/// A body whose second part stands at the device on a volume bound to four open writes, so three are free: fewer than the parts of a record.
+struct Standing<'s, 'a> {
+    fill: WritableFill<'s, 'a, TestPlatform>,
+    _body: Arrivals<'a>,
+    part: super::super::device::CommandToken,
+}
+
+impl<'s, 'a> Standing<'s, 'a> {
+    fn on(
+        storage: &'s Storage<TestPlatform>,
+        buffers: &'a super::super::device::BufferArena<TestPlatform>,
+        dev: &mut Device<'s, 'a>,
+    ) -> Self {
+        dev.volume.bound_open_writes(4);
+        assert!(!dev.volume.presses_parts(), "premise: four writes are free");
+        let mut fill = reserve(storage, &key(9), 0, LARGE).unwrap();
+        let mut body = Arrivals::of(dev, buffers, &fill, &bytes(LARGE, 90));
+        body.arrive(dev, &mut fill, 16);
+        let part = *write_tokens(&dev.control).last().expect("a part left");
+        dev.control.hold(part);
+        assert!(dev.volume.presses_parts(), "premise: three writes are free");
+        dev.control.clear_capture();
+        Self {
+            fill,
+            _body: body,
+            part,
+        }
+    }
+
+    /// The part's command ends, and its fill with it.
+    fn end(self, dev: &mut Device<'s, 'a>) {
+        dev.control.release(self.part);
+        settle(&mut dev.volume, &dev.control);
+        self.fill.abort();
+    }
+}
+
+/// The parts of the record of `LARGE` bytes at device byte `at`, in the order they leave.
+fn parts_of(at: u64) -> [(u64, u32); 4] {
+    [(1, PART), (2, PART), (3, LAST), (0, PART)].map(|(n, len)| (at + n * u64::from(PART), len))
 }
 
 /// The fragments of one body in arrival order. The packets stay with the case, which asks whether a device holds them.
@@ -101,22 +139,9 @@ impl<'a> Arrivals<'a> {
         }
     }
 
-    /// The next fragment arrives and is checked while the turn has `commands` write commands left.
-    fn arrive_under<'s>(
-        &mut self,
-        dev: &mut Device<'s, 'a>,
-        fill: &mut WritableFill<'s, 'a, TestPlatform>,
-        commands: usize,
-    ) {
-        let mut left = WorkBudget::with_io(0, commands, usize::MAX);
-        let (piece, checksum) = self.pieces.next().expect("a fragment is left");
-        let lent = fill.lend(&mut dev.volume, piece, checksum, &mut left);
-        assert_eq!(lent.map_err(|(_, refusal)| refusal), Ok(()));
-        self.next += 1;
-        let (place, checksum) = self.fragments[self.next - 1];
-        assert!(fill.verified(place, checksum), "the fragment at {place}");
-        let short = fill.receive(&mut dev.volume, &[], &mut left);
-        assert!(matches!(short, Err(ReceiveError::Budget(_))), "{short:?}");
+    /// Drops the fragments that never arrived.
+    fn end(&mut self) {
+        self.pieces.by_ref().for_each(drop);
     }
 
     fn held(&self) -> usize {
@@ -126,21 +151,20 @@ impl<'a> Arrivals<'a> {
     }
 }
 
-/// The parts of the record of `LARGE` bytes at device byte `at`, in the order they leave.
-fn parts_of(at: u64) -> [(u64, u32); 4] {
-    [(1, PART), (2, PART), (3, LAST), (0, PART)].map(|(n, len)| (at + n * u64::from(PART), len))
-}
-
 fn start_of(storage: &Storage<TestPlatform>, fill: &WritableFill<'_, '_, TestPlatform>) -> u64 {
     super::super::volume_fixture::device_byte(storage, locator_of(storage, fill)) as u64
 }
 
-/// The parts leave one behind another once the record's 32nd fragment is in, and checked where the tenure does not send ahead, with the header's part last. A second part that left with the 16th fragment, which ends it, would leave a turn or more ahead of the third, with other bodies' parts between. Each row is worked by hand.
+/// The record's 32 fragments fill eight windows of a part each, so the second part's fragments are in with the 16th and the fourth part's with the 32nd. Each row is worked by hand from that count.
 #[test]
-fn a_large_record_s_parts_leave_one_behind_another_with_its_last_fragment_and_the_header_s_part_last()
+fn a_large_record_s_part_leaves_with_its_own_last_fragment_checked_and_the_header_s_part_leaves_last()
  {
     type Leaves = &'static [(usize, &'static [(u64, u32)])];
-    let four: Leaves = &[(32, &[(1, PART), (2, PART), (3, LAST), (0, PART)])];
+    let four: Leaves = &[
+        (16, &[(1, PART)]),
+        (24, &[(2, PART)]),
+        (32, &[(3, LAST), (0, PART)]),
+    ];
     let two: Leaves = &[(32, &[(1, 31 * 4096), (0, 131_072)])];
     let one: Leaves = &[(32, &[(0, 63 * 4096)])];
     for (part, leaves) in [(PART, four), (131_072, two), (JOIN, one)] {
@@ -222,9 +246,9 @@ fn a_failed_second_part_ends_the_fill_and_the_whole_record_s_units_are_kept_behi
     let slot = fill.id().slot_index();
     let mut body = Arrivals::of(&dev, &buffers, &fill, &payload);
     let before = write_tokens(&dev.control).len();
-    body.arrive(&mut dev, &mut fill, 32);
+    body.arrive(&mut dev, &mut fill, 24);
     let sent = write_tokens(&dev.control)[before..].to_vec();
-    assert_eq!(sent.len(), 4, "premise: the four parts are at the device");
+    assert_eq!(sent.len(), 2, "premise: two parts are at the device");
     dev.control.hold(sent[1]);
     dev.control
         .fault(sent[0], Fault::Status(DeviceStatus::Kernel(-5)));
@@ -260,9 +284,15 @@ fn a_failed_second_part_ends_the_fill_and_the_whole_record_s_units_are_kept_behi
     assert_eq!(
         (freed(&storage), kept(&storage), write_holds(&storage)),
         (true, (1, 63), (vec![], 0)),
-        "behind the last terminal the record's 63 units are kept, the ones of the parts that landed included"
+        "behind the last terminal the record's 63 units are kept, the ones of the part that landed included"
+    );
+    assert_eq!(
+        write_tokens(&dev.control).len(),
+        before + 2,
+        "the header's part never left"
     );
     assert!(candidates(&storage, &k).is_empty());
+    body.end();
     assert_eq!(body.held(), 0, "every fragment returned");
     assert_eq!(
         reserve(&storage, &key(2), 0, 1).err(),
@@ -271,7 +301,7 @@ fn a_failed_second_part_ends_the_fill_and_the_whole_record_s_units_are_kept_behi
     );
 }
 
-/// With the first part at the device and no command left for the others, the key is invalidated, the volume closes, or the storage closes. No other part leaves, the header's among them.
+/// Between two parts the key is invalidated, the volume closes, or the storage closes. The next part does not leave, and the header's part with it.
 #[test]
 fn an_invalidate_or_a_close_between_two_parts_sends_no_later_part_and_the_key_reads_a_miss() {
     for refusal in [ReceiveError::Revoked, ReceiveError::Closed] {
@@ -285,9 +315,8 @@ fn an_invalidate_or_a_close_between_two_parts_sends_no_later_part_and_the_key_re
             let at = start_of(&storage, &fill);
             let mut body = Arrivals::of(&dev, &buffers, &fill, &payload);
             dev.control.clear_capture();
-            body.arrive(&mut dev, &mut fill, 31);
-            assert_eq!(write_ranges(&dev.control), [], "premise: {what}");
-            body.arrive_under(&mut dev, &mut fill, 1);
+            // The third part lacks its last fragment.
+            body.arrive(&mut dev, &mut fill, 23);
             let first = [(at + u64::from(PART), PART)];
             assert_eq!(write_ranges(&dev.control), first, "premise: {what}");
             if refusal == ReceiveError::Revoked {
@@ -295,6 +324,7 @@ fn an_invalidate_or_a_close_between_two_parts_sends_no_later_part_and_the_key_re
             } else {
                 storage.close();
             }
+            assert_eq!(body.lend(&mut dev, &mut fill), Err(refusal), "{what}");
             assert_eq!(
                 fill.receive(&mut dev.volume, &[], &mut ample_io()),
                 Err(refusal),
@@ -303,6 +333,7 @@ fn an_invalidate_or_a_close_between_two_parts_sends_no_later_part_and_the_key_re
             settle(&mut dev.volume, &dev.control);
             assert_eq!(write_ranges(&dev.control), first, "{what}: no later part");
             fill.abort();
+            body.end();
             let mut out = Vec::with_capacity(16);
             let _ = dev.volume.poll_storage(0, &mut out);
             assert_eq!(body.held(), 0, "{what}: every fragment returned");
@@ -327,27 +358,24 @@ fn a_stop_with_two_parts_out_holds_their_fragments_to_the_proven_stop_and_publis
             .report(super::super::device::PoolKind::ReceiveWrite)
             .free
     };
-    body.arrive(&mut dev, &mut fill, 31);
-    body.arrive_under(&mut dev, &mut fill, 2);
+    body.arrive(&mut dev, &mut fill, 24);
     let sent = write_tokens(&dev.control)[before..].to_vec();
     assert_eq!(sent.len(), 2, "premise: two parts are at the device");
     sent.iter().for_each(|&token| dev.control.hold(token));
     assert_eq!(
         free(&buffers),
-        2,
-        "premise: a buffer for each of the four parts"
+        3,
+        "premise: the header's buffer and one a part"
     );
     dev.control.set_quiesce(QuiesceMode::Unproven);
     let _ = dev.volume.close();
-    assert_eq!(
-        fill.receive(&mut dev.volume, &[], &mut ample_io()),
-        Err(ReceiveError::Closed)
-    );
+    assert_eq!(body.lend(&mut dev, &mut fill), Err(ReceiveError::Closed));
+    body.end();
     let mut out = Vec::with_capacity(16);
     let _ = dev.volume.poll_storage(0, &mut out);
     assert_eq!(
         (body.held(), free(&buffers)),
-        (32, 2),
+        (24, 3),
         "ahead of the proven stop the device may still read each fragment of the two parts"
     );
     dev.control.set_quiesce(QuiesceMode::Reset);
@@ -356,17 +384,17 @@ fn a_stop_with_two_parts_out_holds_their_fragments_to_the_proven_stop_and_publis
     assert!(fill.progress(&dev.volume).failed);
     assert_eq!(
         body.held(),
-        16,
-        "the fourth part and the header's, which never left, keep their sixteen"
+        8,
+        "the header's part, which never left, keeps its eight"
     );
     let published = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget());
     assert!(published.is_err() && candidates(&storage, &k).is_empty());
     assert_eq!(write_tokens(&dev.control).len(), before + 2);
 }
 
-/// A small record's open run leaves ahead of a large one's parts and none of it between them. While the turn has no command for the run the parts wait behind it.
+/// A small record joins between the parts of a large one. Its run leaves ahead of the part that comes behind it, and while the turn has no command for the run the part waits behind it.
 #[test]
-fn a_small_record_s_run_leaves_ahead_of_a_large_one_s_four_parts() {
+fn a_small_record_s_run_leaves_ahead_of_the_next_part_of_a_large_one() {
     let (storage, buffers) = parted(PART);
     let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
     let (small, payload) = (bytes(1_000, 85), bytes(LARGE, 86));
@@ -374,110 +402,38 @@ fn a_small_record_s_run_leaves_ahead_of_a_large_one_s_four_parts() {
     let mut body = Arrivals::of(&dev, &buffers, &large, &payload);
     let at = start_of(&storage, &large);
     dev.control.clear_capture();
-    body.arrive(&mut dev, &mut large, 31);
-    let mut fill = reserve(&storage, &key(2), 0, small.len()).unwrap();
-    assert_eq!(
-        fill.receive(&mut dev.volume, &small, &mut ample_io()),
-        Ok(small.len())
-    );
-    assert_eq!(dev.volume.waiting_runs(), 1, "premise: an open run");
-    dev.volume.begin_write_turn(0, 0);
-    assert_eq!(body.lend(&mut dev, &mut large), Ok(()));
-    assert_eq!(
-        body.check(&mut dev, &mut large),
-        Err(ReceiveError::TableFull),
-        "the parts wait behind the small record's run"
-    );
-    assert_eq!(write_ranges(&dev.control), []);
-    dev.volume.begin_write_turn(5, 0);
-    assert_eq!(large.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
-    let mut owed = vec![(start_of(&storage, &fill), IO_UNIT as u32)];
-    owed.extend(parts_of(at));
-    assert_eq!(write_ranges(&dev.control), owed);
+    let mut owed = Vec::new();
+    let mut joined = Vec::new();
+    for (n, (count, index, len)) in [(16, 1, PART), (24, 2, PART)].into_iter().enumerate() {
+        body.arrive(&mut dev, &mut large, count - 1);
+        let k = key(n as u8 + 2);
+        let mut fill = reserve(&storage, &k, 0, small.len()).unwrap();
+        assert_eq!(
+            fill.receive(&mut dev.volume, &small, &mut ample_io()),
+            Ok(small.len())
+        );
+        assert_eq!(dev.volume.waiting_runs(), 1, "premise: an open run");
+        dev.volume.begin_write_turn(0, 0);
+        assert_eq!(body.lend(&mut dev, &mut large), Ok(()));
+        assert_eq!(
+            body.check(&mut dev, &mut large),
+            Err(ReceiveError::TableFull),
+            "the part waits behind the small record's run"
+        );
+        assert_eq!(write_ranges(&dev.control), owed);
+        dev.volume.begin_write_turn(2, 0);
+        assert_eq!(large.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+        owed.push((start_of(&storage, &fill), IO_UNIT as u32));
+        owed.push((at + index * u64::from(PART), len));
+        assert_eq!(write_ranges(&dev.control), owed);
+        joined.push((k, fill));
+    }
+    body.arrive(&mut dev, &mut large, 32);
     settle(&mut dev.volume, &dev.control);
-    assert!(large.is_ready(&dev.volume) && fill.is_ready(&dev.volume));
-    fill.abort();
+    assert!(large.is_ready(&dev.volume));
+    assert!(joined.iter().all(|(_, fill)| fill.is_ready(&dev.volume)));
+    joined.into_iter().for_each(|(_, fill)| fill.abort());
     large.abort();
-}
-
-/// The fragments of two bodies come by turns, and each body's four parts leave with no part of the other between. Parts that left as their own fragments ended would leave by turns: the volume then charges each as an operation.
-#[test]
-fn two_bodies_whose_fragments_come_by_turns_each_leave_in_four_parts_side_by_side() {
-    for ahead in [false, true] {
-        let (storage, _) = parted(PART);
-        let buffers = pools(72, PART, 12);
-        let mut dev = Device::granting(&storage, &buffers, (JOIN, 16));
-        dev.volume.lend_ahead(ahead);
-        let payload = bytes(LARGE, 88);
-        let mut bodies: Vec<_> = (1..=2)
-            .map(|n| {
-                let fill = reserve(&storage, &key(n), 0, LARGE).unwrap();
-                let body = Arrivals::of(&dev, &buffers, &fill, &payload);
-                (start_of(&storage, &fill), fill, body)
-            })
-            .collect();
-        dev.control.clear_capture();
-        for count in 1..=32 {
-            for (_, fill, body) in &mut bodies {
-                body.arrive(&mut dev, fill, count);
-                if count == 32 {
-                    settle(&mut dev.volume, &dev.control);
-                }
-            }
-        }
-        let owed: Vec<_> = bodies.iter().flat_map(|(at, ..)| parts_of(*at)).collect();
-        assert_eq!(write_ranges(&dev.control), owed, "ahead {ahead}");
-        settle(&mut dev.volume, &dev.control);
-        for (_, fill, _) in bodies {
-            assert!(fill.is_ready(&dev.volume), "ahead {ahead}");
-            fill.abort();
-        }
-    }
-}
-
-/// Three bodies ask twelve buffers of a pool of six, their fragments by turns. A body that finds none sends the parts it holds, so buffers return at their terminals. Bodies that kept their parts would each wait for a buffer that another holds, and none would end.
-#[test]
-fn three_bodies_over_a_pool_of_half_their_buffers_each_end() {
-    for ahead in [false, true] {
-        let (storage, _) = parted(PART);
-        let buffers = pools(104, PART, 6);
-        let mut dev = Device::granting(&storage, &buffers, (JOIN, 16));
-        dev.volume.lend_ahead(ahead);
-        let payload = bytes(LARGE, 89);
-        let mut bodies: Vec<_> = (1..=3)
-            .map(|n| {
-                let fill = reserve(&storage, &key(n), 0, LARGE).unwrap();
-                let body = Arrivals::of(&dev, &buffers, &fill, &payload);
-                (fill, body, None)
-            })
-            .collect();
-        let mut waits = 0;
-        for _ in 0..200 {
-            for (fill, body, held) in &mut bodies {
-                let Some((piece, checksum)) = held.take().or_else(|| body.pieces.next()) else {
-                    continue;
-                };
-                match fill.lend(&mut dev.volume, piece, checksum, &mut ample_io()) {
-                    Ok(()) => {
-                        body.next += 1;
-                        let _ = body.check(&mut dev, fill);
-                    }
-                    Err((piece, refusal)) => {
-                        assert_eq!(refusal, ReceiveError::PoolExhausted);
-                        waits += 1;
-                        *held = Some((piece, checksum));
-                    }
-                }
-            }
-            settle(&mut dev.volume, &dev.control);
-        }
-        assert!(waits > 0, "premise: a body found no buffer");
-        for (fill, body, _) in bodies {
-            assert_eq!(body.next, 32, "ahead {ahead}: {waits} waits");
-            assert!(fill.is_ready(&dev.volume), "ahead {ahead}");
-            fill.abort();
-        }
-    }
 }
 
 /// A record at half the join leaves copied in one joined command at every cut, and one unit more leaves in parts.
@@ -529,6 +485,115 @@ fn a_record_at_half_the_join_keeps_its_joined_command_beside_a_cut() {
         assert!(dev.read(&lease) == payload, "{len} bytes");
         drop(lease);
         retire_all(&storage, &[k]);
+    }
+}
+
+/// While commands wait for the volume, two bodies whose fragments come by turns each leave in four parts with no part of the other between. Parts that left as their own fragments ended would leave by turns, and the volume then charges each as an operation.
+#[test]
+fn two_bodies_whose_fragments_come_by_turns_each_leave_side_by_side_while_commands_wait() {
+    for ahead in [false, true] {
+        let (storage, _) = parted(PART);
+        let buffers = pools(104, PART, 12);
+        let mut dev = Device::granting(&storage, &buffers, (JOIN, 16));
+        dev.volume.lend_ahead(ahead);
+        let standing = Standing::on(&storage, &buffers, &mut dev);
+        let payload = bytes(LARGE, 88);
+        let mut bodies: Vec<_> = (1..=2)
+            .map(|n| {
+                let fill = reserve(&storage, &key(n), 0, LARGE).unwrap();
+                let body = Arrivals::of(&dev, &buffers, &fill, &payload);
+                (start_of(&storage, &fill), fill, body)
+            })
+            .collect();
+        for count in 1..=31 {
+            for (_, fill, body) in &mut bodies {
+                body.arrive(&mut dev, fill, count);
+            }
+        }
+        assert_eq!(write_ranges(&dev.control), [], "ahead {ahead}");
+        standing.end(&mut dev);
+        for (_, fill, body) in &mut bodies {
+            body.arrive(&mut dev, fill, 32);
+            settle(&mut dev.volume, &dev.control);
+        }
+        let owed: Vec<_> = bodies.iter().flat_map(|(at, ..)| parts_of(*at)).collect();
+        assert_eq!(write_ranges(&dev.control), owed, "ahead {ahead}");
+        for (_, fill, _) in bodies {
+            assert!(fill.is_ready(&dev.volume), "ahead {ahead}");
+            fill.abort();
+        }
+    }
+}
+
+/// A part that waited leaves with the next one that fills while the volume has room, ahead of it, and does not wait for the body's end.
+#[test]
+fn a_part_that_waited_leaves_ahead_of_the_next_one_once_no_command_waits() {
+    let (storage, _) = parted(PART);
+    let buffers = pools(72, PART, 8);
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 16));
+    let standing = Standing::on(&storage, &buffers, &mut dev);
+    let mut fill = reserve(&storage, &key(1), 0, LARGE).unwrap();
+    let mut body = Arrivals::of(&dev, &buffers, &fill, &bytes(LARGE, 91));
+    let owed = parts_of(start_of(&storage, &fill));
+    body.arrive(&mut dev, &mut fill, 16);
+    assert_eq!(write_ranges(&dev.control), []);
+    standing.end(&mut dev);
+    body.arrive(&mut dev, &mut fill, 24);
+    assert_eq!(write_ranges(&dev.control), owed[..2]);
+    settle(&mut dev.volume, &dev.control);
+    body.arrive(&mut dev, &mut fill, 32);
+    assert_eq!(write_ranges(&dev.control), owed);
+    settle(&mut dev.volume, &dev.control);
+    assert!(fill.is_ready(&dev.volume));
+    fill.abort();
+}
+
+/// Three bodies ask twelve buffers where six are free, their fragments by turns. A body that finds none sends the parts it holds, so buffers return at their terminals. Bodies that kept their parts would each wait for a buffer that another holds, and none would end.
+#[test]
+fn three_bodies_over_half_their_buffers_each_end_while_commands_wait() {
+    for ahead in [false, true] {
+        let (storage, _) = parted(PART);
+        let buffers = pools(136, PART, 8);
+        let mut dev = Device::granting(&storage, &buffers, (JOIN, 16));
+        dev.volume.lend_ahead(ahead);
+        let standing = Standing::on(&storage, &buffers, &mut dev);
+        let payload = bytes(LARGE, 89);
+        let mut bodies: Vec<_> = (1..=3)
+            .map(|n| {
+                let fill = reserve(&storage, &key(n), 0, LARGE).unwrap();
+                let body = Arrivals::of(&dev, &buffers, &fill, &payload);
+                (fill, body, None)
+            })
+            .collect();
+        let mut waits = 0;
+        for _ in 0..200 {
+            for (fill, body, held) in &mut bodies {
+                let Some((piece, checksum)) = held.take().or_else(|| body.pieces.next()) else {
+                    let _ = fill.receive(&mut dev.volume, &[], &mut ample_io());
+                    continue;
+                };
+                match fill.lend(&mut dev.volume, piece, checksum, &mut ample_io()) {
+                    Ok(()) => {
+                        body.next += 1;
+                        let _ = body.check(&mut dev, fill);
+                    }
+                    Err((piece, refusal)) => {
+                        assert_eq!(refusal, ReceiveError::PoolExhausted);
+                        waits += 1;
+                        *held = Some((piece, checksum));
+                    }
+                }
+            }
+            let mut out = Vec::with_capacity(16);
+            step(&mut dev.volume, &dev.control, &mut out);
+        }
+        assert!(waits > 0, "premise: a body found no buffer");
+        for (fill, body, _) in bodies {
+            assert_eq!(body.next, 32, "ahead {ahead}: {waits} waits");
+            assert!(fill.is_ready(&dev.volume), "ahead {ahead}");
+            fill.abort();
+        }
+        standing.end(&mut dev);
     }
 }
 
