@@ -310,7 +310,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "26efb3fdd7af0900d2f367cc589b0aa2ba4766c3d031c8f4c94cc2e0e38027aa"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "90ef11da156f53b05e3eada60423fc817ac324a16dfe07dabd42d21831eb8343"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "acb18901cc10bfe19323d8af521e11d2c557614886fde2f299a18a00bc958b57"}
       ],
       "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY, or leaves that answer to `flush_acks` for an upload whose hold is open. A PUT whose class holds its count at a PREPARE inside the wait that `stands` admits stays in the model's `authority` stage; a later PREPARE that finds a place is the model's step, and `prepare_again` answers one that finds none with the PUT AUTHORITY, a frame the model's `OBegin` already sent. A PUT whose claim of one extent finds no free run or free units short of the clean reserve, a PUT of one extent whose PREPARE arrives while another PUT waits for a run below the waiter cap, a PUT of one extent whose claim the clean reserve, the retired allowance or a full slot table refuses while a retired slot awaits its return, a PUT of one extent whose PREPARE arrives while such a PUT waits for room, a PUT of one extent whose PREPARE finds the suffix log short of a record's room for each PUT that holds a grant and for itself, and a PUT whose placement finds no free run stay in the model's `authority` stage: `claim` or `place` completes the reservation on a progress turn, and `prime` answers then. At `PutConfig::ahead` 1, `prepare` records a first PREPARE's grant of fragment 0 of an upload of one fragment as an open hold, and `prime` then lists the held places for `Owner::settle_ahead` and takes the PUT AUTHORITY that no send took off the peer's ring. `flush_acks` sends PUT READY with `PUT_AHEAD` at the end of the turn in which the client asks again, in which the fragment's check fails, or that reaches 1,500 us behind the PREPARE, and in the grant's own turn for a PREPARE that names the serial; an upload that ends first sends no READY, a run in which the model's READY stays undelivered. The model holds no fragment ahead of READY. While such a PUT waits, or waits in `Priming` for a write command, `live_frame` answers a PREPARE that comes again with the PUT AUTHORITY, a frame the model's `OBegin` already sent."
@@ -370,7 +370,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OFail",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn refuse_with<C, P: Platform>(", "digest": "f6b4f987990ed7e13d3708627457fcf821efc9b05fb834a515c4695fb74fb21c"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "22ce1e667219d2a55466bdd322083fa33f2aab4c8a23ca61dfde6271b11f9733"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "a9fb8c077073ba527c5ac6509c3faca71fc593e02a805149c3afe786222f5c84"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn live_frame<'s, 'a, C, P: Platform, D: Disk>(", "digest": "ac5c42e90fa898a6c85dc00da3a41337abef17b13d74be2de636f86c24db71d0"}
       ],
       "note": "`refuse_with` sends PUT ERROR and `end` retains the terminal row and moves a priming or ready fill to `Draining`, the model's `Fail`. The causes reach it from PUT CANCEL (`live_frame`), a differing copy (`resent`), a fragment the fill took whose body fails its check (`refuse_place`), a frame its session no longer names at its settle (`settle_place`), a failed write (`progress`, and `fail_refused` for a ready fill whose write set holds a refusal that a flush saved), a revocation (`ReceiveError::Revoked` or `Contended` from `publish`) and a lost volume (`receive_status`). The code fails in the step that observes the cause; the model lets `OFail` wait."
@@ -565,7 +565,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "End",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "22ce1e667219d2a55466bdd322083fa33f2aab4c8a23ca61dfde6271b11f9733"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "a9fb8c077073ba527c5ac6509c3faca71fc593e02a805149c3afe786222f5c84"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn retain(", "digest": "2f323488602bcaacd1fac4d13c59840a13844b5d254c1a81e42b5601d23e7fc6"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn finish<C: Chunk, F>(", "digest": "75f1d92fa1ee1b4a0d6e791a18e46ba6f75491ff646f1f658f1b430c0d76cb52"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn end_silently<C: Chunk, F>(", "digest": "8d25c9736f8365655f381a1c6bd10c72aff4af9a083edf46e24dcbe4519a7c82"},
