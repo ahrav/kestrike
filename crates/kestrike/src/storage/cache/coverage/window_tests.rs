@@ -1,8 +1,11 @@
-//! [`Window::merged`] and [`Window::excludes`] against the purges themselves and against the page [`merged`] writes.
+//! [`Window::merged`], [`Window::excludes`] and [`Window::succeeds`] against the purges themselves, against the page
+//! [`merged`] writes and against the coverage of that page.
 //!
-//! The purges of a history are the oracle: a version of a key is excluded exactly when a purge of the key contains
-//! it, or, for version 0, when the key has a purge. A window may exclude more only at or below its floor. The
-//! hand-worked cases state each floor and each kept entry from the high ends of their purges.
+//! Past the bound the purges of a history are the oracle: a version of a key is excluded exactly when a purge of
+//! the key contains it, or, for version 0, when the key has a purge, and a window may exclude more only at or below
+//! its floor. Within the bound the references are the page [`merged`] writes and that page's [`Coverage`]. The
+//! hand-worked cases state each floor, each kept entry and each successor's verdict from the high ends of their
+//! purges.
 
 use std::num::NonZeroU16;
 
