@@ -133,7 +133,7 @@ pub(super) fn limits() -> Result<ReservationLimits, String> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|error| format!("reservation limits: {error:?}"))
 }
 
-fn behind(error: String, cleanup: Result<(), String>) -> String {
+pub(super) fn behind(error: String, cleanup: Result<(), String>) -> String {
     match cleanup {
         Ok(()) => error,
         Err(failure) => format!("{error}; {failure}"),

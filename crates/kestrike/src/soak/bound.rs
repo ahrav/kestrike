@@ -4,6 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::acceptance::behind;
 use super::marked::{POOL, held_files, library_held, under_mark, unmarked};
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
@@ -938,8 +939,15 @@ pub(super) fn bound_run<W: Write>(
             receipt,
         )?;
         let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
-        conclude(outcome, finished)
+        closed(outcome, finished)
     })
+}
+
+pub(super) fn closed(outcome: Outcome, finished: Result<(), String>) -> Outcome {
+    match outcome {
+        Err(error) => Err(behind(error, finished)),
+        ran => conclude(ran, finished),
+    }
 }
 
 /// FRAME-HELD ahead of what a start builds and of the environment's start, which is given the volume's address.
