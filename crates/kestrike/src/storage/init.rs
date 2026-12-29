@@ -690,6 +690,7 @@ pub(crate) fn initialize<P: Platform>(
         image,
         deadline_bound: std::sync::atomic::AtomicU32::new(u32::MAX),
         sweep_owed: AtomicUsize::new(0),
+        holds: std::sync::atomic::AtomicU16::new(0),
         warm_hold: std::sync::atomic::AtomicBool::new(false),
         failed_writes: super::failed_writes::FailedWrites::new(),
         holds_refused: std::sync::atomic::AtomicU64::new(0),
