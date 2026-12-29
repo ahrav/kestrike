@@ -137,24 +137,37 @@ fn each_write_terminal_holds_or_returns_its_fill_s_extent() {
 
 #[test]
 fn sixty_five_failed_fills_hold_to_the_cap_and_return_the_rest() {
-    for (units, cap) in [(2048, 64), (64, 4)] {
-        let storage = wide_over(2, 8, units);
+    for (units, cap, apart) in [(2048, 64, true), (64, 4, false)] {
+        let mut config = wide_config(8, units);
+        config.volume = crate::storage::test_volume(units * IO_UNIT, 80);
+        let storage = wide_from(2, &config);
         let buffers = arena_with(4, 9);
         let (volume, control) =
             super::volume_fixture::attach_sized(&storage, &buffers, 8, BUFFER, 16 << 20)
                 .expect("premise: the device holds the volume");
         let mut dev = Device { volume, control };
-        let free = free_units(&storage);
-        let extents: Vec<(u64, u64)> = (1..=65)
-            .map(|n| ended_fill(&storage, &mut dev, n, 100, End::Fault(Fault::Status(EIO))).0)
-            .collect();
+        let mut free = free_units(&storage);
+        let mut between = Vec::new();
+        let mut extents: Vec<(u64, u64)> = Vec::new();
+        for n in 1..=65 {
+            extents.push(ended_fill(&storage, &mut dev, n, 100, End::Fault(Fault::Status(EIO))).0);
+            if apart {
+                let spacer = storage.reserve(Some(0), Some(100), &mut WorkBudget::new(1 << 12));
+                between.push(spacer.expect("premise: the spacer"));
+                free -= 1;
+            }
+        }
         assert!(
             extents.iter().all(|extent| extent.1 == 1),
             "premise: each fill takes one unit"
         );
+        let held = match apart {
+            true => extents[..cap].to_vec(),
+            false => vec![(0, cap as u64)],
+        };
         assert_eq!(
             write_holds(&storage),
-            (extents[..cap].to_vec(), cap as u64),
+            (held, cap as u64),
             "{units}: the first {cap} failed fills hold their extents"
         );
         assert_eq!(free_units(&storage), free - cap as u64, "{units}");
@@ -373,7 +386,7 @@ fn a_hold_that_would_split_the_largest_record_s_room_returns_its_extent() {
 }
 
 #[test]
-fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
+fn a_failed_run_holds_every_member_s_extent_in_one_entry() {
     use super::volume_fixture::{DEPTH, attach_sized, maintenance_len, pools_on};
     for (members, last_first, best_fit) in [
         (64usize, false, false),
@@ -484,44 +497,18 @@ fn a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap() {
             let _ = storage.service(&mut WorkBudget::new(1 << 12));
             super::attempt_tests::service(&storage);
         }
-        let (mut holds, held) = write_holds(&storage);
-        holds.sort_unstable();
-        holds.dedup();
         assert_eq!(
-            (holds.len(), held),
-            (64, 64),
-            "{case}: the hold set holds the extents of 64 members, its entry cap"
+            write_holds(&storage),
+            (vec![(0, members as u64)], members as u64),
+            "{case}: the hold set holds every member's extent in one entry"
         );
-        assert!(
-            (holds.iter()).all(|&(unit, len)| unit < members as u64 && len == 1),
-            "{case}: each hold entry is one member's extent: {holds:?}"
-        );
-        assert_eq!(free_units(&storage), free - 64, "{case}");
-        let unheld = (0..=64)
-            .find(|&unit| !holds.contains(&(unit, 1)))
-            .expect("64 entries leave one of 65 units");
-        let returned = {
-            let pool = storage.live_pool().expect("a live storage");
-            let mut access = pool.lock().expect("the pool gate");
-            let free = access.tables().extents().free_in(unheld, 1);
-            access.release();
-            free
-        };
-        assert_eq!(
-            returned, 1,
-            "{case}: the unit that no hold entry covers is free"
-        );
+        assert_eq!(free_units(&storage), free - members as u64, "{case}");
         let mut next = reserve(&storage, &key(200), 0, 100).expect("premise: the reservation");
         let taken = held_units(&storage, next.id());
-        let behind = match (best_fit, unheld) {
-            (true, unit) => unit,
-            (false, 64) => 64,
-            (false, _) => 65,
-        };
         assert_eq!(
             taken,
-            (behind, 1),
-            "{case}: the next fill takes a unit that no hold entry covers: under best fit that unit itself, and under the order by place the first free unit at or behind the last placement"
+            (members as u64, 1),
+            "{case}: the next fill takes the first unit behind the held run"
         );
         assert_eq!(
             next.receive(&mut dev.volume, &bytes(100, 200), &mut ample_io()),
@@ -643,8 +630,8 @@ fn failed_fills_of_one_extent_record_no_range_and_each_is_held_on_its_mark() {
     holds.sort_unstable();
     assert_eq!(
         (holds, held),
-        (extents, total),
-        "the hold set holds the extent of each failed fill, the last one's among them"
+        (vec![(extents[0].0, total)], total),
+        "the hold set holds the extents of the failed fills, which adjoin, as one run"
     );
     assert_eq!(free_units(&storage), free - total);
     let mut holdings = super::conservation::Holdings::default();
@@ -724,9 +711,7 @@ fn late_bytes_of_a_failed_fill_on_an_extent_a_refused_hold_returned_end_the_read
         let mut before = None;
         match bound {
             Bound::Entries { ahead } => {
-                for n in 1..=ahead {
-                    ended_fill(&storage, &mut dev, n, 100, End::Fault(Fault::Status(EIO)));
-                }
+                fill_holds(&storage, usize::from(ahead));
             }
             Bound::FreeFloor => {}
             Bound::PlaceableFloor => {
