@@ -1514,8 +1514,12 @@ impl Agent {
     /// failed reads and failed writes, in that order.
     fn kept_counts(entry: &VolumeEntry) -> [u64; 3] {
         let refused = entry.captures.refused.unwrap_or(0);
-        let errors = [entry.read_errors, entry.write_errors];
-        let [reads, writes] = errors.map(|count| count.map_or(0, u64::from));
+        let errors = [
+            (entry.read_failed, entry.read_errors),
+            (entry.write_failed, entry.write_errors),
+        ];
+        let [reads, writes] =
+            errors.map(|(wide, byte)| wide.map(u64::from).or(byte.map(u64::from)).unwrap_or(0));
         [refused, reads, writes]
     }
 

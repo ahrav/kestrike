@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 72 |
+| Revision | 74 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -64,6 +64,28 @@
   stay young. Where an outage reaches an owner more than 1 s ahead of the last peer it hears, that owner
   answers misses until that peer's last read is 10 s old and answers hits from then on, with the outage still
   standing. The owner's entry reads `entries.withheld` true while it withholds.
+- A serving owner of shared reach whose store answers nothing keeps its tenure and its hits, finishes fills
+  only while its journal has room and acknowledges no INVALIDATE that needs a page write until the store
+  answers again. Its journal takes a
+  change only below the log's reserved end, and no store write moves that end while the store is silent. The
+  fills that still find room finish, and each later PUT ends with status 5 (`ObjectPressure`) at every try, as
+  behind a denied write above. An INVALIDATE of a cached key needs a removal record in the journal, so from
+  the reserved end on the owner drops each such frame as declined, with no typed reply, and holds none of
+  them: `entries.invalidations` then reads far below its limit while the callers' purges wait, and
+  `mutation-backlog-full` stays silent for them. An INVALIDATE of a key with no entry needs no record and is
+  held up to the limit. Once the store answers, the owner finishes fills again, writes the pages of the pairs
+  it holds and answers a declined purge when its caller sends it again, with no operator act.
+  One set of runs gives the times, on the tree's simulated device, link and store, in the simulation's time:
+  the owner of an `ebs` plan of 32 PUTs, and a store whose every call fails for 1 to 900 s, in 56 cases of one
+  run each. The owner answered each GET as in the run with no silence, through 900 s, and ended no tenure.
+  Under evicting
+  fills at 330 a second its last fill finished 0.30 s into the silence, and 0.57 s in at a view period of 1 s.
+  Under a purge of 4,096 cached keys at 1,000 a second its log met the reserved end 0.2 s in, and the owner
+  held 203 to 217 pairs. Behind a store that had let each call run to its deadline of 1 s, the first fill
+  finished 0.04 to 0.15 s after the store's return, the first INVALIDATED came 1.04 to 1.05 s after it and
+  the last of the 4,096 waiting pairs 2.06 to 2.12 s after it; behind a store that had refused each call at
+  once, 0.05 to 0.31 s, 0.02 to 0.33 s and 0.73 to 1.15 s. No provider's store and no device was read for
+  these figures.
 - A serving owner of single reach answers nothing in a store outage. It holds its serving window by its own
   shard-record reads, one in each view (the rule RECORD-WINDOW of the serving table), and the first view whose
   shard-record read fails closes the window. From then until a read that names its tenure answers, the owner
@@ -246,7 +268,12 @@
       line: the one call that opens the table at the start ended on the wire, before its first request byte or
       before a complete reply, which the outage itself gives. The unit starts again by itself; read
       `status.json` once a run publishes again, and go on to step 2 where the provider's check of this step
-      or the hosts' entries show an outage. Where the provider's check passes and
+      or the hosts' entries show an outage. Read the line's `step` and `kind` first, whatever the provider's
+      check reads. A `step` of `lookup` with the `kind` `WouldBlock` is a lookup that the unit itself refused,
+      at its own task limit or, under a running unit, with its four lookup helpers held by lookups that have
+      not returned: the lookup did not start, so the line shows nothing of the store and nothing of the host's
+      path. Escalate to `{escalation_owner}` with the line, beside a check that fails as beside one that
+      passes. Where the provider's check passes and
       the runs still end so, that check shows no outage of the store, and the cause can stand on the host's
       own path: read the line's `step` with its `kind` and this
       step's two reads on
@@ -255,10 +282,7 @@
       it is another than `dynamodb.{region}.amazonaws.com`, the `region` of the unit's configuration is
       another word than `{region}`, and the provider's check and this step's two reads asked another endpoint
       than the run did: they show nothing of the run's fault. Escalate to `{escalation_owner}` with the line.
-      A `step` of `lookup` with the `kind` `WouldBlock` is the unit's own task limit or, under a running unit,
-      its four lookup helpers held by lookups that have not returned: escalate to `{escalation_owner}` with
-      the line.
-      A `step` of `lookup` with another `kind`, or a lookup of a second or more or with no address, names the
+      A `step` of `lookup` with another `kind` than `WouldBlock`, or a lookup of a second or more or with no address, names the
       host's name service.
       A `step` of `unknown-issuer`, an issuer that is no public authority, or an `openssl` read that does not
       connect names the host's network path. For that `lookup`, and for a `step` that names a cause of the
@@ -303,8 +327,16 @@
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 only where the hosts' entries or the provider's check show an outage.
   - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the
-    provider's check of this step passes: read the `step` and its `kind` at the end of the ticks' `store:`
-    lines, make this step's two reads on `{reconciler_host}`, and read them as the exit 1 branch above does.
+    provider's check of this step passes: read the `step` and its `kind` at the end of the `store:` line of
+    each such tick, in the run that wrote the document. The document's `run.invocation` names that run and its
+    `tick` the line: take the journal of that invocation,
+    `timeout 10 journalctl -o cat '_SYSTEMD_INVOCATION_ID=ID'` with the document's `run.invocation` in the
+    place of `ID`, and in it the line that opens `kestrike-reconciler: tick <n>: store:` with the document's
+    `tick` as `<n>`. A `store:` line of another invocation or of another tick is no line of that document,
+    and routes nothing. A document whose `run.invocation` reads `null`, or another value than the
+    `InvocationID` that `systemctl show -p ActiveState -p InvocationID kestrike-reconciler` prints beside
+    `ActiveState=active`, is not the running unit's: read the unit and the document again by this step's
+    Action. Then make this step's two reads on `{reconciler_host}`, and read them as the exit 1 branch above does.
     Escalate as that branch does, with the readings, the `store:` lines and the status lines, and tell
     `{escalation_owner}`, also where they name neither. Go on to step 2 only where the hosts' entries show
     an outage. Clean
@@ -361,7 +393,9 @@
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 4,096) and stays below it.
   INVALIDATEs of new entries that arrive after the store answers hold until a page write carries them, so a busy
   owner's gauge need
-  not reach 0. The gauge also counts each acknowledged INVALIDATE whose INVALIDATED waits for room in its asker's
+  not reach 0. A gauge that stayed low through the outage shows no purge answered: an owner of shared reach
+  declines the purges of cached keys from its log's reserved end on, and those wait at their callers
+  ([What the code does during an outage](#what-the-code-does-during-an-outage)). The gauge also counts each acknowledged INVALIDATE whose INVALIDATED waits for room in its asker's
   reply ring. Such an answer leaves the gauge when the ring takes it or when its asker's session ends, ahead of
   any send, so a falling gauge shows no answer sent or received. A wire caller whose INVALIDATE is unacknowledged resends it,
   and the two callers read an
@@ -1168,9 +1202,19 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
     certificate so: `not-valid-yet` under a clock that runs behind. A clock that runs ahead of the
     credentials' `Expiration` ends the call at its credential read, with `stage: Credentials` and
     `kind: InvalidData`, and this step is not reached.
-  - Every cause of the handshake: read the dates and the names of the certificate the peer presents, with
-    `-dates -ext subjectAltName` added to the `openssl x509` of step 1's second read, run under
-    `timeout 10`. `not-valid-for-name`: the certificate names another host than the endpoint.
+  - Every cause of the handshake: read what the peer presents whole, in one connection. Run step 1's
+    second read with `-showcerts` added to its `openssl s_client`, keep that command's standard output, and
+    give the same output to the `openssl x509` with `-dates -ext subjectAltName` added, with `endpoint` set
+    as that read's block sets it:
+    `out="$(timeout 10 openssl s_client -connect "$endpoint:443" -servername "$endpoint" -showcerts </dev/null 2>/dev/null)"; printf '%s\n' "$out"; printf '%s\n' "$out" | openssl x509 -noout -issuer -subject -dates -ext subjectAltName`.
+    The kept output holds the chain as the peer presented it, under `Certificate chain` each certificate
+    with its subject (`s:`), its issuer (`i:`) and its own bytes, and the result of the check, the line
+    `Verify return code: <n> (<text>)`. That result is `openssl`'s, against the trust store of the host:
+    record beside it the directory that `openssl version -d` prints and the values of `SSL_CERT_FILE` and
+    `SSL_CERT_DIR` in that shell. The service reads no trust store of the host and holds the chain to the
+    public authorities compiled into it, so a result of `0 (ok)` shows no chain that the service accepts.
+    The `openssl x509` prints the dates and the names of the chain's first certificate, the peer's own.
+    `not-valid-for-name`: the certificate names another host than the endpoint.
     `bad-certificate`: it fails another check. `alert-<code>`: the peer ended the handshake with the fatal
     alert of that code in the TLS alert registry; 40, `handshake_failure`, is a peer that accepted no set of
     the parameters the service offered, as one that shares no cipher suite with it.
@@ -1184,4 +1228,5 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   read's, and escalate with the line and the reads that were made.
 - **Retry or reconcile:** each read may repeat.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the line that names the `step`, and each read's command, output and time.
+- **Evidence:** the line that names the `step`, and each read's command, output and time; for a cause of
+  the handshake, the chain as presented, the check's result and the trust store that gave it.

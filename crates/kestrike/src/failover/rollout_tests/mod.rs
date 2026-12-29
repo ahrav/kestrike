@@ -44,6 +44,7 @@ mod names;
 mod operator_hold;
 mod order;
 mod own_build;
+mod pairs;
 mod parked;
 mod presumed;
 mod print;
@@ -105,6 +106,7 @@ pub(crate) enum Plant {
     SavedUnread,
     EndsUncompared,
     NamesByCheck,
+    PairsUnread,
 }
 
 thread_local! {

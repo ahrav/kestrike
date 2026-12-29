@@ -6082,7 +6082,7 @@ impl<'c> Fleet<'c> {
                 && !self.refused_first()
                 && !self.fresh_first()
                 && fresh.is_empty()
-                && !self.double_win_due()
+                && !self.double_win_due(live)
                 && !self.stall_open()
                 && !self.ring_open()
                 && !self.ended_open()

@@ -1991,6 +1991,7 @@ mod tests {
 
     use std::sync::atomic::Ordering;
 
+    use super::super::RetireOutcome;
     use super::super::budget::{WorkBudget, WorkCounters};
     use super::super::config::StorageConfig;
     use super::super::extent::RawPartition;
@@ -2000,7 +2001,9 @@ mod tests {
     use super::super::ledger::SlotPartition;
     use super::super::owner::Storage;
     use super::super::placement::PlacementConfig;
+    use super::super::recovery::LSN_SHIFT;
     use super::super::reserve::take_return_visits;
+    use super::super::seeded::SplitMix64;
     use super::super::tables::{SlotIndex, SlotState};
     use super::super::test_platform::{Op, TestPlatform};
     use super::super::test_platform::{blocked, finalize};
@@ -2062,6 +2065,42 @@ mod tests {
         storage: &'s Storage<TestPlatform>,
     ) -> super::super::ExtentReservation<'s, TestPlatform> {
         storage.reserve(Some(8), Some(100), &mut budget()).unwrap()
+    }
+
+    /// `waiting_for_blocks` models recorded removals by pairing each retired slot's journal position, block
+    /// `first + n` for the `n`th, with its place in the order.
+    fn waiting_for_blocks(storage: &Storage<TestPlatform>, first: u64, count: usize) -> Vec<usize> {
+        let owners: Vec<_> = (0..count).map(|_| medium(storage)).collect();
+        let slots: Vec<usize> = (owners.iter().map(|owner| owner.id().slot_index())).collect();
+        drop(owners);
+        let pool = storage.live_pool().unwrap();
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        for (n, &slot) in slots.iter().enumerate() {
+            let position = (first + n as u64) << LSN_SHIFT;
+            tables.journal().retire(slot, Some(position), None);
+            tables.order(slot);
+        }
+        access.release();
+        slots
+    }
+
+    fn certify_to(storage: &Storage<TestPlatform>, end: u64) {
+        let words = storage.pool().journal_words();
+        words.prefix.store(end, Ordering::Release);
+        storage.returns.certain.store(end, Ordering::Release);
+    }
+
+    fn order_of(storage: &Storage<TestPlatform>) -> Vec<(usize, u64)> {
+        let pool = storage.live_pool().unwrap();
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        let slots = tables.order_slots();
+        let order = (slots.iter())
+            .map(|&slot| (slot, tables.journal().position(slot) >> LSN_SHIFT))
+            .collect();
+        access.release();
+        order
     }
 
     #[test]
@@ -2349,6 +2388,171 @@ mod tests {
             (WAITING - FREED, before),
             "the close gives back every slot of the order: {closed:?}"
         );
+    }
+
+    #[test]
+    fn a_lease_returned_on_a_slot_outside_the_order_is_seen_by_the_next_call_under_the_same_end() {
+        let storage = storage_with(16, 12);
+        let before = partition(&storage);
+        let whole = || WorkBudget::new(1 << 20);
+        waiting_for_blocks(&storage, 0, 8);
+        let completed = (medium(&storage).complete([0x5A; 32], 7, &mut budget()))
+            .ok()
+            .unwrap();
+        let (resident, lease) = completed.handoff(&mut budget()).ok().unwrap();
+        assert_eq!(resident.retire(), RetireOutcome::Recorded);
+        assert_eq!(order_of(&storage).len(), 8, "no removal is recorded");
+        let _ = storage.certify(&mut WorkBudget::new(64)).unwrap();
+        let held = storage.service(&mut whole()).unwrap();
+        assert_eq!((held.serviced, held.released), (0, 1), "{held:?}");
+        assert_eq!(partition(&storage).1.retired, 9);
+        drop(lease);
+        let given = storage.service(&mut whole()).unwrap();
+        assert_eq!(
+            (given.serviced, given.awaiting_journal),
+            (1, 8),
+            "{given:?}"
+        );
+        let idle = storage.service(&mut whole()).unwrap();
+        assert_eq!((idle.visited, idle.probes), (0, 0), "{idle:?}");
+        storage.close();
+        let closed = storage.service(&mut whole()).unwrap();
+        assert_eq!((closed.serviced, partition(&storage)), (8, before));
+    }
+
+    struct Waits<L> {
+        slot: usize,
+        block: Option<u64>,
+        lease: Option<L>,
+        ordered: bool,
+        marked: bool,
+    }
+
+    impl<L> Waits<L> {
+        fn due(&self, end: u64) -> bool {
+            self.block.is_none_or(|block| block < end)
+        }
+    }
+
+    #[test]
+    fn drawn_histories_return_what_a_look_at_every_call_returns_and_keep_the_order_s_blocks_rising()
+    {
+        const SLOTS: usize = 48;
+        let whole = || WorkBudget::new(1 << 20);
+        for seed in 0..64 {
+            let mut rng = SplitMix64::new(seed);
+            let storage = storage_with(SLOTS + 8, SLOTS);
+            let before = partition(&storage);
+            let live = storage.live_pool().unwrap();
+            let mut waits = Vec::new();
+            let (mut head, mut end, mut parks) = (0u64, 0u64, 0usize);
+            for step in 0..96 {
+                let room = waits.len() + parks + 2 < SLOTS;
+                match rng.below(8) {
+                    0..=2 if room => {
+                        head = (head + rng.below(2)).max(end);
+                        let tail = (head << LSN_SHIFT) + 1;
+                        live.suffix_tail.store(tail, Ordering::Release);
+                        let completed = (medium(&storage).complete([0x5A; 32], 7, &mut budget()))
+                            .ok()
+                            .unwrap();
+                        let (resident, lease) = completed.handoff(&mut budget()).ok().unwrap();
+                        let slot = resident.id().slot_index();
+                        assert_eq!(resident.retire(), RetireOutcome::Recorded);
+                        let lease = (rng.below(3) == 0).then_some(lease);
+                        let block = Some(head);
+                        waits.push(Waits {
+                            slot,
+                            block,
+                            lease,
+                            ordered: true,
+                            marked: false,
+                        });
+                    }
+                    3 if room => {
+                        let fill = medium(&storage);
+                        let slot = fill.id().slot_index();
+                        drop(fill);
+                        let (block, lease) = (None, None);
+                        waits.push(Waits {
+                            slot,
+                            block,
+                            lease,
+                            ordered: false,
+                            marked: false,
+                        });
+                    }
+                    4 if room => {
+                        let fill = medium(&storage);
+                        let gate = live.lock().unwrap();
+                        drop(fill);
+                        drop(gate);
+                        parks += 1;
+                    }
+                    5 => {
+                        let leased: Vec<usize> = (0..waits.len())
+                            .filter(|&at| waits[at].lease.is_some())
+                            .collect();
+                        if !leased.is_empty() {
+                            let at = leased[rng.below(leased.len() as u64) as usize];
+                            waits[at].lease = None;
+                        }
+                    }
+                    6 => {
+                        end += rng.below(head + 2 - end);
+                        certify_to(&storage, end);
+                    }
+                    _ => {}
+                }
+                let at = format!("seed {seed} step {step}");
+                let order = order_of(&storage);
+                assert!(
+                    order.windows(2).all(|pair| pair[0].1 <= pair[1].1),
+                    "{at}: {order:?}"
+                );
+                let ordered: Vec<(usize, u64)> = (waits.iter().filter(|wait| wait.ordered))
+                    .map(|wait| (wait.slot, wait.block.unwrap()))
+                    .collect();
+                assert_eq!(order, ordered, "{at}");
+                let _ = storage.certify(&mut WorkBudget::new(64)).unwrap();
+                let idle = parks == 0 && waits.iter().all(|wait| wait.marked && !wait.due(end));
+                let looked =
+                    parks + (waits.iter().filter(|wait| !wait.marked || wait.due(end))).count();
+                let returns = (waits
+                    .iter()
+                    .filter(|wait| wait.lease.is_none() && wait.due(end)))
+                .count();
+                let report = storage.service(&mut whole()).unwrap();
+                assert_eq!(report.serviced, returns + parks, "{at}: {report:?}");
+                assert_eq!(report.visited, looked, "{at}: {report:?}");
+                if idle {
+                    assert_eq!(report.probes, 0, "{at}: {report:?}");
+                    assert_eq!(report.awaiting_journal, waits.len(), "{at}: {report:?}");
+                }
+                parks = 0;
+                for wait in &mut waits {
+                    wait.ordered &= !wait.due(end);
+                    wait.marked |= wait.lease.is_none() && !wait.due(end);
+                }
+                waits.retain(|wait| wait.lease.is_some() || !wait.due(end));
+                for wait in &waits {
+                    let state = storage
+                        .slot_state(SlotIndex(wait.slot))
+                        .map(|state| state.0);
+                    assert_eq!(state, Some(SlotState::Retired), "{at}: slot {}", wait.slot);
+                }
+                assert_eq!(partition(&storage).1.retired, waits.len(), "{at}");
+            }
+            waits.iter_mut().for_each(|wait| wait.lease = None);
+            storage.close();
+            let _ = storage.certify(&mut WorkBudget::new(64)).unwrap();
+            let closed = storage.service(&mut whole()).unwrap();
+            assert_eq!(
+                (closed.serviced, partition(&storage)),
+                (waits.len(), before),
+                "seed {seed}"
+            );
+        }
     }
 
     /// Stopping maintenance and occupying every record preserves every

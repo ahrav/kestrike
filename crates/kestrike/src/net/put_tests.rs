@@ -7,11 +7,13 @@ use crate::storage::owner_fixture::write_tokens;
 use crate::storage::owner_fixture::{
     BODY_CAP, Device, FIXTURE, INTERPOSE_BEFORE_REVALIDATION, PUTS, SimControl, SimDisk,
     TestPlatform, arena, cut_next_publication, publish, sequence_storage_with_metadata, set_clock,
-    storage, storage_leasing, storage_marked, storage_watched,
+    storage, storage_for_puts, storage_leasing, storage_marked, storage_watched,
 };
+use crate::storage::volume_fixture::{BUFFER, arena_classed};
 use crate::storage::{
     AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, PutClass,
-    RawPartition, RefusalReason, Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
+    RawPartition, RefusalReason, SMALL_EXTENT, Storage, SubmitRefusal, VolumeWatermarks,
+    WorkBudget,
 };
 
 use super::auth::{KeyEntry, KeyRing};
@@ -27,7 +29,7 @@ use super::link::{Faults, LinkEnd, Net, network};
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
-    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner, client_config,
+    FOUR_SLOTS, Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner, client_config,
     configured_client, drive, entries, key, open, payload, pool, wide_key,
 };
 use super::packet::PacketPool;
@@ -2305,6 +2307,54 @@ fn a_start_whose_receive_pools_fall_short_of_a_put_class_is_refused() {
         );
         let error = started.err().map(|(error, _)| error);
         assert_eq!(error, expected, "{write} {small} {small_puts}");
+    }
+}
+
+#[test]
+fn a_receive_write_pool_that_the_first_segments_of_large_fills_can_hold_whole_refuses_start() {
+    let refused = |buffers, needed| {
+        Err(OwnerError::PutBuffers {
+            class: PutClass::Large,
+            buffers,
+            needed,
+        })
+    };
+    for (receive, small, (puts, small_puts), expected) in [
+        (3, 2, (4, 0), refused(3, 5)),
+        (3, 2, (4, 2), Ok(())),
+        (2, 3, (4, 2), refused(2, 3)),
+        (3, 2, (2, 0), refused(3, 5)),
+        (4, 2, (0, 0), refused(4, 5)),
+    ] {
+        let storage = storage_for_puts(4, 4);
+        let buffers = arena_classed((receive, BUFFER), (small, SMALL_EXTENT));
+        let pool = pool();
+        let (_end, first, _net) = network(64, 8384, 92, [Faults::default(); 2]);
+        let (_other, second, _net) = network(64, 8384, 93, [Faults::default(); 2]);
+        let config = OwnerConfig {
+            put: PutConfig {
+                puts,
+                peer_puts: puts / 2,
+                small_puts,
+                peer_small_puts: small_puts / 2,
+                ..OWNER.put
+            },
+            ..FOUR_SLOTS
+        };
+        let started = start_owner(
+            &storage,
+            &buffers,
+            &pool,
+            vec![first, second],
+            config,
+            &PRINCIPALS,
+            super::auth::os_entropy,
+        );
+        let started = started.map(|_| ()).map_err(|(error, budget)| {
+            assert_eq!(budget, EngineBudget::new(1 << 26), "{error:?}");
+            error
+        });
+        assert_eq!(started, expected, "{receive} {small} {puts} {small_puts}");
     }
 }
 
