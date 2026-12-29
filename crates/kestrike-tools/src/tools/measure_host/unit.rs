@@ -120,7 +120,7 @@ impl Members {
         }
     }
 
-    fn member(&self, key: &str) -> Result<&Value, String> {
+    pub(super) fn member(&self, key: &str) -> Result<&Value, String> {
         let held = self.1.iter().find(|(name, _)| name == key);
         let lacks = || format!("{} lacks the member {key}", self.0);
         held.map(|(_, value)| value).ok_or_else(lacks)
@@ -166,6 +166,16 @@ impl Members {
         let (file, stated, takes) = (&self.0, shown(found), shown(&taken));
         let why = format!("{file} reads {key} {stated} and not {takes}");
         Err(refusal(word, why))
+    }
+
+    fn of_run(&self, run: &str, cycle: u64, build: [&str; 2]) -> Result<(), Refusal> {
+        let text = |text: &str| Value::Text(text.to_owned());
+        self.holds("form", Value::Integer(FORM), "unlike")?;
+        self.holds("run", text(run), "stale")?;
+        self.holds("cycle", Value::Integer(cycle), "stale")?;
+        self.holds("commit", text(build[0]), "stale")?;
+        self.holds("executable_sha256", text(build[1]), "stale")?;
+        Ok(())
     }
 
     fn shaped(&mut self, concurrency: u64) -> Result<(), String> {
@@ -332,11 +342,8 @@ impl Unit {
             return Err(refusal("stale", why));
         }
         let text = |text: &str| Value::Text(text.to_owned());
-        record.holds("form", Value::Integer(FORM), "unlike")?;
-        record.holds("run", text(&asked.run), "stale")?;
-        record.holds("cycle", Value::Integer(asked.cycle), "stale")?;
-        record.holds("commit", text(&asked.commit), "stale")?;
-        record.holds("executable_sha256", text(&asked.executable), "stale")?;
+        let build = [asked.commit.as_str(), &asked.executable];
+        record.of_run(&asked.run, asked.cycle, build)?;
         let (exit, mut failed) = (record.number("exit")?, String::new());
         for mark in "cut teardown unstopped release judge limit unsynced".split(' ') {
             match record.member(mark) {
@@ -462,6 +469,23 @@ impl Unit {
     }
 }
 
+fn directory(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    let options = options.read(true).custom_flags(libc::O_DIRECTORY);
+    options.open(path)
+}
+
+/// `build` is the commit and the executable's SHA-256.
+pub(super) fn run_record(
+    state: &Path,
+    (run, cycle): (&str, u64),
+    build: [&str; 2],
+) -> Result<Members, Refusal> {
+    let dir = directory(state).map_err(|error| format!("{state:?}: {error}"))?;
+    let (_, record) = Members::read(&dir, RECORD)?;
+    record.of_run(run, cycle, build).map(|()| record)
+}
+
 pub(super) fn read(call: &Call) -> Result<Vec<Unit>, Refusal> {
     let (asked, workload, _) = call;
     let (named, owners) = (asked.units.len(), asked.owners);
@@ -471,10 +495,7 @@ pub(super) fn read(call: &Call) -> Result<Vec<Unit>, Refusal> {
     let mut units: Vec<Unit> = Vec::new();
     for (path, serial) in &asked.units {
         let unit = || {
-            let mut options = File::options();
-            let options = options.read(true).custom_flags(libc::O_DIRECTORY);
-            let dir = options.open(path);
-            let dir = dir.and_then(|dir| Ok((dir.metadata()?, dir)));
+            let dir = directory(path).and_then(|dir| Ok((dir.metadata()?, dir)));
             let (meta, dir) = dir.map_err(|error| format!("{path:?}: {error}"))?;
             let place = (meta.dev(), meta.ino());
             if let Some(at) = units.iter().position(|other| other.place == place) {

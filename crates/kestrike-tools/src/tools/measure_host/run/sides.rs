@@ -8,7 +8,7 @@ use super::super::command::said;
 use super::super::share::rows::members;
 use super::super::share::{self, Doc, Metric, pattern, words};
 use super::super::start::{Asked as Owners, Ended, Owner, Ran, WORDS};
-use super::super::unit::listed;
+use super::super::unit::{listed, run_record};
 use super::admitted::{FILE_MAX_BYTES, document};
 use super::plan::{Asked, Ceiling, Plan, RAW_SLACK_S};
 use crate::environ::{self, Environ};
@@ -96,7 +96,7 @@ fn replaced(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     held.sync_all()
 }
 
-fn unproven(owner: &Ended) -> Option<String> {
+fn unproven(owner: &Ended, run: (&str, u64), build: [&str; 2]) -> Option<String> {
     owner.pid?;
     if owner.exit.is_none() {
         let how = |signal| format!("signal {signal} ended its owner");
@@ -110,13 +110,13 @@ fn unproven(owner: &Ended) -> Option<String> {
     if !marked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
         return Some("its state directory may hold cell-unstopped".to_owned());
     }
-    let record = document(&owner.state.join("cell-record"));
-    let (_, record) = match record {
+    let record = match run_record(&owner.state, run, build) {
         Ok(record) => record,
-        Err(why) => return Some(why),
+        Err(refusal) => return Some(refusal.why),
     };
-    let null = |member: &str| matches!(record.at(member), Ok(Value::Null));
-    let freed = null("release") || record.text("release") == Ok("no bind stood");
+    let null = |member: &str| record.member(member) == Ok(&Value::Null);
+    let unbound = Value::Text("no bind stood".to_owned());
+    let freed = null("release") || record.member("release") == Ok(&unbound);
     let why = "its cell-record states no release of the drive";
     (!null("unstopped") || !freed).then(|| why.to_owned())
 }
@@ -320,10 +320,18 @@ impl Run<'_> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
         let release = made.release_us;
         let owners = self.owners(name, pair, release);
+        let environ = |name: &str| {
+            let value = environ::get(&owners.environ, &format!("KESTRIKE_CELL_{name}"));
+            value.map(|value| value.to_owned()).unwrap_or_default()
+        };
         let (ran, written) = self.host.start(&owners)?;
+        let (run, build) = (environ("RUN"), [self.commit.as_str(), &self.executable]);
+        let run = (&*run.to_string_lossy(), pair);
         let ended = ran.owners.iter().zip(&self.drives);
-        let held = ended
-            .filter_map(|(owner, drive)| Some(format!("{}: {}", drive.serial, unproven(owner)?)));
+        let held = ended.filter_map(|(owner, drive)| {
+            let why = unproven(owner, run, build)?;
+            Some(format!("{}: {why}", drive.serial))
+        });
         let held = held.collect::<Vec<_>>().join("; ");
         if !held.is_empty() {
             let bound = "no proof that these drives are free, so reboot the host first";
@@ -339,10 +347,6 @@ impl Run<'_> {
             return Ok("null".to_owned());
         }
         let (count, cycle) = (self.drives.len().to_string(), pair.to_string());
-        let environ = |name: &str| {
-            let value = environ::get(&owners.environ, &format!("KESTRIKE_CELL_{name}"));
-            value.map(|value| value.to_owned()).unwrap_or_default()
-        };
         let mut args = words_of(&["judge", "--owners", &count, "--cycle", &cycle]);
         for (owner, drive) in ran.owners.iter().zip(&self.drives) {
             let mut unit = owner.state.clone().into_os_string();

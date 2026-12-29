@@ -399,7 +399,22 @@ impl Host for StandIn {
             } else {
                 "null"
             };
-            let record = format!("{{\"unstopped\": {unstopped}, \"release\": {release}}}");
+            let stated = |name: &str| {
+                let value = environ::get(&owners.environ, &format!("KESTRIKE_CELL_{name}"));
+                value.and_then(|value| value.to_str()).expect("a variable")
+            };
+            let [run, cycle, built] = [
+                ("another run", stated("RUN"), "other"),
+                ("another cycle", stated("CYCLE"), "77"),
+                ("another executable", "measure", "other"),
+            ]
+            .map(|(other, own, planted)| if fault(other) { planted } else { own });
+            let record = format!(
+                "{{\"form\": 1, \"run\": \"{run}\", \"cycle\": {cycle}, \"commit\": \"{}\", \
+                 \"executable_sha256\": \"{}\", \"unstopped\": {unstopped}, \"release\": {release}}}",
+                stated("COMMIT"),
+                sha256::hex(built.as_bytes())
+            );
             if !fault("unrecorded") {
                 fs::write(state.join("cell-record"), record).expect("the cell's record");
             }
@@ -770,6 +785,9 @@ fn a_drive_whose_release_is_not_proven_is_written_no_more_and_its_side_is_kept()
         ("marked", "may hold cell-unstopped"),
         ("unstopped", "states no release of the drive"),
         ("unreleased", "states no release of the drive"),
+        ("another run", "run \"other\""),
+        ("another cycle", "cycle 77"),
+        ("another executable", "executable"),
     ] {
         let scratch = Scratch::new("measure-host-run-held");
         let host = StandIn::faulty("cache-2", fault);
