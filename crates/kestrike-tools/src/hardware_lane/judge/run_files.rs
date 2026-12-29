@@ -84,8 +84,12 @@
 //! or an earlier one, is not credited by that run's `end` event. The place in the log decides,
 //! and no clock reading: a start event whose reading is spelled as an equal float still equals
 //! the log's event. A
-//! start event that equals the recorded one is no other, and a case whose start event the log
-//! does not hold, as in a log with no start events, has no such bound. An `end` event counts
+//! start event that equals the recorded one is no other. Where the log holds start events of a
+//! case and none of them equals the start event the case records, a null or an absent `start`
+//! included, the case has a defect: the lane records each start event it appends, so those are
+//! another run's, and a receipt whose start event was changed or taken out is not credited by
+//! the exit event of another run of the role. A case of which the log holds no start event
+//! has no such bound. An `end` event counts
 //! only on a line that a
 //! line feed ends, so an append that failed within its line leaves none; a lone carriage return
 //! ends a line of the log, as it does for every other event, and completes no `end` event. Each
@@ -154,7 +158,8 @@
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
 //! receipt's own values by the pass and are not held to the log. Of these the reads take one, the
-//! start event a case records: where the log holds it, it bounds the case's run, as the paragraph
+//! start event a case records: it must be one of the log's start events of the case where the
+//! log holds any, it then bounds the case's run, as the paragraph
 //! on the role's end states, and among two receipts or more whose own files leave no defect
 //! every start event the log holds for the case must equal it, by the last paragraph.
 //!
@@ -379,6 +384,9 @@ struct Events {
 ///    and with no event of kind `start` of that episode, profile and role between two of them
 ///    that names another case than the second of the two, unless it equals a recorded `start`
 ///    that the log holds among its start events of that `start`'s case;
+///    each recorded case's `start` must equal one of the log's start events of the case where
+///    the log holds any, a null or an absent `start` equal to none, and the defect names the
+///    case;
 ///    for each recorded case whose `start` equals one of the log's start events of the case, the
 ///    first line that holds it must stand ahead of the first line that holds the case's `end`,
 ///    and no such `end` event, and no start event of the case that does not equal that `start`,
@@ -502,8 +510,9 @@ impl Judgment {
     ///    records: an attempt that was cut ahead of its exit event leaves its start event alone.
     ///    Where the case records no start event, its `start` being no object, the reason is two
     ///    start events of the case in that log that do not equal each other. A log that holds no
-    ///    start event of a case gives no reason, since the reads hold the start event of no case
-    ///    but a release to the log, and start events that equal the recorded one, or each other
+    ///    start event of a case gives no reason, since the reads hold a case's start event to a
+    ///    log only for a release, or where its receipt's own log holds a start event of the case,
+    ///    and start events that equal the recorded one, or each other
     ///    where the case records none, are no second attempt.
     ///
     /// A reason names its receipt's role and, by its kind, the case, or the log with the role and
@@ -695,11 +704,12 @@ struct Held<'a> {
 
 /// Where the log holds the two events a recorded case names: the case's `id`; the place of the
 /// first of the log's start events of the case that equals the case's `start`, with that
-/// `start`, and none where the log holds no such event; and the place of the first of its exit
-/// events that equals the case's `end`.
+/// `start`, and none where the log holds no such event; whether the log holds a start event of
+/// the case at all; and the place of the first of its exit events that equals the case's `end`.
 struct Placed<'a> {
     case: &'a Value,
     start: Option<(usize, &'a Value)>,
+    begun: bool,
     exit: usize,
 }
 
@@ -850,12 +860,15 @@ fn case_defect<'a>(
     };
     let start = keyed(entry, "start");
     let starts = events.starts.iter();
-    let mut starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
+    let starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
+    let mut starts = starts.peekable();
+    let begun = starts.peek().is_some();
     let started = starts.find(|(_, event)| equal(event, start));
     let started = started.map(|(at, _)| *at);
     at.push(Placed {
         case: id,
         start: started.map(|at| (at, start)),
+        begun,
         exit: *ended,
     });
     // The log holds `end` in every member, so the word of `end` is the word the lane appended.
@@ -1006,7 +1019,17 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     }
     for place in places {
         let Some((started, start)) = place.start else {
-            continue;
+            if !place.begun {
+                continue;
+            }
+            // The lane appends a case's start event ahead of the case and records it, so start
+            // events of the case of which none is the recorded one are another run's.
+            return Some(text!(
+                str_of(place.case),
+                " records as its start none of the start events the observer's log ",
+                log,
+                " holds for the case"
+            ));
         };
         // The lane appends a case's start event ahead of its exit event, so a start event that
         // the log holds behind the exit event is another run's, whatever its clock reads.
