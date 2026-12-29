@@ -200,7 +200,9 @@
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an
 //!   earlier logged policy reads `retained` where its revision's commit holds the three records it
 //!   names, the policy record there states the pin's version and its campaign id is the one that
-//!   `campaign` below derives for it, and, where its pin names a version above 6 and it names a
+//!   `campaign` below derives for it, where its revision and, for a revision contrast, its baseline
+//!   each resolve to themselves as a commit, as `revision` and `baseline` below state, and, where
+//!   its pin names a version above 6 and it names a
 //!   target, that commit registers the target's term as `target` below states: it is registered
 //!   under that version, and its receipt records that registration alone. A receipt issued under
 //!   the campaign's own policy version shows whether it was judged, and with what verdict.
@@ -208,7 +210,14 @@
 //!   their pinned digests and its frame or statistics pin differs from the one the policy record at
 //!   that commit names.
 //! - `revision`, `{commit, patch_sha256}`: the 40-hex commit and the SHA-256 of the out-of-tree
-//!   patch, which for an unpatched build is the SHA-256 of no bytes. A commit that lacks one of
+//!   patch, which for an unpatched build is the SHA-256 of no bytes. `report` reads a record at the
+//!   commit only where Git, in the checkout `report` runs in, resolves the id to itself as a
+//!   commit. Forty digits also spell the id of an annotated tag, which Git peels to the commit
+//!   under it: such an id gives the reason `revision '<id>' is the id of no commit: it resolves to
+//!   commit <commit>`, and an id of no commit of the checkout, as in a clone that lacks it, gives
+//!   `revision '<id>' names no commit of this repository`, each in the place of every record read
+//!   there, so the receipt binds no gate samples and credits the id with no record of the commit
+//!   under a tag. A commit that lacks one of
 //!   the three records the campaign names at `verification/measurement/`, or holds it under
 //!   another digest, gives a reason of the receipt and binds no gate samples; the commit is the
 //!   hit gate's candidate, whose hash seeds every run's schedule and workload, so the records
@@ -264,13 +273,15 @@
 //!   leaves a reason. The binding adds a reason for another candidate, for a role's instance that
 //!   no admitted host names, for an untrusted client
 //!   clock and for samples that two runs carry; the report adds one where the registration or the
-//!   campaign id is unestablished, or the commit of a campaign above version 6 that names a target
+//!   campaign id is unestablished, the baseline of a revision contrast does not resolve to itself
+//!   as a commit, or the commit of a campaign above version 6 that names a target
 //!   does not register it, and otherwise one for the header and the controls, and one more
 //!   for a patch where the campaign names a hit-gate file. A revision contrast's bound verdict
 //!   reads for H the binding's result, ahead of the report's demotions,
 //!   since the contrast's validity faults withhold a decision and an underived control withholds
 //!   PASS alone. Gate samples bind cells only when the gate's candidate is the campaign's commit,
-//!   the registration and the campaign id stand, the commit registers the target that a campaign
+//!   the registration and the campaign id stand, the baseline of a revision contrast resolves to
+//!   itself as a commit, the commit registers the target that a campaign
 //!   above version 6 names, the campaign is unpatched and every role of their
 //!   gate cell ran on an admitted host: the gate's lane
 //!   credits a run only from an unmodified tree of its revision.
@@ -298,9 +309,18 @@
 //!   descriptive bounds; a revision contrast runs `baseline`'s build as arm A and the campaign's
 //!   commit as arm B on the block's class and posture and takes the bound verdict. Blocks, a
 //!   calibration and a safety manifest belong to a campaign with a contrast alone.
-//! - `baseline`, `{commit, patch_sha256}` of a revision contrast's arm A, and only of one. A
-//!   baseline equal to the campaign's revision runs one build as both arms: it is a comparison
-//!   reason, so the bound verdict reads `INCONCLUSIVE`.
+//! - `baseline`, `{commit, patch_sha256}` of a revision contrast's arm A, and only of one. `report`
+//!   reads no record at the baseline and asks Git one thing of it, in the checkout `report` runs
+//!   in: that `commit` resolves to itself as a commit. The id of an annotated tag and an id of no
+//!   commit of the checkout each give the reason `revision` above states for them, ending `, so the
+//!   campaign's baseline is unestablished`: under an earlier policy the campaign then reads
+//!   `inconclusive` and not `retained`, and under the records' policy the bound verdict reads
+//!   `INCONCLUSIVE` and no gate sample binds. Whoever reports a revision contrast therefore needs
+//!   both commits in the clone: a shallow clone of the candidate that lacks the baseline's commit
+//!   draws that reason. A baseline equal to the campaign's revision, where the id is a commit's
+//!   own, runs one build as both arms: it is a comparison
+//!   reason, so the bound verdict reads `INCONCLUSIVE`. Equal arms whose id is no commit's own
+//!   draw the reasons of the id and name no build.
 //! - `target`, a revision contrast's optional `{receipt: {path, sha256}, cell}`: the
 //!   measurement-frame receipt and the cell key of the binding term the optimization attacks; the
 //!   receipt must hold that cell, whose identity values name the target's class and field. Under a
@@ -443,7 +463,8 @@
 //! change (only `PASS`), each member's verdict, the frame's requalification and frozen rules and
 //! the ticket's reasons.
 //!
-//! `UNACCEPTABLE_REGRESSION` needs a standing campaign (its registration and id, the target its
+//! `UNACCEPTABLE_REGRESSION` needs a standing campaign (its registration and id, a revision and a
+//! baseline that each resolve to themselves as a commit, the target its
 //! commit registers where the campaign stands above version 6 and names one, its header and
 //! platform row, every control except one whose declared outcome no judge derives, the AWS safety
 //! manifest and authority, a baseline other than its own revision, the blocks, the calibration and
@@ -475,7 +496,9 @@
 //! campaign again under the records and the manifest it reads, as `report` does, and refuses a
 //! receipt file whose bytes differ from the text of the receipt it derives. That text depends on
 //! the frame judge's build-time digest, the hit gate judge's where the gate judges the campaign's
-//! `hit_gate` file, the manifest, the records with their policy, the file of the registered target
+//! `hit_gate` file, the manifest, the records with their policy, the commits the checkout holds,
+//! since a revision or a baseline that does not resolve to itself as a commit there is a reason of
+//! the receipt, the file of the registered target
 //! at the commit of a campaign above version 6 that names a target, and the evidence files the
 //! report reads.
 //!
@@ -588,7 +611,9 @@ pub use records::{
     retired,
 };
 pub use report::{Judges, report};
-pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
+pub use repository::{
+    Sources, Tracked, git_show, held_show, own_commit, prior_log, test_code, tracked,
+};
 pub use samples::{parse_samples, per_request, summarize};
 pub use sources::{Anchor, classed, resolve, source_problem};
 pub use spelled::below;

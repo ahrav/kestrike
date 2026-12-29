@@ -16,7 +16,7 @@ use crate::measurement_frame::report_support::{
     Campaign, Filled, GATE_JUDGE, Seams, UNBOUND, at, at_mut, bind, bound, digest, filled, held,
     id_at, id_of, integer, manifest, only, supported, word,
 };
-use crate::measurement_frame::repository::git_show;
+use crate::measurement_frame::repository::held_show;
 use crate::measurement_frame::samples::per_request;
 use crate::measurement_frame::samples_support::samples_file;
 use crate::measurement_frame::test_support::{Opens, items, members};
@@ -687,7 +687,7 @@ fn committed_files() -> std::collections::HashMap<Text, Vec<u8>> {
 #[test]
 fn the_commit_must_hold_the_records_the_campaign_names() {
     let mut c = campaign();
-    let shown = Seams::default().held(git_show);
+    let shown = Seams::default().held(held_show);
     let found = reasons(&taken(c.report(log(), manifest(), shown)));
     holds(
         &found,
@@ -1943,7 +1943,9 @@ fn a_cell_on_a_bound_run_reads_its_summary_through_the_real_derivation() {
     assert_eq!(verdict(&receipt), "inconclusive");
     let mut first_gate = gate_reasons(&receipt);
     assert_eq!(first_gate.pop().as_deref(), Some(FAULTED));
-    let shown = Seams::default().held(git_show).binding(gated(runs.clone()));
+    let shown = Seams::default()
+        .held(held_show)
+        .binding(gated(runs.clone()));
     let receipt = taken(c.report(&log, &document, shown));
     assert!(members(only(&receipt)).get("summary").is_none());
     first_gate.push(UNESTABLISHED.to_string());
@@ -2689,7 +2691,7 @@ fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
     c.fields().insert("hit_gate", gate);
     c.hit(None, &[]);
     let public = taken(c.published(log(), manifest(), &crate::hit_gate::run_support::stand_in));
-    let seamed = taken(c.report(log(), manifest(), Seams::default().held(git_show)));
+    let seamed = taken(c.report(log(), manifest(), Seams::default().held(held_show)));
     assert_eq!(public, seamed);
     let provenance = at(at(&public, "hit_gate"), "gate");
     assert_eq!(
@@ -2708,7 +2710,7 @@ fn the_public_report_takes_the_held_read_and_the_binding_of_production() {
 
 /// The test commits the campaign tree before and after writing the records to their paths. At
 /// the first commit each record's lookup finds no blob, so the registration gives one reason for
-/// each kind; at the second the public report reads each blob through `git_show` and equals the
+/// each kind; at the second the public report reads each blob through `held_show` and equals the
 /// report whose held read returns the committed records' bytes from memory.
 #[test]
 fn the_public_report_reads_the_records_at_a_commit_that_holds_them() {

@@ -14,7 +14,7 @@ use super::level::level;
 use super::measure::{Derived, list, measure, word};
 use super::policy::outcome;
 use super::records::{RecordKind, Records, evidence_problem, pin};
-use super::repository::{Sources, git_show};
+use super::repository::{Sources, held_show, own_commit};
 use super::samples::per_request;
 use super::values::VALUES;
 use super::verdict::{DECLARED, authority_gaps, bound_verdict, cited, term};
@@ -23,14 +23,19 @@ use super::vocabulary::{
     RECORDS_PATH, REGRESSION, SIZING,
 };
 use crate::hit_gate::judgment::reason;
-use crate::hit_gate::{Lane, ObligationIds, Refusal, parse, worst};
+use crate::hit_gate::{Kind, Lane, ObligationIds, Refusal, parse, worst};
 use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, repr, str_of, truthy};
 use crate::text::{Text, text};
 
-/// A blob at a commit and a repository path, as [`git_show`] reads it from `sources`.
+/// A blob at a campaign's commit and a repository path, as [`held_show`] reads it from `sources`:
+/// the read refuses a commit that does not resolve to itself as a commit, ahead of the blob.
 pub(super) type Held<'h> =
     dyn FnMut(&Sources, &Text, &Text) -> Result<Option<Vec<u8>>, Refusal> + 'h;
+
+/// Whether an id resolves to itself as a commit, as [`own_commit`] asks Git from `sources`. The
+/// report asks it for a campaign's baseline, at which it reads no blob.
+pub(super) type Own<'o> = dyn FnMut(&Sources, &Text) -> Result<(), Refusal> + 'o;
 
 /// The hit gate's result and bound runs for the campaign's `hit_gate` reference, its commit and its
 /// admitted hosts, as [`hit_gate()`] returns them.
@@ -106,6 +111,26 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// verdict for the candidate the gate judged alone. A campaign with no target, and one whose pin
 /// names a version at or below `LAST_TARGETLESS`, reads no such record.
 ///
+/// A campaign's `revision.commit` and, for a revision contrast, its `baseline.commit` each resolve
+/// to themselves as a commit, in the checkout of `sources`, before a record at them is credited
+/// and before the two arms are compared. The campaign's shape admits each by its spelling, forty
+/// hexadecimal digits, which the id of an annotated tag has too, and Git peels such an id to the
+/// commit under it. Each read at the revision is [`held_show`], which refuses an id that Git
+/// resolves to another commit and one it resolves to none; the baseline, at which `report` reads
+/// no record, takes one call of [`own_commit`] ahead of the id's derivation, for every campaign
+/// that names a policy and a baseline, whatever the registration gave. A refusal at the revision
+/// is the registration's reason, and above `LAST_TARGETLESS` with a target the registered
+/// target's as well; a refusal at the baseline is a reason that ends `, so the campaign's baseline
+/// is unestablished`. The reasons stand in the receipt in this order: the registration's, the
+/// baseline's, the campaign id's, the registered target's, and that of a held policy record that
+/// does not state the pin's version. Each withholds `retained`, the ticket's verdict, the hit
+/// gate's result and its samples, as an unestablished registration does. The comparison still
+/// names both arms as the campaign writes them, and it names one build run as both arms only
+/// where two equal arms are a commit's own id. So a checkout that lacks the baseline's commit, a
+/// shallow clone of the candidate among them, gives a reason where the baseline was never read
+/// before. An id that passes is a commit's own and dates nothing, and no check ties a block to the
+/// build of its arm.
+///
 /// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
 /// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
 /// [`check`](crate::hit_gate::check), and `manifest_sha256` is the SHA-256 of its bytes.
@@ -115,17 +140,19 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// `document` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 ///
 /// The root of `sources` is an absolute, resolved path, as [`check`] requires. [`check`] can start
-/// Git, the lister's build and the lister of `sources`, and [`git_show`] starts
+/// Git, the lister's build and the lister of `sources`, and [`held_show`] starts
 /// Git for each record at the campaign's commit and, for a campaign that names a target under a
-/// pin above `LAST_TARGETLESS`, for one more path there, the registered target's. The caller is
+/// pin above `LAST_TARGETLESS`, for one more path there, the registered target's; [`own_commit`]
+/// starts it once more for the baseline of a revision contrast. The caller is
 /// each child's only waiter until it is
 /// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
 /// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each
 /// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
 /// (default: 600 seconds; a limit past what `Instant`
-/// holds sets no deadline), and the byte limit of each blob [`git_show`] reads and of each source
+/// holds sets no deadline), and the byte limit of each blob [`held_show`] reads and of each source
 /// file and each Cargo manifest of the working tree that [`check`] reads. `report` waits with
-/// no bound to reap a child killed at its limit, and the Git children of [`git_show`] run with no
+/// no bound to reap a child killed at its limit, and the Git children of [`held_show`] and
+/// [`own_commit`] run with no
 /// time limit, so the
 /// whole call has no bound on its runtime. `report` reads the evidence files the campaign names and
 /// the files [`check`] reads.
@@ -159,9 +186,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report, and so do a fault of the held read of
-/// the target a commit registers and the [`Refusal::unfit`] of that record's parse. A refused read
+/// the target a commit registers, the [`Refusal::unfit`] of that record's parse and a fault of the
+/// check of the baseline's id, a Git that does not start among them. A refused read
 /// of a record in [`registration`], of the registered target in `unregistered`, of a control's
-/// evidence or of a cell's samples, and a refusal of
+/// evidence or of a cell's samples, a refused check of the baseline's id, and a refusal of
 /// [`per_request`], are reasons of the receipt or of its cell, and the binding and [`cited`] write
 /// the problems of their references as reasons.
 #[allow(clippy::too_many_arguments)]
@@ -189,7 +217,8 @@ pub fn report(
             judges.hit_gate,
         )
     };
-    let mut held = git_show;
+    let mut held = held_show;
+    let mut own = own_commit;
     report_with(
         sources,
         records,
@@ -202,6 +231,7 @@ pub fn report(
             judge_sha256: judges.frame,
         },
         &mut held,
+        &mut own,
         &binding,
         &per_request,
     )
@@ -375,8 +405,8 @@ impl Identified<'_> {
     }
 }
 
-/// `report_with` is [`report`] with the held read, the binding and the samples reader its caller
-/// passes.
+/// `report_with` is [`report`] with the held read, the check of the baseline's id, the binding and
+/// the samples reader its caller passes.
 #[allow(clippy::too_many_arguments)]
 fn report_with(
     sources: &mut Sources,
@@ -385,6 +415,7 @@ fn report_with(
     campaign: &Value,
     named: Named<'_>,
     held: &mut Held<'_>,
+    own: &mut Own<'_>,
     binding: &Binding<'_>,
     reader: &Reader<'_>,
 ) -> Result<Value, Refusal> {
@@ -500,6 +531,23 @@ fn report_with(
         },
         _ => None,
     };
+    // The baseline's id is held to a commit's own before the campaign id is derived from it and
+    // before the two arms are compared. No record is read at the baseline, so this lookup is the
+    // one that shows the checkout holds it.
+    let unestablished = match baseline {
+        None => None,
+        Some([id, _]) => match own(sources, id) {
+            Ok(()) => None,
+            Err(refusal) if refusal.kind() == Kind::Refused => Some(text!(
+                refusal.sentence(),
+                ", so the campaign's baseline is unestablished"
+            )),
+            Err(fault) => return Err(fault),
+        },
+    };
+    // Two written arms name one build only where the baseline is a commit's own id. Equal arms
+    // are one text, and each read at the revision held that text to the same check.
+    let admitted = unestablished.is_none();
     let expected = campaign_id(
         [digests[0], digests[1], digests[2]],
         commit,
@@ -508,6 +556,7 @@ fn report_with(
         named.as_ref().map(|term| term.words.each_ref()),
     )?;
     let mut provenance = registered.clone();
+    provenance.extend(unestablished);
     if !equal(get("campaign"), &Value::String(expected.clone())) {
         provenance.push(text!(
             "the campaign id is not ",
@@ -591,7 +640,9 @@ fn report_with(
     let hosts_value = Value::Object(admit_hosts(listed_hosts, family)?);
     let hosts = object(&hosts_value, "hosts")?;
     let (section, derived): (Option<Object>, Derived) = if truthy(contrast) {
-        let (section, derived) = measure(campaign, &expected, hosts, frame, statistics, policy)?;
+        let (section, derived) = measure(
+            campaign, &expected, hosts, frame, statistics, policy, admitted,
+        )?;
         (Some(section), derived)
     } else {
         let unreached = || (None, vec![Text::from("the campaign declares no contrast")]);
@@ -876,9 +927,10 @@ impl Samples<'_> {
     }
 }
 
-/// `report_by` is [`report`] with the held read, the binding and the samples reader its caller
-/// passes. It writes `judge_sha256` into the receipt as the frame judge's digest, and the caller
-/// supplies the gate's digest through `binding`, which gives the hit gate's result.
+/// `report_by` is [`report`] with the held read, the check of the baseline's id, the binding and
+/// the samples reader its caller passes. It writes `judge_sha256` into the receipt as the frame
+/// judge's digest, and the caller supplies the gate's digest through `binding`, which gives the
+/// hit gate's result.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn report_by(
@@ -891,6 +943,7 @@ pub(super) fn report_by(
     manifest_sha256: &Text,
     judge_sha256: &Text,
     held: &mut Held<'_>,
+    own: &mut Own<'_>,
     binding: &Binding<'_>,
     reader: &Reader<'_>,
 ) -> Result<Value, Refusal> {
@@ -901,7 +954,7 @@ pub(super) fn report_by(
         judge_sha256,
     };
     report_with(
-        sources, records, log, campaign, named, held, binding, reader,
+        sources, records, log, campaign, named, held, own, binding, reader,
     )
 }
 

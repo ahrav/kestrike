@@ -105,8 +105,12 @@ pub fn campaign_id(
     Ok(text!("measure-", id))
 }
 
-/// The shape of a revision and of a baseline: `commit` names a full commit id, `patch_sha256` a
-/// digest, and the object has exactly those two keys.
+/// The shape of a revision and of a baseline: `commit` is forty lowercase hexadecimal digits, the
+/// spelling of a full commit id, `patch_sha256` a digest, and the object has exactly those two keys.
+/// The spelling does not show that the id names a commit: the id of an annotated tag, of a tree and
+/// of no object are spelled the same. `report` holds each admitted id to a commit's own id, through
+/// [`held_show`](super::held_show) at the revision and [`own_commit`](super::own_commit) at the
+/// baseline, before it credits a record at it or compares the two arms.
 pub fn is_revision(value: &Value) -> bool {
     let Value::Object(members) = value else {
         return false;
@@ -569,7 +573,9 @@ fn admissions(entries: Vec<Entry<'_, '_>>) -> Object {
 /// `registration` returns why the campaign's commit does not show that the records it names preceded
 /// its runs, one reason for each kind whose blob is absent or whose SHA-256 differs from the
 /// campaign's pin; an empty list means the commit holds all three. `held` returns the blob at a
-/// commit and a repository path, `None` where the commit lacks the path. `registration` asks it for
+/// commit and a repository path, `None` where the commit lacks the path; the report's `held`
+/// refuses a `revision.commit` that does not resolve to itself as a commit, ahead of any blob, so
+/// the id of an annotated tag is credited with no record of the commit under it. `registration` asks it for
 /// `verification/measurement/<kind>.json` at `revision.commit`, for each kind in the order of
 /// [`KINDS`], and compares the digests after the three reads. `held` keeps the bound on a blob's size,
 /// and `registration` hashes each blob before its next read.

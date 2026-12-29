@@ -1305,3 +1305,203 @@ fn a_fresh_value_holds_the_defaults_and_a_setting_drops_the_kept_listing() {
         git(&scratch.0, &["rm", "--cached", "--quiet", "later.rs"]);
     }
 }
+
+/// `answer` is what Git prints for `args` in `root`, without the white space at its ends.
+fn answer(root: &Path, args: &[&str]) -> String {
+    String::from_utf8(git(root, args).stdout)
+        .expect("Git's answer is UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// A scratch repository of two commits in a row, the second of which holds the committed revision
+/// log at its path, with two annotated tags of the second commit and an annotated tag of the first
+/// tag. Each id is the one Git gives.
+struct Tagged {
+    scratch: Scratch,
+    first: String,
+    second: String,
+    tag: String,
+    twin: String,
+    nested: String,
+}
+
+impl Tagged {
+    /// The tags are named `tagged`, `twin` and `nested`. Git's own answers hold each tag's id to its
+    /// kind and to the commit under it: `cat-file -t` reads `tag`, and `rev-parse` of
+    /// `<id>^{commit}` prints the second commit.
+    fn new(label: &str) -> Self {
+        let scratch = repository(label, &[("file", b"one\n")]);
+        let root = &scratch.0;
+        let first = commit(root, "Hold one file");
+        written(
+            root,
+            "verification/measurement/revisions.json",
+            &committed_log(),
+        );
+        let second = commit(root, "Hold the committed log");
+        let annotated = |name: &str, object: &str| {
+            let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+            let tag = ["tag", "-a", "-m", name, name, object];
+            git(root, &[&identity[..], &tag[..]].concat());
+            let id = answer(root, &["rev-parse", &format!("refs/tags/{name}")]);
+            assert_eq!(answer(root, &["cat-file", "-t", &id]), "tag", "{name}");
+            assert_eq!(
+                answer(root, &["rev-parse", &format!("{id}^{{commit}}")]),
+                second,
+                "{name}"
+            );
+            id
+        };
+        let tag = annotated("tagged", &second);
+        let twin = annotated("twin", &second);
+        let nested = annotated("nested", &tag);
+        assert_ne!(tag, twin);
+        Self {
+            scratch,
+            first,
+            second,
+            tag,
+            twin,
+            nested,
+        }
+    }
+
+    /// `watched` reads the repository through a Git that logs each start to the returned path.
+    fn watched(&self, bin: &Scratch) -> (Sources, PathBuf) {
+        let log = bin.0.join("git.log");
+        let environ = git_stand_in(&bin.0, &log, "");
+        let root = self.scratch.0.clone();
+        (Sources::new(root.clone(), root, environ), log)
+    }
+
+    /// The one start of the lookup that resolves `name` to a commit.
+    fn lookup(&self, name: &str) -> String {
+        format!(
+            "--no-replace-objects -C {} rev-parse --verify --quiet --end-of-options \
+             {name}^{{commit}}",
+            self.scratch.0.display()
+        )
+    }
+
+    /// The sentence of an id that Git resolves to the second commit.
+    fn peeled(&self, id: &str) -> String {
+        format!(
+            "revision '{id}' is the id of no commit: it resolves to commit {}",
+            self.second
+        )
+    }
+}
+
+/// `own_commit` passes an id that Git resolves to itself as a commit, and makes one lookup a
+/// probe. Both commits of the repository pass. An annotated tag of the second commit, a second
+/// tag of it and a tag of the tag each resolve to that commit and are refused with the sentence
+/// that names it, which rejects a check of the id's spelling alone and a check that takes any id
+/// Git peels to a commit. A unique abbreviation of the second commit is refused the same way. A
+/// tree's id, a blob's id and an id of no object are refused as naming no commit, and an empty id
+/// is refused with no start.
+#[test]
+fn own_commit_passes_a_commit_s_own_id_alone_with_one_lookup_a_probe() {
+    let ids = Tagged::new("own-commit");
+    let root = &ids.scratch.0;
+    let bin = Scratch::new("own-commit-bin");
+    let (reader, log) = ids.watched(&bin);
+    for id in [&ids.first, &ids.second] {
+        assert_eq!(own_commit(&reader, &Text::from(id.as_str())), Ok(()));
+        assert_eq!(logged(&log), [ids.lookup(id)]);
+    }
+    let short = &ids.second[..12];
+    assert_eq!(
+        answer(root, &["rev-parse", short]),
+        ids.second,
+        "the abbreviation names the second commit alone"
+    );
+    for id in [ids.tag.as_str(), &ids.twin, &ids.nested, short] {
+        assert_eq!(
+            refused(own_commit(&reader, &Text::from(id))),
+            (Kind::Refused, ids.peeled(id))
+        );
+        assert_eq!(logged(&log), [ids.lookup(id)]);
+    }
+    let tree = answer(root, &["rev-parse", &format!("{}^{{tree}}", ids.second)]);
+    let blob = answer(root, &["rev-parse", &format!("{}:file", ids.second)]);
+    let absent = "f".repeat(40);
+    let missing = output(root, &environ(), &["cat-file", "-e", &absent]);
+    assert!(!missing.status.success(), "no object has the id {absent}");
+    for id in [&tree, &blob, &absent] {
+        assert_eq!(
+            refused(own_commit(&reader, &Text::from(id.as_str()))),
+            (
+                Kind::Refused,
+                format!("revision '{id}' names no commit of this repository")
+            )
+        );
+        assert_eq!(logged(&log), [ids.lookup(id)]);
+    }
+    assert_eq!(
+        refused(own_commit(&reader, &Text::new())),
+        (
+            Kind::Refused,
+            "revision '' names no commit of this repository".to_owned()
+        )
+    );
+    assert_eq!(logged(&log), Vec::<String>::new());
+}
+
+/// `held_show` reads a blob only at a commit's own id, while the read of `check`'s base keeps every
+/// name. At the second commit `held_show` starts the five reads of `git_show`, with the one lookup
+/// of the commit, and two for a path the commit lacks; at the id of an annotated tag of that
+/// commit it refuses behind one start and reads no blob. `git_show` and `prior_log` read the same
+/// log at the tag's id, at the tag's name, at a branch and at `HEAD`, each with five starts. That
+/// rejects a comparison placed in `git_show`, which would refuse a base named by a tag's id.
+#[test]
+fn held_show_reads_at_a_commit_s_own_id_alone_and_the_base_log_at_every_name() {
+    let ids = Tagged::new("held-show");
+    let root = &ids.scratch.0;
+    git(root, &["branch", "side", &ids.second]);
+    let bin = Scratch::new("held-show-bin");
+    let (reader, log) = ids.watched(&bin);
+    let path = Text::from("verification/measurement/revisions.json");
+    let second = Text::from(ids.second.as_str());
+    assert_eq!(
+        held_show(&reader, &second, &path),
+        Ok(Some(committed_log()))
+    );
+    let blob = answer(root, &["rev-parse", &format!("{second}:{path}")]);
+    let prefix = format!("--no-replace-objects -C {}", root.display());
+    assert_eq!(
+        logged(&log),
+        [
+            ids.lookup(&ids.second),
+            format!("{prefix} rev-parse --verify --quiet --end-of-options {second}:{path}"),
+            format!("{prefix} cat-file -t {blob}"),
+            format!("{prefix} cat-file -s {blob}"),
+            format!("{prefix} cat-file blob {blob}"),
+        ]
+    );
+    let lacking = Text::from("absent.json");
+    assert_eq!(held_show(&reader, &second, &lacking), Ok(None));
+    assert_eq!(
+        logged(&log),
+        [
+            ids.lookup(&ids.second),
+            format!("{prefix} rev-parse --verify --quiet --end-of-options {second}:{lacking}"),
+        ]
+    );
+    assert_eq!(
+        refused(held_show(&reader, &Text::from(ids.tag.as_str()), &path)),
+        (Kind::Refused, ids.peeled(&ids.tag))
+    );
+    assert_eq!(logged(&log), [ids.lookup(&ids.tag)]);
+    for base in [ids.tag.as_str(), "tagged", "side", "HEAD"] {
+        let name = Text::from(base);
+        assert_eq!(
+            git_show(&reader, &name, &path),
+            Ok(Some(committed_log())),
+            "{base}"
+        );
+        assert_eq!(logged(&log).len(), 5, "{base}");
+        assert_eq!(prior_log(&reader, &name), Ok(Some(parsed_log())), "{base}");
+        assert_eq!(logged(&log).len(), 5, "{base}");
+    }
+}

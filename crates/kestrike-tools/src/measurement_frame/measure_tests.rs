@@ -357,7 +357,7 @@ fn run_at(row: &Object, change: Change<'_>, place: &Scratch) -> (Text, Measured)
     change(&mut part, &mut statistics);
     (
         shown,
-        measure(&part, seed, &hosts, frame, &statistics, &policy),
+        measure(&part, seed, &hosts, frame, &statistics, &policy, true),
     )
 }
 
@@ -1246,6 +1246,7 @@ fn a_measure_opens_each_position_s_evidence_and_the_calibration_s_two_files_once
         frame,
         statistics,
         policy,
+        true,
     )
     .expect("the taken campaign is measured");
     let opened = opens.counted();
@@ -1302,7 +1303,7 @@ fn a_campaign_without_a_contrast_faults_ahead_of_any_evidence_read() {
             edit(&mut part, "drop", &[step("contrast")], None);
         }
         let mut opens = Opens::own(&place.0);
-        let measured = measure(&part, seed, &hosts, &frame, &statistics, &policy);
+        let measured = measure(&part, seed, &hosts, &frame, &statistics, &policy, true);
         let opened = opens.present();
         if dropped {
             let refusal = measured.expect_err("a campaign without a contrast faults");
@@ -1343,7 +1344,7 @@ fn a_usable_block_of_a_set_outside_the_sets_faults_where_a_faulted_one_gives_its
                 Some(&Value::String(Text::from("x"))),
             );
         }
-        measure(&part, seed, &hosts, &frame, &statistics, &policy)
+        measure(&part, seed, &hosts, &frame, &statistics, &policy, true)
     };
     assert!(measured(false, false).is_ok());
     let refusal = measured(true, false).expect_err("a usable block of the set spare faults");
@@ -1607,7 +1608,7 @@ fn a_file_two_positions_name_is_read_once_for_each_of_them() {
         let mut opens = Opens::own(&place.0);
         let seed = string(member(recorded, "seed"));
         let hosts = hosts(member(recorded, "hosts"));
-        measure(&part, seed, &hosts, &frame, &statistics, &policy)
+        measure(&part, seed, &hosts, &frame, &statistics, &policy, true)
             .unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
         let opened = opens.counted();
         let count = |file: &str| opened.get(file).copied().unwrap_or(0);
@@ -1817,7 +1818,7 @@ fn a_campaign_or_a_host_entry_off_its_shape_faults_with_the_library_s_sentence()
     let place = Scratch::new("measure-hosts");
     let part = campaign(members(member(taken, "recipe")), &frame, &place);
     let hosts = hosts(member(taken, "hosts"));
-    assert!(measure(&part, seed, &hosts, &frame, &statistics, &policy).is_ok());
+    assert!(measure(&part, seed, &hosts, &frame, &statistics, &policy, true).is_ok());
     let mut text = hosts.clone();
     text.insert("h1", Value::String(Text::from("admitted")));
     let mut unclocked = hosts.clone();
@@ -1834,7 +1835,8 @@ fn a_campaign_or_a_host_entry_off_its_shape_faults_with_the_library_s_sentence()
         ("the host's admission is no object", &part, &text),
         ("the host's admission holds no clock", &part, &unclocked),
     ] {
-        let refusal = measure(part, seed, hosts, &frame, &statistics, &policy).expect_err(sentence);
+        let refusal =
+            measure(part, seed, hosts, &frame, &statistics, &policy, true).expect_err(sentence);
         assert_eq!(refusal.kind(), Kind::Fault, "{sentence}");
         assert_eq!(refusal.sentence().to_string(), sentence);
     }

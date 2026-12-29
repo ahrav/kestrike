@@ -748,6 +748,46 @@ fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
     assert_ne!(rewritten.get("statistics"), log.get("statistics"));
 }
 
+/// `check --base` reads the base's log at every name Git resolves to a commit. Each tree's one
+/// commit holds a log, and an annotated tag and a branch name that commit: the recorded row of a
+/// base with the log passes, and the recorded row of a base with a rewritten log is refused, at
+/// the tag's id, at the tag's name, at the branch and at `HEAD` alike, byte for byte. That rejects
+/// a base held to a commit's own id, as a campaign's revision is, which would refuse the tag's id,
+/// and a base whose log goes unread, which would pass the rewritten log.
+#[test]
+fn check_reads_its_base_s_log_at_a_tag_s_id_its_name_a_branch_and_head() {
+    use crate::measurement_frame::tracked_tree::git;
+    let log = input("log");
+    let rewritten = match row("a base with a rewritten log").get("committed") {
+        Some(Value::String(rewritten)) => rewritten.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
+    for (name, at_base) in [
+        ("a base with the log", &log),
+        ("a base with a rewritten log", &rewritten),
+    ] {
+        let tree = tree(&[(LOG, at_base.as_bytes())]);
+        let root = tree.root();
+        let base = commit(root, name);
+        let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+        let tag = ["tag", "-a", "-m", "a tag", "tagged", &base];
+        git(root, &[&identity[..], &tag[..]].concat());
+        git(root, &["branch", "side", &base]);
+        let answer = |args: &[&str]| {
+            String::from_utf8(git(root, args).stdout)
+                .expect("Git's answer is UTF-8")
+                .trim()
+                .to_owned()
+        };
+        let id = answer(&["rev-parse", "refs/tags/tagged"]);
+        assert_eq!(answer(&["cat-file", "-t", &id]), "tag");
+        assert_eq!(answer(&["rev-parse", &format!("{id}^{{commit}}")]), base);
+        for named in [id.as_str(), "tagged", "side", "HEAD"] {
+            replayed(name, &mut tree.sources(), named);
+        }
+    }
+}
+
 #[test]
 fn the_committed_records_check_and_a_report_writes_no_pass() {
     let log = input("log");
@@ -1554,8 +1594,8 @@ fn passing_row() -> &'static Value {
 }
 
 /// `standing` reports `campaign` through `report_by` with the digests, records and log the entry
-/// passes, the held read of those records, the hit gate's passing binding and the manifest of
-/// `supported`.
+/// passes, the held read of those records, a check that passes the baseline's id, the hit gate's
+/// passing binding and the manifest of `supported`.
 #[allow(clippy::too_many_arguments)]
 fn standing(
     sources: &mut Sources,
@@ -1570,6 +1610,7 @@ fn standing(
     judges: Judges<'_>,
 ) -> Result<Value, Refusal> {
     let mut held = holding(records);
+    let mut own = |_: &Sources, _: &Text| Ok(());
     let binding = |_: Option<&Value>, _: &Value, _: &Object| Ok(passing_gate());
     report_by(
         sources,
@@ -1581,6 +1622,7 @@ fn standing(
         manifest_sha256,
         judges.frame,
         held.as_mut(),
+        &mut own,
         &binding,
         &per_request,
     )
