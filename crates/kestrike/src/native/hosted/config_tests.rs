@@ -1753,7 +1753,7 @@ fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window_alone() {
     );
 }
 
-/// The payload pool's descriptor count is refused at load at zero alone, naming `dataplane.descriptors`: one descriptor passes, and so do 1,024, a count whose bytes the sum of the start's parts holds under the fixture's limit. The count's check judges no charge: a count whose bytes pass the limit is the sum's to refuse, naming `dataplane.engine_bytes`, which the cases of the sum hold. With the batch at zero as well the refusal names the descriptors, the first failing check, as the payload pool's stage stands ahead of the burst's.
+/// The payload pool's descriptor count is refused at load at zero alone, naming `dataplane.descriptors`: one descriptor passes, and so do 1,024, a count whose bytes the sum of the start's parts holds under the fixture's limit. The largest count passes the count's own check and is refused behind it for the budget alone: its descriptors take the sum of the start's parts past the limit, so the refusal names `dataplane.engine_bytes` and the payload pool, and never the descriptors. A check that bound the count's width would name the descriptors there. With the batch at zero as well the refusal names the descriptors, the first failing check, as the payload pool's stage stands ahead of the burst's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1776,6 +1776,16 @@ fn a_descriptor_count_is_refused_at_load_at_zero_alone() {
             "{descriptors} descriptors"
         );
     }
+    let budget_s = loaded(u32::MAX, batch).expect_err("the largest count's bytes pass the limit");
+    let named = matches!(
+        budget_s,
+        ConfigError::EngineBytes {
+            part: "payload pool",
+            ..
+        }
+    );
+    assert!(named, "the count's own check passes: {budget_s:?}");
+    assert_eq!(budget_s.field(), "dataplane.engine_bytes");
     let both = loaded(0, 0).expect_err("both members at zero are refused at load");
     assert_eq!(
         both.field(),

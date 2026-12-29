@@ -273,9 +273,9 @@ pub(crate) enum NativeValue {
 /// refuses it by, [`PacketMempool::payload_shape`] and [`Burst::sized`], and
 /// this function holds no comparison of either. The stages keep their
 /// refusals. A caller that runs this ahead of a start's reservation refuses
-/// both values with the process's one start unspent. No charge is judged: a
-/// budget that does not hold the descriptors or the burst's retained state
-/// is refused at their stages.
+/// both values with the process's one start unspent. No charge is judged:
+/// the hosted configuration's sum of the start's parts holds both parts'
+/// bytes at load, and each stage keeps its own charge.
 ///
 /// # Errors
 ///
