@@ -10533,12 +10533,13 @@
     "namespace_cases": [
       {"id": "bind::network_tests::a_namespace_converges_after_a_partial_batch_and_a_retry", "deadline_seconds": 30},
       {"id": "bind::network_tests::a_namespace_custom_label_refuses_the_capture", "deadline_seconds": 30},
+      {"id": "bind::network_tests::a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent", "deadline_seconds": 30},
       {"id": "bind::network_tests::a_namespace_refuses_each_unrepresented_attribute", "deadline_seconds": 30},
       {"id": "bind::network_tests::a_namespace_round_trips_a_down_link_at_the_minimum_ipv4_mtu", "deadline_seconds": 30},
       {"id": "bind::network_tests::a_namespace_round_trips_addresses_and_routes_on_an_up_link", "deadline_seconds": 30},
       {"id": "bind::network_tests::a_namespace_round_trips_onto_a_renamed_device", "deadline_seconds": 30},
       {"id": "bind::network_tests::a_namespace_round_trips_the_maximum_mtu", "deadline_seconds": 30},
-      {"id": "bind::network_tests::every_namespace_replay_case_is_witnessed", "deadline_seconds": 310}
+      {"id": "bind::network_tests::every_namespace_replay_case_is_witnessed", "deadline_seconds": 350}
     ],
     "member_drain_seconds": 10,
     "crate": "kestrike",
