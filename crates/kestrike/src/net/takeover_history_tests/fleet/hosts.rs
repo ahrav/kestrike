@@ -4589,7 +4589,7 @@ impl<'c> Fleet<'c> {
         }
         let statuses = self.statuses(live, member, t);
         let unread = std::mem::take(&mut self.hosts[member].unread);
-        let whole = !unread || self.reread_period().is_none();
+        let whole = !unread || self.reread_period().is_none() || self.hands_last_read;
         let resync = std::mem::take(&mut self.hosts[member].resync) && whole;
         let zone = self.topology.members[member].zone;
         let headroom = self.headroom(live, member);
